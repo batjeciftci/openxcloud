@@ -2116,8 +2116,12 @@ private:
     }
 
     StreamOptions make_stream_options(bool console) {
-        (void)console;
         bool hd = settings_.resolution == 1;
+        if (console && !g_modern_tv && hd) {
+            // webOS 4 NDL v1 does not reliably show 1080p Remote Play streams; cap xHome at 720p.
+            LOGI("main", "Legacy webOS 4: Remote Play capped at 720p (settings 1080p)");
+            hd = false;
+        }
         StreamOptions opts;
         opts.os_name = hd ? "windows" : "android";
         opts.width = hd ? 1920 : 1280;

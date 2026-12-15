@@ -8,6 +8,15 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-15
+
+### Fixed
+
+- Legacy webOS 4 Remote Play with Video quality set to 1080p showed a connected stream with
+  no image on NDL v1. Remote Play is now capped at 720p/30 (device info, SDP and decoder
+  hint) on webOS 4 regardless of the cloud video-quality setting; 720p was verified to
+  render video on the 55SM8600. Cloud streaming keeps honoring the selected quality.
+
 ## [0.1.7] - 2026-12-15
 
 ### Fixed
