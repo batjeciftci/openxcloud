@@ -22,9 +22,10 @@ void set_logo(SDL_Texture *logo);
 // glyphs and L1/R1 labels; layout_swaps mirrors the controller_layout remap bits.
 void set_controller_hints(bool playstation, int layout_swaps);
 
-constexpr int kTitleColumns = 6;
+constexpr int kTitleColumns = 5;
 constexpr int kTitleRows = 2;
 constexpr int kTitlesPerPage = kTitleColumns * kTitleRows;
+constexpr int kSearchVisible = 5;
 
 struct Badges {
     bool game_pass = false;

@@ -36,8 +36,25 @@ int main(int argc, char *argv[]) {
         if (f) fclose(f);
         avatar = ui.load_image(bytes, true);
     }
-    screens::Home home{"Player#1234", "Alex Example", "alex@example.com", avatar,
-                       {{"Living Room", "XboxSeriesX", "On"}, {"Bedroom", "XboxOneS", "ConnectedStandby"}, {"Example", "XboxSeriesX", "Off"}}};
+    screens::Home home;
+    home.gamertag = "Player#1234";
+    home.real_name = "Alex Example";
+    home.email = "alex@example.com";
+    home.avatar = avatar;
+    home.consoles = {{"Living Room", "XboxSeriesX", "On"},
+                     {"Bedroom", "XboxOneS", "ConnectedStandby"},
+                     {"Example", "XboxSeriesX", "Off"}};
+    home.titles.resize(10);
+    for (int i = 0; i < 10; i++) {
+        home.titles[i].title_id = "TITLE" + std::to_string(i);
+        home.titles[i].name = "Sample Game " + std::to_string(i + 1);
+        home.titles[i].meta_loaded = true;
+        home.titles[i].badges.game_pass = (i % 3) == 0;
+        home.titles[i].badges.owned = (i % 3) == 1;
+    }
+    home.total_titles = 120;
+    home.filter_counts[0] = 10;
+
     if (argc > 4) {
         FILE *f = fopen(argv[4], "rb");
         std::string bytes;
@@ -49,6 +66,22 @@ int main(int argc, char *argv[]) {
     }
     std::vector<std::pair<std::string, std::function<void()>>> shots = {
         {"home", [&] { screens::home(ui, home); }},
+        {"home-noconsoles", [&] { auto h = home; h.consoles.clear(); screens::home(ui, h); }},
+        {"search", [&] {
+             screens::SearchState s;
+             s.query = "for";
+             s.results = home.titles;
+             s.key_focus = 3;
+             screens::search(ui, s);
+         }},
+        {"pairing", [&] {
+             screens::PairState p;
+             p.devices = {{"DualSense Wireless Controller", "AA:BB:CC:DD:EE:FF", false, false, 0}};
+             p.paired = {{"Xbox Wireless Controller", "11:22:33:44:55:66", true, true, 0}};
+             p.focus = 2;
+             screens::pairing(ui, p);
+         }},
+        {"stream-menu", [&] { screens::stream_menu(ui, 1, true, false); }},
         {"home-signout", [&] { auto h = home; h.focus = 0; screens::home(ui, h); }},
         {"home-confirm", [&] { auto h = home; h.focus = 0; h.confirm_sign_out = true; screens::home(ui, h); }},
         {"home-empty", [&] { auto h = home; h.consoles.clear(); h.avatar = nullptr; screens::home(ui, h); }},

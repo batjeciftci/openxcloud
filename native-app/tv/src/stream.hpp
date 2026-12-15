@@ -100,6 +100,8 @@ public:
 
     const StreamStats &stats() const { return stats_; }
     const RecoveryStats *recovery_stats() const { return recovery_ ? &recovery_->stats() : nullptr; }
+    // Current video bitrate cap in kbit/s (0 = no explicit cap / Auto). Lowered temporarily on loss.
+    unsigned bitrate_cap_kbps() const { return bitrate_cap_kbps_.load(); }
 
 private:
     Headers gssv_headers();
@@ -149,6 +151,7 @@ private:
     std::atomic<bool> running_{false}, ended_{false}, cancelled_{false};
     std::atomic<uint32_t> input_seq_{1};
     std::atomic<int> keepalive_s_{20};
+    std::atomic<unsigned> bitrate_cap_kbps_{0};
     std::string end_detail_;
     std::atomic<int64_t> idle_kick_at_ms_{0}, idle_warned_at_ms_{0};  // steady-clock ms; 0 = no warning
     struct FrameMeta {

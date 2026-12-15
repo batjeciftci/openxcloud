@@ -1788,7 +1788,7 @@ private:
                     search_.result_focus = i;
                     break;
                 }
-            search_.result_page = search_.result_focus / 6;
+            search_.result_page = search_.result_focus / screens::kSearchVisible;
         }
     }
 
@@ -1851,16 +1851,16 @@ private:
                 return;
             }
             if (k == Key::Up) {
-                if (s.result_focus % 6 == 0) s.result_focus = -1;
+                if (s.result_focus % screens::kSearchVisible == 0) s.result_focus = -1;
                 else s.result_focus--;
             } else if (k == Key::Down) {
                 if (s.result_focus + 1 < n) s.result_focus++;
             } else if (k == Key::PageDown) {
-                s.result_focus = std::min(n - 1, s.result_focus + 6);
+                s.result_focus = std::min(n - 1, s.result_focus + screens::kSearchVisible);
             } else if (k == Key::PageUp) {
-                s.result_focus = std::max(0, s.result_focus - 6);
+                s.result_focus = std::max(0, s.result_focus - screens::kSearchVisible);
             }
-            s.result_page = std::max(0, s.result_focus) / 6;
+            s.result_page = std::max(0, s.result_focus) / screens::kSearchVisible;
             return;
         }
         switch (k) {
@@ -1938,10 +1938,11 @@ private:
                 if (!home_.titles[i].product_id.empty()) keep.insert(home_.titles[i].product_id + "|t");
         } else if (screen_ == Screen::Search && !search_.results.empty()) {
             int n = static_cast<int>(search_.results.size());
-            int focus_idx = search_.result_focus >= 0 ? search_.result_focus : search_.result_page * 6;
+            int focus_idx = search_.result_focus >= 0 ? search_.result_focus
+                                                       : search_.result_page * screens::kSearchVisible;
             focus_idx = std::clamp(focus_idx, 0, n - 1);
-            int page = focus_idx / 6;
-            for (int i = page * 6; i < n && i < (page + 1) * 6; i++)
+            int page = focus_idx / screens::kSearchVisible;
+            for (int i = page * screens::kSearchVisible; i < n && i < (page + 1) * screens::kSearchVisible; i++)
                 if (!search_.results[i].product_id.empty()) keep.insert(search_.results[i].product_id + "|t");
         }
         return keep;
@@ -2001,8 +2002,8 @@ private:
         } else if (screen_ == Screen::Search && !search_.results.empty()) {
             int n = static_cast<int>(search_.results.size());
             int focus_idx = search_.result_focus >= 0 ? search_.result_focus : 0;
-            int page = focus_idx / 6;
-            for (int i = page * 6; i < n && i < (page + 1) * 6; i++) {
+            int page = focus_idx / screens::kSearchVisible;
+            for (int i = page * screens::kSearchVisible; i < n && i < (page + 1) * screens::kSearchVisible; i++) {
                 product_ids.push_back(search_.results[i].product_id);
                 wants.push_back({search_.results[i].product_id, false});
             }
@@ -2417,9 +2418,10 @@ private:
         snprintf(buf, sizeof buf, "PERFORMANCE  \xC2\xB7  %s  \xC2\xB7  %s", stream_kind_cloud_ ? "Cloud Gaming" : "Remote Play",
                  stream_desc_.c_str());
         lines.push_back(buf);
-        snprintf(buf, sizeof buf, "Video   %dx%d  %4.1f fps  %5.1f Mbit/s  (%s target)",
+        unsigned cap = stream_->bitrate_cap_kbps();
+        snprintf(buf, sizeof buf, "Video   %dx%d  %4.1f fps  %5.1f Mbit/s  (cap %s)",
                  settings_.resolution == 1 ? 1920 : 1280, settings_.resolution == 1 ? 1080 : 720, fps, mbps,
-                 settings_.fps_label(g_modern_tv).c_str());
+                 cap ? (std::to_string(cap / 1000) + " Mbit/s").c_str() : "Auto");
         lines.push_back(buf);
         snprintf(buf, sizeof buf, "Frames  %llu received \xC2\xB7 %llu decoded \xC2\xB7 %llu decoder errors",
                  (unsigned long long) frames, (unsigned long long) sink_.fed(),
@@ -2429,9 +2431,11 @@ private:
                  sink_.audio_dropped() / 48.0, (unsigned long long) sink_.audio_feed_errors());
         lines.push_back(buf);
         if (auto r = stream_->recovery_stats()) {
-            snprintf(buf, sizeof buf, "RTP     %llu packets \xC2\xB7 %llu lost \xC2\xB7 %llu recovered \xC2\xB7 %llu nacks",
+            snprintf(buf, sizeof buf,
+                     "RTP     %llu packets \xC2\xB7 %llu lost \xC2\xB7 %llu recovered \xC2\xB7 %llu nacks \xC2\xB7 %llu PLI",
                      (unsigned long long) r->packets, (unsigned long long) r->lost,
-                     (unsigned long long) r->recovered, (unsigned long long) r->nacks);
+                     (unsigned long long) r->recovered, (unsigned long long) r->nacks,
+                     (unsigned long long) r->plis);
             lines.push_back(buf);
         }
         lines.push_back("Menu    EXIT remote / hold Xbox Guide 0.6 s");
@@ -2525,7 +2529,15 @@ private:
                 update_hud();
                 last_hud_ = now;
             }
-            auto logs = want_logs ? log_tail(9) : std::vector<std::string>{};
+            std::vector<std::string> logs;
+            if (want_logs) {
+                if (!drew_log_ || now - last_logs_ > std::chrono::milliseconds(200)) {
+                    logs = log_tail(9);
+                    last_logs_ = now;
+                } else {
+                    logs = drawn_log_lines_;
+                }
+            }
             bool hud_changed = want_hud && hud_lines_ != drawn_hud_lines_;
             bool logs_changed = want_logs && logs != drawn_log_lines_;
             bool clearing = drew_stream_hint_ || (drew_hud_ && !want_hud) || (drew_log_ && !want_logs);
@@ -2694,7 +2706,7 @@ private:
     std::atomic<bool> last_input_ps_{false};
     std::vector<std::string> hud_lines_, drawn_hud_lines_, drawn_log_lines_;
     bool drew_hud_ = false, drew_log_ = false;
-    std::chrono::steady_clock::time_point last_hud_{};
+    std::chrono::steady_clock::time_point last_hud_{}, last_logs_{};
     uint64_t hud_prev_frames_ = 0, hud_prev_bytes_ = 0;
     bool stream_kind_cloud_ = true;
     bool session_overlay_ = false;

@@ -115,6 +115,17 @@ private:
 };
 
 Ui::Ui(SDL_Renderer *renderer, const std::vector<std::string> &font_dirs) : ren_(renderer) {
+    int lw = 0, lh = 0, ow = 0, oh = 0;
+    SDL_RenderGetLogicalSize(ren_, &lw, &lh);
+    if (lw > 0 && lh > 0) {
+        logical_w_ = lw;
+        logical_h_ = lh;
+    }
+    SDL_GetRendererOutputSize(ren_, &ow, &oh);
+    if (ow > 0 && oh > 0) {
+        out_w_ = ow;
+        out_h_ = oh;
+    }
     SDL_SetRenderDrawBlendMode(ren_, SDL_BLENDMODE_BLEND);
     // LG's UI font where available (the TV), with fallbacks.
     auto load = [&](std::initializer_list<const char *> names) -> std::unique_ptr<Font> {
@@ -145,6 +156,18 @@ float Ui::k() const {
     float sx = 1, sy = 1;
     SDL_RenderGetScale(ren_, &sx, &sy);
     return sx > 0 ? sx : 1;
+}
+
+// Rasterise at the TV's real pixel density, with a gentle TV-size/density boost: 4K-class UI
+// planes get slightly larger type, and 720p-class planes never rasterise labels below 14 px
+// (soft output pixels made the old small help text hard to read from the couch).
+int Ui::text_px(int logical_size) const {
+    float d = 1.0f;
+    if (out_h_ >= 1440) d = 1.06f;
+    else if (out_h_ > 0 && out_h_ < 800) d = 1.03f;
+    int ps = std::max(1, static_cast<int>(std::lround(logical_size * d * k())));
+    if (out_h_ > 0 && out_h_ < 1080 && logical_size >= 16 && ps < 14) ps = 14;
+    return ps;
 }
 
 // Logical rect whose edges land on whole output pixels.
@@ -366,7 +389,7 @@ void Ui::spinner(int cx, int cy, int radius, double t, Color c) {
 }
 
 Ui::Cached &Ui::render(const std::string &s, int logical_size, Weight w) {
-    int size = std::max(1, static_cast<int>(std::lround(logical_size * k())));
+    int size = text_px(logical_size);
     std::string key = std::to_string(size) + "/" + std::to_string(static_cast<int>(w)) + "/" + s;
     if (auto it = cache_.find(key); it != cache_.end()) {
         lru_.splice(lru_.begin(), lru_, it->second.lru);
@@ -391,7 +414,7 @@ Ui::Cached &Ui::render(const std::string &s, int logical_size, Weight w) {
 
 int Ui::measure(const std::string &s, int size, Weight w) {
     float sc = k();
-    int ps = std::max(1, static_cast<int>(std::lround(size * sc)));
+    int ps = text_px(size);
     const char *tr = i18n::tr(s.c_str());
     std::string tmp;
     const std::string *use = &s;

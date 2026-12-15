@@ -47,6 +47,11 @@ public:
     ~Ui();
 
     SDL_Renderer *renderer() const { return ren_; }
+    // Logical layout canvas (1920x1080 unless SDL logical size says otherwise) and real output pixels.
+    int width() const { return logical_w_; }
+    int height() const { return logical_h_; }
+    int output_width() const { return out_w_; }
+    int output_height() const { return out_h_; }
 
     void clear(Color c);
     void fill(int x, int y, int w, int h, Color c);
@@ -85,6 +90,7 @@ private:
     // behind our 1920x1080 logical size). Text and shapes are rasterised at real pixel size and
     // placed on whole pixels, so the scaler never drops rows of an anti-aliased edge.
     float k() const;
+    int text_px(int logical_size) const;
     SDL_FRect snap(float x, float y, float w, float h) const;
     void fill_px(int px, int py, int pw, int ph, Color c);
     SDL_Texture *shape(int pw, int ph, int pr, int pt);  // rounded rect (pt = 0) or ring of thickness pt
@@ -94,6 +100,7 @@ private:
     Cached &render(const std::string &s, int size, Weight w);
 
     SDL_Renderer *ren_;
+    int logical_w_ = 1920, logical_h_ = 1080, out_w_ = 1920, out_h_ = 1080;
     std::unique_ptr<Font> light_, regular_, bold_;
     std::unordered_map<std::string, Cached> cache_;
     std::list<std::string> lru_;

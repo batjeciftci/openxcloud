@@ -5,7 +5,7 @@ Native C++17 cloud gaming and console-streaming client for LG webOS TVs, forked 
 libdatachannel WebRTC + SS4S/NDL hardware decode + Opus→PCM audio + SDL2-webOS UI.
 
 - App id: `io.github.batjeciftci.openxcloud` · title: **OpenXCloud** · binary: `bin/xcloud-native`
-- Version: `0.1.8` (public pre-release; `1.0.0` is the first stable release)
+- Version: `0.1.9` (public pre-release; `1.0.0` is the first stable release)
 - Targets: webOS 4.x ARMv7 primary (`55SM8600PLA`, EABI5 soft-float, glibc 2.24,
   `/lib/ld-linux.so.3`); webOS 5+ / 11.2 verified on `LG OLED65G45LW` (32-bit arm,
   `ndl-webos5` modules).

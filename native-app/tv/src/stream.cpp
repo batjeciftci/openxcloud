@@ -106,10 +106,17 @@ json parse_exchange_payload(const json &body) {
 
 bool contains_idr(const std::byte *data, size_t size) {
     const auto *p = reinterpret_cast<const uint8_t *>(data);
-    for (size_t i = 0; i + 3 < size; i++) {
-        if (p[i] == 0 && p[i + 1] == 0 && p[i + 2] == 1) {
+    size_t i = 0;
+    while (i + 3 < size) {
+        const void *z = memchr(p + i, 0, size - i - 3);
+        if (!z) return false;
+        i = static_cast<size_t>(static_cast<const uint8_t *>(z) - p);
+        if (p[i + 1] == 0 && p[i + 2] == 1) {
             uint8_t type = p[i + 3] & 0x1f;
             if (type == 5 || type == 7) return true;
+            i += 4;
+        } else {
+            i++;
         }
     }
     return false;
@@ -125,7 +132,7 @@ uint32_t now_ms32() { return static_cast<uint32_t>(steady_ms()); }
 }  // namespace
 
 Stream::Stream(Auth &auth, MediaSink &sink, StreamOptions options)
-    : auth_(auth), sink_(sink), options_(std::move(options)) {}
+    : auth_(auth), sink_(sink), options_(std::move(options)), bitrate_cap_kbps_(options_.max_kbps) {}
 
 Stream::~Stream() { stop(); }
 
@@ -416,7 +423,10 @@ void Stream::setup_peer() {
     rc.rtx_to_media = {{100, 99}, {102, 101}};
     recovery_ = std::make_shared<RtpRecovery>(rc);
     recovery_->on_loss([this] {
-        keyframe_wanted_ = true;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            keyframe_wanted_ = true;
+        }
         cv_.notify_all();
     });
     video_->setMediaHandler(std::make_shared<rtc::H264RtpDepacketizer>());
@@ -639,11 +649,14 @@ void Stream::queue_frame_metadata(uint32_t rtp_ts) {
 }
 
 void Stream::send_gamepad(uint16_t buttons) {
+    bool changed = false;
     {
         std::lock_guard<std::mutex> lock(pad_mutex_);
+        changed = remote_buttons_ != buttons;
         remote_buttons_ = buttons;
         if (buttons) idle_kick_at_ms_ = 0;
     }
+    if (!changed) return;
     {
         std::lock_guard<std::mutex> lock(input_wake_mutex_);
         input_dirty_ = true;
@@ -653,11 +666,14 @@ void Stream::send_gamepad(uint16_t buttons) {
 
 void Stream::set_gamepads(const PadState pads[4], uint8_t mask) {
     uint8_t old = 0;
+    bool changed = false;
     {
         std::lock_guard<std::mutex> lock(pad_mutex_);
         old = pads_mask_;
+        if (old != mask) changed = true;
         for (int i = 0; i < 4; i++) {
             if (mask & (1u << i)) {
+                if (!(old & (1u << i)) || !pad_equal(pads_[i], pads[i])) changed = true;
                 pads_[i] = pads[i];
                 const PadState &p = pads[i];
                 if (p.buttons || p.lx || p.ly || p.rx || p.ry || p.lt || p.rt) idle_kick_at_ms_ = 0;
@@ -666,10 +682,9 @@ void Stream::set_gamepads(const PadState pads[4], uint8_t mask) {
         pads_mask_ = mask;
     }
     uint8_t added = mask & ~old, removed = old & ~mask;
-    if (added || removed) {
-        pending_add_ = static_cast<uint8_t>(pending_add_ | added);
-        pending_remove_ = static_cast<uint8_t>(pending_remove_ | removed);
-    }
+    if (added) pending_add_.fetch_or(added);
+    if (removed) pending_remove_.fetch_or(removed);
+    if (!changed && !added && !removed) return;
     {
         std::lock_guard<std::mutex> lock(input_wake_mutex_);
         input_dirty_ = true;
@@ -795,7 +810,8 @@ void Stream::input_loop() {
 
 // REMB to the service: the receiver's estimate of the bandwidth available, which the encoder keeps under.
 void Stream::send_bitrate_cap() {
-    if (options_.max_kbps && video_ && video_->isOpen()) video_->requestBitrate(options_.max_kbps * 1000);
+    unsigned kbps = bitrate_cap_kbps_.load();
+    if (kbps && video_ && video_->isOpen()) video_->requestBitrate(kbps * 1000);
 }
 
 void Stream::after_handshake() {
@@ -851,6 +867,10 @@ void Stream::background_loop() {
     auto last_keepalive = std::chrono::steady_clock::now();
     auto last_keyframe = std::chrono::steady_clock::now();
     auto last_bitrate = std::chrono::steady_clock::now();
+    uint64_t last_video_bytes = stats_.video_bytes.load();
+    uint64_t last_rtp_packets = recovery_ ? recovery_->stats().packets.load() : 0;
+    uint64_t last_rtp_missing = recovery_ ? recovery_->stats().missing.load() : 0;
+    int clean_intervals = 0;
     while (running_ && !ended_) {
         {
             std::unique_lock<std::mutex> lock(mutex_);
@@ -868,6 +888,46 @@ void Stream::background_loop() {
             last_keyframe = now;
         }
         if (now - last_bitrate > 5s) {
+            double dt = std::chrono::duration<double>(now - last_bitrate).count();
+            if (recovery_) {
+                const auto &rs = recovery_->stats();
+                uint64_t packets = rs.packets.load(), missing = rs.missing.load();
+                uint64_t bytes = stats_.video_bytes.load();
+                uint64_t d_packets = packets - last_rtp_packets, d_missing = missing - last_rtp_missing;
+                uint64_t d_bytes = bytes - last_video_bytes;
+                last_rtp_packets = packets;
+                last_rtp_missing = missing;
+                last_video_bytes = bytes;
+                unsigned cap = bitrate_cap_kbps_.load();
+                unsigned user_cap = options_.max_kbps;
+                unsigned ceiling = user_cap ? user_cap : 15000;
+                bool lossy = d_missing >= 4 && (d_packets == 0 || d_missing * 100 >= d_packets * 2);
+                if (lossy) {
+                    unsigned measured = dt > 0 ? static_cast<unsigned>(d_bytes * 8.0 / dt / 1000.0) : 0;
+                    unsigned target = cap ? cap * 3 / 4 : (measured ? measured * 3 / 4 : 6000);
+                    if (target < 2500) target = 2500;
+                    if (user_cap && target > user_cap) target = user_cap;
+                    if (!cap || target < cap) {
+                        if (target != cap) {
+                            bitrate_cap_kbps_ = target;
+                            LOGI("stream", "Adaptive bitrate: %llu missing / %llu RTP packets -> cap %u kbit/s",
+                                 (unsigned long long) d_missing, (unsigned long long) d_packets, target);
+                        }
+                    }
+                    clean_intervals = 0;
+                } else if (cap > 0 && cap < ceiling) {
+                    if (++clean_intervals >= 3) {
+                        unsigned target = std::min(ceiling, cap + std::max(500u, cap / 10));
+                        if (target != cap) {
+                            bitrate_cap_kbps_ = target;
+                            LOGI("stream", "Adaptive bitrate: clean link -> cap %u kbit/s", target);
+                        }
+                        clean_intervals = 0;
+                    }
+                } else {
+                    clean_intervals = 0;
+                }
+            }
             send_bitrate_cap();
             last_bitrate = now;
         }

@@ -8,6 +8,32 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [0.1.9] - 2026-12-15
+
+### Changed
+
+- TV-ready, responsive UI: larger typography, focus rings, rows, buttons and keyboard keys; 5-column
+  game grid (10 titles per page, wider cards); 5 search results per page; layouts now derive margins,
+  widths, header/footer anchors from the renderer canvas instead of fixed coordinates.
+- Density-aware text rasterisation: labels on 720p-class UI planes never rasterise below 14 output
+  pixels, and 4K-class UI planes get a small TV-size boost.
+- Performance HUD now shows the live video bitrate cap and recovery PLI count, and reports the cap
+  instead of only the target frame rate.
+
+### Fixed
+
+- Occasional Wi-Fi stutter: packet-loss recovery now feeds an adaptive REMB bitrate cap (reduces to
+  75% of current/measured bitrate on >=2% missing RTP packets, floor 2.5 Mbit/s, climbs 10% every
+  15 s of clean link up to the configured cap or 15 Mbit/s in Auto).
+- Packet-loss keyframe requests could be delayed by up to 1 s when the notification raced with the
+  background wait; the wakeup is now signalled under the wait mutex.
+- Physical-controller paths no longer mark input dirty on unchanged state, avoiding 125 Hz SCTP
+  input-report flooding during analog jitter/duplicate events.
+- Session log overlay refresh is throttled to 200 ms instead of locking/copying log lines every 4 ms,
+  and H.264 IDR detection skips zero runs with memchr.
+- Remote Play console cards truncate long status text before the Stream button; header session badge
+  and controller pill no longer overlap; error hint no longer overlaps footer hints.
+
 ## [0.1.8] - 2026-12-15
 
 ### Fixed
