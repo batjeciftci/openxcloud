@@ -16,6 +16,9 @@ python3 - "$src" "$out" <<'PY'
 import gzip, io, json, os, stat, sys, tarfile, time
 
 src, out = sys.argv[1], sys.argv[2]
+# Real timestamps are required: TVs and webosbrew-ipk-verify reject packages whose files are all
+# dated 1970-01-01. Set SOURCE_DATE_EPOCH for a reproducible build.
+build_time = int(os.environ.get("SOURCE_DATE_EPOCH", time.time()))
 info = json.load(open(os.path.join(src, "appinfo.json")))
 app_id = info["id"]
 version = info["version"]
@@ -27,7 +30,7 @@ def clean_tarinfo(ti):
     ti.gid = 0
     ti.uname = "root"
     ti.gname = "root"
-    ti.mtime = 0
+    ti.mtime = build_time
     return ti
 
 def write_tar_gz(add_fn):
@@ -35,7 +38,7 @@ def write_tar_gz(add_fn):
     with tarfile.open(fileobj=raw, mode="w", format=tarfile.GNU_FORMAT) as t:
         add_fn(t)
     buf = io.BytesIO()
-    with gzip.GzipFile(filename="", mode="wb", fileobj=buf, mtime=0, compresslevel=9) as gz:
+    with gzip.GzipFile(filename="", mode="wb", fileobj=buf, mtime=build_time, compresslevel=9) as gz:
         gz.write(raw.getvalue())
     return buf.getvalue()
 
@@ -82,7 +85,7 @@ def add_data(t):
             ti.mode = mode if p == path else 0o755
             ti.uid, ti.gid = uid, gid
             ti.uname, ti.gname = "root", "root"
-            ti.mtime = 0
+            ti.mtime = build_time
             t.addfile(ti)
             seen_dirs.add(p)
     for arc, full, kind in data_members:
@@ -99,7 +102,7 @@ def add_data(t):
             ti = tarfile.TarInfo(arc)
             ti.size = os.path.getsize(full)
             ti.mode = stat.S_IMODE(os.stat(full).st_mode) & 0o777 or 0o644
-            ti.mtime = 0
+            ti.mtime = build_time
             ti.uid, ti.gid = 0, 0
             ti.uname, ti.gname = "root", "root"
             with open(full, "rb") as fh:
@@ -109,7 +112,7 @@ def add_data(t):
     ti = tarfile.TarInfo("usr/palm/packages/" + app_id + "/packageinfo.json")
     ti.size = len(package_info_bytes)
     ti.mode = 0o644
-    ti.mtime = 0
+    ti.mtime = build_time
     ti.uid, ti.gid = 0, 0
     ti.uname, ti.gname = "root", "root"
     t.addfile(ti, io.BytesIO(package_info_bytes))
@@ -121,7 +124,7 @@ def add_data(t):
     ti.mode = 0o1770
     ti.uid, ti.gid = 0, 5000
     ti.uname, ti.gname = "root", ""
-    ti.mtime = 0
+    ti.mtime = build_time
     t.addfile(ti)
 data_tar_gz = write_tar_gz(add_data)
 
@@ -143,7 +146,7 @@ def add_control(t):
     ti = tarfile.TarInfo("control")
     ti.size = len(control)
     ti.mode = 0o644
-    ti.mtime = 0
+    ti.mtime = build_time
     ti.uid, ti.gid = 0, 0
     ti.uname, ti.gname = "root", "root"
     t.addfile(ti, io.BytesIO(control))
@@ -153,7 +156,7 @@ debian_binary = b"2.0\n"
 
 # ar archive with plain member names (BusyBox ar rejects GNU ar's trailing "/").
 def ar_header(name, size):
-    hdr = f"{name:<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{size:<10}`\n".encode()
+    hdr = f"{name:<16}{build_time:<12}{0:<6}{0:<6}{'100644':<8}{size:<10}`\n".encode()
     assert len(hdr) == 60
     return hdr
 

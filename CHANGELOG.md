@@ -8,6 +8,19 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [0.1.10] - 2026-12-15
+
+### Fixed
+
+- IPK files now carry real build timestamps instead of 1970-01-01 (`make-ipk.sh` uses
+  `SOURCE_DATE_EPOCH` when set, otherwise build time), so webosbrew's package verifier and TVs
+  accept the package without the epoch-dated-file error.
+- Drop the `ss4s-ndl-esplayer` module from the shipped package: it targets webOS 2.2-3.5 and
+  failed the webosbrew compatibility check against every webOS 4+ firmware. The app supports
+  webOS 4+ via `ndl-webos4` and `ndl-webos5`.
+- Publish a single-app manifest (`io.github.batjeciftci.openxcloud.manifest.json`) alongside
+  `apps.json` for submission to the central webosbrew apps repository.
+
 ## [0.1.9] - 2026-12-15
 
 ### Changed

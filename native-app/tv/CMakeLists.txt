@@ -104,7 +104,8 @@ add_executable(xcloud-native src/main_webos.cpp src/input_evdev.cpp)
 target_link_libraries(xcloud-native PRIVATE xc_core xc_ui ss4s SDL2 ${CMAKE_DL_LIBS})
 target_compile_options(xcloud-native PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections)
 # Output modules the app ships (tools/stage-app.sh copies the same list); picked at runtime by webOS version.
-set(XC_SS4S_MODULES ndl-webos4 ndl-esplayer ndl-webos5)
+# webOS 4+ only: ndl-esplayer targets webOS 2.2-3.5 and is incompatible with every 4+ firmware.
+set(XC_SS4S_MODULES ndl-webos4 ndl-webos5)
 foreach (m ${XC_SS4S_MODULES})
     add_dependencies(xcloud-native ss4s-module-${m})
 endforeach ()

@@ -5,7 +5,7 @@ Native C++17 cloud gaming and console-streaming client for LG webOS TVs, forked 
 libdatachannel WebRTC + SS4S/NDL hardware decode + Opus→PCM audio + SDL2-webOS UI.
 
 - App id: `io.github.batjeciftci.openxcloud` · title: **OpenXCloud** · binary: `bin/xcloud-native`
-- Version: `0.1.9` (public pre-release; `1.0.0` is the first stable release)
+- Version: `0.1.10` (public pre-release; `1.0.0` is the first stable release)
 - Targets: webOS 4.x ARMv7 primary (`55SM8600PLA`, EABI5 soft-float, glibc 2.24,
   `/lib/ld-linux.so.3`); webOS 5+ / 11.2 verified on `LG OLED65G45LW` (32-bit arm,
   `ndl-webos5` modules).
@@ -15,9 +15,9 @@ libdatachannel WebRTC + SS4S/NDL hardware decode + Opus→PCM audio + SDL2-webOS
 ## Status
 
 - Host tests: `108 checks, 0 failures` (`tests/run-host-tests.sh`).
-- Release IPK: `dist/io.github.batjeciftci.openxcloud_0.1.8_arm.ipk` — 3,798,208 bytes
-  (installed 8,596,173 bytes), SHA-256
-  `3fb981877add6abfd868b214d6277a8e155a05b43020847ec006057ac18b37f4`.
+- Release IPK: `dist/io.github.batjeciftci.openxcloud_0.1.10_arm.ipk` — 3,795,492 bytes
+  (installed 8,523,612 bytes), SHA-256
+  `e7464870e5dd931cbb84b08d62126adb3bc89618ffd826928c84141dc1d9efc3`.
 - Verified on device (LG OLED65G45LW, webOS 11.2.0): install, device-code sign-in, catalog
   load, cloud stream (720p/60), Remote Play console stream (1080p/60), DualSense evdev
   input, session overlay and background resume.

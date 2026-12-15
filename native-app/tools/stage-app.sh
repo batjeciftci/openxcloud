@@ -41,7 +41,8 @@ cp "$build/$program" "$stage/bin/"
 # SS4S video/audio output modules; the app picks them by webOS version (os_version in the ini).
 # Keep in step with XC_SS4S_MODULES in tv/CMakeLists.txt.
 # Only modules we ship may be listed, or SS4S can pick one that isn't there.
-modules=(ndl-webos4 ndl-esplayer ndl-webos5)
+# webOS 4+ only (ndl-esplayer targets webOS 2.2-3.5 and is not compatible with 4+).
+modules=(ndl-webos4 ndl-webos5)
 for m in "${modules[@]}"; do cp "$build/ss4s/modules/lib/ss4s-$m.so" "$stage/lib/"; done
 python3 - "$build/ss4s/modules/lib/ss4s_modules.ini" "$stage/lib/ss4s_modules.ini" "${modules[@]}" <<'PY'
 import sys
