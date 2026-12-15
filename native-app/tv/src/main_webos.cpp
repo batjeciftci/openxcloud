@@ -909,12 +909,14 @@ private:
 
     // Starts `job` on the worker thread (after the previous one), showing a busy screen titled
     // `busy_title` unless it is empty.
-    void run(std::function<void()> job, const std::string &busy_title, bool stop_session = true) {
+    void run(std::function<void()> job, const std::string &busy_title, bool stop_session = true,
+             bool show_log = false) {
         finish_worker();
         if (stop_session) stop_stream();  // a failed attempt may have left a session open
         {
             std::lock_guard<std::mutex> lock(m_);
             cancel_ = false;
+            busy_show_log_ = show_log;
             if (!busy_title.empty()) {
                 busy_title_ = busy_title;
                 busy_detail_.clear();
@@ -1381,7 +1383,7 @@ private:
     void connect_console(const Console &c) {
         if (c.server_id.empty()) return;
         set_failure_title("Couldn\xE2\x80\x99t start Remote Play");
-        run([this, c] { job_connect_console(c); }, "Connecting to " + c.name);
+        run([this, c] { job_connect_console(c); }, "Connecting to " + c.name, true, true);
         on_error_ok_ = [this, c] { connect_console(c); };
         on_error_back_ = [this] { set_screen(Screen::Home); };
     }
@@ -2536,8 +2538,9 @@ private:
             }
             case Screen::Busy: {
                 std::string title = busy_title_, detail = busy_detail_;
+                bool show_log = busy_show_log_;
                 lock.unlock();
-                screens::busy(ui_, title, detail, t);
+                screens::busy(ui_, title, detail, t, show_log ? log_tail(10) : std::vector<std::string>{});
                 break;
             }
             case Screen::Home: {
@@ -2580,8 +2583,9 @@ private:
             }
             case Screen::Error: {
                 std::string title = err_title_, msg = err_msg_, hint = err_hint_;
+                bool show_log = err_show_log_;
                 lock.unlock();
-                screens::error(ui_, title, msg, hint);
+                screens::error(ui_, title, msg, hint, show_log ? log_tail(7) : std::vector<std::string>{});
                 break;
             }
             case Screen::Streaming:
@@ -2595,6 +2599,7 @@ private:
         err_title_ = title;
         err_msg_ = msg;
         err_hint_ = kRetryHint;
+        err_show_log_ = busy_show_log_;
         screen_ = Screen::Error;
     }
 
@@ -2676,6 +2681,7 @@ private:
     SDL_Texture *avatar_ = nullptr;
     std::chrono::steady_clock::time_point code_deadline_{};
     std::string busy_title_, busy_detail_, err_title_, err_msg_, err_hint_;
+    bool busy_show_log_ = false, err_show_log_ = false;
     std::string failure_title_ = "Something went wrong";
     std::function<void()> on_error_ok_, on_error_back_;
     std::unique_ptr<Stream> stream_;

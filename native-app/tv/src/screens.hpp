@@ -129,7 +129,9 @@ void stream_hint(ui::Ui &ui, const std::string &text);
 // Transparent overlay (caller clears to transparent first): hidden performance statistics box.
 void hud(ui::Ui &ui, const std::vector<std::string> &lines);
 
-void busy(ui::Ui &ui, const std::string &title, const std::string &detail, double t);
-void error(ui::Ui &ui, const std::string &title, const std::string &message, const std::string &hint);
+void busy(ui::Ui &ui, const std::string &title, const std::string &detail, double t,
+          const std::vector<std::string> &log_lines = {});
+void error(ui::Ui &ui, const std::string &title, const std::string &message, const std::string &hint,
+           const std::vector<std::string> &log_lines = {});
 
 }  // namespace xs::screens

@@ -8,6 +8,15 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-15
+
+### Added
+
+- On-screen session log while connecting Remote Play (and on Remote Play errors): the last
+  10 log lines (timestamp, level, tag, message) are shown on the TV so connection failures
+  can be read/photographed without SSH. Remote Play start logs `/play` request/status and
+  session state changes.
+
 ## [0.1.2] - 2026-12-15
 
 ### Fixed

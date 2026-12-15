@@ -687,16 +687,34 @@ void hud(Ui &ui, const std::vector<std::string> &lines) {
         ui.text(lines[i], 52, 46 + static_cast<int>(i) * 34, 24, i == 0 ? kGreenHi : kText, Weight::Regular);
 }
 
-void busy(Ui &ui, const std::string &title, const std::string &detail, double t) {
+void log_panel(Ui &ui, const std::vector<std::string> &lines, int x, int y, int w, int max_lines) {
+    int n = std::min<int>(static_cast<int>(lines.size()), max_lines);
+    if (n <= 0) return;
+    int h = 38 + n * 28;
+    ui.rounded(x, y, w, h, 14, Color{12, 14, 18});
+    ui.text("LOG", x + 16, y + 8, 18, kGreenHi, Weight::Bold);
+    int ly = y + 34;
+    for (int i = static_cast<int>(lines.size()) - n; i < static_cast<int>(lines.size()); i++) {
+        fit_text(ui, lines[static_cast<size_t>(i)], x + 16, ly, 20, 13, w - 32, kText, Weight::Regular,
+                 Align::Left);
+        ly += 28;
+    }
+}
+
+void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
+          const std::vector<std::string> &log_lines) {
     ui.clear(kBackground);
     header(ui);
-    ui.spinner(960, 430, 56, t, kGreenHi);
-    ui.text(title, 960, 550, 58, kText, Weight::Bold, Align::Center);
-    if (!detail.empty()) ui.text(detail, 960, 640, 32, kDim, Weight::Light, Align::Center);
+    bool logs = !log_lines.empty();
+    ui.spinner(960, logs ? 300 : 430, 56, t, kGreenHi);
+    ui.text(title, 960, logs ? 400 : 550, 58, kText, Weight::Bold, Align::Center);
+    if (!detail.empty()) ui.text(detail, 960, logs ? 480 : 640, 32, kDim, Weight::Light, Align::Center);
+    if (logs) log_panel(ui, log_lines, 140, 590, 1640, 10);
     footer_hints(ui, {{"B", "Cancel"}, {"BACK", "Cancel"}});
 }
 
-void error(Ui &ui, const std::string &title, const std::string &message, const std::string &hint) {
+void error(Ui &ui, const std::string &title, const std::string &message, const std::string &hint,
+           const std::vector<std::string> &log_lines) {
     ui.clear(kBackground);
     header(ui);
     ui.rounded(960 - 48, 320, 96, 96, 48, kRed);
@@ -704,7 +722,8 @@ void error(Ui &ui, const std::string &title, const std::string &message, const s
     ui.text(title, 960, 460, 58, kText, Weight::Bold, Align::Center);
     std::string rest = message;
     int y = 560;
-    for (int line = 0; line < 6 && !rest.empty() && y < 900;) {
+    int max_lines = log_lines.empty() ? 6 : 3;
+    for (int line = 0; line < max_lines && !rest.empty() && y < 900;) {
         if (rest[0] == '\n') {
             rest.erase(0, 1);
             y += 20;
@@ -724,6 +743,7 @@ void error(Ui &ui, const std::string &title, const std::string &message, const s
         line++;
     }
     ui.text(hint, 960, 970, 30, kDim, Weight::Regular, Align::Center);
+    if (!log_lines.empty()) log_panel(ui, log_lines, 140, 700, 1640, 6);
     footer_hints(ui, {{"A", "Select"}, {"B", "Back"}});
 }
 

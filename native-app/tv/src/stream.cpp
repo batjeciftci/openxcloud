@@ -171,7 +171,10 @@ void Stream::start_console(const std::string &server_id) {
                  {"fallbackRegionNames", json::array()}};
     Headers extra;
     extra["X-MS-Device-Info"] = make_device_info(options_.os_name, options_.width, options_.height).dump();
+    LOGI("stream", "Remote Play /play request (%s, %dx%d, max %d fps)", options_.os_name.c_str(), options_.width,
+         options_.height, options_.max_fps);
     Response r = api("POST", "v5/sessions/home/play", body, extra);
+    LOGI("stream", "Remote Play /play -> %ld", r.status);
     if (!r.ok()) {
         throw std::runtime_error("Remote Play session start failed (" + std::to_string(r.status) + "): " +
                                  (r.error.empty() ? r.body.substr(0, 300) : r.error));
