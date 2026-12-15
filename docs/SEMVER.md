@@ -2,7 +2,8 @@
 
 This project follows [Semantic Versioning 2.0.0](https://semver.org/) once the first public
 release is cut. The machine-readable version lives in [`VERSION`](VERSION) (root, currently
-`0.1.0`, the first public pre-release; `1.0.0` is the first stable release).
+`0.1.1`; the public pre-release line started at `0.1.0`, and `1.0.0` is the first stable
+release).
 
 ## 1. Version line
 

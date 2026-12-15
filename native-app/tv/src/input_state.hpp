@@ -79,6 +79,18 @@ inline bool pad_equal(const PadState &a, const PadState &b) {
            a.lt == b.lt && a.rt == b.rt;
 }
 
+// PlayStation/DualSense/DualShock detection by evdev name (used for PlayStation button prompts in menus).
+inline bool is_playstation_gamepad(const std::string &name) {
+    std::string n(name);
+    std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (n.find("xbox") != std::string::npos) return false;
+    static const char *const keys[] = {"dualsense", "dualshock", "playstation", "sony", "ps4", "ps5",
+                                       "wireless controller"};
+    for (const char *k : keys)
+        if (n.find(k) != std::string::npos) return true;
+    return false;
+}
+
 // Controller discovery by sysfs name/VID-PID (event-only pads on webOS 4; OS-paired pads on 5+).
 // Accepts DualSense (054c:0ce6), DualShock 4, Xbox pads and common third-party gamepads; rejects
 // TV remotes, keyboards and pointer devices that also live under /sys/class/input.

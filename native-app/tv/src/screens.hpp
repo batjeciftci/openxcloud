@@ -18,6 +18,9 @@ struct SignIn {
 std::string signin_qr_url(const std::string &uri, const std::string &code);
 void sign_in(ui::Ui &ui, const SignIn &s, double t);
 void set_logo(SDL_Texture *logo);
+// Button prompts: when a PlayStation controller is the active input, draw Cross/Circle/Square/Triangle
+// glyphs and L1/R1 labels; layout_swaps mirrors the controller_layout remap bits.
+void set_controller_hints(bool playstation, int layout_swaps);
 
 constexpr int kTitleColumns = 6;
 constexpr int kTitleRows = 2;

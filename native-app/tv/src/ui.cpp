@@ -138,6 +138,7 @@ Ui::Ui(SDL_Renderer *renderer, const std::vector<std::string> &font_dirs) : ren_
 Ui::~Ui() {
     for (auto &[key, c] : cache_) SDL_DestroyTexture(c.tex);
     for (auto &[key, t] : shapes_) SDL_DestroyTexture(t);
+    for (auto &[key, t] : glyphs_) SDL_DestroyTexture(t);
 }
 
 float Ui::k() const {
@@ -229,6 +230,62 @@ void Ui::outline(int x, int y, int w, int h, int t, Color c) {
     fill(x, y + h - t, w, t, c);
     fill(x, y + t, t, h - 2 * t, c);
     fill(x + w - t, y + t, t, h - 2 * t, c);
+}
+
+void Ui::glyph(Glyph g, int cx, int cy, int size, Color c) {
+    int kind = static_cast<int>(g);
+    SDL_Texture *t = nullptr;
+    if (auto it = glyphs_.find(kind); it != glyphs_.end()) {
+        t = it->second;
+    } else {
+        if (glyphs_.size() >= 8) {
+            for (auto &[k, tex] : glyphs_) SDL_DestroyTexture(tex);
+            glyphs_.clear();
+        }
+        constexpr int N = 128;
+        std::vector<uint32_t> px(static_cast<size_t>(N) * N);
+        auto seg = [](double px0, double py0, double ax, double ay, double bx, double by) {
+            double vx = bx - ax, vy = by - ay, wx = px0 - ax, wy = py0 - ay;
+            double t2 = std::clamp((wx * vx + wy * vy) / (vx * vx + vy * vy), 0.0, 1.0);
+            return std::hypot(wx - t2 * vx, wy - t2 * vy);
+        };
+        constexpr double kHalf = 0.13;
+        for (int y = 0; y < N; y++)
+            for (int x = 0; x < N; x++) {
+                double u = (x + 0.5) / N * 2 - 1, v = (y + 0.5) / N * 2 - 1;
+                double d = 0;
+                switch (g) {
+                    case Glyph::Cross:
+                        d = std::min(seg(u, v, -0.60, -0.60, 0.60, 0.60), seg(u, v, -0.60, 0.60, 0.60, -0.60));
+                        break;
+                    case Glyph::Circle:
+                        d = std::abs(std::hypot(u, v) - 0.58);
+                        break;
+                    case Glyph::Square: {
+                        double qx = std::abs(u) - (0.54 - 0.10), qy = std::abs(v) - (0.54 - 0.10);
+                        double ox = std::max(qx, 0.0), oy = std::max(qy, 0.0);
+                        double sd = std::hypot(ox, oy) + std::min(std::max(qx, qy), 0.0) - 0.10;
+                        d = std::abs(sd);
+                        break;
+                    }
+                    case Glyph::Triangle:
+                        d = std::min({seg(u, v, 0.0, -0.60, -0.62, 0.54), seg(u, v, -0.62, 0.54, 0.62, 0.54),
+                                      seg(u, v, 0.62, 0.54, 0.0, -0.60)});
+                        break;
+                }
+                double cov = std::clamp(0.5 + (kHalf - d) * N / 2.0, 0.0, 1.0);
+                px[static_cast<size_t>(y) * N + x] =
+                    (uint32_t(std::lround(cov * 255)) << 24) | 0xFFFFFF;
+            }
+        t = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, N, N);
+        if (!t) return;
+        SDL_UpdateTexture(t, nullptr, px.data(), N * 4);
+        SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(t, SDL_ScaleModeLinear);
+        glyphs_[kind] = t;
+    }
+    SDL_FRect dst = snap(cx - size / 2.0, cy - size / 2.0, size, size);
+    draw_shape(t, dst, c);
 }
 
 void Ui::rounded(int x, int y, int w, int h, int r, Color c) {

@@ -619,7 +619,7 @@ struct Settings {
                     : "Scan and pair Bluetooth controllers directly from this app.",
              true},
             {"Controller layout", kLayouts[layout],
-             "PS4/PS5 buttons map to Xbox automatically; remap A/B or X/Y here if needed."},
+             "Remap A/B or X/Y for streaming; PS4/PS5 controllers show PlayStation prompts automatically."},
             {"Controller deadzone", kDeadzones[deadzone], "Ignore small stick movement near the center."}};
         out.push_back({"Restore defaults", "Reset", "Reset all settings to their recommended values.", true});
         out.push_back({"Sign out", "Sign out", "Remove your Microsoft account from this TV.", true});
@@ -788,6 +788,7 @@ public:
             }
             if (e.type != SDL_KEYDOWN) continue;
             last_input_pad_ = false;
+            last_input_ps_ = false;
             LOGI("input", "Key scancode %d", e.key.keysym.scancode);
             on_key(classify(e.key));
         }
@@ -825,7 +826,10 @@ public:
                     pads_[index] = p;
                     pads_mask_ |= static_cast<uint8_t>(1u << index);
                     pad_names_[index] = name;
-                    if (p.buttons || p.lx || p.ly || p.rx || p.ry || p.lt || p.rt) last_input_pad_ = true;
+                    if (p.buttons || p.lx || p.ly || p.rx || p.ry || p.lt || p.rt) {
+                        last_input_pad_ = true;
+                        last_input_ps_ = is_playstation_gamepad(name);
+                    }
                 } else {
                     pads_[index] = PadState{};
                     pads_mask_ &= static_cast<uint8_t>(~(1u << index));
@@ -2421,6 +2425,7 @@ private:
     }
 
     void draw(Screen screen, double t) {
+        screens::set_controller_hints(last_input_pad_.load() && last_input_ps_.load(), layout_atomic_.load());
         // Worker finished a cancelled job, or the saved sign-in was rejected: decide where to go.
         if (rejected_.exchange(false)) {
             load_home();  // no token any more -> sign-in screen
@@ -2658,6 +2663,7 @@ private:
     std::chrono::steady_clock::time_point nexus_since_[4]{};
     bool nexus_triggered_[4]{};
     std::atomic<bool> last_input_pad_{false};
+    std::atomic<bool> last_input_ps_{false};
     std::vector<std::string> hud_lines_, drawn_hud_lines_;
     bool drew_hud_ = false;
     std::chrono::steady_clock::time_point last_hud_{};

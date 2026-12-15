@@ -19,21 +19,51 @@ void draw_badge(Ui &ui, const std::string &text, int x, int y, Color bg, Color f
     ui.text(text, x + 10, y + 5, size, fg, Weight::Bold);
 }
 
+bool g_ps_hints = false;
+int g_layout_swaps = 0;
+constexpr Color kPsCross{96, 165, 250};
+constexpr Color kPsCircle{248, 113, 113};
+constexpr Color kPsSquare{244, 114, 182};
+constexpr Color kPsTriangle{74, 222, 128};
+
+bool ps_hint_glyph(const std::string &key, Glyph &glyph, Color &color) {
+    if (!g_ps_hints) return false;
+    if (key == "A") glyph = (g_layout_swaps & 1) ? Glyph::Circle : Glyph::Cross;
+    else if (key == "B") glyph = (g_layout_swaps & 1) ? Glyph::Cross : Glyph::Circle;
+    else if (key == "X") glyph = (g_layout_swaps & 2) ? Glyph::Triangle : Glyph::Square;
+    else if (key == "Y") glyph = (g_layout_swaps & 2) ? Glyph::Square : Glyph::Triangle;
+    else return false;
+    color = glyph == Glyph::Cross    ? kPsCross
+            : glyph == Glyph::Circle ? kPsCircle
+            : glyph == Glyph::Square ? kPsSquare
+                                     : kPsTriangle;
+    return true;
+}
+
 void footer_hints(Ui &ui, const std::vector<std::pair<std::string, std::string>> &hints) {
     int x = 1920 - kMargin;
     for (auto it = hints.rbegin(); it != hints.rend(); ++it) {
+        std::string key = it->first;
+        Glyph glyph;
+        Color glyph_color;
+        bool ps = ps_hint_glyph(key, glyph, glyph_color);
+        if (!ps && g_ps_hints && (key == "LB / RB" || key == "LB/RB")) key = "L1 / R1";
         x -= ui.text(it->second, x, 986, 30, kDim, Weight::Regular, Align::Right);
         x -= 14;
-        bool circle = it->first.size() == 1 && (it->first[0] >= 'A' && it->first[0] <= 'Z');
-        if (circle) {
-            Color bg = it->first == "A" ? kGreen : it->first == "B" ? kRed : kPanelHi;
+        bool circle = !ps && key.size() == 1 && (key[0] >= 'A' && key[0] <= 'Z');
+        if (ps) {
+            ui.rounded(x - 40, 984, 40, 40, 20, Color{32, 34, 40});
+            ui.glyph(glyph, x - 20, 1004, 36, glyph_color);
+            x -= 40 + 40;
+        } else if (circle) {
+            Color bg = key == "A" ? kGreen : key == "B" ? kRed : kPanelHi;
             ui.rounded(x - 40, 984, 40, 40, 20, bg);
-            ui.text(it->first, x - 20, 991, 24, kWhite, Weight::Bold, Align::Center);
+            ui.text(key, x - 20, 991, 24, kWhite, Weight::Bold, Align::Center);
             x -= 40 + 40;
         } else {
-            int w = ui.measure(it->first, 22, Weight::Bold) + 24;
+            int w = ui.measure(key, 22, Weight::Bold) + 24;
             ui.rounded(x - w, 984, w, 38, 8, kPanelHi);
-            ui.text(it->first, x - w / 2, 990, 22, kText, Weight::Bold, Align::Center);
+            ui.text(key, x - w / 2, 990, 22, kText, Weight::Bold, Align::Center);
             x -= w + 40;
         }
     }
@@ -300,6 +330,10 @@ void keyboard_key_style(const std::string &key, bool focused, Color &bg, Color &
 }  // namespace
 
 void set_logo(SDL_Texture *logo) { g_logo = logo; }
+void set_controller_hints(bool playstation, int layout_swaps) {
+    g_ps_hints = playstation;
+    g_layout_swaps = layout_swaps & 3;
+}
 
 std::string signin_qr_url(const std::string &uri, const std::string &code) {
     if (code.empty()) return uri;
@@ -459,7 +493,7 @@ void pairing(Ui &ui, const PairState &s) {
         ui.text("Pair a new controller", x + 28, y + 24, 30, kText, Weight::Bold);
         ui.text(s.status.empty() ? "Use TV Settings → Bluetooth Connection to pair a controller." : s.status,
                 x + 28, y + 76, 24, kDim, Weight::Light);
-        ui.text("PS4 / PS5 controllers map to Xbox buttons automatically (Cross = A, Circle = B).",
+        ui.text("PS4 / PS5 controllers show PlayStation prompts in menus (Cross = Select, Circle = Back).",
                 x + 28, y + 120, 23, kDim, Weight::Light);
         controller_pill(ui, s.pad_present, s.pad_name, 1800);
         footer_hints(ui, {{s.hint_pad ? "B" : "BACK", "Back"}});

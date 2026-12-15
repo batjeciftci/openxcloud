@@ -36,6 +36,7 @@ constexpr Color kBlack{0, 0, 0};
 
 enum class Weight { Light, Regular, Bold };
 enum class Align { Left, Center, Right };
+enum class Glyph { Cross, Circle, Square, Triangle };
 
 class Font;
 
@@ -51,6 +52,8 @@ public:
     void fill(int x, int y, int w, int h, Color c);
     void rounded(int x, int y, int w, int h, int radius, Color c);
     void outline(int x, int y, int w, int h, int thickness, Color c);
+    // Anti-aliased PlayStation-style face-button glyph centred at (cx, cy), fitting a size x size box.
+    void glyph(Glyph g, int cx, int cy, int size, Color c);
 
     // Draws UTF-8 text with its top-left (or top-centre / top-right) at x,y. Returns the width.
     int text(const std::string &s, int x, int y, int size, Color c, Weight w = Weight::Regular,
@@ -87,6 +90,7 @@ private:
     SDL_Texture *shape(int pw, int ph, int pr, int pt);  // rounded rect (pt = 0) or ring of thickness pt
     void draw_shape(SDL_Texture *t, const SDL_FRect &dst, Color c);
     std::unordered_map<std::string, SDL_Texture *> shapes_;
+    std::unordered_map<int, SDL_Texture *> glyphs_;
     Cached &render(const std::string &s, int size, Weight w);
 
     SDL_Renderer *ren_;

@@ -8,6 +8,15 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-15
+
+### Added
+
+- PlayStation/DualSense menu prompts: when a PS4/PS5 controller is the active input,
+  footer hints show PlayStation Cross/Circle/Square/Triangle glyphs (Cross = Select,
+  Circle = Back) and L1/R1 for paging instead of Xbox A/B/LB/RB labels. Prompts follow
+  the controller-layout swap setting and switch back to remote/A-B hints on remote input.
+
 ## [0.1.0] - 2026-12-15
 
 ### Added

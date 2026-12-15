@@ -5,7 +5,7 @@ Native C++17 cloud gaming and console-streaming client for LG webOS TVs, forked 
 libdatachannel WebRTC + SS4S/NDL hardware decode + Opus→PCM audio + SDL2-webOS UI.
 
 - App id: `io.github.batjeciftci.openxcloud` · title: **OpenXCloud** · binary: `bin/xcloud-native`
-- Version: `0.1.0` (first public pre-release; `1.0.0` is the first stable release)
+- Version: `0.1.1` (public pre-release; `1.0.0` is the first stable release)
 - Targets: webOS 4.x ARMv7 primary (`55SM8600PLA`, EABI5 soft-float, glibc 2.24,
   `/lib/ld-linux.so.3`); webOS 5+ / 11.2 verified on `LG OLED65G45LW` (32-bit arm,
   `ndl-webos5` modules).
@@ -14,10 +14,10 @@ libdatachannel WebRTC + SS4S/NDL hardware decode + Opus→PCM audio + SDL2-webOS
 
 ## Status
 
-- Host tests: `103 checks, 0 failures` (`tests/run-host-tests.sh`).
-- Release IPK: `dist/io.github.batjeciftci.openxcloud_0.1.0_arm.ipk` — 3,803,298 bytes
-  (installed 8,472,933 bytes), SHA-256
-  `ecf820cb9ba1be8205c0a2f2d8707edb15a8264797b80f5e6c43d032e4a763f5`.
+- Host tests: `108 checks, 0 failures` (`tests/run-host-tests.sh`).
+- Release IPK: `dist/io.github.batjeciftci.openxcloud_0.1.1_arm.ipk` — 3,758,398 bytes
+  (installed 8,529,837 bytes), SHA-256
+  `0da5a611a2d1a94e37b17af86300bbe9a7ed0d0e5e51f28325a9654f53205577`.
 - Verified on device (LG OLED65G45LW, webOS 11.2.0): install, device-code sign-in, catalog
   load, cloud stream (720p/60), Remote Play console stream (1080p/60), DualSense evdev
   input, session overlay and background resume.
@@ -191,15 +191,21 @@ and `THIRD_PARTY_NOTICES.md` are staged into the IPK.
   `SDL_HINT_WEBOS_CLOUDGAME_ACTIVE` (`SDL_WEBOS_CLOUDGAME_ACTIVE`) before window creation and
   toggles it with streaming. Never on webOS 4.x.
 
+### 9. Controller prompts
+- PlayStation/DualSense/DualShock controllers (detected by evdev name) show PlayStation
+  prompt glyphs in menus: Cross = Select, Circle = Back, L1/R1 = Page. Glyphs are drawn
+  procedurally (no font dependency), follow the controller-layout A/B/X/Y swap setting,
+  and switch back to remote/A-B hints when the TV remote is used.
+
 ## Verification performed
 
-- `tests/run-host-tests.sh`: **103 checks, 0 failures** (title/badge/MRU parsing, filters,
+- `tests/run-host-tests.sh`: **108 checks, 0 failures** (title/badge/MRU parsing, filters,
   search, waittime/queue/failure text, device info, `/play` body, session URL/`transferUri`,
   UUID, pad detection/state/deadzone/layout, input mapping).
 - Cross-build with GCC 12.2 `.br_real`, CMake/Ninja, MinSizeRel; ELF32 ARM EABI5 soft-float,
   glibc ceiling below TV glibc 2.24, RPATH `$ORIGIN/../lib`, bundled libs cover non-system
   `DT_NEEDED` entries.
-- IPK: 0.1.0 ARM, `conf/` mode 1770 `root:jailer`, `bin/xcloud-native` 0755, manifest hash/
+- IPK: 0.1.1 ARM, `conf/` mode 1770 `root:jailer`, `bin/xcloud-native` 0755, manifest hash/
   size consistent with `homebrew/apps.json`.
 - LG OLED65G45LW (webOS 11.2.0): install, sign-in, catalog, cloud stream at 720p60 and
   Remote Play at 1080p60, DualSense evdev input, session overlay/background resume verified.

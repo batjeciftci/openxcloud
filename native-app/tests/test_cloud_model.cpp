@@ -224,6 +224,11 @@ static void test_input_state() {
     CHECK(looks_like_gamepad("Wireless Controller", "054c", "09cc"));
     CHECK(looks_like_gamepad("Xbox Wireless Controller", "045e", "0b13"));
     CHECK(looks_like_gamepad("8BitDo Pro 2", "", ""));
+    CHECK(is_playstation_gamepad("DualSense Wireless Controller"));
+    CHECK(is_playstation_gamepad("Sony Interactive Entertainment DualSense"));
+    CHECK(is_playstation_gamepad("Wireless Controller"));
+    CHECK(!is_playstation_gamepad("Xbox Wireless Controller"));
+    CHECK(!is_playstation_gamepad("8BitDo Pro 2"));
     CHECK(!looks_like_gamepad("LGE RCU", "043e", "3001"));
     CHECK(!looks_like_gamepad("Magic Remote", "", ""));
     CHECK(!looks_like_gamepad("USB Keyboard", "046d", "c31c"));
