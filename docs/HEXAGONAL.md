@@ -3,7 +3,7 @@
 Status: **target architecture** for the 1.0.0 line and the Tizen/Android ports. It describes
 how the current C++17 native client (`native-app/tv/src/`) is reorganized so the core is
 platform-agnostic and uses product vocabulary instead of Xbox/wire terminology. The protocol
-mapping remains documented in `native-proto/docs/PROTOCOL.md` and `native-app/README.md`.
+mapping is documented in `native-app/README.md`.
 
 ## 1. Goals and dependency rules
 

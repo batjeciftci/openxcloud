@@ -1,7 +1,6 @@
-# Release workflow skeleton: tag vX.Y.Z -> cross-build IPK -> draft GitHub release.
-# Mirrors native-app/.github/workflows/release.yml; adjust toolchain URL/SHA and manifest
-# generation before relying on it. Maintainer publishes the draft after verifying IPK,
-# ipkHash/ipkSize/ipkUrl in homebrew/apps.json (see release-prep/SEMVER.md).
+# Release workflow: tag vX.Y.Z -> cross-build IPK -> draft GitHub release.
+# Maintainer publishes the draft after verifying the IPK and ipkHash/ipkSize/ipkUrl in
+# homebrew/apps.json (see docs/SEMVER.md).
 name: Release
 
 on:
@@ -13,8 +12,9 @@ permissions:
   contents: write
 
 env:
-  TOOLCHAIN_URL: https://github.com/openlgtv/buildroot-nc4/releases/download/2026.11-webos/arm-webos-linux-gnueabi_sdk-buildroot-x86_64.tar.gz
-  TOOLCHAIN_SHA256: 6037927d651a0ee7721337af5ee23f015cde5cfac298cd457db9d5f3df6c56f6
+  # webos-d7ed7ee ships OpenSSL 1.1, curl 7.x and the NDL_directmedia sysroot stub required by SS4S.
+  TOOLCHAIN_URL: https://github.com/openlgtv/buildroot-nc4/releases/download/webos-d7ed7ee/arm-webos-linux-gnueabi_sdk-buildroot.tar.gz
+  TOOLCHAIN_SHA256: 32816626e99fb34922a49d0c639f7c8a30356fffb222372d4823027f1382f640
 
 jobs:
   ipk:
@@ -26,7 +26,7 @@ jobs:
         id: version
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF#refs/tags/v}"; else v=0.0.0-dev; fi
-          file_version=$(cat release-prep/VERSION 2>/dev/null || true)
+          file_version=$(cat VERSION 2>/dev/null || true)
           if [[ "$GITHUB_REF" == refs/tags/v* && "$file_version" != "$v" ]]; then
             echo "::error::VERSION ($file_version) does not match tag (v$v)"; exit 1
           fi
@@ -50,10 +50,7 @@ jobs:
         working-directory: native-app
         run: |
           v="${{ steps.version.outputs.version }}"
-          # TODO: use the final app id (io.github.batjeciftci.openxcloud) once appinfo/tools are renamed.
           tools/build-webos.sh "$v"
-          # TODO: pass real release URL base to tools/make-homebrew.sh, e.g.
-          # https://github.com/batjeciftci/openxcloud/releases/download/v${v}
       - uses: actions/upload-artifact@v4
         with:
           name: ipk
@@ -66,7 +63,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            echo "Release $GITHUB_REF_NAME already exists; skipping draft creation."
+            exit 0
+          fi
           gh release create "$GITHUB_REF_NAME" \
-            native-app/dist/*.ipk native-app/dist/apps.json native-app/homebrew/apps.json \
+            native-app/dist/*.ipk native-app/dist/apps.json \
             --draft --title "OpenXCloud $GITHUB_REF_NAME" \
             --notes "Draft release. Verify IPK hash/size and Homebrew manifest before publishing. Release notes to follow."

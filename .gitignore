@@ -1,11 +1,10 @@
-# Local/private notes, handoff docs, credentials and scratch artifacts
-.local/
-*.local
-.private/
-*.private
-HANDOFF.local.md
+# Private/local notes, handoff docs, captured evidence
+/.local/
+/.private/
+/*.local
+/HANDOFF.local.md
 
-# OS / editor / filesystem noise
+# OS / editor noise
 .DS_Store
 ._*
 Thumbs.db
@@ -13,46 +12,44 @@ desktop.ini
 *.swp
 *.swo
 *~
-.idea/
-.vscode/
+/.idea/
+/.vscode/
 *.code-workspace
 
+# Fetched/built dependencies and toolchains
+/native-app/third_party
+/toolchains/
+/toolchain/
+/.cache/
+/.ccache/
+
 # Build output and compiler caches
-build/
-cmake-build-*/
+/native-app/build/
+/cmake-build-*/
 CMakeFiles/
 CMakeCache.txt
-compile_commands.json
+/compile_commands.json
 *.o
 *.obj
 *.a
 *.so
 *.so.*
-*.dylib
-*.dll
-*.exe
-*.out
 *.gcda
 *.gcno
 *.profraw
 *.profdata
 
-# Packages, release archives and root dist artifacts
+# Packaged artifacts: IPKs are release assets and are never committed
 *.ipk
 *.tar.gz
 *.tgz
 *.zip
 *.7z
-/dist/
 
-# Dependencies and toolchains (fetched/built locally)
-third_party/
-toolchains/
-toolchain/
-.cache/
-.ccache/
-
-# Credentials, local settings and tokens
+# Runtime state, credentials and tokens
+**/conf/
+*.tokens.json
+tokens*.json
 .env
 .env.*
 *.pem
@@ -61,29 +58,25 @@ toolchain/
 *.pfx
 id_rsa*
 id_ed25519*
-*.tokens.json
-tokens*.json
-**/conf/
 
-# Logs and captured media
+# Logs, captured media and private mock-ups (may contain account data)
 *.log
 logs/
+/native-app/poc/frames/
+/native-app/poc/logs/
+/native-app/mock-images/
 *.h264
 *.h265
 *.mp4
 *.mkv
-poc/frames/
-poc/logs/
 
-# Python / Node tooling
+# Python / Node tooling and test coverage
 __pycache__/
 *.py[cod]
 .venv/
 venv/
+coverage/
+.coverage/
+htmlcov/
 node_modules/
 .pnpm-store/
-
-# Test and coverage output
-coverage/
-.coverage
-htmlcov/

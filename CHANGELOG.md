@@ -3,10 +3,12 @@
 All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
 adopts [Semantic Versioning](https://semver.org/) from the first public release
-(see [`SEMVER.md`](docs/SEMVER.md)). Nothing has been published yet; the first public
-release will be version `1.0.0`.
+(see [`SEMVER.md`](docs/SEMVER.md)). The first public pre-release is `0.1.0`;
+`1.0.0` remains the first stable release once the legacy webOS 4 TV is verified.
 
 ## [Unreleased]
+
+## [0.1.0] - 2026-12-15
 
 ### Added
 
@@ -26,6 +28,16 @@ release will be version `1.0.0`.
   Portuguese, Polish and Russian, selectable from settings or the TV locale.
 - Procedural visuals and accessibility: generated cover/card placeholders, WCAG contrast
   tokens, visible focus rings and consistent rounded cards.
+- Branding: "Open Stream" mark (an open ring with a play triangle exiting the opening),
+  Signal Lime `#7CF25A` on Ink `#0B1115`, new app icons, platform-neutral splash and brand
+  master files under `brand/` shared by webOS, Tizen and future platforms, with
+  cross-platform application rules in `brand/PLATFORMS.md`. Identity is explicitly an
+  independent hobby/community project (not part of or affiliated with Xbox/Microsoft,
+  LG/webOS or Samsung/Tizen), focused on native performance on all TVs/devices and
+  keeping older hardware usable.
+- Contributor/agent setup: `AGENTS.md` with repository-specific agent instructions and
+  best practices, refreshed GitHub PR template, GitLab MR templates (default + release),
+  and `.gitattributes` for consistent line endings/binary assets.
 - Repository and release preparation: OpenXCloud identity
   (`io.github.batjeciftci.openxcloud`), Homebrew manifest, README, CONTRIBUTING,
   CODE_OF_CONDUCT, SECURITY, SemVer policy, project-name notes, hexagonal target
@@ -41,6 +53,10 @@ release will be version `1.0.0`.
   app can write `tokens.json` without manual permission fixes.
 - Bluetooth discovery accepts HID gamepads by `classOfDevice` as well as device name and
   uses the correct webOS bluetooth2 field names.
+- Release tooling and docs: Homebrew repository manifest uses the webosbrew `packages[]`
+  schema, derives `ipkUrl` from the IPK version and fills `iconUri`/`sourceUrl`;
+  CI/release workflows read the root `VERSION`; stale prototype identity and removed-path
+  references cleaned from the source docs.
 
 ### Security
 

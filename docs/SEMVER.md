@@ -2,14 +2,14 @@
 
 This project follows [Semantic Versioning 2.0.0](https://semver.org/) once the first public
 release is cut. The machine-readable version lives in [`VERSION`](VERSION) (root, currently
-`1.0.0`, the target for the first public release).
+`0.1.0`, the first public pre-release; `1.0.0` is the first stable release).
 
 ## 1. Version line
 
-- **0.x until legacy hardware is verified.** Prototype builds used internal versions
-  `0.1.0` … `1.3.0`; those were internal prototypes, not public releases. The first
-  SemVer-tracked public build may be a `0.x` pre-release if needed.
-- **1.0.0 is the first public release.** It is cut only when all exit criteria hold:
+- **0.x pre-releases until legacy hardware is verified.** Prototype builds used internal
+  versions `0.1.0` … `1.3.0` (never published); the public pre-release line restarts at
+  `0.1.0`.
+- **1.0.0 is the first stable public release.** It is cut only when all exit criteria hold:
   1. Legacy webOS 4 hardware (LG 55SM8600PLA, webOS 4.10.2) verified end to end: install,
      sign-in, catalog load, cloud stream, Remote Play stream, remote + controller input,
      settings persistence.
@@ -48,11 +48,11 @@ Additional rules:
 3. Update `VERSION` and `native-app/webos/app/appinfo.json` (`version`).
 4. Commit: `chore(release): vX.Y.Z`.
 5. Tag: annotated/signed tag `vX.Y.Z` on that commit; push branch and tag. The tag push
-   triggers the release workflow (`.github/workflows/release.yml` skeleton), which
-   cross-builds the IPK and starts a **draft** GitHub release. Review and publish.
-6. Build/CI computes `ipkHash.sha256`, `ipkSize`, `installedSize` from the built IPK and
-   writes the Homebrew manifest (`tools/make-homebrew.sh`); update `homebrew/apps.json`
-   (and the published copy) with the real `ipkUrl`, `iconUri`, `sourceUrl`.
+   triggers the release workflow (`.github/workflows/release.yml`), which cross-builds
+   the IPK and starts a **draft** GitHub release. Review and publish.
+6. Build/CI computes `ipkHash.sha256`, `ipkSize`, `installedSize` and the versioned
+   `ipkUrl` from the built IPK and writes the Homebrew manifest (`tools/make-homebrew.sh`);
+   verify `homebrew/apps.json` (and the published copy) against the release assets.
 7. Publish the IPK + `apps.json` (release assets and/or the Homebrew repo). Verify the
    manifest hash and size against the downloaded asset.
 8. Announce/update README status if needed.

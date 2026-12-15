@@ -1,3 +1,5 @@
+<p align="center"><img src="brand/openxcloud-app-icon-512.png" alt="OpenXCloud app icon" width="96" height="96"></p>
+
 # OpenXCloud
 
 Native cloud gaming and console-streaming client for smart TVs, written in C++17 with a
@@ -5,12 +7,16 @@ controller-first, remote-friendly interface. It speaks the Xbox Cloud Gaming and
 Play protocols directly (WebRTC, hardware video decode) without a browser or Chromium.
 
 > Working name: **OpenXCloud** (availability checked — see [`PROJECT_NAME.md`](docs/PROJECT_NAME.md)).
-> Not affiliated with or endorsed by Microsoft or LG. Xbox and xCloud are trademarks of
-> the Microsoft group of companies; webOS is a trademark of LG Electronics.
+> **Independent hobby/community project** to maximize native performance on smart TVs and
+> other devices, including keeping older/less powerful hardware usable. Not affiliated
+> with, endorsed by, sponsored by, or part of
+> Microsoft/Xbox, LG/webOS or Samsung/Tizen. Xbox and xCloud are trademarks of the
+> Microsoft group of companies; webOS is a trademark of LG Electronics; Tizen is a
+> trademark of Samsung Electronics.
 
 | | |
 |---|---|
-| **Status** | Unreleased; first public release will be `1.0.0` (see [`VERSION`](VERSION) and [`CHANGELOG.md`](CHANGELOG.md)) |
+| **Status** | First public pre-release `0.1.0` (see [`VERSION`](VERSION) and [`CHANGELOG.md`](CHANGELOG.md)); `1.0.0` is the first stable release once legacy webOS 4 TV verification completes |
 | **Platforms** | LG webOS 4.x ARMv7 (primary), modern webOS 5+ (NDL v2 path); Tizen and Android planned |
 | **License** | MIT (inherited from TDGalea/xbStreamTV) — see [`LICENSE`](LICENSE) and [`LICENSE-NOTE.md`](LICENSE-NOTE.md) |
 | **Tests** | Host unit tests: 103 checks, 0 failures (`native-app/tests/run-host-tests.sh`) |
@@ -50,8 +56,16 @@ TV for the legacy path. The native IPK does **not** require root (`rootRequired:
 ### Homebrew Channel (recommended)
 
 1. Root/Developer Mode the TV and install webOS Homebrew Channel.
-2. Add the project's Homebrew repository URL (serving `apps.json`) as a custom repo, or
-   install the IPK directly through Homebrew Channel's "Install from URL".
+2. Add the project's Homebrew repository URL (a JSON manifest matching the webosbrew
+   schema) as a custom repo, or install the IPK directly through Homebrew Channel's
+   "Install from URL":
+
+   ```text
+   https://github.com/batjeciftci/openxcloud/releases/latest/download/apps.json
+   ```
+
+   This short URL always serves the `apps.json` asset attached to the latest published
+   release.
 3. Install **OpenXCloud**; update via Homebrew Channel when a new version appears in
    `apps.json`.
 
@@ -63,11 +77,12 @@ TV for the legacy path. The native IPK does **not** require root (`rootRequired:
 3. Launch the app and complete the device-code sign-in shown on screen
    (`microsoft.com/link` on a phone/PC).
 
-The Homebrew manifest is `homebrew/apps.json`; every release updates `version`, `ipkUrl`,
-`ipkHash.sha256`, `ipkSize`, and `installedSize` (procedure in [`SEMVER.md`](SEMVER.md)).
-Pre-1.0 prototypes used the app id `com.xboxcloud.native` and title "Xbox Cloud Native";
-the public release will use the fresh identity, so uninstall the prototype before
-installing if you had it (settings/tokens are not migrated).
+The Homebrew manifest is `homebrew/apps.json` (also attached to every release as
+`apps.json`); every release updates `version`, `ipkUrl`, `ipkHash.sha256`, `ipkSize`, and
+`installedSize` (procedure in [`SEMVER.md`](SEMVER.md)). Pre-1.0 prototypes used the app
+id `com.xboxcloud.native` and title "Xbox Cloud Native"; the public release uses the fresh
+identity, so uninstall the prototype before installing if you had it (settings/tokens are
+not migrated).
 
 For TV-specific legacy webOS 4.10 notes, see `native-app/README.md`.
 
@@ -118,8 +133,8 @@ platform code so it can be host-tested and reused on other TV platforms.
 | UI | `native-app/tv/src/screens.*`, `ui.*`, `artwork.*`, `i18n.*` | Screens, procedural artwork, theme/accessibility tokens, translation table. |
 
 The target structure and the domain vocabulary (Games, Consoles, Sessions, Game Pass,
-Recently Played) are specified in [`HEXAGONAL.md`](HEXAGONAL.md). Protocol details and
-citations are in `native-proto/docs/PROTOCOL.md` and `native-app/README.md`.
+Recently Played) are specified in [`HEXAGONAL.md`](HEXAGONAL.md). Protocol details are in
+`native-app/README.md`.
 
 ### Internationalization (i18n)
 

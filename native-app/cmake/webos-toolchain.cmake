@@ -6,7 +6,12 @@
 # Usage:
 #   cmake -DCMAKE_TOOLCHAIN_FILE=native-app/cmake/webos-toolchain.cmake ...
 
-set(WEBOS_TOOLCHAIN "$ENV{HOME}/toolchains/arm-webos-linux-gnueabi_sdk-buildroot" CACHE PATH "webOS buildroot toolchain root")
+if(DEFINED ENV{WEBOS_TOOLCHAIN} AND NOT "$ENV{WEBOS_TOOLCHAIN}" STREQUAL "")
+    set(_webos_toolchain_default "$ENV{WEBOS_TOOLCHAIN}")
+else()
+    set(_webos_toolchain_default "$ENV{HOME}/toolchains/arm-webos-linux-gnueabi_sdk-buildroot")
+endif()
+set(WEBOS_TOOLCHAIN "${_webos_toolchain_default}" CACHE PATH "webOS buildroot toolchain root")
 set(CMAKE_SYSTEM_NAME Linux)
 set(CMAKE_SYSTEM_VERSION 1)
 set(CMAKE_SYSTEM_PROCESSOR armv7l)
@@ -43,8 +48,7 @@ set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
 set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
 
-# Buildroot pkg-config wrapper (cross pkgconf) lives in the toolchain bin.
+# Buildroot pkg-config wrapper (cross pkgconf) lives in the toolchain bin. Do not mutate
+# PKG_CONFIG_* ENV here: CMake re-evaluates the toolchain file in try_compile contexts
+# without -D overrides, and ENV changes would reset the paths to the HOME fallback.
 set(CMAKE_PROGRAM_PATH "${WEBOS_TOOLCHAIN}/bin")
-set(ENV{PKG_CONFIG_SYSROOT_DIR} "${CMAKE_SYSROOT}")
-set(ENV{PKG_CONFIG_LIBDIR} "${CMAKE_SYSROOT}/usr/lib/pkgconfig:${CMAKE_SYSROOT}/usr/share/pkgconfig")
-set(ENV{PKG_CONFIG_PATH} "")

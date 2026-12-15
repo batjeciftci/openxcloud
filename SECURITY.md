@@ -45,9 +45,9 @@ Out of scope:
 
 - Vulnerabilities in Microsoft's Xbox/xCloud services, the user's account, console, or
   network; report those to Microsoft.
-- The legacy Chromium-kiosk fallback path (`shell/`, `SETUP.md`) on rooted webOS 4 TVs:
-  those instructions intentionally root/modify the TV and use third-party Chromium; issues
-  in Chromium should be reported upstream.
+- The legacy Chromium-kiosk prototype path (not shipped in this repository): those
+  instructions intentionally root/modify the TV and use third-party Chromium; issues in
+  Chromium should be reported upstream.
 - Third-party libraries unless OpenXCloud's use makes the issue worse; report upstream and
   open a normal issue so we can bump the dependency.
 - Physical access / already-rooted TV attacks, same-user local access, the public OAuth

@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="42%" r="75%">
+      <stop offset="0" stop-color="#101A20"/>
+      <stop offset="0.55" stop-color="#0B1115"/>
+      <stop offset="1" stop-color="#06090B"/>
+    </radialGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#bg)"/>
+  <g transform="translate(722 268) scale(1.86)">
+    <g fill="#7CF25A"><path d="M 183.30 176.09 A 86 86 0 1 1 183.30 79.91 L 157.60 97.24 A 55 55 0 1 0 157.60 158.76 Z" fill-rule="evenodd"/><path d="M 156 101 L 156 155 L 228 128 Z"/></g>
+  </g>
+  <text x="960" y="862" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, sans-serif"
+        font-size="92" font-weight="700" letter-spacing="14" fill="#F4F7FB">OPEN<tspan fill="#7CF25A">X</tspan>CLOUD</text>
+  <text x="960" y="930" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, sans-serif"
+        font-size="25" font-weight="600" letter-spacing="7" fill="#9BA6AD">CLOUD GAMING, NATIVELY</text>
+</svg>

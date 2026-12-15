@@ -1,301 +1,226 @@
-# Xbox Cloud Native (webOS)
+# OpenXCloud — native webOS client
 
-Native **Xbox Cloud Gaming (xCloud)** client for LG webOS TVs, forked from
-[TDGalea/xbStreamTV](https://github.com/TDGalea/xbStreamTV) (MIT). C++17, no Chromium:
+Native C++17 cloud gaming and console-streaming client for LG webOS TVs, forked from
+[TDGalea/xbStreamTV](https://github.com/TDGalea/xbStreamTV) (MIT). No Chromium:
 libdatachannel WebRTC + SS4S/NDL hardware decode + Opus→PCM audio + SDL2-webOS UI.
 
-- App id: `com.xboxcloud.native` · title: **Xbox Cloud Native** · binary: `bin/xcloud-native`
-- Target: webOS 4.10 ARMv7 (`55SM8600PLA`, EABI5 soft-float, glibc 2.24, `/lib/ld-linux.so.3`)
-- Protocol reference: `../native-proto/docs/PROTOCOL.md` (auth/session/WebRTC/input, citations)
-- **Status: cross-built and packaged; untested on TV (TV was offline) and no live xCloud account
-  session was run.** All protocol claims below are implementation mappings, not TV-proven facts.
+- App id: `io.github.batjeciftci.openxcloud` · title: **OpenXCloud** · binary: `bin/xcloud-native`
+- Version: `0.1.0` (first public pre-release; `1.0.0` is the first stable release)
+- Targets: webOS 4.x ARMv7 primary (`55SM8600PLA`, EABI5 soft-float, glibc 2.24,
+  `/lib/ld-linux.so.3`); webOS 5+ / 11.2 verified on `LG OLED65G45LW` (32-bit arm,
+  `ndl-webos5` modules).
+- Protocol mapping is documented below. Legacy Chromium-kiosk and protocol-reference notes
+  live with the maintainers' private notes, not in this repository.
 
-## Deliverables
+## Status
 
-- `dist/com.xboxcloud.native_0.1.0_arm.ipk` — 3,617,970 bytes (~3.5 MB compressed; 8.2 MB installed)
-- `homebrew/apps.json` — webosbrew Homebrew repo manifest (`rootRequired: false`, placeholder
-  `ipkUrl` host `https://github.com/batjeciftci/openxcloud/releases/download/v1.0.0/…` to replace when hosting)
-- `tools/build-webos.sh`, `tools/stage-app.sh`, `tools/make-ipk.sh`, `tools/make-homebrew.sh`,
-  `tools/fetch-deps.sh`, `tools/build-deps.sh`
-- `tests/test_cloud_model.cpp` + `tests/run-host-tests.sh` — host unit tests for the pure cloud
-  protocol model and input helpers (`69 checks, 0 failures`)
-- `README.md`, `LICENSE` (MIT, original copyright retained), `THIRD_PARTY_NOTICES.md`, `licenses/`
+- Host tests: `103 checks, 0 failures` (`tests/run-host-tests.sh`).
+- Release IPK: `dist/io.github.batjeciftci.openxcloud_0.1.0_arm.ipk` — 3,803,298 bytes
+  (installed 8,472,933 bytes), SHA-256
+  `ecf820cb9ba1be8205c0a2f2d8707edb15a8264797b80f5e6c43d032e4a763f5`.
+- Verified on device (LG OLED65G45LW, webOS 11.2.0): install, device-code sign-in, catalog
+  load, cloud stream (720p/60), Remote Play console stream (1080p/60), DualSense evdev
+  input, session overlay and background resume.
+- Legacy webOS 4.10.2 (LG 55SM8600PLA): cross-build target, but full end-to-end TV
+  verification (sign-in, stream, legacy Bluetooth controller manager) is still pending.
 
-Build outputs (local verification):
-
-```text
-build/stage/bin/xcloud-native  stripped 2,440,328 bytes
-  ELF 32-bit LSB executable, ARM, EABI5, soft-float ABI (0x5000200),
-  interpreter /lib/ld-linux.so.3, GNU/Linux 3.10.0, stripped
-  DT_RPATH: $ORIGIN/../lib
-  NEEDED: libSDL2-2.0.so.0 libssl.so.1.1 libcrypto.so.1.1 libcurl.so.4
-          libdl.so.2 libpthread.so.0 libm.so.6 libc.so.6 ld-linux.so.3 librt.so.1
-  max GLIBC symbol version: GLIBC_2.7 (target TV has glibc 2.24)
-bundled lib/: libSDL2-2.0.so.0, libcurl.so.4, libssl.so.1.1, libcrypto.so.1.1,
-  libz.so.1, libatomic.so.1, ss4s-ndl-webos4.so, ss4s-ndl-esplayer.so, ss4s-ndl-webos5.so,
-  ss4s_modules.ini
-```
-
-The toolchain sysroot ships **OpenSSL 1.1.1 and libcurl 7.87** (not OpenSSL 3/curl 8), so
-`tools/stage-app.sh` bundles `libssl.so.1.1`, `libcrypto.so.1.1`, `libcurl.so.4`, `libz.so.1`
-and `libatomic.so.1` from the sysroot. libdatachannel and curl share that single OpenSSL copy.
-
-## Building
-
-Requirements: webOS buildroot toolchain at `~/toolchains/arm-webos-linux-gnueabi_sdk-buildroot`
-(override with `WEBOS_TOOLCHAIN`), CMake ≥ 3.16 + Ninja, Python 3, deps populated in
-`third_party/` (`tools/fetch-deps.sh` + `tools/build-deps.sh webos`).
-
-```sh
-tools/build-webos.sh 0.1.0
-# -> dist/com.xboxcloud.native_0.1.0_arm.ipk, dist/apps.json, homebrew/apps.json
-tests/run-host-tests.sh
-```
-
-Build notes:
-- `cmake/webos-toolchain.cmake` calls `arm-webos-linux-gnueabi-{gcc,g++}.br_real` with an
-  explicit `--sysroot` (the Buildroot wrapper computes a broken sysroot on macOS arm64).
-- Third-party libs must be built with `-O1` (or `-O2`), **never `-O3`**: GCC 12 targeting ARM
-  hangs in `plihandler.cpp` at `-O3` (`tools/build-deps.sh` enforces
-  `CMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG"`).
-- App binary is linked with `-static-libstdc++ -static-libgcc -Wl,--gc-sections
-  -Wl,--disable-new-dtags` and DT_RPATH `$ORIGIN/../lib` (so dlopen'd SS4S modules resolve
-  bundled deps and the single OpenSSL copy).
-- `appinfo.json` `main` is the ELF binary itself (`bin/xcloud-native`), as webOS NDL requires.
-- `tools/make-ipk.sh` writes the ar/tar/gzip archive with Python (portable on macOS/Linux,
-  plain ar member names for the TV's BusyBox `ar`), preserves executable modes, and ships
-  `conf/` as `root:5000` mode `1770` for the app's token/settings files.
-
-Dependency provenance (kept from xbStreamTV): libdatachannel v0.25.0, SS4S @ `dfba721`,
-Opus v1.5.2, webosbrew/SDL-webOS 2.30.12-webos.5, stb, Nayuki qrcodegen v1.8.0; licenses in
-`licenses/` and `THIRD_PARTY_NOTICES.md` are staged into the IPK.
-
-## Architecture (hexagonal intent)
-
-Core/cloud modules contain no SDL, NDL/SS4S, evdev or UI code and keep the cloud logic isolated:
+## Source layout
 
 | Module | Role |
 |---|---|
-| `tv/src/cloud_model.{hpp,cpp}` | Pure protocol model: titles parsing, waittime/queue text, failure text, web device-info + `/play` body, session URL resolution (`sessionPath`/`transferUri`), UUID. Host-tested. |
-| `tv/src/input_state.{hpp,cpp}` | Pure `PadState`/button bits and sysfs name/VID-PID gamepad detection. Host-tested. |
-| `tv/src/auth.{hpp,cpp}` | MSA device code + refresh, XBL/XSTS (gssv), GSSV offering login (`xgpuweb`, `xgpuwebf2p`), region `baseUri`, LPT. Atomic token persistence (`$HOME/conf/tokens.json`, 0600, temp+fsync+rename). |
-| `tv/src/catalog.{hpp,cpp}` | `GET /v2/titles` per offering token, merge/dedupe/sort; best-effort `/v1/waittime/{titleId}`. |
-| `tv/src/stream.{hpp,cpp}` | Cloud session REST state machine + keepalive + DELETE, libdatachannel WebRTC negotiation, data-channel handshake, 60 Hz input sender. |
+| `tv/src/cloud_model.{hpp,cpp}` | Pure protocol model: titles/badges/MRU parsing, search/filter matching, waittime/queue/failure text, device-info + `/play` body, session URL resolution, UUID. Host-tested. |
+| `tv/src/input_state.hpp` | Pure `PadState`/button bits, deadzone/layout mapping, sysfs name/VID-PID gamepad detection. Host-tested. |
+| `tv/src/auth.{hpp,cpp}` | MSA device code + refresh, XBL/XSTS (gssv), cloud offerings (`xgpuweb`, `xgpuwebf2p`), Remote Play `xhome` token, LPT. Atomic token persistence (`$HOME/conf/tokens.json`, 0600, temp+fsync+rename). |
+| `tv/src/catalog.{hpp,cpp}` | `/v2/titles` per offering token, merge/dedupe/sort; best-effort `/v1/waittime/{titleId}`; recent titles. |
+| `tv/src/stream.{hpp,cpp}` | Cloud session + Remote Play REST state machine, keepalive, DELETE, WebRTC negotiation, data channels, 60 Hz input sender. |
 | `tv/src/http.{hpp,cpp}`, `rtp_recovery.*`, `audio_decoder.*` | libcurl HTTPS, RTP NACK/RTX recovery, Opus→PCM with PLC (from xbStreamTV). |
-| `tv/src/input_evdev.{hpp,cpp}` | Adapter: raw evdev gamepad reader (event-only nodes, no `js0`). |
-| `tv/src/ui.*`, `screens.*` | Adapter: SDL2 UI rendering (text/QR/tiles) as pure layout functions. |
-| `tv/src/main_webos.cpp` | Composition root + adapters: SDL window/events, SS4S/NDL media sink, settings, remote/gamepad wiring. |
+| `tv/src/input_evdev.{hpp,cpp}` | Raw evdev gamepad reader (event nodes only, no `js0`). |
+| `tv/src/artwork.*`, `ui.*`, `screens.*`, `i18n.*` | Artwork cache, SDL2 UI rendering, screens/navigation, procedural visuals, translations. |
+| `tv/src/main_webos.cpp` | Composition root + adapters: SDL window/events, SS4S/NDL media sink, settings, session overlay, remote/gamepad wiring, legacy Bluetooth2 controller manager. |
+| `tv/src/main_host.cpp`, `ui_preview.cpp` | Desktop host builds for protocol work and UI preview (not shipped). |
+| `webos/app/` | Manifest and icons staged into the IPK. |
 
-## xCloud protocol mapping (PROTOCOL.md)
+## Building
 
-### 1. Auth and token chain (§1.1–1.4)
+Requirements: webOS buildroot toolchain (`arm-webos-linux-gnueabi_sdk-buildroot`, unpacked
+with `relocate-sdk.sh`; override with `WEBOS_TOOLCHAIN`), CMake ≥ 3.16 + Ninja, Python 3,
+deps in `third_party/` (`tools/fetch-deps.sh` + `tools/build-deps.sh webos`).
+
+```sh
+# from native-app/
+tests/run-host-tests.sh
+tools/fetch-deps.sh
+tools/build-deps.sh webos
+tools/build-webos.sh "$(cat ../VERSION)"
+# -> dist/io.github.batjeciftci.openxcloud_<version>_arm.ipk, dist/apps.json, homebrew/apps.json
+```
+
+Build notes:
+
+- `cmake/webos-toolchain.cmake` calls `arm-webos-linux-gnueabi-{gcc,g++}.br_real` with an
+  explicit `--sysroot`. Third-party libs build with `-O1`/`-O2`, **never `-O3`** (GCC 12
+  targeting ARM hangs in `plihandler.cpp` at `-O3`).
+- App binary links `-static-libstdc++ -static-libgcc -Wl,--gc-sections
+  -Wl,--disable-new-dtags` with DT_RPATH `$ORIGIN/../lib`, so dlopen'd SS4S modules resolve
+  bundled libs and the single OpenSSL copy.
+- `appinfo.json` `main` is the ELF binary itself (`bin/xcloud-native`), as webOS NDL requires.
+- `tools/make-ipk.sh` writes the ar/tar/gzip archive with Python (portable ar members for
+  the TV's BusyBox `ar`), preserves executable modes, and ships `conf/` as `root:5000` mode
+  `1770`.
+- `tools/make-homebrew.sh` writes the webosbrew repository JSON (`{"packages": [...]}` with
+  an inline `manifest`, matching `HomebrewRepository.schema`), deriving `ipkUrl` from the
+  IPK version's GitHub release tag unless a URL base is passed as the third argument.
+
+Dependency provenance: libdatachannel v0.25.0, SS4S @ `dfba721`, Opus v1.5.2,
+webosbrew/SDL-webOS 2.30.12-webos.5, stb, Nayuki qrcodegen v1.8.0; licenses in `licenses/`
+and `THIRD_PARTY_NOTICES.md` are staged into the IPK.
+
+## Protocol mapping
+
+### 1. Auth and tokens
 - Device code: `POST login.microsoftonline.com/consumers/oauth2/v2.0/devicecode` with public
-  client `1f907974-e22b-4810-a9de-d9647380c97e`, scope `xboxlive.signin openid profile
-  offline_access`; QR uses `verification_uri?otc=<user_code>` (`microsoft.com/link`).
+  client `1f907974-e22b-4810-a9de-d9647380c97e` (override with `XS_CLIENT_ID`), scope
+  `xboxlive.signin openid profile offline_access`; QR uses `verification_uri?otc=<code>`.
 - Poll token endpoint; `authorization_pending` continues, `slow_down` +5 s, `expired_token`
-  restarts; rotated `refresh_token` persisted immediately.
-- Refresh: `grant_type=refresh_token`; 400/401 clears the sign-in and returns to sign-in UI
-  (`SignInRejected`). Sign-out deletes `conf/tokens.json`.
-- XBL user authenticate (`d=<msa access token>`) → XSTS for `http://gssv.xboxlive.com/`.
-- Offering login: tries `xgpuweb` first (GPU cloud streaming), then `xgpuwebf2p` (F2P/owned cloud
-  titles); all successful offerings are kept (primary = `xgpuweb`) and both catalogs are merged.
-  Region = first region with `isDefault: true` (else first with `baseUri`); base URI stored and
-  used for all GSSV calls.
-- LPT: on `ReadyToConnect`, `POST login.live.com/oauth20_token.srf` with
-  `scope=service::http://Passport.NET/purpose::PURPOSE_XBOX_CLOUD_CONSOLE_TRANSFER_TOKEN`, then
+  restarts; rotated refresh token persisted immediately. Refresh 400/401 clears sign-in.
+- XBL user authenticate → XSTS for `http://gssv.xboxlive.com/`.
+- Cloud offerings: `xgpuweb` first, then `xgpuwebf2p`; both kept (primary = `xgpuweb`) and
+  catalogs merged. Region = default `baseUri`. Remote Play: `xhome` offering login stored in
+  `tokens.json` alongside cloud tokens.
+- LPT on `ReadyToConnect`: scope
+  `service::http://Passport.NET/purpose::PURPOSE_XBOX_CLOUD_CONSOLE_TRANSFER_TOKEN`, then
   `POST {sessionPath}/connect {"userToken":"<lpt>"}` (retries up to 3 failures).
 
-### 2. Titles and session (§2.2–2.5, §2.8)
-- Catalog: `GET {base}/v2/titles` per offering token with `Authorization: Bearer <gsToken>`,
-  `Accept: application/json`, `X-Gssv-Client: XboxComBrowser`, Chrome User-Agent. Parses
-  `titleId`, `details.productId`, `details.name` (falls back to `productTitle`/`titleName`/
-  `titleId`), dedupes by `titleId`, sorts by name. `/v1/waittime/{titleId}` is best-effort
-  (shown as "Estimated wait: ~N min" on the start screen).
+### 2. Catalog and cloud sessions
+- `GET {base}/v2/titles` per offering token (`Authorization: Bearer <gsToken>`,
+  `X-Gssv-Client: XboxComBrowser`); parses `titleId`, `details.productId`, `details.name`
+  (fallbacks `productTitle`/`titleName`/`titleId`), badges `GAME PASS`/`FREE`/`OWNED`/
+  `EARLY ACCESS`, dedupes and sorts. `/v1/waittime/{titleId}` best-effort.
 - Start: `POST {base}/v5/sessions/cloud/play` with browser/xbox.com `X-MS-Device-Info`
   (`clientAppId: www.xbox.com`, `clientAppType: browser`, `clientSdkVersion: 8.5.3`,
-  `hw.sdktype: web`, `browser: chrome/119`, `os.name: android|windows`, display 1280×720 or
-  1920×1080, dpi 2) and body: `titleId`, empty `systemUpdateGroup`/`clientSessionId`/`serverId`,
+  `hw.sdktype: web`, `browser: chrome/119`, `os.name: android|windows`, display 1280×720
+  or 1920×1080) and body `titleId`, empty `systemUpdateGroup`/`clientSessionId`/`serverId`,
   empty `fallbackRegionNames`, settings `nanoVersion: V3;WebrtcTransport.dll`,
-  `sdkType: web`, `osName: android|windows`, `locale`, `timezoneOffsetMinutes`,
-  `useIceConnection: false`.
-- State polling every 1 s on `{session}/state`: `Provisioning`, `WaitingForResources` (queue
-  text from `estimatedAllocationTimeInSeconds`/`estimatedProvisioningTimeInSeconds`/`position`/
-  `remainingPlaytimeInSeconds`), `ReadyToConnect` → LPT → `/connect` once, `Provisioned` →
-  continue, `Failed` → `errorDetails.code/message` mapped to an error screen, HTTP 404 →
-  expired session. Max wait 300 s, cancellable.
-- `transferUri` in a state response switches the session host for subsequent calls;
-  `sessionPath` may be relative (appended to region base) or absolute (`resolve_session_url`).
-- `/configuration` is fetched best-effort after `Provisioned`; `keepAlivePulseInSeconds`
-  (clamped 5–120 s, default 20 s) drives keepalive. 404/error does not block streaming.
-- Keepalive: `POST {session}/keepalive {}` every configured interval; HTTP 404 or
+  `sdkType: web`, `osName`, `locale`, `timezoneOffsetMinutes`, `useIceConnection: false`.
+- State polling every 1 s on `{session}/state`: `Provisioning`, `WaitingForResources`
+  (queue text), `ReadyToConnect` → LPT → `/connect`, `Provisioned`, `Failed`
+  (`errorDetails.code/message`), 404 → expired. Max wait 300 s, cancellable.
+- `transferUri` switches the session host; `sessionPath` may be relative or absolute.
+- `/configuration` best-effort after `Provisioned`; `keepAlivePulseInSeconds` (clamped
+  5–120 s, default 20 s) drives keepalive. `POST {session}/keepalive {}`; 404 or
   `SessionNotActive`/`SessionNotFound` ends the stream. `DELETE {session}` on stop/exit and
-  on any failed start that created a session.
+  on failed starts.
 
-### 3. SDP / ICE / WebRTC (§2.6–2.7, §3)
-- libdatachannel peer connection with no ICE servers (as all reference clients).
-- `POST {session}/sdp` with offer, `requestId: "1"`, and the current configuration block:
-  chat 1/1, control 1/3, input 1/9, message 1/1, reliableinput 9/9, unreliableinput 9/9,
-  chatConfiguration opus/webm 24 kHz mono clip config. Handles `exchangeResponse` as JSON string
-  or object, answers returned directly from POST, and polling `GET {session}/sdp` (500 ms).
-- Transceivers in browser order: audio mid 0 (`sendrecv`, Opus PT 111,
-  `minptime=10;useinbandfec=1;stereo=1`), video mid 1 (`recvonly`, H.264 PT 99
-  `profile-level-id=42001f` and PT 101 `42e01f`, `level-asymmetry-allowed=1;packetization-mode=1`,
-  plus `max-fr=30` hint; RTX PT 100→99 and 102→101), then data channels.
-- Local candidates posted as `{"candidates":["{\"candidate\":…,\"sdpMid\":\"0\",\"sdpMLineIndex\":0,\"usernameFragment\":…}"]}`;
-  remote candidates polled via `GET {session}/ice`, accept arrays of objects or strings,
-  strip leading `a=`, ignore `end-of-candidates`. **Teredo expansion is removed** (xHome/console
-  specific).
-- Audio/Video RTP path unchanged from xbStreamTV: `H264RtpDepacketizer` ← `RtpRecovery`
-  (NACK/RTX/in-order release, PLI) ← `RtcpReceivingSession`; Opus depacketizer → `AudioDecoder`.
+### 3. Remote Play (xHome console streaming)
+- `GET {xhomeBase}/v6/servers/home` lists consoles (`deviceName`, `serverId`, `consoleType`,
+  `powerState`).
+- `POST {xhomeBase}/v5/sessions/home/play` with `serverId` (empty `titleId`), same
+  device-info/settings shape as cloud; keepalive defaults to 30 s. Shares the state machine,
+  WebRTC/media pipeline and input path with cloud sessions.
 
-### 4. Data channels and input (§3.3, §4)
-- Channels created in order: `chat`/`chatV1`, `control`/`controlV1`, `input`/`1.0`,
-  `message`/`messageV1` (libdatachannel assigns client even SIDs 0/2/4/6).
-- On open: message `Handshake` (`version: messageV1`, random UUID, `cv: "0"`). On `HandshakeAck`:
-  control `authorizationRequest` (`4BDB3609-C1F1-4195-9B37-FEFF45DA8B8E`), control
-  `gamepadChanged` index 0 added, input 15-byte `ClientMetadata` (maxTouchPoints 1), and the six
-  message envelopes (systemUi config, clientappinstallid, orientation, touchinput, device
-  capabilities, dimensions).
+### 4. SDP / ICE / WebRTC
+- libdatachannel peer connection with no ICE servers (as reference clients).
+- `POST {session}/sdp` with offer, `requestId: "1"`, configuration versions (chat 1/1,
+  control 1/3, input 1/9, message 1/1, reliable/unreliable input 9/9, chat config). Handles
+  `exchangeResponse` as string/object, direct POST answers, and `GET {session}/sdp` polling.
+- Transceivers: audio mid 0 (`sendrecv`, Opus PT 111,
+  `minptime=10;useinbandfec=1;stereo=1`), video mid 1 (`recvonly`, H.264 PT 99 `42001f` and
+  PT 101 `42e01f`, `level-asymmetry-allowed=1;packetization-mode=1`, `max-fr=30` hint, RTX
+  100→99 and 102→101), then data channels `chat`/`chatV1`, `control`/`controlV1`,
+  `input`/`1.0`, `message`/`messageV1`.
+- Local candidates posted as JSON strings; remote candidates polled via `GET {session}/ice`,
+  accepting objects or strings, stripping `a=`, ignoring `end-of-candidates`.
+- Media path: `H264RtpDepacketizer` ← `RtpRecovery` (NACK/RTX/in-order release, PLI) ←
+  `RtcpReceivingSession`; Opus depacketizer → `AudioDecoder`.
+
+### 5. Data channels and input
+- On open: message `Handshake` (`version: messageV1`, random UUID, `cv: "0"`). On
+  `HandshakeAck`: control `authorizationRequest`
+  (`4BDB3609-C1F1-4195-9B37-FEFF45DA8B8E`), `gamepadChanged` index 0 added, input 15-byte
+  `ClientMetadata` (maxTouchPoints 1), and six message envelopes (systemUi config,
+  clientappinstallid, orientation, touchinput, device capabilities, dimensions).
 - Input reports: 14-byte LE header (`u16 reportType`, `u32 seq`, `f64 steady-clock ms`) then
-  payload. A 60 Hz sender thread emits `type 2` (Gamepad) or `type 3` (Metadata+Gamepad) after
-  the handshake even when neutral: Metadata = up to 8 batched frames × 7×u32 (RTP ts, arrival,
-  submitted, decoded, rendered, packet time, now); Gamepad = count 1 + 23 bytes (index 0,
-  `u16 buttons`, `i16 LX/LY/RX/RY` with wire Y up-positive, `u16 LT/RT`, `u32 physicality 1`,
+  payload. A 60 Hz sender thread emits `type 2` (Gamepad) or `type 3` (Metadata+Gamepad)
+  even when neutral: Metadata = up to 8 batched frames × 7×u32; Gamepad = count 1 + 23 bytes
+  (index 0, `u16 buttons`, `i16 LX/LY/RX/RY` Y up-positive, `u16 LT/RT`, `u32 physicality 1`,
   `u32 virtual physicality 1`). Total 38 bytes without metadata.
-- Inbound: `serverInitiatedDisconnect` — `WarningFor*` acknowledged with `TransactionComplete`
-  and shown as idle banner; other reasons end the session; `ShowMessageDialog` acknowledged
-  with `{"Result":0}`; `ServerMetadata` (type 16) and `Vibration` (type 128) are parsed and
-  logged (no haptic output yet).
+- Inbound: `serverInitiatedDisconnect` (`WarningFor*` acknowledged with `TransactionComplete`
+  and shown as idle banner; other reasons end session), `ShowMessageDialog` acknowledged
+  with `{"Result":0}`; `ServerMetadata` (type 16) and `Vibration` (type 128) parsed/logged
+  (no haptic output yet).
 
-### 5. Media (webOS 4 §5)
-- Unchanged xbStreamTV NDL path via SS4S: video opened on the first IDR/SPS keyframe
-  (`SS4S_VIDEO_H264`, hint 1280×720@30 or 1920×1080@30 per video-quality setting), Annex B AUs
-  fed with FRAME_START|FRAME_END (+KEYFRAME); decoder failures request a keyframe.
+### 6. Media
+- SS4S/NDL path: video opens on the first IDR/SPS keyframe (hint 1280×720@30/60 or
+  1920×1080@30/60 from settings; webOS 5+ auto allows 60 fps, webOS 4 caps at 30), Annex B
+  AUs fed with FRAME_START|FRAME_END (+KEYFRAME); decoder failures request a keyframe.
 - Opus decoded in software to PCM S16LE 48 kHz stereo and fed to NDL (`appName: XCloudNative`);
-  NDL audio backlog trimmed to the configured target (20–100 ms, default 40 ms) using
-  `NDL_DirectAudioCheckBufferSize`.
-- Output modules shipped: `ndl-webos4` (selected on webOS 4.x), `ndl-esplayer`, `ndl-webos5`;
-  `ss4s_modules.ini` filtered accordingly. SDL2-webOS 2.30.12 Wayland fullscreen transparent
-  window + accelerated renderer.
+  NDL audio backlog trimmed to the configured target (20–100 ms, default 40 ms).
+- Output modules shipped: `ndl-webos4`, `ndl-esplayer`, `ndl-webos5`; `ss4s_modules.ini`
+  filtered accordingly. SDL2-webOS 2.30.12 Wayland fullscreen window.
 
-### 6. UI
-- Sign-in screen unchanged in structure: QR (`verification_uri?otc=code`), code cells, expiry
-  countdown, Back to exit.
-- Home: account card (gamertag, avatar, Settings, Sign out with confirmation) + **Cloud games**
-  grid (4×2 per page, CH+/CH- paging, focus preserved across 60 s catalog refresh; shows
-  "Loading cloud games…" when empty).
-- Connecting: busy screen with live status from session state (`Provisioning`, queue detail
-  from `WaitingForResources`, `Connecting to cloud session`, configuration/negotiation), title
-  name in heading. Errors show actionable title/message with retry/back.
-- Settings (`$HOME/conf/settings.json`): maximum bitrate (Auto/20/15/10/8/5 Mbit/s), audio
-  buffer (20–100 ms), **video quality 720p (default) / 1080p**.
-- In-stream: transparent overlay; Exit opens Resume / End session / Quit; idle warning banner.
+### 7. UI and localization
+- Sign-in screen: QR (`verification_uri?otc=code`), code cells, expiry countdown, Back exits.
+- Home: account card + Cloud games / Consoles / Search tabs, spotlight hero tile, 4×2 cover
+  grid with lazy artwork + LRU texture cache, filters (All / Game Pass / Free to play /
+  Owned / Recent) and badges, search with on-screen QWERTY keyboard.
+- Session screens: connecting/queue status, error retry/back; transparent in-stream overlay
+  (menu can open Home/Settings while the stream stays alive in background; video/audio pause
+  and resync on next keyframe; Back resumes); Performance HUD (fps, bitrate, decoder errors,
+  audio drops, RTP stats).
+- Settings (`$HOME/conf/settings.json`): video quality 720p/1080p, frame rate Auto/60/30,
+  max bitrate, audio buffer, stream language, Performance HUD, controller layout/deadzone,
+  Bluetooth controllers entry on webOS < 5, restore defaults.
+- Localization: English default plus nl, tr, fr, de, es, it, pt, pl, ru with English fallback;
+  all user-visible strings go through `xs::i18n::tr`. Layouts use theme contrast/focus/radius
+  tokens.
 
-### 7. Input
-- TV remote / Magic Remote via SDL-webOS keyboard scancodes: D-pad, OK/Green=A, Back/Red=B,
-  Blue=X, Yellow=Y, 0=Guide, CH+=Menu, CH-=View (same table as xbStreamTV); Exit is the in-app
-  menu. Back/Exit handled in UI; pointer events ignored (no hover UI needed).
-- Controllers: `EvdevGamepad` scans `/sys/class/input/event*/device/name` plus `id/vendor` and
-  `id/product` (DualSense `054c:0ce6`, DualShock 4, Xbox `045e:*`, Switch `057e:*`, 8BitDo,
-  generic names), opens `/dev/input/eventN` O_RDONLY|O_NONBLOCK (never `js0`), and reads
-  `struct input_event`. On webOS 4.x this is the event-only pad path; on webOS 5+ it reads the
-  OS-paired controller's evdev node (no pairing/HID reimplementation). Hotplug rescan with
-  disconnect callback.
-- Mapping per PROTOCOL §6: ABS_X/Y and RX/RY normalised from signed or centered 0..255 ranges
-  (queried with EVIOCGABS) to ±32767, Y negated for the wire; ABS_Z/RZ scaled 0..65535;
-  ABS_HAT0X/Y and BTN_DPAD_* → D-pad bits; BTN_SOUTH/EAST/NORTH/WEST → A/B/Y/X;
-  BTN_TL/TR → LB/RB; BTN_SELECT/START/MODE → View/Menu/Nexus; BTN_THUMBL/R → LS/RS;
-  BTN_TL2/TR2 as digital trigger fallback. `EVIOCGKEY` seeds initial state.
-- When a physical pad is connected it drives gamepad 0 and remote-as-gamepad is suppressed;
-  otherwise the remote drives gamepad 0. Rumble values from the input channel are logged only.
-- webOS 8.3+ (`cloudgame_active`): capability check parses `webos_release` from
-  `/var/run/nyx/os_info.json`; only on ≥8.3 the `SDL_HINT_WEBOS_CLOUDGAME_ACTIVE` hint
-  (`"SDL_WEBOS_CLOUDGAME_ACTIVE"`) is set before window creation and toggled with the Streaming
-  screen. Never called on webOS 4.x.
+### 8. Input and controllers
+- Raw evdev adapter scans `/sys/class/input/event*/device/name` plus `id/vendor`/`id/product`
+  (DualSense `054c:0ce6`, DualShock 4, Xbox `045e:*`, Switch `057e:*`, 8BitDo, generic),
+  opens `/dev/input/eventN` O_RDONLY|O_NONBLOCK (never `js0`), hotplug rescans; ghost/
+  power-off slots are filtered and the first physical pad is exported as gamepad 0.
+- Mapping: ABS_X/Y/RX/RY normalised via `EVIOCGABS` to ±32767 (Y negated on wire), triggers
+  to 0..65535 with digital fallback, D-pad hat/buttons, A/B/X/Y, LB/RB, View/Menu/Nexus,
+  LS/RS; `EVIOCGKEY` seeds initial state. Physical pad suppresses remote-as-gamepad fallback.
+- TV remote/Magic Remote via SDL-webOS scancodes: D-pad, OK/Green=A, Back/Red=B, Blue=X,
+  Yellow=Y, 0=Guide, CH+/CH-=Menu/View; Back/Exit handled by UI.
+- Legacy webOS < 5 controller manager (webOS 4): lists paired gamepads via
+  `com.webos.service.bluetooth2/device/getStatus`, scans/pairs, connects/disconnects, and
+  unpairs with confirmation; Bluetooth operations do not stop a background session.
+- webOS 8.3+: parses `webos_release` from `/var/run/nyx/os_info.json`; only ≥8.3 sets
+  `SDL_HINT_WEBOS_CLOUDGAME_ACTIVE` (`SDL_WEBOS_CLOUDGAME_ACTIVE`) before window creation and
+  toggles it with streaming. Never on webOS 4.x.
 
 ## Verification performed
 
-- `tests/run-host-tests.sh`: **69 checks, 0 failures** (titles parsing, waittime/queue strings,
-  failure mapping, device info, `/play` body, session URL/`transferUri` resolution, UUID,
-  gamepad detection, input state).
-- Cross-compile + link with GCC 12.2 `.br_real` (explicit sysroot), CMake/Ninja, MinSizeRel:
-  succeeds; ELF checks above (`readelf` ELF32 ARM EABI5 soft-float, `/lib/ld-linux.so.3`,
-  RPATH `$ORIGIN/../lib`, max GLIBC 2.7, bundled libs cover all non-system NEEDED entries).
-- IPK built with Python ar/tar/gzip writer: 44 data entries, `bin/xcloud-native` mode 0755,
-  `conf/` mode 1770 root:5000, `control` Architecture `arm`; 3,617,970 bytes
-  SHA-256 `f886bae17d4e71f119d95806110ebddd79f826a33ded33eea9bc273c41690aab`.
-- **Not tested on TV** (target offline): SDL/NDL playback, controller evdev permissions/events,
-  and live xCloud auth/catalog/session/WebRTC were not exercised. The host CLI
-  (`xcloud-native-host`) was not built (only webOS deps were built; it needs host
-  libdatachannel + libcurl/Opus dev packages).
+- `tests/run-host-tests.sh`: **103 checks, 0 failures** (title/badge/MRU parsing, filters,
+  search, waittime/queue/failure text, device info, `/play` body, session URL/`transferUri`,
+  UUID, pad detection/state/deadzone/layout, input mapping).
+- Cross-build with GCC 12.2 `.br_real`, CMake/Ninja, MinSizeRel; ELF32 ARM EABI5 soft-float,
+  glibc ceiling below TV glibc 2.24, RPATH `$ORIGIN/../lib`, bundled libs cover non-system
+  `DT_NEEDED` entries.
+- IPK: 0.1.0 ARM, `conf/` mode 1770 `root:jailer`, `bin/xcloud-native` 0755, manifest hash/
+  size consistent with `homebrew/apps.json`.
+- LG OLED65G45LW (webOS 11.2.0): install, sign-in, catalog, cloud stream at 720p60 and
+  Remote Play at 1080p60, DualSense evdev input, session overlay/background resume verified.
+- Not yet verified: legacy LG 55SM8600PLA (webOS 4.10.2) end-to-end run, including legacy
+  Bluetooth scan/pair/connect/unpair and legacy NDL video/audio.
 
-## Differences from xbStreamTV / open items
+## Open items
 
-- xHome flow (consoles, `/v6/servers/home`, `/v5/sessions/home/play` with `serverId`, Teredo
-  candidate expansion, 30 s keepalive) replaced by xCloud; `auth.cpp`/`stream.cpp` retain no
-  xHome endpoints.
-- Device info uses the web/xbox.com shape (recommended by PROTOCOL §2.1) instead of the native
-  Microsoft.GamingApp shape; `osName` switches between `android` (720p tier) and `windows`
-  (1080p tier). The 30 fps cap is a SDP `max-fr=30` hint on both H.264 codecs; if xCloud ignores
-  it, the NDL webOS 4 path still decodes at the negotiated rate (xbStreamTV proved 1080p60).
-- H.264 offer contains Constrained Baseline `42e01f` and Baseline `42001f` (PT 99/101 as
-  xbStreamTV/NXCloud); Main/High profiles are not offered, only answered profiles are decoded.
-- No TURN credentials/server (same as all reference clients): restrictive/symmetric NAT may fail.
-- Cloud `/configuration` payload beyond `keepAlivePulseInSeconds` is treated as optional;
-  `clientStreamingConfigOverrides` is not modified (vibration/mouse/keyboard stay off).
-- Catalog title names fall back to `titleId` if the API omits `details.name`; catalog is merged
-  across `xgpuweb` and `xgpuwebf2p` with `xgpuweb` as primary; no `/v2/titles/mru` row yet.
-- `ServerMetadata` dimensions are only logged; NDL area/open hints stay at the configured
-  resolution/30 fps. `VideoPreference` control message is not sent.
-- Rumble haptics via `/dev/hidraw1` deferred (root-only on webOS 4); vibration reports parsed
-  and logged only.
-- `cloudgame_active` toggling relies on the bundled SDL hint; runtime behavior on webOS 8.3+/C4
-  is unverified (no C4 device tested).
-- Public OAuth client ID `1f907974-…` (same as xal-node/Greenlight) is used; distribution may
-  require an own Entra public client. Override with `XS_CLIENT_ID` for testing.
-- The webOS 5+ NDL v2 / HDR / 60 fps path and aarch64 C4 build are not implemented here; this
-  deliverable targets webOS 4.10 ARMv7.
-- `homebrew/apps.json` has placeholder `ipkUrl` (`https://github.com/batjeciftci/openxcloud/...`), empty
-  `iconUri`/`sourceUrl`; point them at the real hosting location before publishing the repo.
+- Legacy webOS 4.10 TV end-to-end verification (release exit criterion).
+- Crash/error reporting: only local `/tmp/xcloud-native.log`; opt-in anonymous reporter
+  requires a proxy or GitHub App (no embedded token).
+- `docs/HEXAGONAL.md` directory split is documented but not implemented; code remains in
+  `tv/src` with pure semantic modules.
+- No TURN server: symmetric/restrictive NAT may block media.
+- Rumble/haptics deferred (Vibration parsed/logged only).
+- webOS 5+ aarch64 build/NDL v2 HDR path and Tizen/Android adapters are planned, not
+  implemented.
 
 ## Credits and licence
 
 Forked from [TDGalea/xbStreamTV](https://github.com/TDGalea/xbStreamTV) (MIT, © 2026 TDGalea),
-itself based on Greenlight, Moonlight for webOS and xbox-xcloud-player/xal-node protocol work.
-MIT licence retained in `LICENSE`; third-party notices and licence texts are bundled in the IPK
-under `licenses/`. Not affiliated with or endorsed by Microsoft or LG.
-
-## Verified on LG OLED65G45LW (webOS 11.2.0, arm64 kernel + 32-bit userland), 2026-12-15
-- Installed `com.xboxcloud.native_1.0.0_arm.ipk` from local IPK; launch/foreground/NDL `ndl-webos5` video+audio OK.
-- Signed in with device code; catalog loaded **2922 cloud titles**.
-- Streamed **It Takes Two** via xCloud: session Provisioned, WebRTC data/message/control channels up,
-  NDL decoder `1280x720@60`; measured **300 frames / 5 s = 60 fps**, 0 feed errors, audio 48 kHz PCM no drops.
-- **DualSense** connected natively on webOS 11: `/dev/input/event11` opened by app, gamepad connected
-  (no js0/fake-proc hack on modern webOS).
-- Fixed UI freeze on catalog with long titles (fit_text ellipsis loop) and removed per-frame 2922-title copy.
-- Auto 60 fps on webOS 5+ (`g_modern_tv`); webOS 4 remains 30 fps NDL API1.
-
-## 1.3.0 — Xbox-app-inspired UI, Remote Play, search/filters, lazy assets, HUD (2026-12-15)
-- **UI/UX**: dark Xbox palette, top tabs (Cloud games / Consoles / Search), focused-game spotlight hero,
-  4x2 grid with cover art + badges, account/controller pill, Xbox-style A/B + remote footer prompts.
-- **Search**: on-screen QWERTY keyboard (remote/controller D-pad), normalized matching on title ids and
-  Store display names, result list with lazy art.
-- **Filters & badges**: All / Game Pass / Free to play / Owned chips with counts; badges GAME PASS, FREE,
-  OWNED, EARLY ACCESS, parsed from `/v2/titles` details (`programs`, `userSubscriptions`,
-  `hasEntitlement`, `isFreeInStore`, `earlyAccessProductIds`).
-- **Remote Play (xHome)**: xHome token in auth, console list (`GET v6/servers/home`), console streaming
-  (`POST v5/sessions/home/play`), transfer token `/connect`, shared WebRTC/media pipeline. Verified on
-  LG OLED65G45LW: Sekobox (Xbox Series S) streamed **1920x1080@60, 60 fps, 0 lost / 0 decode errors**.
-- **Settings**: Video quality (720p/1080p), Frame rate (Auto/60/30; capped 30 on webOS 4), Max bitrate,
-  Audio buffer, Stream language, Performance HUD, Restore defaults; persisted to conf/settings.json.
-  In-stream menu: Resume / Performance HUD / End session / Quit.
-- **Performance HUD**: live fps, Mbit/s, decoder frames/errors, audio drops, RTP loss/recovery/NACKs.
-- **Lazy assets**: background Store display-catalog metadata batches (12 products) + 3 parallel image
-  workers, compact disk metadata cache (`cache/titles.json`), only visible tiles/hero requested, LRU
-  texture cache (56 textures). First page 8 covers loaded in ~0.5 s on G4.
-- **Controller/remote-first**: physical evdev gamepad navigates UI (A=OK, B=Back, D-pad, LB/RB pages),
-  controller/remote pill in header, A/B/Xbox button prompts. webOS 5+ uses TV-native pairing; legacy
-  webOS <5 Settings includes **Bluetooth controllers** (in-app scan/pair via bluetooth2 LS2; untested on
-  the legacy TV because it was offline).
-- **Perf/fixes**: removed per-frame Home copies; parallel art fetch; 87 host checks, 0 failures.
-  Final IPK `com.xboxcloud.native_1.3.0_arm.ipk` (3,662,350 B).
+which builds on Greenlight, Moonlight for webOS and xbox-xcloud-player/xal-node protocol
+work. MIT licence retained in `LICENSE`; third-party notices and licence texts are bundled
+in the IPK under `licenses/`. Not affiliated with or endorsed by Microsoft or LG.

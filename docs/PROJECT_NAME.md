@@ -32,7 +32,7 @@ not be confused with:
   Homebrew manifest repo, if separate: `openxcloud/homebrew` (or publish `apps.json` from this repo).
 - **Product name:** **OpenXCloud** (display title, README title, release titles).
   `openxcloud` lowercase for package/repo/binary names.
-- **Homebrew / webOS app identity** (for the first public release, 1.0.0):
+- **Homebrew / webOS app identity** (first public pre-release 0.1.0, stable 1.0.0):
   - Recommended fresh identity: app id `io.github.batjeciftci.openxcloud`, title `OpenXCloud`,
     binary `bin/openxcloud`, artifact `io.github.batjeciftci.openxcloud_<version>_arm.ipk`,
     Homebrew `id: io.github.batjeciftci.openxcloud`.
@@ -40,16 +40,17 @@ not be confused with:
     updates under the same identity: keep app id `com.xboxcloud.native`, title
     `Xbox Cloud Native`, binary `bin/xcloud-native` until a planned major migration.
     This is not recommended for a public release because of the trademark issue below.
-  - If switching identity at 1.0.0: there is no public install base yet, so there is no
-    upgrade path to preserve. Document "uninstall old `com.xboxcloud.native`, install
-    `io.github.batjeciftci.openxcloud`" in the 1.0.0 release notes; existing settings/tokens in the old
-    app's `conf/` are not migrated automatically.
-- **Repository layout once this package is applied:** `release-prep/*` and `.github/` move
-  to the repository root; `native-app/` is the source tree (`tv/`, `webos/`, `tools/`,
-  `tests/`), `native-proto/` is the protocol reference, `deps/`/`shell/`/`docs/` are
-  legacy/fallback material.
-- **Version:** reset the public version line to SemVer (`VERSION` = `1.0.0` after 0.x
-  prototypes; see [`SEMVER.md`](SEMVER.md)).
+  - Since this switches identity before the public release: there is no public install
+    base yet, so there is no upgrade path to preserve. Document "uninstall old
+    `com.xboxcloud.native`, install `io.github.batjeciftci.openxcloud`" in the release
+    notes; existing settings/tokens in the old app's `conf/` are not migrated
+    automatically.
+- **Repository layout:** `.github/` and project docs live at the repository root;
+  `native-app/` is the source tree (`tv/`, `webos/`, `tools/`, `tests/`, `licenses/`).
+  Legacy Chromium-kiosk and protocol-reference material is kept in local private notes,
+  not in git.
+- **Version:** reset the public version line to SemVer (`VERSION` = `0.1.0` for the first
+  public pre-release; `1.0.0` is the first stable release; see [`SEMVER.md`](SEMVER.md)).
 
 ### Trademark note
 

@@ -1,6 +1,6 @@
-# CI skeleton: host tests + webOS cross-build. Placeholders (toolchain URL/SHA, commands)
-# match native-app/tools/ and read native-app/ as the source tree. Verify in a real run
-# before enabling branch protection.
+# CI: host tests + webOS ARMv7 cross-build.
+# Toolchain URL/SHA and commands match native-app/tools/; verify in a real run before
+# enabling branch protection.
 name: CI
 
 on:
@@ -17,10 +17,11 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  # Pinned openlgtv/buildroot-nc4 toolchain (same values as native-app/.github/workflows/release.yml;
-  # re-check URL/SHA when the toolchain release changes).
-  TOOLCHAIN_URL: https://github.com/openlgtv/buildroot-nc4/releases/download/2026.11-webos/arm-webos-linux-gnueabi_sdk-buildroot-x86_64.tar.gz
-  TOOLCHAIN_SHA256: 6037927d651a0ee7721337af5ee23f015cde5cfac298cd457db9d5f3df6c56f6
+  # Pinned openlgtv/buildroot-nc4 toolchain (same values as .github/workflows/release.yml;
+  # re-check URL/SHA when the toolchain release changes). webos-d7ed7ee ships OpenSSL 1.1,
+  # curl 7.x and the NDL_directmedia sysroot stub that the SS4S NDL modules require.
+  TOOLCHAIN_URL: https://github.com/openlgtv/buildroot-nc4/releases/download/webos-d7ed7ee/arm-webos-linux-gnueabi_sdk-buildroot.tar.gz
+  TOOLCHAIN_SHA256: 32816626e99fb34922a49d0c639f7c8a30356fffb222372d4823027f1382f640
 
 jobs:
   host-tests:
@@ -40,7 +41,7 @@ jobs:
         run: CXX=clang++ tests/run-host-tests.sh
 
   cross-build:
-    name: webOS ARMv7 cross-build (placeholder)
+    name: webOS ARMv7 cross-build
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -57,6 +58,7 @@ jobs:
           echo "$TOOLCHAIN_SHA256  sdk.tar.gz" | sha256sum -c -
           tar xzf sdk.tar.gz && rm sdk.tar.gz
           arm-webos-linux-gnueabi_sdk-buildroot/relocate-sdk.sh
+          test -f arm-webos-linux-gnueabi_sdk-buildroot/arm-webos-linux-gnueabi/sysroot/usr/share/pkgconfig/NDL_directmedia.pc
           echo "WEBOS_TOOLCHAIN=$PWD/arm-webos-linux-gnueabi_sdk-buildroot" >> "$GITHUB_ENV"
       - name: Dependencies (fetch + build for webOS)
         run: |
@@ -64,7 +66,7 @@ jobs:
           tools/build-deps.sh webos
       - name: Cross-build IPK + Homebrew manifest
         run: |
-          version=$(cat ../release-prep/VERSION 2>/dev/null || echo 0.0.0-dev)
+          version=$(cat ../VERSION 2>/dev/null || echo 0.0.0-dev)
           tools/build-webos.sh "$version"
       - uses: actions/upload-artifact@v4
         with:

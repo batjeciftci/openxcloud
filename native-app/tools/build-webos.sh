@@ -1,12 +1,12 @@
 #!/bin/bash
 # Build Xbox Cloud Native for webOS 4.x (ARMv7 EABI5 soft-float), package the IPK, write the
 # Homebrew repo manifest (homebrew/apps.json) and copy key deliverables to dist/.
-# Usage: tools/build-webos.sh [version]   (default 0.1.0)
+# Usage: tools/build-webos.sh [version]   (default: repository VERSION)
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
-version=${1:-0.1.0}
+version=${1:-$(cat "$here/../VERSION" 2>/dev/null || echo 0.0.0-dev)}
 tc=${WEBOS_TOOLCHAIN:-$HOME/toolchains/arm-webos-linux-gnueabi_sdk-buildroot}
 tp=third_party
 build=${BUILD_DIR:-build/tv-webos}
@@ -20,6 +20,11 @@ if [[ ! -f $tp/install-webos/lib/libdatachannel.a || ! -f $tp/install-webos/lib/
     echo "== Building third-party dependencies for webOS"
     WEBOS_TOOLCHAIN="$tc" tools/build-deps.sh webos
 fi
+
+sysroot="$tc/arm-webos-linux-gnueabi/sysroot"
+export PKG_CONFIG_SYSROOT_DIR="$sysroot"
+export PKG_CONFIG_LIBDIR="$sysroot/usr/lib/pkgconfig:$sysroot/usr/share/pkgconfig"
+export PKG_CONFIG_PATH=""
 
 echo "== Configuring ($build)"
 cmake -S tv -B "$build" -G Ninja \

@@ -31,6 +31,11 @@ cmake --build libdatachannel/build-host >/dev/null
 cmake --install libdatachannel/build-host >/dev/null
 fi
 
+sysroot="$tc_root/arm-webos-linux-gnueabi/sysroot"
+export PKG_CONFIG_SYSROOT_DIR="$sysroot"
+export PKG_CONFIG_LIBDIR="$sysroot/usr/lib/pkgconfig:$sysroot/usr/share/pkgconfig"
+export PKG_CONFIG_PATH=""
+
 echo "== libdatachannel (webOS; shared OpenSSL so curl and WebRTC share one copy)"
 cmake -S libdatachannel -B libdatachannel/build-webos -G Ninja -DCMAKE_TOOLCHAIN_FILE="$toolchain" \
     -DCMAKE_BUILD_TYPE=Release "${ldc_flags[@]}" -DCMAKE_INSTALL_PREFIX="$tp/install-webos"

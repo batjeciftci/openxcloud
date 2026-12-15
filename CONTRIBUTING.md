@@ -70,17 +70,28 @@ like `test`, `misc`, `changes`.
   maintainers cut releases according to [`SEMVER.md`](SEMVER.md). Update
   [`CHANGELOG.md`](CHANGELOG.md) under `[Unreleased]` in the same PR.
 
-## Pull requests
+## Agent/AI-assisted contributions
 
-- Fill in every section of `.github/pull_request_template.md` (summary, why, linked issue,
-  testing, visual proof for UI changes, risk/rollback, checklist).
-- Keep each PR focused on one topic. Include before/after screenshots for UI changes from
-  seeded/test data only, never from a real account.
+Read [`AGENTS.md`](AGENTS.md) before editing. It contains the repository commands,
+architecture boundaries, platform/brand rules, security constraints and known footguns.
+AI-assisted changes follow the same review bar as handwritten ones; disclose the tool in
+the PR/MR template and report only checks you actually ran.
+
+## Pull requests / merge requests
+
+- Fill in every section of `.github/pull_request_template.md` (GitHub) or
+  `.gitlab/merge_request_templates/Default.md` (GitLab): ELI5, what changed, why, linked
+  issue, testing, visual proof for UI changes, performance impact, risk/rollback and
+  checklist. Releases use `.gitlab/merge_request_templates/Release.md` where applicable.
+- Keep each PR/MR focused on one topic. Include before/after screenshots or video for UI
+  changes from seeded/test data only, never from a real account.
 - Link an issue for bugs/features where possible. Outside contributors: open an issue
   first for non-trivial changes.
 - CI runs host tests and a webOS cross-build; also state what you tested on real hardware
   (TV model, webOS version) or explicitly say it was not device-tested.
 - Maintainers manage version bumps, tags, Homebrew manifests, and releases.
+- Respect the independent hobby-project identity: no implied Xbox/Microsoft, LG/webOS or
+  Samsung/Tizen affiliation; see [`brand/PLATFORMS.md`](brand/PLATFORMS.md).
 
 ## Reporting bugs and requesting features
 
