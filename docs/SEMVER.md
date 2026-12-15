@@ -1,0 +1,95 @@
+# Versioning and release policy
+
+This project follows [Semantic Versioning 2.0.0](https://semver.org/) once the first public
+release is cut. The machine-readable version lives in [`VERSION`](VERSION) (root, currently
+`1.0.0`, the target for the first public release).
+
+## 1. Version line
+
+- **0.x until legacy hardware is verified.** Prototype builds used internal versions
+  `0.1.0` … `1.3.0`; those were internal prototypes, not public releases. The first
+  SemVer-tracked public build may be a `0.x` pre-release if needed.
+- **1.0.0 is the first public release.** It is cut only when all exit criteria hold:
+  1. Legacy webOS 4 hardware (LG 55SM8600PLA, webOS 4.10.2) verified end to end: install,
+     sign-in, catalog load, cloud stream, Remote Play stream, remote + controller input,
+     settings persistence.
+  2. Modern webOS (LG OLED65G45LW, webOS 11.2.0, `ndl-webos5`) re-verified with the release
+     build: install, sign-in, catalog, cloud stream, console stream, controller input.
+  3. Host test suite green (`native-app/tests/run-host-tests.sh`) and CI green.
+  4. Homebrew manifest has real URLs (no `github.com/batjeciftci/openxcloud`), matching `ipkHash`/`ipkSize`,
+     and the IPK is downloadable.
+  5. No open P0/P1 bugs; i18n strings and changelog complete.
+- **Pre-1.0 compatibility:** `0.y` releases may break APIs, storage formats, and settings
+  with a clear changelog note. After 1.0.0, normal SemVer applies.
+
+## 2. SemVer rules
+
+| Bump | When |
+|---|---|
+| **MAJOR** (`X.0.0`) | Incompatible user-visible or data-format change (settings/token schema not migrated, app id change, removed screens/settings, protocol contract break that drops support for existing webOS versions). |
+| **MINOR** (`x.Y.0`) | New user-facing capability, new language, new platform, new setting, backwards-compatible model change. |
+| **PATCH** (`x.y.Z`) | Bug fix, translation fix, asset/polish fix, dependency security bump, changed fallback behavior that does not add or remove features. |
+
+Additional rules:
+
+- Pre-release tags are `X.Y.Z-rc.N` (e.g. `v1.0.0-rc.1`); do not publish `-rc` builds to
+  the Homebrew manifest unless explicitly marked as a prerelease testing channel.
+- Build metadata (`+build`) is not used in release tags or `VERSION`.
+- Bump the version once per release, never mid-feature. Feature PRs do not include version
+  changes; maintainers bump at release time (see `CONTRIBUTING.md`).
+- `VERSION`, the git tag (`vX.Y.Z`, with `v` prefix), `appinfo.json` `version`, IPK filename
+  `<app-id>_<version>_<arch>.ipk`, and Homebrew manifest `version` must all agree without
+  the `v` prefix.
+
+## 3. Release process (tag-driven)
+
+1. Confirm `main` is green and exit criteria (above) are met.
+2. Update `CHANGELOG.md`: move `[Unreleased]` entries under `[X.Y.Z] - YYYY-MM-DD`.
+3. Update `VERSION` and `native-app/webos/app/appinfo.json` (`version`).
+4. Commit: `chore(release): vX.Y.Z`.
+5. Tag: annotated/signed tag `vX.Y.Z` on that commit; push branch and tag. The tag push
+   triggers the release workflow (`.github/workflows/release.yml` skeleton), which
+   cross-builds the IPK and starts a **draft** GitHub release. Review and publish.
+6. Build/CI computes `ipkHash.sha256`, `ipkSize`, `installedSize` from the built IPK and
+   writes the Homebrew manifest (`tools/make-homebrew.sh`); update `homebrew/apps.json`
+   (and the published copy) with the real `ipkUrl`, `iconUri`, `sourceUrl`.
+7. Publish the IPK + `apps.json` (release assets and/or the Homebrew repo). Verify the
+   manifest hash and size against the downloaded asset.
+8. Announce/update README status if needed.
+
+Never re-upload or replace the asset of a published tag with different bytes. If the build
+is broken, cut the next PATCH (e.g. `1.0.1`).
+
+## 4. Update strategy
+
+- **Distribution channel:** the webOS Homebrew app repository (`apps.json`, `type: native`,
+  `rootRequired: false`). Homebrew Channel compares `version` against the installed app and
+  downloads `ipkUrl`; it verifies `ipkHash.sha256` and `ipkSize`.
+- **Manifest fields to update on every release:**
+  - `version` — must match `VERSION`/appinfo/IPK name;
+  - `ipkUrl` — real HTTPS URL to the release asset (GitHub Releases URL or stable host),
+    never a placeholder;
+  - `ipkHash.sha256` — SHA-256 of the exact IPK bytes;
+  - `ipkSize` — byte size of the IPK;
+  - `installedSize` — sum of installed file sizes (from `make-homebrew.sh`);
+  - `iconUri` / `sourceUrl` — hosted icon and repo URL.
+- **In-app updates:** none. The app does not self-update; webOS/Homebrew Channel or manual
+  IPK install handles updates. Settings/tokens live in the app's `conf/` and are preserved
+  across IPK upgrades as long as the app id (`io.github.batjeciftci.openxcloud`) stays the same.
+- **Storage compatibility:** token/settings JSON changes must be backward compatible within
+  a MAJOR version (new fields read with defaults, unknown fields ignored). A change that
+  cannot read old files without migration requires a MAJOR bump and a documented migration.
+- **Pre-1.0:** update manifest on every public `0.y.z`/`1.0.0-rc.N` test release, but label
+  prereleases as such in release notes; `ipkUrl` must still point at immutable assets.
+
+## 5. Changelog rules
+
+- Follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+- Always keep an `[Unreleased]` section; add entries in the same PR that changes behavior.
+- Categories: `Added`, `Changed`, `Deprecated`, `Removed`, `Fixed`, `Security`.
+- Write for users and TV installers (what changed on screen/install/update), not
+  implementation detail. Reference issues/PRs where useful.
+- At release: move `[Unreleased]` entries under the new version heading with the release
+  date, update the compare links, and do not rewrite released sections afterwards.
+- Release notes on GitHub = the version's changelog section plus IPK filename, SHA-256, and
+  an upgrade note when the app id or storage format changed.

@@ -1,0 +1,62 @@
+name: Bug report
+description: Report a problem with the app on a TV
+title: '[Bug]: '
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for reproducible bugs. Please write in English. Do not include tokens, account names/emails, or private IPs in logs/screenshots.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform / TV
+      options:
+        - LG webOS 4.x (legacy, ARMv7)
+        - LG webOS 5+ / 8.3+ / 24
+        - Samsung Tizen (planned)
+        - Android (planned)
+        - Other / build issue
+    validations:
+      required: true
+  - type: input
+    id: tv
+    attributes:
+      label: TV model and webOS version
+      placeholder: LG OLED65G45LW, webOS 11.2.0
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version / IPK filename
+      placeholder: io.github.batjeciftci.openxcloud_1.0.0_arm.ipk
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include what screen/tab you were on and whether a controller or only the remote was connected.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or screenshots
+      description: Redact tokens, gamertags, emails, and IPs. Screenshots must use test/seeded data.
+    validations:
+      required: false

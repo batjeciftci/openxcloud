@@ -1,0 +1,72 @@
+# Release workflow skeleton: tag vX.Y.Z -> cross-build IPK -> draft GitHub release.
+# Mirrors native-app/.github/workflows/release.yml; adjust toolchain URL/SHA and manifest
+# generation before relying on it. Maintainer publishes the draft after verifying IPK,
+# ipkHash/ipkSize/ipkUrl in homebrew/apps.json (see release-prep/SEMVER.md).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  TOOLCHAIN_URL: https://github.com/openlgtv/buildroot-nc4/releases/download/2026.11-webos/arm-webos-linux-gnueabi_sdk-buildroot-x86_64.tar.gz
+  TOOLCHAIN_SHA256: 6037927d651a0ee7721337af5ee23f015cde5cfac298cd457db9d5f3df6c56f6
+
+jobs:
+  ipk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        id: version
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF#refs/tags/v}"; else v=0.0.0-dev; fi
+          file_version=$(cat release-prep/VERSION 2>/dev/null || true)
+          if [[ "$GITHUB_REF" == refs/tags/v* && "$file_version" != "$v" ]]; then
+            echo "::error::VERSION ($file_version) does not match tag (v$v)"; exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build cmake python3
+      - name: webOS toolchain
+        run: |
+          mkdir -p "$RUNNER_TEMP/toolchain" && cd "$RUNNER_TEMP/toolchain"
+          curl -sSLf -o sdk.tar.gz "$TOOLCHAIN_URL"
+          echo "$TOOLCHAIN_SHA256  sdk.tar.gz" | sha256sum -c -
+          tar xzf sdk.tar.gz && rm sdk.tar.gz
+          arm-webos-linux-gnueabi_sdk-buildroot/relocate-sdk.sh
+          echo "WEBOS_TOOLCHAIN=$PWD/arm-webos-linux-gnueabi_sdk-buildroot" >> "$GITHUB_ENV"
+      - name: Dependencies
+        working-directory: native-app
+        run: |
+          tools/fetch-deps.sh
+          tools/build-deps.sh webos
+      - name: Build IPK + manifest
+        working-directory: native-app
+        run: |
+          v="${{ steps.version.outputs.version }}"
+          # TODO: use the final app id (io.github.batjeciftci.openxcloud) once appinfo/tools are renamed.
+          tools/build-webos.sh "$v"
+          # TODO: pass real release URL base to tools/make-homebrew.sh, e.g.
+          # https://github.com/batjeciftci/openxcloud/releases/download/v${v}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipk
+          path: |
+            native-app/dist/*.ipk
+            native-app/dist/apps.json
+            native-app/homebrew/apps.json
+      - name: Draft release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            native-app/dist/*.ipk native-app/dist/apps.json native-app/homebrew/apps.json \
+            --draft --title "OpenXCloud $GITHUB_REF_NAME" \
+            --notes "Draft release. Verify IPK hash/size and Homebrew manifest before publishing. Release notes to follow."

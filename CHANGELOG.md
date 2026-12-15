@@ -1,0 +1,48 @@
+# Changelog
+
+All notable changes to this project are documented here.
+Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project
+adopts [Semantic Versioning](https://semver.org/) from the first public release
+(see [`SEMVER.md`](docs/SEMVER.md)). Nothing has been published yet; the first public
+release will be version `1.0.0`.
+
+## [Unreleased]
+
+### Added
+
+- Native C++17 client for LG webOS (no Chromium): hardware NDL video/audio, WebRTC via
+  libdatachannel, Opus decode, cloud catalog/search/filters/badges, Remote Play console
+  list, settings persistence, lazy artwork loading and Performance HUD.
+- Session overlay: in-game menu can open Home and Settings while the stream stays alive
+  in the background; Home shows a session indicator and Back resumes the game (video and
+  audio pause, input goes neutral, video resynchronises on the next keyframe).
+- Legacy webOS 4 controller manager: lists paired Bluetooth gamepads, scans/pairs new
+  controllers, connects/disconnects them, and unpairs with confirmation via
+  `com.webos.service.bluetooth2`; Bluetooth operations do not stop a background session.
+- Controller-first and Magic Remote input: raw evdev gamepads (up to 4 for local co-op),
+  hotplug, PS4/PS5 to Xbox button mapping, controller layout/deadzone settings, remote
+  fallback gamepad, and identical D-pad/left-stick menu navigation.
+- UI localization: English (default), Dutch, Turkish, French, German, Spanish, Italian,
+  Portuguese, Polish and Russian, selectable from settings or the TV locale.
+- Procedural visuals and accessibility: generated cover/card placeholders, WCAG contrast
+  tokens, visible focus rings and consistent rounded cards.
+- Repository and release preparation: OpenXCloud identity
+  (`io.github.batjeciftci.openxcloud`), Homebrew manifest, README, CONTRIBUTING,
+  CODE_OF_CONDUCT, SECURITY, SemVer policy, project-name notes, hexagonal target
+  architecture docs, issue/PR templates and CI/release workflow skeletons.
+
+### Fixed
+
+- Search/Settings crash: `i18n::set_language` now stores only static language codes
+  instead of a dangling temporary string pointer.
+- Remote Play controller input: ghost gamepad slots (power-off/duplicate nodes) are
+  filtered and the first physical pad is always exported as gamepad 0.
+- Fresh-install token persistence: the IPK ships `conf/` as `root:jailer 1770` so the
+  app can write `tokens.json` without manual permission fixes.
+- Bluetooth discovery accepts HID gamepads by `classOfDevice` as well as device name and
+  uses the correct webOS bluetooth2 field names.
+
+### Security
+
+- Private vulnerability reporting and token-storage expectations are documented in
+  `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.

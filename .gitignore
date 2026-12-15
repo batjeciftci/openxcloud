@@ -1,0 +1,89 @@
+# Local/private notes, handoff docs, credentials and scratch artifacts
+.local/
+*.local
+.private/
+*.private
+HANDOFF.local.md
+
+# OS / editor / filesystem noise
+.DS_Store
+._*
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+.idea/
+.vscode/
+*.code-workspace
+
+# Build output and compiler caches
+build/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+compile_commands.json
+*.o
+*.obj
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.out
+*.gcda
+*.gcno
+*.profraw
+*.profdata
+
+# Packages, release archives and root dist artifacts
+*.ipk
+*.tar.gz
+*.tgz
+*.zip
+*.7z
+/dist/
+
+# Dependencies and toolchains (fetched/built locally)
+third_party/
+toolchains/
+toolchain/
+.cache/
+.ccache/
+
+# Credentials, local settings and tokens
+.env
+.env.*
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+*.tokens.json
+tokens*.json
+**/conf/
+
+# Logs and captured media
+*.log
+logs/
+*.h264
+*.h265
+*.mp4
+*.mkv
+poc/frames/
+poc/logs/
+
+# Python / Node tooling
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+node_modules/
+.pnpm-store/
+
+# Test and coverage output
+coverage/
+.coverage
+htmlcov/

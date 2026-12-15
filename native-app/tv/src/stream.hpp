@@ -1,0 +1,169 @@
+// xCloud streaming session: cloud session lifecycle (play -> poll state -> LPT /connect ->
+// configuration -> SDP/ICE exchange -> keepalive -> DELETE) + libdatachannel WebRTC + the
+// data-channel handshake and 60 Hz input reports. Forked from xbStreamTV's xHome stream.
+// Protocol: PROTOCOL.md §2-§4.
+#pragma once
+
+#include <atomic>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <rtc/rtc.hpp>
+
+#include "auth.hpp"
+#include "cloud_model.hpp"
+#include "http.hpp"
+#include "input_state.hpp"
+#include "rtp_recovery.hpp"
+
+namespace xs {
+
+// Receives decoded-ready media. Called from libdatachannel threads.
+class MediaSink {
+public:
+    virtual ~MediaSink() = default;
+    // One H.264 access unit in Annex B format (start codes included).
+    virtual void video_frame(const std::byte *data, size_t size, bool keyframe, uint32_t rtp_ts) = 0;
+    // One Opus packet (48 kHz).
+    virtual void audio_packet(const std::byte *data, size_t size, uint32_t rtp_ts) = 0;
+};
+
+struct StreamStats {
+    std::atomic<uint64_t> video_frames{0}, video_bytes{0}, keyframes{0}, audio_packets{0};
+};
+
+struct Console {
+    std::string name, server_id, type, power_state;
+};
+
+struct StreamOptions {
+    // Web/xbox.com device profile: "windows" = 1080p tier, "android" = 720p tier (PROTOCOL.md §2.1).
+    std::string os_name = "android";
+    unsigned max_kbps = 0;            // video bitrate cap sent as REMB; 0 = no cap
+    int width = 1280, height = 720;   // display size reported to the cloud service
+    int max_fps = 30;                 // SDP max-fr hint (webOS 4 NDL API1 policy <= 30 fps); 0 = omit
+    std::string locale = "en-US";     // UI language hint
+    int tz_offset_minutes = 0;        // local time offset from UTC
+    // Session progress text for the UI (called from the worker thread while start() blocks).
+    std::function<void(const std::string &)> on_status;
+};
+
+class Stream {
+public:
+    Stream(Auth &auth, MediaSink &sink, StreamOptions options = {});
+    ~Stream();
+
+    // Starts a cloud session for title_id and connects. Blocks until media is flowing or throws.
+    void start(const std::string &title_id);
+    // Lists the account's Xbox consoles for Remote Play (xHome). Throws if unavailable.
+    std::vector<Console> list_consoles();
+    // Starts a Remote Play session on the console with server_id and connects.
+    void start_console(const std::string &server_id);
+    // Ends the session (also called by the destructor): stops threads, closes peer, DELETE session.
+    void stop();
+
+    // Abandons start() from another thread: its waits throw Cancelled soon after.
+    struct Cancelled : std::runtime_error {
+        Cancelled() : std::runtime_error("Connection cancelled") {}
+    };
+    void cancel() {
+        cancelled_ = true;
+        cv_.notify_all();
+    }
+
+    enum class EndReason { None, ConsoleDisconnected, ConnectionLost };
+    EndReason end_reason() const { return end_reason_; }
+    // Seconds left after the service's idle warning (WarningForBeingIdle), during the 10 s after it; else 0.
+    int idle_kick_seconds() const;
+    std::string end_detail() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return end_detail_;
+    }
+
+    bool running() const { return running_ && !ended_; }
+    void request_keyframe();
+
+    // TV remote virtual gamepad (gamepad 0 unless physical pads are connected).
+    void send_gamepad(uint16_t buttons);
+    // Physical pads 0..3 (local co-op) with an active bitmask; suppresses the remote virtual pad when non-empty.
+    void set_gamepads(const PadState pads[4], uint8_t mask);
+    void set_gamepad(const PadState &pad);
+    void clear_gamepad();
+
+    const StreamStats &stats() const { return stats_; }
+    const RecoveryStats *recovery_stats() const { return recovery_ ? &recovery_->stats() : nullptr; }
+
+private:
+    Headers gssv_headers();
+    Response api(const std::string &method, const std::string &path, const json &body = nullptr,
+                 const Headers &extra = {});
+    Response session_api(const std::string &method, const std::string &suffix, const json &body = nullptr,
+                         const Headers &extra = {});
+    json poll_exchange(const std::string &suffix, int timeout_s);
+    void status(const std::string &text);
+    void wait_provisioned();
+    void fetch_configuration();
+    void setup_peer();
+    void negotiate();
+    void on_message_channel(const std::string &msg);
+    void on_input_channel(const rtc::binary &data);
+    void after_handshake();
+    void send_text(const std::shared_ptr<rtc::DataChannel> &dc, const std::string &s);
+    void background_loop();
+    void input_loop();
+    void send_input_report();
+    void queue_frame_metadata(uint32_t rtp_ts);
+    void send_bitrate_cap();
+    rtc::binary input_header(uint16_t report_type, size_t total);
+    void end(EndReason why);
+    void check_cancel() const {
+        if (cancelled_) throw Cancelled();
+    }
+
+    Auth &auth_;
+    MediaSink &sink_;
+    StreamOptions options_;
+    bool home_mode_ = false;  // false = xCloud session, true = xHome Remote Play session
+    std::string base_, session_path_, transfer_uri_;
+
+    std::shared_ptr<rtc::PeerConnection> pc_;
+    std::shared_ptr<rtc::Track> audio_, video_;
+    std::shared_ptr<rtc::DataChannel> chat_, control_, input_, message_;
+
+    mutable std::mutex mutex_;
+    std::condition_variable cv_;
+    std::mutex input_wake_mutex_;
+    std::condition_variable input_wake_cv_;
+    std::atomic<bool> input_dirty_{false};
+    bool gathering_done_ = false;
+    std::atomic<bool> handshake_done_{false}, keyframe_wanted_{false};
+    std::shared_ptr<RtpRecovery> recovery_;
+    std::atomic<bool> running_{false}, ended_{false}, cancelled_{false};
+    std::atomic<uint32_t> input_seq_{1};
+    std::atomic<int> keepalive_s_{20};
+    std::string end_detail_;
+    std::atomic<int64_t> idle_kick_at_ms_{0}, idle_warned_at_ms_{0};  // steady-clock ms; 0 = no warning
+    struct FrameMeta {
+        uint32_t rtp_ts, arrival_ms;
+    };
+    std::vector<FrameMeta> frame_meta_;
+    std::mutex meta_mutex_;
+    std::mutex pad_mutex_;
+    PadState pads_[4];
+    uint8_t pads_mask_ = 0;
+    std::atomic<uint8_t> pending_add_{0}, pending_remove_{0};
+    uint16_t remote_buttons_ = 0;
+    std::atomic<EndReason> end_reason_{EndReason::None};
+    std::thread background_, input_thread_;
+    StreamStats stats_;
+};
+
+}  // namespace xs

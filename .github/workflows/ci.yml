@@ -1,0 +1,75 @@
+# CI skeleton: host tests + webOS cross-build. Placeholders (toolchain URL/SHA, commands)
+# match native-app/tools/ and read native-app/ as the source tree. Verify in a real run
+# before enabling branch protection.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned openlgtv/buildroot-nc4 toolchain (same values as native-app/.github/workflows/release.yml;
+  # re-check URL/SHA when the toolchain release changes).
+  TOOLCHAIN_URL: https://github.com/openlgtv/buildroot-nc4/releases/download/2026.11-webos/arm-webos-linux-gnueabi_sdk-buildroot-x86_64.tar.gz
+  TOOLCHAIN_SHA256: 6037927d651a0ee7721337af5ee23f015cde5cfac298cd457db9d5f3df6c56f6
+
+jobs:
+  host-tests:
+    name: Host tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: native-app
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain (host)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang cmake ninja-build
+      - name: Fetch third-party sources (host header deps)
+        run: tools/fetch-deps.sh
+      - name: Run host tests
+        run: CXX=clang++ tests/run-host-tests.sh
+
+  cross-build:
+    name: webOS ARMv7 cross-build (placeholder)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: native-app
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build cmake python3
+      - name: webOS toolchain
+        run: |
+          mkdir -p "$RUNNER_TEMP/toolchain" && cd "$RUNNER_TEMP/toolchain"
+          curl -sSLf -o sdk.tar.gz "$TOOLCHAIN_URL"
+          echo "$TOOLCHAIN_SHA256  sdk.tar.gz" | sha256sum -c -
+          tar xzf sdk.tar.gz && rm sdk.tar.gz
+          arm-webos-linux-gnueabi_sdk-buildroot/relocate-sdk.sh
+          echo "WEBOS_TOOLCHAIN=$PWD/arm-webos-linux-gnueabi_sdk-buildroot" >> "$GITHUB_ENV"
+      - name: Dependencies (fetch + build for webOS)
+        run: |
+          tools/fetch-deps.sh
+          tools/build-deps.sh webos
+      - name: Cross-build IPK + Homebrew manifest
+        run: |
+          version=$(cat ../release-prep/VERSION 2>/dev/null || echo 0.0.0-dev)
+          tools/build-webos.sh "$version"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipk
+          path: |
+            native-app/dist/*.ipk
+            native-app/dist/apps.json
+            native-app/homebrew/apps.json
