@@ -5,7 +5,7 @@ Native C++17 cloud gaming and console-streaming client for LG webOS TVs, forked 
 libdatachannel WebRTC + SS4S/NDL hardware decode + Opus→PCM audio + SDL2-webOS UI.
 
 - App id: `io.github.batjeciftci.openxcloud` · title: **OpenXCloud** · binary: `bin/xcloud-native`
-- Version: `0.1.6` (public pre-release; `1.0.0` is the first stable release)
+- Version: `0.1.7` (public pre-release; `1.0.0` is the first stable release)
 - Targets: webOS 4.x ARMv7 primary (`55SM8600PLA`, EABI5 soft-float, glibc 2.24,
   `/lib/ld-linux.so.3`); webOS 5+ / 11.2 verified on `LG OLED65G45LW` (32-bit arm,
   `ndl-webos5` modules).
@@ -15,9 +15,9 @@ libdatachannel WebRTC + SS4S/NDL hardware decode + Opus→PCM audio + SDL2-webOS
 ## Status
 
 - Host tests: `108 checks, 0 failures` (`tests/run-host-tests.sh`).
-- Release IPK: `dist/io.github.batjeciftci.openxcloud_0.1.6_arm.ipk` — 3,761,652 bytes
-  (installed 8,529,845 bytes), SHA-256
-  `a15d99b82917d2b016673684a0789c949fac060c92e2863383c93abd3b62dd60`.
+- Release IPK: `dist/io.github.batjeciftci.openxcloud_0.1.7_arm.ipk` — 3,798,144 bytes
+  (installed 8,596,173 bytes), SHA-256
+  `0e6f246d94d33f7434ce434c6d175300f290ba3a26e2489e14d229f78dc3d87b`.
 - Verified on device (LG OLED65G45LW, webOS 11.2.0): install, device-code sign-in, catalog
   load, cloud stream (720p/60), Remote Play console stream (1080p/60), DualSense evdev
   input, session overlay and background resume.
@@ -209,7 +209,7 @@ and `THIRD_PARTY_NOTICES.md` are staged into the IPK.
 - Cross-build with GCC 12.2 `.br_real`, CMake/Ninja, MinSizeRel; ELF32 ARM EABI5 soft-float,
   glibc ceiling below TV glibc 2.24, RPATH `$ORIGIN/../lib`, bundled libs cover non-system
   `DT_NEEDED` entries.
-- IPK: 0.1.6 ARM, `conf/` mode 1770 `root:jailer`, `bin/xcloud-native` 0755, manifest hash/
+- IPK: 0.1.7 ARM, `conf/` mode 1770 `root:jailer`, `bin/xcloud-native` 0755, manifest hash/
   size consistent with `homebrew/apps.json`.
 - LG OLED65G45LW (webOS 11.2.0): install, sign-in, catalog, cloud stream at 720p60 and
   Remote Play at 1080p60, DualSense evdev input, session overlay/background resume verified.

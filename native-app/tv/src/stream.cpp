@@ -360,6 +360,13 @@ void Stream::fetch_configuration() {
 void Stream::setup_peer() {
     rtc::Configuration config;
     config.disableAutoNegotiation = true;  // we create the offer once, after adding everything
+    // STUN is required to gather server-reflexive candidates for NAT traversal (Remote Play
+    // from outside the console's LAN, e.g. 4G/5G or a different home network). Host-only
+    // candidates work for cloud and same-LAN console streaming but fail across NATs.
+    config.iceServers.emplace_back("stun.l.google.com", 19302);
+    config.iceServers.emplace_back("stun1.l.google.com", 19302);
+    config.iceServers.emplace_back("stun.cloudflare.com", 3478);
+    LOGI("webrtc", "ICE servers: %zu public STUN server(s)", config.iceServers.size());
     pc_ = std::make_shared<rtc::PeerConnection>(config);
 
     pc_->onStateChange([this](rtc::PeerConnection::State s) {
@@ -376,6 +383,7 @@ void Stream::setup_peer() {
     });
     pc_->onGatheringStateChange([this](rtc::PeerConnection::GatheringState s) {
         if (s == rtc::PeerConnection::GatheringState::Complete) {
+            LOGI("webrtc", "ICE gathering complete");
             std::lock_guard<std::mutex> lock(mutex_);
             gathering_done_ = true;
             cv_.notify_all();
@@ -459,8 +467,8 @@ void Stream::negotiate() {
     pc_->setLocalDescription(rtc::Description::Type::Offer);
     {
         std::unique_lock<std::mutex> lock(mutex_);
-        if (!cv_.wait_for(lock, 10s, [this] { return gathering_done_; }))
-            LOGW("webrtc", "ICE gathering not complete after 10s, continuing");
+        if (!cv_.wait_for(lock, 12s, [this] { return gathering_done_; }))
+            LOGW("webrtc", "ICE gathering not complete after 12s, continuing");
     }
     auto local = pc_->localDescription();
     if (!local) throw std::runtime_error("No local description");
@@ -486,9 +494,16 @@ void Stream::negotiate() {
     std::string ufrag = local->iceUfrag().value_or("");
     for (const auto &c : local->extractCandidates()) {
         std::string cs = c.candidate();
-        LOGI("webrtc", "Local ICE: %s", cs.c_str());
+        std::string mid = c.mid();
+        if (mid.empty()) mid = "0";
+        int midx = 0;
+        try {
+            midx = std::stoi(mid);
+        } catch (...) {
+        }
+        LOGI("webrtc", "Local ICE [mid %s]: %s", mid.c_str(), cs.c_str());
         local_eps.push_back(candidate_endpoint(cs));
-        cands.push_back(json{{"candidate", cs}, {"sdpMid", "0"}, {"sdpMLineIndex", 0},
+        cands.push_back(json{{"candidate", cs}, {"sdpMid", mid}, {"sdpMLineIndex", midx},
                              {"usernameFragment", ufrag}}.dump());
     }
     LOGI("webrtc", "Sending %zu local ICE candidates", cands.size());

@@ -8,6 +8,16 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-15
+
+### Fixed
+
+- Remote Play across networks/NATs (different house, 4G/5G): configure public STUN servers
+  so libdatachannel gathers server-reflexive candidates instead of host-only candidates.
+  Host-only candidates cannot be reached by a console outside the TV's LAN, which caused
+  `Peer connection: Failed`. Local ICE candidate posts now also use each candidate's real
+  `sdpMid`/`sdpMLineIndex`.
+
 ## [0.1.6] - 2026-12-15
 
 ### Added
