@@ -16,7 +16,7 @@ Play protocols directly (WebRTC, hardware video decode) without a browser or Chr
 
 | | |
 |---|---|
-| **Status** | Public pre-release `0.1.5` (see [`VERSION`](VERSION) and [`CHANGELOG.md`](CHANGELOG.md)); `1.0.0` is the first stable release once legacy webOS 4 TV verification completes |
+| **Status** | Public pre-release `0.1.6` (see [`VERSION`](VERSION) and [`CHANGELOG.md`](CHANGELOG.md)); `1.0.0` is the first stable release once legacy webOS 4 TV verification completes |
 | **Platforms** | LG webOS 4.x ARMv7 (primary), modern webOS 5+ (NDL v2 path); Tizen and Android planned |
 | **License** | MIT (inherited from TDGalea/xbStreamTV) — see [`LICENSE`](LICENSE) and [`LICENSE-NOTE.md`](LICENSE-NOTE.md) |
 | **Tests** | Host unit tests: 108 checks, 0 failures (`native-app/tests/run-host-tests.sh`) |

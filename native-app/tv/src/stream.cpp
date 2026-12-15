@@ -35,6 +35,28 @@ std::string message_envelope(const std::string &target, const json &content) {
 
 // xHome console candidates can be Teredo IPv6 addresses; decode the embedded client IPv4/port
 // into host candidates as the reference clients do.
+std::string candidate_endpoint(const std::string &cand) {
+    std::vector<std::string> parts;
+    size_t pos = 0, next;
+    while ((next = cand.find(' ', pos)) != std::string::npos) {
+        parts.push_back(cand.substr(pos, next - pos));
+        pos = next + 1;
+    }
+    parts.push_back(cand.substr(pos));
+    if (parts.size() >= 8) return parts[4] + ":" + parts[5] + "/" + parts[7];
+    return cand.substr(0, 48);
+}
+
+std::string join_limited(const std::vector<std::string> &items, size_t max_items = 6) {
+    std::string out;
+    for (size_t i = 0; i < items.size() && i < max_items; i++) {
+        if (!out.empty()) out += ", ";
+        out += items[i];
+    }
+    if (items.size() > max_items) out += ", +" + std::to_string(items.size() - max_items) + " more";
+    return out;
+}
+
 std::vector<std::string> teredo_candidates(const std::string &cand) {
     std::vector<std::string> parts;
     size_t pos = 0, next;
@@ -460,10 +482,12 @@ void Stream::negotiate() {
 
     // Our candidates, as the browser client sends them: {"candidates": ["{...}", ...]}.
     json cands = json::array();
+    std::vector<std::string> local_eps, remote_eps;
     std::string ufrag = local->iceUfrag().value_or("");
     for (const auto &c : local->extractCandidates()) {
         std::string cs = c.candidate();
         LOGI("webrtc", "Local ICE: %s", cs.c_str());
+        local_eps.push_back(candidate_endpoint(cs));
         cands.push_back(json{{"candidate", cs}, {"sdpMid", "0"}, {"sdpMLineIndex", 0},
                              {"usernameFragment", ufrag}}.dump());
     }
@@ -497,10 +521,12 @@ void Stream::negotiate() {
             if (cand.empty() || cand.find("end-of-candidates") != std::string::npos) continue;
             if (cand.rfind("a=", 0) == 0) cand = cand.substr(2);
             LOGI("webrtc", "Remote ICE: %s", cand.c_str());
+            remote_eps.push_back(candidate_endpoint(cand));
             if (home_mode_) {
                 for (const auto &t : teredo_candidates(cand)) {
                     pc_->addRemoteCandidate(rtc::Candidate(t, mid));
                     added++;
+                    remote_eps.push_back(candidate_endpoint(t));
                     LOGI("webrtc", "Expanded Teredo candidate -> %s", t.c_str());
                 }
             }
@@ -509,6 +535,8 @@ void Stream::negotiate() {
         }
     }
     LOGI("webrtc", "Added %zu remote ICE candidates", added);
+    LOGI("webrtc", "Local endpoints: %s", join_limited(local_eps, 8).c_str());
+    LOGI("webrtc", "Remote endpoints: %s", join_limited(remote_eps, 8).c_str());
 }
 
 void Stream::send_text(const std::shared_ptr<rtc::DataChannel> &dc, const std::string &s) {

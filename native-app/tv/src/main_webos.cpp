@@ -2604,7 +2604,7 @@ private:
                 std::string title = err_title_, msg = err_msg_, hint = err_hint_;
                 bool show_log = err_show_log_;
                 lock.unlock();
-                screens::error(ui_, title, msg, hint, show_log ? log_tail(7) : std::vector<std::string>{});
+                screens::error(ui_, title, msg, hint, show_log ? log_tail(8) : std::vector<std::string>{});
                 break;
             }
             case Screen::Streaming:

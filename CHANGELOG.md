@@ -8,6 +8,14 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-15
+
+### Added
+
+- Compact `Local endpoints` / `Remote endpoints` ICE summaries in the log (address:port/type,
+  including expanded Teredo candidates) so a photograph shows whether TV and console share a
+  reachable network path. Error screen shows 8 log lines and keeps the message to 2 lines.
+
 ## [0.1.5] - 2026-12-15
 
 ### Added

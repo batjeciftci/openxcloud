@@ -744,7 +744,7 @@ void error(Ui &ui, const std::string &title, const std::string &message, const s
     ui.text(title, 960, 460, 58, kText, Weight::Bold, Align::Center);
     std::string rest = message;
     int y = 560;
-    int max_lines = log_lines.empty() ? 6 : 3;
+    int max_lines = log_lines.empty() ? 6 : 2;
     for (int line = 0; line < max_lines && !rest.empty() && y < 900;) {
         if (rest[0] == '\n') {
             rest.erase(0, 1);
@@ -765,7 +765,7 @@ void error(Ui &ui, const std::string &title, const std::string &message, const s
         line++;
     }
     ui.text(hint, 960, 970, 30, kDim, Weight::Regular, Align::Center);
-    if (!log_lines.empty()) log_panel(ui, log_lines, 140, 700, 1640, 6);
+    if (!log_lines.empty()) log_panel(ui, log_lines, 140, 660, 1640, 8);
     footer_hints(ui, {{"A", "Select"}, {"B", "Back"}});
 }
 

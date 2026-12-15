@@ -5,7 +5,7 @@ Native C++17 cloud gaming and console-streaming client for LG webOS TVs, forked 
 libdatachannel WebRTC + SS4S/NDL hardware decode + Opus→PCM audio + SDL2-webOS UI.
 
 - App id: `io.github.batjeciftci.openxcloud` · title: **OpenXCloud** · binary: `bin/xcloud-native`
-- Version: `0.1.5` (public pre-release; `1.0.0` is the first stable release)
+- Version: `0.1.6` (public pre-release; `1.0.0` is the first stable release)
 - Targets: webOS 4.x ARMv7 primary (`55SM8600PLA`, EABI5 soft-float, glibc 2.24,
   `/lib/ld-linux.so.3`); webOS 5+ / 11.2 verified on `LG OLED65G45LW` (32-bit arm,
   `ndl-webos5` modules).
@@ -15,9 +15,9 @@ libdatachannel WebRTC + SS4S/NDL hardware decode + Opus→PCM audio + SDL2-webOS
 ## Status
 
 - Host tests: `108 checks, 0 failures` (`tests/run-host-tests.sh`).
-- Release IPK: `dist/io.github.batjeciftci.openxcloud_0.1.5_arm.ipk` — 3,761,192 bytes
+- Release IPK: `dist/io.github.batjeciftci.openxcloud_0.1.6_arm.ipk` — 3,761,652 bytes
   (installed 8,529,845 bytes), SHA-256
-  `fdce0d71e0d395f37694134c7b51d8ec249a0a935d25a1d09e7f649a276a380d`.
+  `a15d99b82917d2b016673684a0789c949fac060c92e2863383c93abd3b62dd60`.
 - Verified on device (LG OLED65G45LW, webOS 11.2.0): install, device-code sign-in, catalog
   load, cloud stream (720p/60), Remote Play console stream (1080p/60), DualSense evdev
   input, session overlay and background resume.
@@ -209,7 +209,7 @@ and `THIRD_PARTY_NOTICES.md` are staged into the IPK.
 - Cross-build with GCC 12.2 `.br_real`, CMake/Ninja, MinSizeRel; ELF32 ARM EABI5 soft-float,
   glibc ceiling below TV glibc 2.24, RPATH `$ORIGIN/../lib`, bundled libs cover non-system
   `DT_NEEDED` entries.
-- IPK: 0.1.5 ARM, `conf/` mode 1770 `root:jailer`, `bin/xcloud-native` 0755, manifest hash/
+- IPK: 0.1.6 ARM, `conf/` mode 1770 `root:jailer`, `bin/xcloud-native` 0755, manifest hash/
   size consistent with `homebrew/apps.json`.
 - LG OLED65G45LW (webOS 11.2.0): install, sign-in, catalog, cloud stream at 720p60 and
   Remote Play at 1080p60, DualSense evdev input, session overlay/background resume verified.
