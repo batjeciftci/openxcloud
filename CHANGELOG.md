@@ -8,6 +8,16 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-15
+
+### Added
+
+- Settings now shows the installed app version in the top-right corner (embedded at build time
+  from the build version / `VERSION`).
+- Remote Play (xHome) now expands Teredo IPv6 console ICE candidates into host candidates as
+  the reference clients do; without this, consoles that only advertise Teredo relay candidates
+  never establish media (black screen -> connection lost).
+
 ## [0.1.3] - 2026-12-15
 
 ### Added

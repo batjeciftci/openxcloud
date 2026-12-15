@@ -3,6 +3,10 @@
 #include <algorithm>
 #include <cstdio>
 
+#ifndef XC_APP_VERSION
+#define XC_APP_VERSION "dev"
+#endif
+
 namespace xs::screens {
 
 using namespace ui;
@@ -436,6 +440,7 @@ void settings(Ui &ui, const std::vector<SettingRow> &rows, int focus, bool confi
     header(ui);
     ui.text("Settings", kMargin, 150, 54, kText, Weight::Bold);
     ui.text("Changes apply to the next stream.", kMargin, 212, 25, kDim, Weight::Light);
+    ui.text(std::string("Version ") + XC_APP_VERSION, 1920 - kMargin, 168, 24, kDim, Weight::Regular, Align::Right);
     constexpr int x = kMargin, w = 1920 - 2 * kMargin, h = 68, gap = 4;
     constexpr int visible = 9;
     int total = static_cast<int>(rows.size());

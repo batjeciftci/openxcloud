@@ -30,7 +30,8 @@ echo "== Configuring ($build)"
 cmake -S tv -B "$build" -G Ninja \
     -DCMAKE_BUILD_TYPE=MinSizeRel \
     -DCMAKE_TOOLCHAIN_FILE="$here/cmake/webos-toolchain.cmake" \
-    -DWEBOS_TOOLCHAIN="$tc"
+    -DWEBOS_TOOLCHAIN="$tc" \
+    -DXC_APP_VERSION="$version"
 
 echo "== Building xcloud-native"
 cmake --build "$build" --target xcloud-native

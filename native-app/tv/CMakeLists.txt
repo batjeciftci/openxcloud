@@ -5,6 +5,14 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+set(XC_APP_VERSION "" CACHE STRING "Displayed app version")
+if (NOT XC_APP_VERSION AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION")
+    file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/../../VERSION" XC_APP_VERSION LIMIT_COUNT 1)
+endif ()
+if (NOT XC_APP_VERSION)
+    set(XC_APP_VERSION "dev")
+endif ()
+
 set(TP ${CMAKE_CURRENT_SOURCE_DIR}/../third_party)
 
 # Cross builds target the TV; native builds are the desktop protocol-test client.
@@ -56,6 +64,7 @@ function(xc_add_ui sdl_target)
     add_library(xc_ui STATIC src/ui.cpp src/screens.cpp src/i18n.cpp ${TP}/qrcodegen/c/qrcodegen.c)
     target_include_directories(xc_ui PUBLIC src)
     target_include_directories(xc_ui SYSTEM PRIVATE ${TP}/stb ${TP}/qrcodegen/c)
+    target_compile_definitions(xc_ui PRIVATE XC_APP_VERSION="${XC_APP_VERSION}")
     target_link_libraries(xc_ui PUBLIC ${sdl_target})
     set_source_files_properties(src/ui.cpp src/screens.cpp PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-ffunction-sections;-fdata-sections")
 endfunction()

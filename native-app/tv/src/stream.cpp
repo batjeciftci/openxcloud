@@ -1,5 +1,8 @@
 #include "stream.hpp"
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstring>
@@ -28,6 +31,31 @@ const json kSdpConfiguration = {
 std::string message_envelope(const std::string &target, const json &content) {
     return json{{"type", "Message"}, {"content", content.dump()}, {"id", uuid4()},
                 {"target", target}, {"cv", ""}}.dump();
+}
+
+// xHome console candidates can be Teredo IPv6 addresses; decode the embedded client IPv4/port
+// into host candidates as the reference clients do.
+std::vector<std::string> teredo_candidates(const std::string &cand) {
+    std::vector<std::string> parts;
+    size_t pos = 0, next;
+    while ((next = cand.find(' ', pos)) != std::string::npos) {
+        parts.push_back(cand.substr(pos, next - pos));
+        pos = next + 1;
+    }
+    parts.push_back(cand.substr(pos));
+    if (parts.size() <= 4 || parts[4].rfind("2001:", 0) != 0) return {};
+    in6_addr a6{};
+    if (inet_pton(AF_INET6, parts[4].c_str(), &a6) != 1) return {};
+    const uint8_t *b = a6.s6_addr;
+    in_addr a4{};
+    uint8_t client[4] = {static_cast<uint8_t>(~b[12]), static_cast<uint8_t>(~b[13]),
+                         static_cast<uint8_t>(~b[14]), static_cast<uint8_t>(~b[15])};
+    memcpy(&a4, client, 4);
+    char ip[INET_ADDRSTRLEN];
+    inet_ntop(AF_INET, &a4, ip, sizeof(ip));
+    unsigned port = (static_cast<unsigned>(b[10]) << 8 | b[11]) ^ 0xffff;
+    return {std::string("candidate:10 1 UDP 1 ") + ip + " 9002 typ host",
+            std::string("candidate:11 1 UDP 1 ") + ip + " " + std::to_string(port) + " typ host"};
 }
 
 // Exchange responses are usually a JSON string inside exchangeResponse, sometimes the object/array
@@ -457,6 +485,13 @@ void Stream::negotiate() {
             }
             if (cand.empty() || cand.find("end-of-candidates") != std::string::npos) continue;
             if (cand.rfind("a=", 0) == 0) cand = cand.substr(2);
+            if (home_mode_) {
+                for (const auto &t : teredo_candidates(cand)) {
+                    pc_->addRemoteCandidate(rtc::Candidate(t, mid));
+                    added++;
+                    LOGI("webrtc", "Expanded Teredo candidate -> %s", t.c_str());
+                }
+            }
             pc_->addRemoteCandidate(rtc::Candidate(cand, mid));
             added++;
         }
