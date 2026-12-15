@@ -8,6 +8,17 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-15
+
+### Fixed
+
+- Legacy webOS 4 DualSense/DualShock controllers: kernel 4.4 has no hid-playstation, so HID usages
+  arrive shifted through hid-input (Square was the first gamepad button). Detect that layout
+  (BTN_C capability on a PlayStation pad) and remap it so Cross selects, Circle goes back,
+  Square/Triangle map to X/Y, L1/R1 map to LB/RB, and right stick/triggers use the correct axes.
+- Remote Play now fetches session `/configuration` like cloud sessions (keepalive interval) and
+  uses generic session status wording.
+
 ## [0.1.1] - 2026-12-15
 
 ### Added

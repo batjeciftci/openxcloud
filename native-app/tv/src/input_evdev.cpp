@@ -27,8 +27,14 @@
 #ifndef BTN_NORTH
 #define BTN_NORTH 0x133
 #endif
+#ifndef BTN_C
+#define BTN_C 0x132
+#endif
 #ifndef BTN_WEST
 #define BTN_WEST 0x134
+#endif
+#ifndef BTN_Z
+#define BTN_Z 0x135
 #endif
 #ifndef BTN_DPAD_UP
 #define BTN_DPAD_UP 0x220
@@ -89,9 +95,10 @@ uint16_t norm_trigger(const AxisRange &a, int raw) {
 
 struct DeviceInfo {
     std::string path, name;
+    bool legacy_ps_hid = false;  // webOS 4 generic HID mapping for PS4/PS5 pads (BTN_C/BTN_Z present)
 };
 
-bool evdev_has_gamepad_caps(const std::string &path) {
+bool evdev_has_gamepad_caps(const std::string &path, const std::string &name, bool *legacy_ps_hid = nullptr) {
     int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0) return false;
     uint8_t keys[(KEY_MAX / 8) + 1] = {};
@@ -102,7 +109,10 @@ bool evdev_has_gamepad_caps(const std::string &path) {
     auto bit = [](const uint8_t *map, int n) { return (map[n / 8] >> (n % 8)) & 1; };
     if (!ok_key || !ok_abs) return false;
     // Rejects companion nodes of a controller (DualSense touchpad / motion sensors) and remotes.
-    return bit(keys, BTN_SOUTH) && (bit(axes, ABS_X) || bit(axes, ABS_Y));
+    bool gamepad = bit(keys, BTN_SOUTH) && (bit(axes, ABS_X) || bit(axes, ABS_Y));
+    if (legacy_ps_hid)
+        *legacy_ps_hid = gamepad && is_playstation_gamepad(name) && bit(keys, BTN_C);
+    return gamepad;
 }
 
 std::vector<DeviceInfo> scan_gamepads() {
@@ -123,8 +133,9 @@ std::vector<DeviceInfo> scan_gamepads() {
         std::string product = read_sysfs_line(base + "id/product");
         if (!looks_like_gamepad(name, vendor, product)) continue;
         std::string path = "/dev/input/" + ev;
-        if (!evdev_has_gamepad_caps(path)) continue;
-        out.push_back({path, name});
+        bool legacy_ps = false;
+        if (!evdev_has_gamepad_caps(path, name, &legacy_ps)) continue;
+        out.push_back({path, name, legacy_ps});
     }
     return out;
 }
@@ -157,6 +168,7 @@ void EvdevGamepad::loop() {
         int index = 0;
         int fd = -1;
         std::string path, name;
+        bool legacy_ps_hid = false;
         AxisRange ax[ABS_MAX + 1];
         bool keys[KEY_MAX + 1] = {};
         PadState last;
@@ -183,17 +195,34 @@ void EvdevGamepad::loop() {
         auto keybit = [&](int code) { return code >= 0 && code <= KEY_MAX && s.keys[code]; };
         auto has_axis = [&](int code) { return code >= 0 && code <= ABS_MAX && s.ax[code].valid; };
         PadState p;
-        if (keybit(BTN_SOUTH)) p.buttons |= pad::kA;
-        if (keybit(BTN_EAST)) p.buttons |= pad::kB;
-        if (keybit(BTN_NORTH)) p.buttons |= pad::kY;
-        if (keybit(BTN_WEST)) p.buttons |= pad::kX;
-        if (keybit(BTN_TL)) p.buttons |= pad::kLB;
-        if (keybit(BTN_TR)) p.buttons |= pad::kRB;
-        if (keybit(BTN_SELECT)) p.buttons |= pad::kView;
-        if (keybit(BTN_START)) p.buttons |= pad::kMenu;
-        if (keybit(BTN_MODE)) p.buttons |= pad::kNexus;
-        if (keybit(BTN_THUMBL)) p.buttons |= pad::kLS;
-        if (keybit(BTN_THUMBR)) p.buttons |= pad::kRS;
+        if (s.legacy_ps_hid) {
+            // webOS 4's kernel 4.4 has no hid-playstation: hid-input maps DualSense/DS4 HID usages
+            // sequentially to BTN_SOUTH.. so usage 1=Square, 2=Cross, 3=Circle, 4=Triangle, 5=L1,
+            // 6=R1, 7=L2, 8=R2, 9=Create, 10=Options, 11=L3, 12=R3, 13=PS.
+            if (keybit(BTN_SOUTH)) p.buttons |= pad::kX;     // Square
+            if (keybit(BTN_EAST)) p.buttons |= pad::kA;      // Cross
+            if (keybit(BTN_C)) p.buttons |= pad::kB;         // Circle
+            if (keybit(BTN_NORTH)) p.buttons |= pad::kY;     // Triangle
+            if (keybit(BTN_WEST)) p.buttons |= pad::kLB;     // L1
+            if (keybit(BTN_Z)) p.buttons |= pad::kRB;        // R1
+            if (keybit(BTN_TL2)) p.buttons |= pad::kView;    // Create
+            if (keybit(BTN_TR2)) p.buttons |= pad::kMenu;    // Options
+            if (keybit(BTN_SELECT)) p.buttons |= pad::kLS;   // L3
+            if (keybit(BTN_START)) p.buttons |= pad::kRS;    // R3
+            if (keybit(BTN_MODE)) p.buttons |= pad::kNexus;  // PS
+        } else {
+            if (keybit(BTN_SOUTH)) p.buttons |= pad::kA;
+            if (keybit(BTN_EAST)) p.buttons |= pad::kB;
+            if (keybit(BTN_NORTH)) p.buttons |= pad::kY;
+            if (keybit(BTN_WEST)) p.buttons |= pad::kX;
+            if (keybit(BTN_TL)) p.buttons |= pad::kLB;
+            if (keybit(BTN_TR)) p.buttons |= pad::kRB;
+            if (keybit(BTN_SELECT)) p.buttons |= pad::kView;
+            if (keybit(BTN_START)) p.buttons |= pad::kMenu;
+            if (keybit(BTN_MODE)) p.buttons |= pad::kNexus;
+            if (keybit(BTN_THUMBL)) p.buttons |= pad::kLS;
+            if (keybit(BTN_THUMBR)) p.buttons |= pad::kRS;
+        }
         if (keybit(BTN_DPAD_UP)) p.buttons |= pad::kUp;
         if (keybit(BTN_DPAD_DOWN)) p.buttons |= pad::kDown;
         if (keybit(BTN_DPAD_LEFT)) p.buttons |= pad::kLeft;
@@ -206,12 +235,20 @@ void EvdevGamepad::loop() {
         else if (hy > 0) p.buttons |= pad::kDown;
         if (has_axis(ABS_X)) p.lx = norm_stick(s.ax[ABS_X], s.ax[ABS_X].value);
         if (has_axis(ABS_Y)) p.ly = static_cast<int16_t>(-norm_stick(s.ax[ABS_Y], s.ax[ABS_Y].value));
-        if (has_axis(ABS_RX)) p.rx = norm_stick(s.ax[ABS_RX], s.ax[ABS_RX].value);
-        if (has_axis(ABS_RY)) p.ry = static_cast<int16_t>(-norm_stick(s.ax[ABS_RY], s.ax[ABS_RY].value));
-        if (has_axis(ABS_Z)) p.lt = norm_trigger(s.ax[ABS_Z], s.ax[ABS_Z].value);
-        if (has_axis(ABS_RZ)) p.rt = norm_trigger(s.ax[ABS_RZ], s.ax[ABS_RZ].value);
-        if (keybit(BTN_TL2)) p.lt = 65535;
-        if (keybit(BTN_TR2)) p.rt = 65535;
+        // Generic HID maps DualSense Z/Rz (right stick) and Rx/Ry (triggers) instead of Xbox's
+        // RX/RY right stick + Z/RZ triggers.
+        int right_x_axis = s.legacy_ps_hid ? ABS_Z : ABS_RX;
+        int right_y_axis = s.legacy_ps_hid ? ABS_RZ : ABS_RY;
+        int lt_axis = s.legacy_ps_hid ? ABS_RX : ABS_Z;
+        int rt_axis = s.legacy_ps_hid ? ABS_RY : ABS_RZ;
+        int lt_btn = s.legacy_ps_hid ? BTN_TL : BTN_TL2;
+        int rt_btn = s.legacy_ps_hid ? BTN_TR : BTN_TR2;
+        if (has_axis(right_x_axis)) p.rx = norm_stick(s.ax[right_x_axis], s.ax[right_x_axis].value);
+        if (has_axis(right_y_axis)) p.ry = static_cast<int16_t>(-norm_stick(s.ax[right_y_axis], s.ax[right_y_axis].value));
+        if (has_axis(lt_axis)) p.lt = norm_trigger(s.ax[lt_axis], s.ax[lt_axis].value);
+        if (has_axis(rt_axis)) p.rt = norm_trigger(s.ax[rt_axis], s.ax[rt_axis].value);
+        if (!has_axis(lt_axis) && keybit(lt_btn)) p.lt = 65535;
+        if (!has_axis(rt_axis) && keybit(rt_btn)) p.rt = 65535;
         return p;
     };
 
@@ -239,10 +276,12 @@ void EvdevGamepad::loop() {
             slot.fd = fd;
             slot.path = d.path;
             slot.name = d.name;
+            slot.legacy_ps_hid = d.legacy_ps_hid;
             init_slot(slot);
             slot.last = rebuild(slot);
             slot.have_last = true;
-            LOGI("input", "Gamepad %d opened: %s (%s)", slot.index, slot.path.c_str(), slot.name.c_str());
+            LOGI("input", "Gamepad %d opened: %s (%s%s)", slot.index, slot.path.c_str(), slot.name.c_str(),
+                 slot.legacy_ps_hid ? ", legacy PS HID remap" : "");
             if (cb_) cb_(slot.index, slot.last, true, slot.name);
             slots.push_back(std::move(slot));
         }

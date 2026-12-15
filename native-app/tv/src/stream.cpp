@@ -186,6 +186,8 @@ void Stream::start_console(const std::string &server_id) {
     LOGI("stream", "Remote Play session started: %s (console %s)", session_path_.c_str(), server_id.c_str());
     wait_provisioned();
     check_cancel();
+    fetch_configuration();
+    check_cancel();
     setup_peer();
     negotiate();
     check_cancel();
@@ -232,9 +234,9 @@ void Stream::wait_provisioned() {
     for (int i = 0; i < 300; i++) {
         check_cancel();
         Response r = session_api("GET", "/state");
-        if (r.status == 404) throw std::runtime_error("The cloud session expired (404).");
+        if (r.status == 404) throw std::runtime_error("The session expired (404).");
         if (r.status >= 400 && r.status != 429) {
-            throw std::runtime_error("Cloud session state failed (" + std::to_string(r.status) + "): " +
+            throw std::runtime_error("Session state failed (" + std::to_string(r.status) + "): " +
                                      (r.error.empty() ? r.body.substr(0, 200) : r.error));
         }
         json j = r.json_body();
@@ -251,18 +253,18 @@ void Stream::wait_provisioned() {
             last_state = state;
         }
         if (state == "ReadyToConnect" && !connected) {
-            status("Connecting to cloud session");
+            status("Connecting to session");
             std::string lpt = auth_.transfer_token();
             Response c = session_api("POST", "/connect", json{{"userToken", lpt}});
             LOGI("stream", "Sent long play token /connect -> %ld", c.status);
             if (c.ok()) {
                 connected = true;
             } else if (++connect_failures >= 3) {
-                throw std::runtime_error("Cloud session /connect failed (" + std::to_string(c.status) + "): " +
+                throw std::runtime_error("Session /connect failed (" + std::to_string(c.status) + "): " +
                                          (c.error.empty() ? c.body.substr(0, 200) : c.error));
             }
         } else if (state == "Provisioned") {
-            status("Cloud session ready");
+            status("Session ready");
             return;
         } else if (state == "Failed") {
             throw std::runtime_error(describe_session_failure(j, r.body));
@@ -274,7 +276,7 @@ void Stream::wait_provisioned() {
         }
         std::this_thread::sleep_for(i < 20 ? 250ms : 1s);
     }
-    throw std::runtime_error("Cloud session never reached Provisioned (timed out).");
+    throw std::runtime_error("Session never reached Provisioned (timed out).");
 }
 
 void Stream::fetch_configuration() {
@@ -413,7 +415,7 @@ void Stream::negotiate() {
     if (answer.contains("status") && answer["status"] != "success")
         throw std::runtime_error("SDP rejected: " + answer.dump().substr(0, 300));
     std::string answer_sdp = answer.is_object() ? answer.value("sdp", "") : "";
-    if (answer_sdp.empty()) throw std::runtime_error("Cloud SDP answer did not contain an sdp");
+    if (answer_sdp.empty()) throw std::runtime_error("SDP answer did not contain an sdp");
     LOGD("webrtc", "Remote SDP:\n%s", answer_sdp.c_str());
     pc_->setRemoteDescription(rtc::Description(answer_sdp, "answer"));
 
