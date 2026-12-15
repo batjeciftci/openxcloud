@@ -8,6 +8,15 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-15
+
+### Added
+
+- Session menu has a **Session logs On/Off** toggle; when on, a live 9-line log overlay is
+  shown over the stream (persisted in `conf/settings.json`). Remote Play/ICE logging now
+  includes SDP answer size, local/remote ICE candidates, `/ice` POST status and named peer
+  connection states (New/Connecting/Connected/Disconnected/Failed/Closed).
+
 ## [0.1.4] - 2026-12-15
 
 ### Added

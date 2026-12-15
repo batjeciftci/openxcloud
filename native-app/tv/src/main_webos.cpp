@@ -544,6 +544,7 @@ struct Settings {
     int hud = 0;         // 0 off, 1 on (in-stream performance overlay)
     int layout = 0;      // index into kLayouts
     int deadzone = 1;    // index into kDeadzones
+    int logs = 0;        // on-stream session log overlay
 
     void defaults() { *this = Settings{}; }
 
@@ -574,6 +575,7 @@ struct Settings {
         hud = j.value("hud", false) ? 1 : 0;
         layout = std::clamp(j.value("controller_layout", 0), 0, 3);
         deadzone = std::clamp(j.value("controller_deadzone", 1), 0, 3);
+        logs = j.value("logs", false) ? 1 : 0;
     }
     void save(const std::string &path) const {
         std::string text = json{{"max_kbps", kBitrates[bitrate]},
@@ -583,7 +585,8 @@ struct Settings {
                                 {"locale", kLocaleCodes[locale]},
                                 {"hud", hud != 0},
                                 {"controller_layout", layout},
-                                {"controller_deadzone", deadzone}}
+                                {"controller_deadzone", deadzone},
+                                {"logs", logs != 0}}
                                .dump(2);
         if (FILE *f = fopen(path.c_str(), "w")) {
             fwrite(text.data(), 1, text.size(), f);
@@ -976,7 +979,7 @@ private:
                 break;
             case Screen::Streaming:  // only reached with the in-stream menu open
                 if (k == Key::Up) menu_focus_ = std::max(0, menu_focus_ - 1);
-                else if (k == Key::Down) menu_focus_ = std::min(4, menu_focus_ + 1);
+                else if (k == Key::Down) menu_focus_ = std::min(5, menu_focus_ + 1);
                 else if (k == Key::Back || k == Key::Exit) menu_open_ = false;
                 else if (k == Key::Ok) {
                     if (menu_focus_ == 0) {
@@ -990,11 +993,16 @@ private:
                         drawn_hud_lines_.clear();
                         last_hud_ = {};
                     } else if (menu_focus_ == 3) {
+                        settings_.logs ^= 1;
+                        settings_.save(settings_path_);
+                        drawn_log_lines_.clear();
+                        drew_log_ = false;
+                    } else if (menu_focus_ == 4) {
                         menu_open_ = false;
                         stop_stream();
                         set_screen(Screen::Home);
                         last_refresh_ = {};
-                    } else if (menu_focus_ == 4) {
+                    } else if (menu_focus_ == 5) {
                         menu_open_ = false;
                         quit_ = true;
                     }
@@ -2446,10 +2454,11 @@ private:
         }
 
         if (screen == Screen::Streaming && menu_open_) {
-            screens::stream_menu(ui_, menu_focus_, settings_.hud != 0);
+            screens::stream_menu(ui_, menu_focus_, settings_.hud != 0, settings_.logs != 0);
             SDL_RenderPresent(ui_.renderer());
             drew_transparent_ = false;
             drew_hud_ = false;
+            drew_log_ = false;
             drew_idle_ = 0;
             return;
         }
@@ -2463,11 +2472,14 @@ private:
                     drew_idle_ = idle;
                     drew_transparent_ = false;
                     drew_hud_ = false;
+                    drew_log_ = false;
                 }
                 return;
             }
             drew_idle_ = 0;
-            if (!settings_.hud) {
+            bool want_hud = settings_.hud != 0;
+            bool want_logs = settings_.logs != 0;
+            if (!want_hud && !want_logs) {
                 auto now = std::chrono::steady_clock::now();
                 bool active_hint = stream_started_.time_since_epoch().count() != 0 &&
                                    now - stream_started_ < std::chrono::seconds(6);
@@ -2488,35 +2500,42 @@ private:
                     drew_stream_hint_ = false;
                     return;
                 }
-            }
-            if (settings_.hud) {
-                auto now = std::chrono::steady_clock::now();
-                if (now - last_hud_ > std::chrono::milliseconds(400)) {
-                    update_hud();
-                    last_hud_ = now;
-                }
-                if (!hud_lines_.empty() && hud_lines_ != drawn_hud_lines_) {
+                if (drew_hud_ || drew_log_) {
                     ui_.clear({0, 0, 0, 0});
-                    screens::hud(ui_, hud_lines_);
                     SDL_RenderPresent(ui_.renderer());
-                    drawn_hud_lines_ = hud_lines_;
                     drew_transparent_ = true;
-                    drew_hud_ = true;
+                    drew_hud_ = drew_log_ = false;
+                    drawn_hud_lines_.clear();
+                    drawn_log_lines_.clear();
+                    return;
+                }
+                if (!drew_transparent_) {
+                    ui_.clear({0, 0, 0, 0});
+                    SDL_RenderPresent(ui_.renderer());
+                    drew_transparent_ = true;
                 }
                 return;
             }
-            if (drew_hud_) {
-                ui_.clear({0, 0, 0, 0});
-                SDL_RenderPresent(ui_.renderer());
-                drew_transparent_ = true;
-                drew_hud_ = false;
-                drawn_hud_lines_.clear();
-                return;
+            auto now = std::chrono::steady_clock::now();
+            if (want_hud && now - last_hud_ > std::chrono::milliseconds(400)) {
+                update_hud();
+                last_hud_ = now;
             }
-            if (!drew_transparent_) {
+            auto logs = want_logs ? log_tail(9) : std::vector<std::string>{};
+            bool hud_changed = want_hud && hud_lines_ != drawn_hud_lines_;
+            bool logs_changed = want_logs && logs != drawn_log_lines_;
+            bool clearing = drew_stream_hint_ || (drew_hud_ && !want_hud) || (drew_log_ && !want_logs);
+            if (hud_changed || logs_changed || clearing || (!drew_hud_ && !drew_log_)) {
                 ui_.clear({0, 0, 0, 0});
+                if (want_hud && !hud_lines_.empty()) screens::hud(ui_, hud_lines_);
+                if (want_logs && !logs.empty()) screens::log_overlay(ui_, logs);
                 SDL_RenderPresent(ui_.renderer());
                 drew_transparent_ = true;
+                drew_stream_hint_ = false;
+                drew_hud_ = want_hud;
+                drew_log_ = want_logs;
+                drawn_hud_lines_ = want_hud ? hud_lines_ : std::vector<std::string>{};
+                drawn_log_lines_ = want_logs ? logs : std::vector<std::string>{};
             }
             return;
         }
@@ -2669,8 +2688,8 @@ private:
     bool nexus_triggered_[4]{};
     std::atomic<bool> last_input_pad_{false};
     std::atomic<bool> last_input_ps_{false};
-    std::vector<std::string> hud_lines_, drawn_hud_lines_;
-    bool drew_hud_ = false;
+    std::vector<std::string> hud_lines_, drawn_hud_lines_, drawn_log_lines_;
+    bool drew_hud_ = false, drew_log_ = false;
     std::chrono::steady_clock::time_point last_hud_{};
     uint64_t hud_prev_frames_ = 0, hud_prev_bytes_ = 0;
     bool stream_kind_cloud_ = true;

@@ -341,7 +341,14 @@ void Stream::setup_peer() {
     pc_ = std::make_shared<rtc::PeerConnection>(config);
 
     pc_->onStateChange([this](rtc::PeerConnection::State s) {
-        LOGI("webrtc", "Peer connection: %d", static_cast<int>(s));
+        const char *name = s == rtc::PeerConnection::State::New         ? "New"
+                           : s == rtc::PeerConnection::State::Connecting ? "Connecting"
+                           : s == rtc::PeerConnection::State::Connected  ? "Connected"
+                           : s == rtc::PeerConnection::State::Disconnected ? "Disconnected"
+                           : s == rtc::PeerConnection::State::Failed     ? "Failed"
+                           : s == rtc::PeerConnection::State::Closed     ? "Closed"
+                                                                         : "Other";
+        LOGI("webrtc", "Peer connection: %s", name);
         if (s == rtc::PeerConnection::State::Failed || s == rtc::PeerConnection::State::Closed)
             end(EndReason::ConnectionLost);
     });
@@ -447,6 +454,7 @@ void Stream::negotiate() {
         throw std::runtime_error("SDP rejected: " + answer.dump().substr(0, 300));
     std::string answer_sdp = answer.is_object() ? answer.value("sdp", "") : "";
     if (answer_sdp.empty()) throw std::runtime_error("SDP answer did not contain an sdp");
+    LOGI("webrtc", "SDP answer received (%zu bytes)", answer_sdp.size());
     LOGD("webrtc", "Remote SDP:\n%s", answer_sdp.c_str());
     pc_->setRemoteDescription(rtc::Description(answer_sdp, "answer"));
 
@@ -454,11 +462,14 @@ void Stream::negotiate() {
     json cands = json::array();
     std::string ufrag = local->iceUfrag().value_or("");
     for (const auto &c : local->extractCandidates()) {
-        cands.push_back(json{{"candidate", c.candidate()}, {"sdpMid", "0"}, {"sdpMLineIndex", 0},
+        std::string cs = c.candidate();
+        LOGI("webrtc", "Local ICE: %s", cs.c_str());
+        cands.push_back(json{{"candidate", cs}, {"sdpMid", "0"}, {"sdpMLineIndex", 0},
                              {"usernameFragment", ufrag}}.dump());
     }
     LOGI("webrtc", "Sending %zu local ICE candidates", cands.size());
     Response ice_post = session_api("POST", "/ice", {{"candidates", cands}});
+    LOGI("webrtc", "ICE exchange POST -> %ld", ice_post.status);
     json remote;
     if (ice_post.ok()) remote = parse_exchange_payload(ice_post.json_body());
     if (remote == nullptr) remote = poll_exchange("/ice", 30);
@@ -485,6 +496,7 @@ void Stream::negotiate() {
             }
             if (cand.empty() || cand.find("end-of-candidates") != std::string::npos) continue;
             if (cand.rfind("a=", 0) == 0) cand = cand.substr(2);
+            LOGI("webrtc", "Remote ICE: %s", cand.c_str());
             if (home_mode_) {
                 for (const auto &t : teredo_candidates(cand)) {
                     pc_->addRemoteCandidate(rtc::Candidate(t, mid));

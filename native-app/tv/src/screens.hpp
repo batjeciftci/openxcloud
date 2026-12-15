@@ -124,7 +124,9 @@ std::vector<std::vector<std::string>> keyboard_rows();
 void search(ui::Ui &ui, const SearchState &s);
 
 void idle_warning(ui::Ui &ui, int seconds);
-void stream_menu(ui::Ui &ui, int focus, bool hud_on);
+void stream_menu(ui::Ui &ui, int focus, bool hud_on, bool logs_on);
+// Transparent on-stream log overlay (caller clears to transparent first).
+void log_overlay(ui::Ui &ui, const std::vector<std::string> &lines);
 void stream_hint(ui::Ui &ui, const std::string &text);
 // Transparent overlay (caller clears to transparent first): hidden performance statistics box.
 void hud(ui::Ui &ui, const std::vector<std::string> &lines);

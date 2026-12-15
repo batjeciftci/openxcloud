@@ -661,7 +661,7 @@ void idle_warning(Ui &ui, int seconds) {
     ui.text(line, 960, y + 76, 30, kDim, Weight::Light, Align::Center);
 }
 
-void stream_menu(Ui &ui, int focus, bool hud_on) {
+void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on) {
     ui.clear({0, 0, 0, 0});
     ui.fill(0, 0, 1920, 1080, {0, 0, 0, 160});
     constexpr int w = 760, h = 720, x = (1920 - w) / 2, y = (1080 - h) / 2;
@@ -669,11 +669,13 @@ void stream_menu(Ui &ui, int focus, bool hud_on) {
     if (g_logo) ui.image(g_logo, x + 40, y + 30, 56, 56);
     ui.text("Session menu", x + (g_logo ? 110 : 40), y + 34, 38, kText, Weight::Bold);
     ui.text("The game keeps running while you use Home or Settings.", x + 60, y + 96, 22, kDim, Weight::Light);
-    char hud_label[64];
+    char hud_label[64], logs_label[64];
     snprintf(hud_label, sizeof hud_label, "Performance HUD   %s", hud_on ? "On" : "Off");
-    const char *items[] = {"Resume game", "Home & Settings (game keeps running)", hud_label, "End session", "Quit app"};
-    for (int i = 0; i < 5; i++) button(ui, items[i], x + 60, y + 142 + i * 92, w - 120, 72, focus == i,
-                                      i == 0 && focus == 0);
+    snprintf(logs_label, sizeof logs_label, "Session logs   %s", logs_on ? "On" : "Off");
+    const char *items[] = {"Resume game", "Home & Settings (game keeps running)", hud_label, logs_label, "End session",
+                           "Quit app"};
+    for (int i = 0; i < 6; i++) button(ui, items[i], x + 60, y + 142 + i * 92, w - 120, 72, focus == i,
+                                       i == 0 && focus == 0);
     footer_hints(ui, {{"A", "Select"}, {"B", "Resume"}});
 }
 
@@ -690,6 +692,21 @@ void hud(Ui &ui, const std::vector<std::string> &lines) {
     ui.rounded(32, 30, w, h, 14, {10, 11, 13, 205});
     for (size_t i = 0; i < lines.size(); i++)
         ui.text(lines[i], 52, 46 + static_cast<int>(i) * 34, 24, i == 0 ? kGreenHi : kText, Weight::Regular);
+}
+
+void log_overlay(Ui &ui, const std::vector<std::string> &lines) {
+    int n = std::min<int>(static_cast<int>(lines.size()), 9);
+    if (n <= 0) return;
+    constexpr int x = 32, y = 620, w = 1700;
+    int h = 38 + n * 28;
+    ui.rounded(x, y, w, h, 14, Color{10, 12, 16, 225});
+    ui.text("LOG", x + 16, y + 8, 18, kGreenHi, Weight::Bold);
+    int ly = y + 34;
+    for (int i = static_cast<int>(lines.size()) - n; i < static_cast<int>(lines.size()); i++) {
+        fit_text(ui, lines[static_cast<size_t>(i)], x + 16, ly, 20, 13, w - 32, kText, Weight::Regular,
+                 Align::Left);
+        ly += 28;
+    }
 }
 
 void log_panel(Ui &ui, const std::vector<std::string> &lines, int x, int y, int w, int max_lines) {
