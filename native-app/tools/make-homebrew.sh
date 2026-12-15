@@ -67,5 +67,14 @@ os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
 with open(out, "w") as f:
     json.dump(repository, f, indent=2)
     f.write("\n")
+# Single-app manifest for webosbrew/apps-repo (`manifestUrl`); ipkUrl is relative to the
+# manifest asset so `<release>/<app>.manifest.json` resolves to the IPK in the same release.
+release_manifest = dict(manifest)
+release_manifest["ipkUrl"] = name
+manifest_path = os.path.join(os.path.dirname(os.path.abspath(out)), app_id + ".manifest.json")
+with open(manifest_path, "w") as f:
+    json.dump(release_manifest, f, indent=2)
+    f.write("\n")
 print(out)
+print(manifest_path)
 PY

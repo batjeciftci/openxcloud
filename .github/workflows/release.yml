@@ -57,7 +57,9 @@ jobs:
           path: |
             native-app/dist/*.ipk
             native-app/dist/apps.json
+            native-app/dist/*.manifest.json
             native-app/homebrew/apps.json
+            native-app/homebrew/*.manifest.json
       - name: Draft release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
@@ -68,6 +70,6 @@ jobs:
             exit 0
           fi
           gh release create "$GITHUB_REF_NAME" \
-            native-app/dist/*.ipk native-app/dist/apps.json \
+            native-app/dist/*.ipk native-app/dist/apps.json native-app/dist/*.manifest.json \
             --draft --title "OpenXCloud $GITHUB_REF_NAME" \
             --notes "Draft release. Verify IPK hash/size and Homebrew manifest before publishing. Release notes to follow."

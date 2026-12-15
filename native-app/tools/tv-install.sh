@@ -1,16 +1,22 @@
 #!/bin/bash
 # Copy an .ipk to the TV over SSH and install it with webOS's developer installer.
 # Usage: tools/tv-install.sh <file.ipk>
+# Env: TV_HOST (default: ssh alias "tv"), TV_KEY (optional private key path)
 # Notes: scp doesn't work with this TV (no SFTP), so the file goes over a plain ssh pipe;
-# luna-send only works with a TTY, hence ssh -tt.
+# luna-send only works with a TTY, hence ssh -tt. BusyBox timeout syntax differs between
+# webOS releases (webOS 4: `timeout -t N`; webOS 11: `timeout N`), so probe it.
 set -euo pipefail
-ipk=$1
+ipk=${1:?usage: tools/tv-install.sh <file.ipk>}
+host=${TV_HOST:-tv}
+key=${TV_KEY:-}
+ssh_opts=()
+[[ -n $key ]] && ssh_opts+=(-i "$key" -o IdentitiesOnly=yes)
 id=$(basename "$ipk" | cut -d_ -f1)
 remote=/tmp/$(basename "$ipk")
 
-ssh tv "cat > '$remote'" < "$ipk"
-# Subscribe to progress and stop at the final state ("installed" or "install failed");
-# BusyBox timeout needs -t. appinstalld can't unpack GNU-ar packages: see make-ipk.sh.
-ssh -tt tv "timeout -t 120 luna-send -i -f luna://com.webos.appInstallService/dev/install \
+ssh "${ssh_opts[@]}" "$host" "cat > '$remote'" < "$ipk"
+# Subscribe to progress and stop at the final state ("installed" or "install failed").
+ssh -tt "${ssh_opts[@]}" "$host" "if timeout -t 1 true >/dev/null 2>&1; then to='timeout -t 120'; else to='timeout 120'; fi; \
+  \$to luna-send -i -f luna://com.webos.appInstallService/dev/install \
   '{\"id\":\"$id\",\"ipkUrl\":\"$remote\",\"subscribe\":true}' 2>&1 \
   | grep -E '\"(state|errorText|reason)\"' | sed '/\"installed\"\\|failed/q'; rm -f '$remote'" </dev/null

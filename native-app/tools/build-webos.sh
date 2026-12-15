@@ -49,6 +49,7 @@ tools/make-homebrew.sh "$ipk" homebrew/apps.json
 
 # Copy key deliverables under dist/ so the orchestrator can grab them without hunting in build/.
 cp homebrew/apps.json dist/apps.json
+cp homebrew/*.manifest.json dist/
 cp README.md dist/README.md 2>/dev/null || true
 
 echo "== Done"

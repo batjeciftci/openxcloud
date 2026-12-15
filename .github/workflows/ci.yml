@@ -74,4 +74,6 @@ jobs:
           path: |
             native-app/dist/*.ipk
             native-app/dist/apps.json
+            native-app/dist/*.manifest.json
             native-app/homebrew/apps.json
+            native-app/homebrew/*.manifest.json
