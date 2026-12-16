@@ -167,9 +167,10 @@ into the IPK.
   bounded backlog trimming; `SS4S_PlayerSetWaitAudioVideoReady` is enabled on NDL v2. Output
   modules `ndl-webos4` and `ndl-webos5` are selected at runtime from the TV webOS version and
   shipped in `lib/`.
-- Input: raw `/dev/input/eventN` only (never `js0`), sysfs name/VID-PID discovery,
-  hotplug, ghost pad filtering, DualSense/DS4 legacy HID remap on webOS 4, remote scancodes
-  mapped to semantic `UiAction` / gamepad bits, PlayStation prompt detection.
+- Input: raw `/dev/input/eventN` only (never `js0`), sysfs name/VID-PID discovery, up to 4
+  pads in parallel (combined in each 60 Hz input report on one ordered channel), hotplug, ghost
+  pad filtering, DualSense/DS4 legacy HID remap on webOS 4, remote scancodes mapped to semantic
+  `UiAction` / gamepad bits, PlayStation prompt detection.
 
 ### UI, settings and platform rules
 

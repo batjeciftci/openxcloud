@@ -64,7 +64,7 @@ Release manifests are generated from the exact published IPK bytes (see
 | **Remote Play** | Linked Xbox consoles from your account stream directly over xHome; verified at 1080p60 on Xbox Series S. |
 | **Stream tuning** | Better xCloud-inspired controls: cloud region from the account's offering regions, stream language hint, H.264 Main/Baseline preference, opt-in 1080p HQ device profile, capability-first adaptive REMB bitrate with manual cap (capable 1080p60 Auto up to 20 Mbit/s, with Wi-Fi starting at 15 and ramping when clean; legacy 720p30 keeps 15 Mbit/s Ethernet/unknown and 12 Mbit/s Wi-Fi; adapting to loss or delivery-gap stalls; explicit caps win), IPv6 candidate preference with IPv4 fallback, RTT/gap-aware NACK/RTX recovery with bounded queues, and a metadata guard against resolution drops. |
 | **TV-first UI** | Neutral ink palette, one green accent, large TV-distance type, visible white focus rings, Cloud / Consoles / Settings tabs, Performance HUD with fps, bitrate, cap, ping, delivery gap, jitter, loss and module-reported video lag, session logs, stall hint, idle warning, confirmations, and a floating PiP with click-to-resume. Paused/background sessions suppress keyframe/PLI, RTCP/REMB, adaptive, RTP recovery and audio work while keepalive continues; resume re-applies the bitrate cap once. |
-| **Controllers and remote** | Raw evdev gamepads (DualSense, DualShock 4, Xbox, Switch, third-party), hotplug, D-pad/left-stick navigation, PlayStation prompt glyphs, layout/deadzone settings, Magic Remote pointer hover, and TV remote keys. Legacy webOS 4 Bluetooth pairing is built in; webOS 5+ uses the TV Bluetooth UI. |
+| **Controllers and remote** | Up to 4 raw evdev controllers together (DualSense, DualShock 4, Xbox, Switch, third-party) with hotplug, layout/deadzone settings, D-pad/left-stick navigation, and PlayStation prompt glyphs; all active pads' buttons/axes/triggers are sent in parallel in each 60 Hz input report over one ordered input channel. Remote Play lets controllers paired directly to the Xbox stay independent/local while the app's remote input covers up to 4 slots — up to 4 controllers from the TV in parallel; direct-to-console pads stay independent (console/game limits apply; most co-op games cap at 4). Magic Remote pointer hover and TV remote keys. Legacy webOS 4 Bluetooth pairing is built in; webOS 5+ uses the TV Bluetooth UI. |
 | **Localization** | English, Dutch, Turkish, French, German, Spanish, Italian, Portuguese, Polish, and Russian. Every locale is selectable in Settings, with English fallback for missing strings. |
 | **Architecture** | Pure C++17 hexagonal core (`core/domain`, `core/ports`, `core/application`) with inward-only adapters and documented residual port bridges; see [docs/HEXAGONAL.md](docs/HEXAGONAL.md). |
 
@@ -117,7 +117,6 @@ Run commands from `native-app/`:
 ./tools/build-deps.sh webos                  # TV libdatachannel + static libopus
 cmake -S . -B build/host -G Ninja && cmake --build build/host --target xcloud-native-host
 ./tools/build-webos.sh "$(cat ../VERSION)"   # cross-build IPK + Homebrew manifest
-./tools/build-webos.sh --preview 0.1.11      # local preview IPK with PREVIEW icon badge
 ```
 
 Release icons in `native-app/webos/app/` stay untouched. Preview builds use a numeric webOS
