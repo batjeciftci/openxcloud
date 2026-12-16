@@ -62,11 +62,11 @@ Release manifests are generated from the exact published IPK bytes (see
 |---|---|
 | **Cloud gaming** | Microsoft device-code sign-in, merged Game Pass / free-to-play / owned catalog, integrated search, Recently played / All / Game Pass / Free to play / Owned filters, entitlement badges, lazy cover art with a bounded disk cache. |
 | **Remote Play** | Linked Xbox consoles from your account stream directly over xHome; verified at 1080p60 on Xbox Series S. |
-| **Stream tuning** | Better xCloud-inspired controls: cloud region from the account's offering regions, stream language hint, H.264 Main/Baseline preference, opt-in 1080p HQ device profile, adaptive REMB bitrate with manual cap, IPv6 candidate preference with IPv4 fallback, and a metadata guard against resolution drops. |
-| **TV-first UI** | Neutral ink palette, one green accent, large TV-distance type, visible white focus rings, Cloud / Consoles / Settings tabs, performance HUD, session logs, idle warning, confirmations, and a floating PiP with click-to-resume. |
+| **Stream tuning** | Better xCloud-inspired controls: cloud region from the account's offering regions, stream language hint, H.264 Main/Baseline preference, opt-in 1080p HQ device profile, link-aware adaptive REMB bitrate with manual cap (Auto ceilings of 15 Mbit/s on Ethernet/unknown and 12 Mbit/s on Wi-Fi, adapting to loss or delivery-gap stalls), IPv6 candidate preference with IPv4 fallback, RTT/gap-aware NACK/RTX recovery with bounded queues, and a metadata guard against resolution drops. |
+| **TV-first UI** | Neutral ink palette, one green accent, large TV-distance type, visible white focus rings, Cloud / Consoles / Settings tabs, Performance HUD with fps, bitrate, cap, ping, delivery gap, jitter, loss and module-reported video lag, session logs, stall hint, idle warning, confirmations, and a floating PiP with click-to-resume. Paused/background sessions suppress keyframe/PLI/RTP/audio work while keepalive continues. |
 | **Controllers and remote** | Raw evdev gamepads (DualSense, DualShock 4, Xbox, Switch, third-party), hotplug, D-pad/left-stick navigation, PlayStation prompt glyphs, layout/deadzone settings, Magic Remote pointer hover, and TV remote keys. Legacy webOS 4 Bluetooth pairing is built in; webOS 5+ uses the TV Bluetooth UI. |
 | **Localization** | English, Dutch, Turkish, French, German, Spanish, Italian, Portuguese, Polish, and Russian. Every locale is selectable in Settings, with English fallback for missing strings. |
-| **Architecture** | Pure C++17 hexagonal core (`core/domain`, `core/ports`, `core/application`) with inward-only adapters; see [docs/HEXAGONAL.md](docs/HEXAGONAL.md). |
+| **Architecture** | Pure C++17 hexagonal core (`core/domain`, `core/ports`, `core/application`) with inward-only adapters and documented residual port bridges; see [docs/HEXAGONAL.md](docs/HEXAGONAL.md). |
 
 ## Supported TVs
 
@@ -96,14 +96,15 @@ Diagnostic logging is local and opt-in: create `conf/debug` or set `XS_DEBUG=1` 
 logging, the local `/tmp/xcloud-native.log` file and the local-only diagnostics bridge. The bridge
 listens only on an app-private mode-0600 Unix domain socket (`$HOME/conf/diagnostics.sock`), never on
 TCP/LAN, and is never started in a normal release run. It exposes sanitized logs/state snapshots,
-semantic UI automation over a virtual `InputSourcePort`, and redacted SDL UI or optional webOS
-composite screenshots to a host CLI over an SSH Unix-socket tunnel; tokens, device codes, emails,
-gamertags, IPs, MACs, serials and query secrets are redacted before leaving the process. There is no
-telemetry, external connection or OpenXCloud backend. Details, security boundaries and worker
-scenarios: [docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md). Debug logs can include console/game names
-and Bluetooth device details, so review them before sharing. On-screen session logs stay on the TV.
-Never paste tokens, account names, private IPs, or unredacted logs into public issues; report
-vulnerabilities privately per [SECURITY.md](SECURITY.md).
+semantic UI automation over a virtual `InputSourcePort` (exclusive TTL lease, 120 ms action rate
+limit, panic/resume), and redacted SDL UI or optional webOS composite screenshots to a host CLI
+over an SSH Unix-socket tunnel; tokens, device codes, emails, gamertags, IPs, MACs, serials and
+query secrets are redacted before leaving the process. There is no telemetry, external connection
+or OpenXCloud backend. Details, security boundaries and worker scenarios:
+[docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md). Debug logs can include console/game names and Bluetooth
+device details, so review them before sharing. On-screen session logs stay on the TV. Never paste
+tokens, account names, private IPs, or unredacted logs into public issues; report vulnerabilities
+privately per [SECURITY.md](SECURITY.md).
 
 ## Build and develop
 

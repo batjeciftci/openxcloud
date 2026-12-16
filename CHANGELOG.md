@@ -41,8 +41,16 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   fixtures remain the primary source for marketing screenshots.
 - Focused host tests for diagnostics redaction, bounded log ring, JSON/BMP/base64 framing, action
   validation/bounds, lease/rate-limit transitions, local Unix-socket request limits/timeouts and
-  CLI wait/scenario artifact handling; host suite now 470 C++ checks across four binaries plus 29
+  CLI wait/scenario artifact handling; host suite now 669 C++ checks across five binaries plus 29
   CLI checks.
+- P0 network tuning and HUD metrics: link-aware Auto bitrate ceilings (15 Mbit/s Ethernet/unknown,
+  12 Mbit/s Wi-Fi) with loss and delivery-gap adaptation, a clean-link ramp and a 2.5 Mbit/s floor
+  while explicit user caps stay authoritative; RTT/gap-aware NACK wait bounds and bounded reorder/
+  missing maps; startup UDP receive-buffer and link-type probes; a seven-line Performance HUD and
+  debug stats showing ping over the data channel, cap and reason, delivery gap (max/p95), jitter,
+  loss, RX buffer, keyframe age, queues and module-reported video lag; a one-time Wi-Fi stall hint
+  suggesting Ethernet or a lower bitrate. Host tests cover the pure policy, estimator, recovery
+  timing and HUD formatting/redaction.
 
 - Hexagonal / ports-and-adapters source layout: pure C++17 `core/domain`,
   `core/ports` and `core/application`, Xbox protocol anti-corruption layer
@@ -55,7 +63,9 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   vocabulary in core.
 - Host application tests using deterministic fake ports (catalog merge/search/recent,
   sign-in lifecycle, cloud/console session start/stop/background/PiP, navigation focus,
-  auth/session/storage/clock/window fakes, production i18n and media-sink policy): 470 checks total including diagnostics bridge and CLI tests.
+  auth/session/storage/clock/window fakes, production i18n and media-sink policy): 669 C++ checks
+  across five binaries total (plus 29 CLI checks) including diagnostics bridge and P0 network
+  policy tests.
 - `tools/render-ui-preview.sh` for deterministic host UI preview rendering from the new
   `app/preview/` + `adapters/ui/sdl/` paths; PiP hole alpha verified at 1080p and 720p.
 - Atomic `0600` settings persistence (`adapters/storage/file`, temp+fsync+rename) and
@@ -137,12 +147,17 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   longer floods keyframe requests.
 - Production webOS wiring now uses the port/use-case adapters (SignInUseCase,
   CatalogUseCase, SessionUseCase via StreamSessionAdapter, FileStorage, CurlHttpClient,
-  XboxArtworkClient, SdlWindow, PosixClock, PosixLog, OpusAudioDecoder/Ss4sSink), with
+  XboxArtworkClient, SdlWindow, PosixClock, PosixLog, AudioDecoder/Ss4sSink), with
   sibling-adapter includes removed except the documented transport -> protocol edge.
 - Cloud region changes defer while a live session pins tokens; background stream loop
   errors end the session safely; NDL v2 combined audio/video wait has a bounded audio-open
   fallback so video loads or fails cleanly. Diagnostic log files are debug-only
   (XS_DEBUG=1 or conf/debug), and privacy docs list STUN and Store catalog traffic.
+- Paused/background sessions now suppress periodic 5 s and loss/PLI-triggered keyframe
+  requests, RTP recovery (NACK/RTX/PLI), and audio decode/feed end-to-end through
+  `SessionUseCase` -> `StreamSessionAdapter` -> `Stream` (and `Ss4sSink`), while Stream's
+  internal keepalive loop continues; resuming clears background and requests one keyframe.
+  Policy, media-sink and session-use-case host tests cover this path.
 
 ### Better xCloud mapping
 

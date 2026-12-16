@@ -42,7 +42,8 @@ In scope (examples):
   `rootRequired: false`.
 - Dev diagnostics bridge issues when explicitly enabled with `conf/debug` or `XS_DEBUG=1`:
   listening beyond the app-private Unix socket, failing to redact tokens/codes/account data,
-  exposing raw input/shell commands, or writing captures outside the local git-ignored dir.
+  exposing raw input/shell commands, bypassing the exclusive lease/rate limit or panic/resume
+  isolation, or writing captures outside the local git-ignored dir.
 
 Out of scope:
 
@@ -61,7 +62,7 @@ Out of scope:
 
 | Version | Supported |
 |---|---|
-| Latest 1.x release | Yes — fixes ship in the next release |
+| Latest 1.x release | Yes: fixes ship in the next release |
 | 1.x older releases | Best effort; upgrade to latest |
 | 0.x pre-releases / prototype builds (`com.xboxcloud.native`) | No |
 

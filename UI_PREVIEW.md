@@ -26,10 +26,13 @@ dock is where the live NDL video plane appears on TV.
 Home has Cloud / Consoles / Settings tabs, an integrated Cloud search field, spotlight hero,
 a 5x2 rail with lazy artwork, and a floating bottom-right PiP dock. Search opens the on-screen
 keyboard directly and remembers the session query and results. Settings opens from row 0 every
-time, includes quality (Auto/720p/1080p/1080p HQ), frame rate, bitrate, codec, cloud region,
-IPv6 preference, audio buffer, language (System plus all ten supported locales), HUD/logs, and
-controller options. Dialogs guard quit, end session, sign out, and restore defaults; hover is a
-quiet secondary state that clears on navigation input and hides the cursor after 3 seconds.
+time, includes quality (Auto/720p/1080p/1080p HQ), frame rate, link-aware Auto/manual bitrate,
+codec, cloud region, IPv6 preference, audio buffer, language (System plus all ten supported
+locales), HUD/logs, and controller options. The Performance HUD fixture shows the current network
+metrics: fps, bitrate, cap and reason, data-channel ping, delivery gap (max/p95), jitter, loss,
+RX buffer, decoded frames/lag, keyframe age, queues and audio stats. Dialogs guard quit, end
+session, sign out, and restore defaults; hover is a quiet secondary state that clears on
+navigation input and hides the cursor after 3 seconds.
 
 ## Deterministic previews versus live device captures
 
@@ -54,9 +57,9 @@ native-app/tools/render-ui-preview.sh /tmp/xcloud-ui-preview \
 ```
 
 The renderer writes 32-bit BMPs with alpha preserved so PiP transparency can be verified. The
-checked-in `docs/ui-preview/*/*.png` files are flattened RGB PNG conversions (`magick input.bmp
--alpha off output.png` or equivalent), so the alpha 0 PiP hole appears as a dark rectangle in
-the PNGs. The overview JPEG is a contact-sheet composite of selected seeded PNGs. Set
-`XS_PREVIEW_FONTS` to override the font directory (for example a directory containing
-LG-style display fonts). The renderer source is `native-app/app/preview/ui_preview.cpp` and
-is not linked into shipping binaries.
+checked-in `docs/ui-preview/*/*.png` files are RGB PNGs flattened over black (`magick input.bmp
+-background black -alpha remove -alpha off -type TrueColor output.png` or equivalent), so the alpha
+0 PiP hole appears as black in the PNGs. The overview JPEG is a 1980x1276 labeled 4x4 contact
+sheet composed from the 1080p PNGs. Set `XS_PREVIEW_FONTS` to override the font directory (for
+example a directory containing LG-style display fonts). The renderer source is
+`native-app/app/preview/ui_preview.cpp` and is not linked into shipping binaries.

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "adapters/ui/sdl/screens.hpp"
+#include "core/application/hud_format.hpp"
 
 using namespace xs;
 
@@ -97,13 +98,13 @@ int main(int argc, char *argv[]) {
         std::vector<screens::SettingRow> settings_rows = {
             {"Video quality", "Auto (1080p)", "Auto picks 1080p on newer TVs and 720p on webOS 4. 1080p HQ requests the Tizen profile; some Xbox 360 titles may not support it.", false, ui::Icon::Display},
             {"Frame rate", "Auto (60 fps)", "Auto uses this TV's maximum decoder rate: 60 fps on webOS 5+, 30 fps on webOS 4.", false, ui::Icon::Gauge},
-            {"Maximum bitrate", "Auto", "Auto adapts the bitrate cap to network loss. Pick a limit if Wi-Fi stutters or breaks up.", false, ui::Icon::Signal},
+            {"Maximum bitrate", "Auto", "Auto caps at 15 Mbit/s on Ethernet and 12 Mbit/s on Wi-Fi, then adapts to loss or stalls. Ethernet is recommended; if Wi-Fi stutters, pick 10-15 Mbit/s or 720p.", false, ui::Icon::Signal},
             {"Video codec", "Auto", "Auto offers H.264 Main for 60 fps with Baseline fallback. Compatibility forces Baseline.", false, ui::Icon::Display},
             {"Audio buffer", "40 ms", "Raise it if you hear crackles; lower means less audio delay.", false, ui::Icon::Audio},
             {"Stream language", "System", "Language hint sent to the game stream.", false, ui::Icon::Globe},
             {"Cloud region", "Auto (weu)", "Choose a cloud server region; Auto uses the closest region. Applies after refresh or next launch.", false, ui::Icon::Globe},
             {"Prefer IPv6", "Off", "Try IPv6 server candidates first; IPv4 candidates stay available as fallback.", false, ui::Icon::Globe},
-            {"Performance HUD", "Off", "Shows live fps, bitrate, codec, region, decoder errors and packet loss while streaming.", false, ui::Icon::PictureInPicture},
+            {"Performance HUD", "Off", "Shows live fps, bitrate, cap, ping, codec, backend, region, delivery gap, jitter, loss and module-reported video lag while streaming.", false, ui::Icon::PictureInPicture},
             {"Controllers", "Manage", "View connected controllers; pair new ones in the TV's Bluetooth settings.", true, ui::Icon::Controller},
             {"Controller layout", "Xbox standard", "Remap A/B or X/Y for streaming; PS4/PS5 controllers show PlayStation prompts automatically.", false, ui::Icon::Layout},
             {"Controller deadzone", "4%", "Ignore small stick movement near the center.", false, ui::Icon::Target},
@@ -232,10 +233,44 @@ int main(int argc, char *argv[]) {
              }},
             {"hud", [&] {
                  clear_transparent(ui);
-                 screens::hud(ui, {"Performance  \xC2\xB7  Cloud gaming  \xC2\xB7  weu  \xC2\xB7  H.264 Main L4.2",
-                                   "Video  1920x1080  60.0 fps  14.8 Mbit/s  (cap Auto)",
-                                   "Frames  4200 received  \xC2\xB7  4198 decoded  \xC2\xB7  0 errors",
-                                   "RTP  6200 packets  \xC2\xB7  0 lost  \xC2\xB7  0 recovered  \xC2\xB7  0 nacks  \xC2\xB7  0 PLI"});
+                 application::HudInputs in;
+                 in.cloud = true;
+                 in.width = 1920;
+                 in.height = 1080;
+                 in.fps_tenths = 600;
+                 in.mbps_tenths = 148;
+                 in.decoded_frames = 4198;
+                 in.decoder_errors = 0;
+                 in.audio_dropped_ms_tenths = 0;
+                 in.audio_feed_errors = 0;
+                 in.video_latency_us = 42000;
+                 in.stats.region = "weu";
+                 in.stats.video_codec = "H.264 Main L4.2";
+                 in.stats.backend = "ndl-webos5";
+                 in.stats.rtt_valid = true;
+                 in.stats.rtt_ms = 24;
+                 in.stats.effective_cap_kbps = 15000;
+                 in.stats.cap_reason = CapReason::Auto;
+                 in.stats.window.window_ms = 3000;
+                 in.stats.window.arrival_packets = 300;
+                 in.stats.window.packets = 300;
+                 in.stats.window.max_gap_ms = 18;
+                 in.stats.window.p95_gap_ms = 12;
+                 in.stats.window.jitter_ms = 2;
+                 in.stats.window.loss_permille = 0;
+                 in.stats.receive_buffer_kib = 1024;
+                 in.stats.recovery.packets = 6200;
+                 in.stats.recovery.recovered = 0;
+                 in.stats.recovery.rtx = 0;
+                 in.stats.recovery.nacks = 0;
+                 in.stats.recovery.plis = 0;
+                 in.stats.keyframes = 12;
+                 in.stats.keyframe_age_valid = true;
+                 in.stats.keyframe_age_ms = 1234;
+                 in.stats.reorder_buffer = 0;
+                 in.stats.pending_missing = 0;
+                 in.stats.frame_queue = 0;
+                 screens::hud(ui, application::format_hud_lines(in, nullptr));
              }},
             {"log-overlay", [&] {
                  clear_transparent(ui);

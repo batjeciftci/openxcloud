@@ -8,8 +8,8 @@ compiled in but inert unless explicitly enabled with the existing developer opt-
 - `XS_DEBUG=1` environment variable, or
 - `conf/debug` file in the app directory.
 
-Without that opt-in, no socket, thread, ring buffer or hook is created: the release path has zero
-bridge overhead and no user-visible UI changes.
+Without that opt-in, no socket, thread, ring buffer or hook is created; the release app loop only
+checks null bridge pointers and has no user-visible UI changes.
 
 ## Architecture and security boundary
 
@@ -51,9 +51,10 @@ The app is normally launched by webOS. Two ways to opt in:
    that holds `settings.json`; never create `conf/` itself on a TV), then restart the app.
 2. Launch the binary manually with `XS_DEBUG=1`.
 
-The debug log line `[diag] Local diagnostics bridge ready at <path>` reports the exact socket path
-(it is also written to `/tmp/xcloud-native.log` when stderr is redirected by webOS). If the socket
-cannot be created (for example `conf/` is missing), the app logs a warning and continues normally.
+The debug log line `[diag] Local diagnostics bridge ready at <path> (0600 Unix socket)` reports the
+exact socket path (it is also written to `/tmp/xcloud-native.log` when stderr is redirected by
+webOS). If the socket cannot be created (for example `conf/` is missing), the app logs a warning
+and continues normally.
 
 ### SSH tunnel from the host
 
@@ -89,8 +90,8 @@ tools/xc-diag state --out .local/diag/state.json
 tools/xc-diag logs --since 0 --limit 100       # sanitized structured logs (query/filter/diff)
 tools/xc-diag logs --level error --tag auth --grep sign
 tools/xc-diag marker checkpoint-1 --detail "home loaded"
-tools/xc-diag screenshot --mode ui --name home # .local/diagnostics/home.png
-tools/xc-diag screenshot --mode full --name home-tv-composite
+tools/xc-diag screenshot --mode ui --name home # .local/diagnostics/home.png (account chip masked)
+tools/xc-diag screenshot --mode full --name settings-tv-composite
 tools/xc-diag screenshot --out .local/diag/foo.png
 ```
 
@@ -115,7 +116,9 @@ when the platform capture service is available.
   locale, cloud region, IPv6, HUD, logs, controller layout/deadzone).
 - `stream`: active/streaming/menu/PiP live/paused/background/cloud/item/region/dimensions/codec/
   cap, and `stats` (video frames/bytes/keyframes/audio packets, decoded/errors, dropped audio,
-  RTP packets/lost/recovered/nacks/PLIs).
+  RTP packets/lost/recovered/nacks/PLIs). `background` reflects the session background flag that
+  suppresses paused media work while Stream's keepalive continues; `pip_live` is live NDL PiP and
+  `pip_paused` is the paused fallback after an NDL resize failure.
 - `input`: capabilities list, physical gamepad presence/name, pointer state, virtual input pending
   count.
 - `signin`: waiting/code_ready/seconds_left/error only. The device code, verification URI and QR
@@ -157,9 +160,9 @@ strings). Aliases with underscores (`wait_state`, `wait_screen`, `wait_idle`) ar
 ### Leases, rate limiting and panic
 
 - `tools/xc-diag lock --owner worker-a --ttl 30` returns a lease token. While a lease is active,
-  `act` must carry `--lease TOKEN`; other workers get `lease_busy`, and single acts without a lease
-  are rejected. Leases expire after the TTL (clamped to 1..300 s, default 30 s), so a crashed worker
-  cannot hold the TV forever. `unlock --lease TOKEN` releases it early.
+  `act` must carry the matching `--lease TOKEN`; acts without a lease get `lease_busy` and stale
+  tokens get `lease_invalid`. Leases expire after the TTL (clamped to 1..300 s, default 30 s), so a
+  crashed worker cannot hold the TV forever. `unlock --lease TOKEN` releases it early.
 - Accepted actions are globally rate limited to one per 120 ms; rejected calls return
   `rate_limited` with `retry_ms`. Invalid actions and bad validation happen before the limiter
   consumes a slot.
@@ -237,9 +240,10 @@ Privacy rules for screenshots:
   (use the sanitized `logs` command or disable the log overlay). This is enforced by the app, not
   just the CLI.
 - Full composite capture is raw TV pixels and is refused on the sign-in screen, Home (account
-  chip), controller pairing and whenever a raw log panel is visible. Use it only on the local dev
-  TV with the test/dev profile, review it, and crop/redact account identifiers before keeping or
-  sharing it. Never commit account screenshots or publish them in issues/PRs.
+  chip), controller pairing and whenever a raw log panel is visible; the CLI `--mode full`
+  example above uses Settings so it is allowed. Use it only on the local dev TV with the
+  test/dev profile, review it, and crop/redact account identifiers before keeping or sharing it.
+  Never commit account screenshots or publish them in issues/PRs.
 - The CLI refuses to write outside `.local/`; `--mode full` output still needs human review before
   sharing. Never use real personal account data for marketing material.
 
