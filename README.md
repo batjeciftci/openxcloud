@@ -23,9 +23,6 @@ while you browse. The same core is built to grow onto Samsung Tizen and Android 
 the primary cross-build target and end-to-end TV verification is still pending. `1.0.0` is the first
 stable release once that legacy hardware pass completes.
 
-<p align="center"><img src="docs/ui-preview/1080p/home.png" alt="OpenXCloud Home with seeded preview artwork" width="820"></p>
-<p align="center"><sub>Seeded host preview. See <a href="UI_PREVIEW.md">UI_PREVIEW.md</a> for the full 1080p and 720p sets.</sub></p>
-
 ## Why OpenXCloud
 
 | | |
@@ -125,8 +122,7 @@ filename; see [native-app/README.md](native-app/README.md) and [docs/SEMVER.md](
 
 Developer reference, protocol notes, and build details live in
 [native-app/README.md](native-app/README.md). Architecture boundaries are documented in
-[docs/HEXAGONAL.md](docs/HEXAGONAL.md), deterministic UI renders are in
-[UI_PREVIEW.md](UI_PREVIEW.md), and the opt-in local diagnostics/preview bridge is in
+[docs/HEXAGONAL.md](docs/HEXAGONAL.md), and the opt-in local diagnostics/preview bridge is in
 [docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md).
 
 ## Contributing

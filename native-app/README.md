@@ -79,8 +79,7 @@ cmake --build build/host --target xcloud-native-host
   blue PREVIEW ribbon. It needs Python 3, Pillow and Liberation Sans Bold (override with
   `--font`); generated PNGs are committed so builds need no image tooling. See
   [`brand/README.md`](https://github.com/batjeciftci/openxcloud/blob/main/brand/README.md).
-- `tools/render-ui-preview.sh` renders deterministic 1080p/720p BMP UI previews on the host;
-  see [`UI_PREVIEW.md`](https://github.com/batjeciftci/openxcloud/blob/main/UI_PREVIEW.md).
+- `tools/render-ui-preview.sh` renders deterministic 1080p/720p BMP UI previews on the host.
 - `tools/xc-diag` and `tools/xc-diag-scenario` drive the opt-in local diagnostics bridge over an
   SSH Unix-socket tunnel and save sanitized artifacts under `.local/` only; see
   [`docs/DIAGNOSTICS.md`](https://github.com/batjeciftci/openxcloud/blob/main/docs/DIAGNOSTICS.md).

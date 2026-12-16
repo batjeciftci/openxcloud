@@ -247,11 +247,11 @@ Privacy rules for screenshots:
 - The CLI refuses to write outside `.local/`; `--mode full` output still needs human review before
   sharing. Never use real personal account data for marketing material.
 
-### Marketing screenshots versus live hardware verification
+### Preview renders versus live hardware verification
 
-- **Primary for reproducible marketing/preview images:** the deterministic host renderer
+- **Primary for reproducible preview images:** the deterministic host renderer
   `native-app/tools/render-ui-preview.sh` and `app/preview/ui_preview.cpp` with seeded/demo data.
-  Do not replace these with live-account screenshots; see `UI_PREVIEW.md`.
+  Do not replace these with live-account screenshots.
 - **Live bridge use:** hardware verification of things fixtures cannot prove (NDL video plane,
   codec negotiation, PiP overlay/plane resize, real input/focus/dialog transitions, device bug
   repros), using public game metadata/art with no personal account information and appropriate
