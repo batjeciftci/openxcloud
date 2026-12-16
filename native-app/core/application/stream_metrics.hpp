@@ -18,16 +18,9 @@ public:
     explicit StreamMetricsEstimator(uint32_t clock_rate_hz = 90000) : clock_rate_hz_(clock_rate_hz) {}
 
     void reset() {
-        for (uint32_t &bucket : gap_hist_) bucket = 0;
-        gap_count_ = 0;
-        max_gap_ms_ = 0;
-        last_gap_ms_ = 0;
+        reset_window();
         has_arrival_ = false;
         last_arrival_ms_ = 0;
-        arrival_count_ = 0;
-        has_transit_ = false;
-        last_transit_ = 0;
-        jitter_ticks_ = 0;
         baseline_ = {};
         window_started_ = false;
         window_start_ms_ = 0;
@@ -89,15 +82,27 @@ public:
     WindowMetrics take_window(int64_t now_ms, const RecoveryCounters &cumulative) {
         WindowMetrics out;
         fill(now_ms, cumulative, out);
-        const int64_t start = now_ms;
-        reset();
+        // Keep has_arrival_/last_arrival_ms_ so a delivery gap crossing the window boundary is
+        // measured in the new window; session/pause/reset paths call start()/reset() to clear it.
+        reset_window();
         window_started_ = true;
-        window_start_ms_ = start;
+        window_start_ms_ = now_ms;
         baseline_ = cumulative;
         return out;
     }
 
 private:
+    void reset_window() {
+        for (uint32_t &bucket : gap_hist_) bucket = 0;
+        gap_count_ = 0;
+        max_gap_ms_ = 0;
+        last_gap_ms_ = 0;
+        arrival_count_ = 0;
+        has_transit_ = false;
+        last_transit_ = 0;
+        jitter_ticks_ = 0;
+    }
+
     static uint32_t delta(uint64_t now, uint64_t before) {
         if (now <= before) return 0;
         const uint64_t d = now - before;

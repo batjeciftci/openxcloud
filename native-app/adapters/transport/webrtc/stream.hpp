@@ -23,6 +23,7 @@
 #include "core/application/network_policy.hpp"
 #include "core/ports/session_auth_port.hpp"
 #include "adapters/transport/webrtc/rtp_recovery.hpp"
+#include "adapters/transport/webrtc/stream_pause_control.hpp"
 #include "core/domain/console.hpp"
 #include "core/domain/input.hpp"
 #include "core/domain/stats.hpp"
@@ -86,12 +87,13 @@ public:
 
     bool running() const { return running_ && !ended_; }
     void request_keyframe();
-    // Paused/background state: suppresses keyframe requests, RTP recovery and audio decode/feed
-    // while keepalive and the session stay alive. Live PiP (picture_in_picture without background)
-    // keeps media flowing.
+    // Paused/background state: gates incoming media/RTCP before RTCP recovery/reception and
+    // suppresses keyframe requests, adaptive windows, REMB and audio decode/feed while keepalive
+    // and the session stay alive. Resume re-applies the cap once. Live PiP (picture_in_picture
+    // without background) keeps media flowing.
     void set_background(bool enabled);
     void set_picture_in_picture(bool enabled);
-    bool background() const { return paused_.load(); }
+    bool background() const { return pause_control_.paused(); }
 
     // TV remote virtual gamepad (gamepad 0 unless physical pads are connected).
     void send_gamepad(uint16_t buttons);
@@ -101,7 +103,7 @@ public:
     void clear_gamepad();
 
     StreamStats stats() const;
-    const RecoveryStats *recovery_stats() const { return recovery_ ? &recovery_->stats() : nullptr; }
+    const RecoveryStats *recovery_stats() const;
     // Current effective video bitrate cap in kbit/s (Auto ceiling, user cap or adaptive reduction).
     unsigned bitrate_cap_kbps() const { return bitrate_cap_kbps_.load(); }
     bool network_trouble() const { return network_trouble_.load(); }
@@ -129,7 +131,9 @@ private:
     void send_input_report();
     void queue_frame_metadata(uint32_t rtp_ts);
     void send_bitrate_cap();
+    void send_bitrate_cap_locked();
     void sample_rtt();
+    std::shared_ptr<RtpRecovery> recovery_shared() const;
     rtc::binary input_header(uint16_t report_type, size_t total);
     void end(EndReason why);
     void check_cancel() const {
@@ -142,6 +146,8 @@ private:
     bool home_mode_ = false;  // false = xCloud session, true = xHome Remote Play session
     std::string base_, session_path_, transfer_uri_;
 
+    // Declared before pc_ so media-handler gates referencing it cannot outlive it on teardown.
+    StreamPauseControl pause_control_;
     std::shared_ptr<rtc::PeerConnection> pc_;
     std::shared_ptr<rtc::Track> audio_, video_;
     std::shared_ptr<rtc::DataChannel> chat_, control_, input_, message_;
@@ -153,7 +159,9 @@ private:
     std::atomic<bool> input_dirty_{false};
     bool gathering_done_ = false;
     std::atomic<bool> handshake_done_{false}, keyframe_wanted_{false};
-    std::atomic<bool> paused_{false}, picture_in_picture_{false};
+    std::mutex pause_mutex_;
+    std::atomic<bool> picture_in_picture_{false};
+    mutable std::mutex recovery_mutex_;
     std::shared_ptr<RtpRecovery> recovery_;
     std::atomic<bool> running_{false}, ended_{false}, cancelled_{false};
     std::atomic<uint32_t> input_seq_{1};

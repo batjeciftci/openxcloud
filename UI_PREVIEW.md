@@ -9,7 +9,7 @@ dock is where the live NDL video plane appears on TV.
 
 - **1080p set (39 images):** [`docs/ui-preview/1080p/`](docs/ui-preview/1080p/)
 - **720p legacy set (39 images):** [`docs/ui-preview/720p/`](docs/ui-preview/720p/)
-- **Preview IPK:** `native-app/dist/io.github.batjeciftci.openxcloud_0.1.11-preview_arm.ipk`
+- **Preview IPK:** local-only build artifact at `native-app/dist/io.github.batjeciftci.openxcloud_0.1.11-preview_arm.ipk` (gitignored; not present in a clean checkout)
 
 ## What is covered
 

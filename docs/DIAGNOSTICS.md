@@ -117,8 +117,8 @@ when the platform capture service is available.
 - `stream`: active/streaming/menu/PiP live/paused/background/cloud/item/region/dimensions/codec/
   cap, and `stats` (video frames/bytes/keyframes/audio packets, decoded/errors, dropped audio,
   RTP packets/lost/recovered/nacks/PLIs). `background` reflects the session background flag that
-  suppresses paused media work while Stream's keepalive continues; `pip_live` is live NDL PiP and
-  `pip_paused` is the paused fallback after an NDL resize failure.
+  gates paused media/RTCP/REMB/adaptive work while Stream's keepalive continues; `pip_live` is live
+  NDL PiP and `pip_paused` is the paused fallback after an NDL resize failure.
 - `input`: capabilities list, physical gamepad presence/name, pointer state, virtual input pending
   count.
 - `signin`: waiting/code_ready/seconds_left/error only. The device code, verification URI and QR

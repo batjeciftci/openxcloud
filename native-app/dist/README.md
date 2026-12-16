@@ -21,17 +21,18 @@ Hexagonal ports-and-adapters architecture, enforced by CMake target boundaries a
 | Path | Role |
 |---|---|
 | `core/domain/` | Pure C++17 semantic types: Game, GamePass, Console, Session, PlayerProfile, Gamepad, UiAction, StreamStats snapshot, errors. No OS/JSON/wire names, no atomics. |
-| `core/ports/` | Port interfaces: Auth, SessionAuth, Catalog, Session, Signaling, Transport, media sinks, AudioDecoder, Input, Window, Storage, HTTP, Clock, Log, Artwork. |
-| `core/application/` | Pure use cases/policy: catalog merge/filter/search/recent, navigation focus, Home tab navigation, paused-PiP/audio fallback policy, settings policy. |
+| `core/ports/` | Port interfaces: Auth, SessionAuth, Catalog, Session, Signaling, Transport, media sinks, AudioDecoder, Input, Window, Storage, HTTP, Clock, Log, Artwork, Diagnostics. |
+| `core/application/` | Pure use cases/policy: catalog merge/filter/search/recent, navigation focus, Home tab navigation, link-aware network policy/stream metrics/HUD formatting, paused-background suppression and NDL v2 audio fallback policy, settings policy, diagnostics redaction and semantic action validation/lease/rate limiting. |
 | `adapters/protocol/xbox/` | Xbox anti-corruption layer: Auth (`AuthPort` + `SessionAuthPort`), `XboxCatalogClient`, `XboxArtworkClient`, libcurl `CurlHttpClient`, wire parsers/endpoints/SDP-ICE-control envelopes. |
-| `adapters/transport/webrtc/` | libdatachannel peer/session stream, data channels + input reports, RTP NACK/RTX recovery, `OpusAudioDecoder`, `StreamSessionAdapter`. |
-| `adapters/platform/webos/` | SS4S/NDL `Ss4sSink`, `SdlWindow`, capability probe/output module selection, `cloudgame_active`, app paths, Luna/Bluetooth pairing helpers. |
+| `adapters/transport/webrtc/` | libdatachannel peer/session stream, data channels + input reports, RTP NACK/RTX/PLI recovery with bounded maps, `AudioDecoder` (Opus to PCM), partial `StreamSessionAdapter` bridge. |
+| `adapters/platform/webos/` | SS4S/NDL `Ss4sSink`, `SdlWindow`, capability probe/output module selection, network link + UDP receive-buffer probe, `cloudgame_active`, app paths, Luna/Bluetooth pairing helpers, dev-only `executeOneShot` composite capture helper. |
 | `adapters/platform/posix/` | `PosixLog` (`LogPort` + ring buffer) and `PosixClock` (`ClockPort`). |
-| `adapters/input/evdev/`, `input/remote/` | Raw evdev gamepad source/discovery; remote and Magic Remote scancode to semantic `UiAction`. |
+| `adapters/input/evdev/`, `input/remote/`, `input/virtual/` | Raw evdev gamepad source/discovery; remote and Magic Remote scancode to semantic `UiAction`; dev-only virtual `InputSourcePort` for semantic UI automation. |
+| `adapters/diagnostics/local/` | Opt-in local-only Unix-socket diagnostics bridge: bounded sanitized log ring, line-framed JSON protocol, state/screenshot/action commands, lease, rate limit and panic. Never binds TCP/LAN. |
 | `adapters/ui/sdl/` | SDL renderer, theme tokens, screens/presenters, procedural icons/artwork, i18n table, artwork cache over `ArtworkPort`. |
 | `adapters/storage/file/` | Atomic `0600` token/settings writes (temp+fsync+rename), JSON settings store, `FileStorage : StoragePort`. |
 | `adapters/fake/` | Deterministic in-memory fakes for ports (host tests). |
-| `app/webos/` | webOS composition root (`main_webos.cpp`): probes capabilities, wires ports/use cases/adapters, runs the UI loop. |
+| `app/webos/` | webOS composition root (`main_webos.cpp`): probes capabilities, wires ports/use cases/adapters, starts the diagnostics bridge only with the explicit debug opt-in, runs the UI loop. |
 | `app/host/`, `app/preview/` | Desktop host protocol client and BMP UI preview renderer (not shipped). |
 | `webos/app/` | Manifest and icons staged into the IPK. |
 
@@ -63,6 +64,9 @@ cmake --build build/host --target xcloud-native-host
   `ipkUrl` from the release tag unless a URL base is passed.
 - `tools/render-ui-preview.sh` renders deterministic 1080p/720p BMP UI previews on the host;
   see [`UI_PREVIEW.md`](https://github.com/batjeciftci/openxcloud/blob/main/UI_PREVIEW.md).
+- `tools/xc-diag` and `tools/xc-diag-scenario` drive the opt-in local diagnostics bridge over an
+  SSH Unix-socket tunnel and save sanitized artifacts under `.local/` only; see
+  [`docs/DIAGNOSTICS.md`](https://github.com/batjeciftci/openxcloud/blob/main/docs/DIAGNOSTICS.md).
 
 Dependency provenance: libdatachannel v0.25.0, SS4S @ `dfba721`, Opus v1.5.2,
 webosbrew/SDL-webOS 2.30.12-webos.5, stb, Nayuki qrcodegen v1.8.0; licences are staged
@@ -114,8 +118,16 @@ into the IPK.
   (objects or strings, `a=` stripped, `end-of-candidates` ignored). Prefer IPv6 reorders
   mixed-family candidates IPv6-first with descending priorities, keeping IPv4 fallback.
   xHome Teredo candidates expand to embedded IPv4 host candidates.
-- Media path: `H264RtpDepacketizer` <- `RtpRecovery` (NACK/RTX/in-order release, PLI) <-
-  `RtcpReceivingSession`; Opus depacketizer to software `OpusAudioDecoder` to PCM at NDL.
+- Media path: `H264RtpDepacketizer` <- `RtpRecovery` (RTT/gap-aware NACK, RTX, bounded reorder and
+  missing maps, in-order release, PLI) <- `RtcpReceivingSession` <- paused media gate (drops
+  incoming RTP/RTCP while backgrounded before RTCP reports/REMB and recovery run); Opus depacketizer
+  to software `AudioDecoder` to PCM at NDL. `Stream` owns the internal 5 s keyframe, 3 s
+  REMB/adaptive bitrate and configured keepalive loop; Auto bitrate starts at a link-aware ceiling
+  (15 Mbit/s Ethernet/unknown, 12 Mbit/s Wi-Fi) with loss and delivery-gap reductions (delivery
+  gaps crossing the 3 s window boundary are preserved) and clean-link ramp.
+  `StreamSessionAdapter`'s `SignalingPort`/`TransportPort` methods are a residual bridge
+  (no-op/empty/failure stubs; see `docs/HEXAGONAL.md`); start/stop, background/PiP forwarding,
+  keyframe requests, stats snapshot and network-trouble state are wired.
 - Data channels: message handshake (`Handshake` / `HandshakeAck` with random UUID),
   control `authorizationRequest` + `gamepadChanged`, input 15-byte `ClientMetadata`,
   six message envelopes (systemUi, install id, orientation, touch input, capabilities,
@@ -123,13 +135,18 @@ into the IPK.
   Inbound `serverInitiatedDisconnect` warnings and `ShowMessageDialog` are acknowledged
   with `TransactionComplete`; `ServerMetadata`/`Vibration` are parsed for diagnostics.
 - SS4S/NDL: video opens on the first IDR/SPS keyframe with configured hints; Annex B AUs
-  feed hardware decode (`FRAME_START|FRAME_END`, `KEYFRAME`). PiP moves the hardware plane
-  via runtime-resolved `NDL_DirectVideoSetArea`, falling back to paused card on failure.
-  Paused/background sessions suppress keyframe requests. On NDL v2 combined audio+video wait,
-  a bounded fallback opens audio proactively, reloads video-only if audio is unavailable, or
-  fails cleanly after the deadline. Opus to PCM is fed to NDL with bounded backlog trimming;
-  `SS4S_PlayerSetWaitAudioVideoReady` is enabled on NDL v2. Output modules `ndl-webos4` and
-  `ndl-webos5` are selected at runtime from the TV webOS version and shipped in `lib/`.
+  feed hardware decode (`FRAME_START|FRAME_END`, `KEYFRAME`). Live PiP moves the hardware plane
+  via runtime-resolved `NDL_DirectVideoSetArea`; if that fails the app pauses the stream and
+  shows the paused card. Paused/background sessions drop incoming media/RTCP before
+  `RtcpReceivingSession`, suppress periodic/ad-hoc keyframes, adaptive windows, REMB and audio
+  decode/feed end-to-end through `SessionUseCase` -> `StreamSessionAdapter` -> `Stream` (and
+  `Ss4sSink`), while the internal keepalive loop continues; resume clears background, re-applies
+  the current bitrate cap once and requests one keyframe. On NDL v2
+  combined audio+video wait, a bounded fallback opens audio proactively, reloads video-only if
+  audio is unavailable, or fails cleanly after the deadline. Opus to PCM is fed to NDL with
+  bounded backlog trimming; `SS4S_PlayerSetWaitAudioVideoReady` is enabled on NDL v2. Output
+  modules `ndl-webos4` and `ndl-webos5` are selected at runtime from the TV webOS version and
+  shipped in `lib/`.
 - Input: raw `/dev/input/eventN` only (never `js0`), sysfs name/VID-PID discovery,
   hotplug, ghost pad filtering, DualSense/DS4 legacy HID remap on webOS 4, remote scancodes
   mapped to semantic `UiAction` / gamepad bits, PlayStation prompt detection.
@@ -155,8 +172,14 @@ into the IPK.
 - Profile/UI never displays the Microsoft account email; only gamertag, display name,
   real name and gamerpic are used.
 - Logging is local and opt-in: `conf/debug` or `XS_DEBUG=1` enables debug level and writes
-  `/tmp/xcloud-native.log`. Debug logs may contain console/game names and Bluetooth details;
-  never paste unredacted logs or tokens into public issues.
+  `/tmp/xcloud-native.log`. The same opt-in starts the local-only diagnostics bridge on
+  `$HOME/conf/diagnostics.sock` (mode 0600, Unix socket only, never TCP/LAN). It provides
+  sanitized logs/state snapshots, semantic UI automation through a virtual `InputSourcePort`
+  serialized by an exclusive TTL lease and 120 ms action rate limit with panic/resume, and
+  redacted UI or optional full composite screenshots; no telemetry, external connection or
+  backend is added. See `docs/DIAGNOSTICS.md` for the CLI, SSH tunnel, privacy rules,
+  lease/rate-limit/panic and screenshot caveats. Debug logs may contain console/game names and
+  Bluetooth details; never paste unredacted logs or tokens into public issues.
 
 ## Verification
 
@@ -164,13 +187,16 @@ into the IPK.
 cd native-app && ./tests/run-host-tests.sh
 ```
 
-Current host suite: **233 checks, 0 failures** across three host binaries (protocol wire
-parsing + catalog merge/recent/filter/search + sign-in/session/navigation use cases + fake
-ports + input layout/deadzone + gamepad discovery + session URLs/SDP + UUID; pure
-application tests including Home three-way tab navigation, paused-PiP/audio fallback policy,
-and locale selector/fallback against the real `i18n.cpp`; production `Ss4sSink` test proving
-background frames do not request keyframes). `tools/check-core-boundaries.sh` verifies core
-purity and rejects adapter-to-adapter includes except the documented
+Current host suite: **711 C++ checks, 0 failures** across five host binaries plus **29 CLI
+checks** (protocol wire parsing + catalog merge/recent/filter/search + sign-in/session/navigation
+use cases + fake ports + input layout/deadzone + gamepad discovery + session URLs/SDP + UUID; pure
+application tests including Home three-way tab navigation, paused-background/audio fallback policy,
+and locale selector/fallback against the real `i18n.cpp`; P0 network policy, stream metrics
+(including cross-window delivery gaps), recovery timing, pause/resume control and HUD
+formatting/redaction tests; production `Ss4sSink` test proving background
+frames do not request keyframes; diagnostics redaction/ring/framing/action/lease and Unix-socket
+request/timeout tests plus mock-bridge CLI wait/scenario tests). `tools/check-core-boundaries.sh`
+verifies core purity and rejects adapter-to-adapter includes except the documented
 `transport/webrtc -> protocol/xbox` edge; CMake target `check-core-boundaries` runs it
 before building `xc_core`. Cross-build with the webOS toolchain produces the IPK under
 `dist/`; device behaviour (NDL, evdev, Bluetooth2, SDL lifecycle) is verified on a TV or

@@ -119,10 +119,12 @@ into the IPK.
   mixed-family candidates IPv6-first with descending priorities, keeping IPv4 fallback.
   xHome Teredo candidates expand to embedded IPv4 host candidates.
 - Media path: `H264RtpDepacketizer` <- `RtpRecovery` (RTT/gap-aware NACK, RTX, bounded reorder and
-  missing maps, in-order release, PLI) <- `RtcpReceivingSession`; Opus depacketizer to software
-  `AudioDecoder` to PCM at NDL. `Stream` owns the internal 5 s keyframe, 3 s REMB/adaptive
-  bitrate and configured keepalive loop; Auto bitrate starts at a link-aware ceiling (15 Mbit/s
-  Ethernet/unknown, 12 Mbit/s Wi-Fi) with loss and delivery-gap reductions and clean-link ramp.
+  missing maps, in-order release, PLI) <- `RtcpReceivingSession` <- paused media gate (drops
+  incoming RTP/RTCP while backgrounded before RTCP reports/REMB and recovery run); Opus depacketizer
+  to software `AudioDecoder` to PCM at NDL. `Stream` owns the internal 5 s keyframe, 3 s
+  REMB/adaptive bitrate and configured keepalive loop; Auto bitrate starts at a link-aware ceiling
+  (15 Mbit/s Ethernet/unknown, 12 Mbit/s Wi-Fi) with loss and delivery-gap reductions (delivery
+  gaps crossing the 3 s window boundary are preserved) and clean-link ramp.
   `StreamSessionAdapter`'s `SignalingPort`/`TransportPort` methods are a residual bridge
   (no-op/empty/failure stubs; see `docs/HEXAGONAL.md`); start/stop, background/PiP forwarding,
   keyframe requests, stats snapshot and network-trouble state are wired.
@@ -135,10 +137,11 @@ into the IPK.
 - SS4S/NDL: video opens on the first IDR/SPS keyframe with configured hints; Annex B AUs
   feed hardware decode (`FRAME_START|FRAME_END`, `KEYFRAME`). Live PiP moves the hardware plane
   via runtime-resolved `NDL_DirectVideoSetArea`; if that fails the app pauses the stream and
-  shows the paused card. Paused/background sessions suppress periodic 5 s and PLI-triggered
-  keyframe requests, RTP recovery/NACK/RTX and audio decode/feed end-to-end through
-  `SessionUseCase` -> `StreamSessionAdapter` -> `Stream` (and `Ss4sSink`), while the internal
-  keepalive loop continues; resume clears background and requests one keyframe. On NDL v2
+  shows the paused card. Paused/background sessions drop incoming media/RTCP before
+  `RtcpReceivingSession`, suppress periodic/ad-hoc keyframes, adaptive windows, REMB and audio
+  decode/feed end-to-end through `SessionUseCase` -> `StreamSessionAdapter` -> `Stream` (and
+  `Ss4sSink`), while the internal keepalive loop continues; resume clears background, re-applies
+  the current bitrate cap once and requests one keyframe. On NDL v2
   combined audio+video wait, a bounded fallback opens audio proactively, reloads video-only if
   audio is unavailable, or fails cleanly after the deadline. Opus to PCM is fed to NDL with
   bounded backlog trimming; `SS4S_PlayerSetWaitAudioVideoReady` is enabled on NDL v2. Output
@@ -184,12 +187,13 @@ into the IPK.
 cd native-app && ./tests/run-host-tests.sh
 ```
 
-Current host suite: **669 C++ checks, 0 failures** across five host binaries plus **29 CLI
+Current host suite: **711 C++ checks, 0 failures** across five host binaries plus **29 CLI
 checks** (protocol wire parsing + catalog merge/recent/filter/search + sign-in/session/navigation
 use cases + fake ports + input layout/deadzone + gamepad discovery + session URLs/SDP + UUID; pure
 application tests including Home three-way tab navigation, paused-background/audio fallback policy,
-and locale selector/fallback against the real `i18n.cpp`; P0 network policy, stream metrics,
-recovery timing and HUD formatting/redaction tests; production `Ss4sSink` test proving background
+and locale selector/fallback against the real `i18n.cpp`; P0 network policy, stream metrics
+(including cross-window delivery gaps), recovery timing, pause/resume control and HUD
+formatting/redaction tests; production `Ss4sSink` test proving background
 frames do not request keyframes; diagnostics redaction/ring/framing/action/lease and Unix-socket
 request/timeout tests plus mock-bridge CLI wait/scenario tests). `tools/check-core-boundaries.sh`
 verifies core purity and rejects adapter-to-adapter includes except the documented

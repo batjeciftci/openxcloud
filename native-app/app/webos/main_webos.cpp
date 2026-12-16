@@ -1803,8 +1803,7 @@ private:
             }
         }
         if (ok && paused) {
-            sink_.set_background(false);
-            if (stream_) stream_->request_keyframe();
+            sink_.set_background(false);  // queues the single resume keyframe request consumed by watch_stream()
         }
         if (!ok) {
             stop_stream();

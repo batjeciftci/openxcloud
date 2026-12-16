@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 
+#include "adapters/transport/webrtc/stream_pause_control.hpp"
 #include "core/application/hud_format.hpp"
 #include "core/application/network_policy.hpp"
 #include "core/application/stream_metrics.hpp"
@@ -136,6 +137,106 @@ static void test_estimator() {
     WindowMetrics rw = rtx.take_window(1100, {});
     CHECK(rw.jitter_ms <= 1u);
     CHECK_EQ(rw.max_gap_ms, 620u);
+
+    // A delivery stall crossing the adaptive window boundary must reach the gap guard.
+    StreamMetricsEstimator boundary;
+    boundary.start(0, {});
+    for (int i = 0; i < 10; i++) boundary.on_packet(i * 20, static_cast<uint32_t>(i * 1800));
+    WindowMetrics before = boundary.take_window(1000, {});
+    CHECK_EQ(before.max_gap_ms, 20u);
+    boundary.on_packet(180 + 1920, 10 * 1800);
+    CHECK_EQ(boundary.last_gap_ms(), 1920u);
+    WindowMetrics after = boundary.take_window(3000, {});
+    CHECK_EQ(after.arrival_packets, 1u);
+    CHECK_EQ(after.max_gap_ms, 1920u);
+    NetworkPolicy gap_policy;
+    gap_policy.configure(0, LinkHint::Ethernet);
+    CapDecision stall = gap_policy.observe(after);
+    CHECK(stall.gap_reduction);
+    CHECK_EQ(stall.effective_kbps, 12000u);
+
+    // Normal cadence across a window boundary: the first gap is measured in the new window.
+    StreamMetricsEstimator cross;
+    cross.start(0, {});
+    int64_t cross_at = 0;
+    uint32_t cross_ts = 0;
+    for (int i = 0; i < 50; i++) {
+        cross.on_packet(cross_at, cross_ts);
+        cross_at += 20;
+        cross_ts += 1800;
+    }
+    cross.take_window(1000, {});
+    cross.on_packet(1000, cross_ts);
+    cross_ts += 1800;
+    cross.on_packet(1020, cross_ts);
+    WindowMetrics cw = cross.take_window(1100, {});
+    CHECK_EQ(cw.arrival_packets, 2u);
+    CHECK_EQ(cw.max_gap_ms, 20u);
+    CHECK_EQ(cw.p95_gap_ms, 20u);
+
+    // Cross-window p95 keeps the 10% 90 ms tail, including the first gap after the boundary.
+    StreamMetricsEstimator cross_p95;
+    cross_p95.start(0, {});
+    cross_p95.on_packet(980, 0);
+    cross_p95.take_window(1000, {});
+    int64_t cp_at = 980;
+    uint32_t cp_ts = 0;
+    for (int i = 0; i <= 100; i++) {
+        const int gap = (i % 10 == 0) ? 90 : 16;
+        cp_at += gap;
+        cp_ts += static_cast<uint32_t>(gap * 90);
+        cross_p95.on_packet(cp_at, cp_ts);
+    }
+    WindowMetrics cpw = cross_p95.take_window(cp_at + 1, {});
+    CHECK(cpw.p95_gap_ms >= 90u);
+    CHECK_EQ(cpw.max_gap_ms, 90u);
+
+    // Pause/session reset clears the arrival baseline so resume never reports a fake huge gap.
+    StreamMetricsEstimator resumed;
+    resumed.start(0, {});
+    resumed.on_packet(100, 0);
+    resumed.start(5000, {});
+    resumed.on_packet(9000, 0);
+    WindowMetrics rw2 = resumed.take_window(10000, {});
+    CHECK_EQ(rw2.max_gap_ms, 0u);
+}
+
+static void test_stream_pause_control() {
+    using Control = StreamPauseControl;
+    Control control;
+    CHECK(!control.paused());
+    CHECK(control.media_allowed());
+    CHECK(!control.cap_reapply_pending());
+    CHECK(control.set_background(false) == Control::Transition::None);  // repeated active state
+    CHECK(!control.take_cap_reapply());
+    CHECK(control.set_background(true) == Control::Transition::Paused);
+    CHECK(control.paused());
+    CHECK(!control.media_allowed());  // paused gate drops incoming RTP/RTCP
+    CHECK(!control.cap_reapply_pending());
+    CHECK(!control.take_cap_reapply());  // no REMB/adaptive work while paused
+    CHECK(control.set_background(true) == Control::Transition::None);
+    CHECK(control.set_background(false) == Control::Transition::Resumed);
+    CHECK(control.media_allowed());
+    CHECK(control.cap_reapply_pending());
+    CHECK(control.take_cap_reapply());  // resume re-applies the cap exactly once
+    CHECK(!control.cap_reapply_pending());
+    CHECK(!control.take_cap_reapply());
+    CHECK(control.set_background(false) == Control::Transition::None);  // no duplicate resume
+    CHECK(!control.cap_reapply_pending());
+    // A cap sent from after_handshake clears a pending resume request.
+    CHECK(control.set_background(true) == Control::Transition::Paused);
+    CHECK(control.set_background(false) == Control::Transition::Resumed);
+    CHECK(control.cap_reapply_pending());
+    control.note_cap_sent();
+    CHECK(!control.cap_reapply_pending());
+    CHECK(!control.take_cap_reapply());
+    // Pausing cancels an unapplied resume request; the next resume arms one again.
+    CHECK(control.set_background(true) == Control::Transition::Paused);
+    CHECK(control.set_background(false) == Control::Transition::Resumed);
+    CHECK(control.set_background(true) == Control::Transition::Paused);
+    CHECK(!control.cap_reapply_pending());
+    CHECK(control.set_background(false) == Control::Transition::Resumed);
+    CHECK(control.take_cap_reapply());
 }
 
 static void test_recovery_timing() {
@@ -396,6 +497,7 @@ static void test_hud_format() {
 
 int main() {
     test_estimator();
+    test_stream_pause_control();
     test_recovery_timing();
     test_network_policy();
     test_hud_format();

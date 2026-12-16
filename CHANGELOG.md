@@ -41,7 +41,7 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   fixtures remain the primary source for marketing screenshots.
 - Focused host tests for diagnostics redaction, bounded log ring, JSON/BMP/base64 framing, action
   validation/bounds, lease/rate-limit transitions, local Unix-socket request limits/timeouts and
-  CLI wait/scenario artifact handling; host suite now 669 C++ checks across five binaries plus 29
+  CLI wait/scenario artifact handling; host suite now 711 C++ checks across five binaries plus 29
   CLI checks.
 - P0 network tuning and HUD metrics: link-aware Auto bitrate ceilings (15 Mbit/s Ethernet/unknown,
   12 Mbit/s Wi-Fi) with loss and delivery-gap adaptation, a clean-link ramp and a 2.5 Mbit/s floor
@@ -63,7 +63,7 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   vocabulary in core.
 - Host application tests using deterministic fake ports (catalog merge/search/recent,
   sign-in lifecycle, cloud/console session start/stop/background/PiP, navigation focus,
-  auth/session/storage/clock/window fakes, production i18n and media-sink policy): 669 C++ checks
+  auth/session/storage/clock/window fakes, production i18n and media-sink policy): 711 C++ checks
   across five binaries total (plus 29 CLI checks) including diagnostics bridge and P0 network
   policy tests.
 - `tools/render-ui-preview.sh` for deterministic host UI preview rendering from the new
@@ -153,11 +153,19 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   errors end the session safely; NDL v2 combined audio/video wait has a bounded audio-open
   fallback so video loads or fails cleanly. Diagnostic log files are debug-only
   (XS_DEBUG=1 or conf/debug), and privacy docs list STUN and Store catalog traffic.
-- Paused/background sessions now suppress periodic 5 s and loss/PLI-triggered keyframe
-  requests, RTP recovery (NACK/RTX/PLI), and audio decode/feed end-to-end through
-  `SessionUseCase` -> `StreamSessionAdapter` -> `Stream` (and `Ss4sSink`), while Stream's
-  internal keepalive loop continues; resuming clears background and requests one keyframe.
-  Policy, media-sink and session-use-case host tests cover this path.
+- Paused/background sessions now drop incoming media/RTCP before `RtcpReceivingSession`,
+  suppress periodic/ad-hoc keyframe requests, adaptive windows, REMB and audio decode/feed
+  end-to-end through `SessionUseCase` -> `StreamSessionAdapter` -> `Stream` (and `Ss4sSink`),
+  while Stream's internal keepalive loop continues; resuming clears background, re-applies the
+  current bitrate cap once and requests one keyframe. Policy, media-sink, session-use-case and
+  pause-control host tests cover this path.
+- Delivery gaps crossing the 3 s adaptive metrics window are preserved (the arrival baseline resets
+  only on session/pause/reset paths), so a stall spanning a window boundary still reaches the gap
+  guard and one-time stall hint. Host estimator tests cover cross-window gaps and p95.
+- Debug state snapshots are safe while a session is still starting: `Stream::stats` and
+  `recovery_stats` publish the recovery estimator under a mutex instead of racing `setup_peer`.
+- Resuming a paused PiP session no longer sends duplicate keyframe requests; the sink queues one
+  request consumed by the stream loop.
 
 ### Better xCloud mapping
 

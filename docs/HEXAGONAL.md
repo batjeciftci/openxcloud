@@ -88,7 +88,7 @@ input queue and production input handlers; release mode never constructs or star
 | Settings persistence | `FileStorage : StoragePort` with `settings_store` text serialization |
 | Account token persistence and region pinning | `Auth` over `StoragePort`; region changes defer while a live session pins cached tokens |
 | Window and gamepad-exclusive hint | `SdlWindow : WindowPort` (`cloudgame_active` only on webOS >= 8.3 while streaming) |
-| Media output | `Ss4sSink : MediaSinkPort` receives an `AudioDecoder : AudioDecoderPort` constructed in the composition root: H.264 to SS4S/NDL and Opus to PCM inside the sink. `Stream::set_background` suppresses periodic keyframe/PLI requests, RTP recovery and audio decode/feed while its keepalive continues; `Ss4sSink::set_background` also suppresses video/audio feed and keyframe requests. Live PiP is driven by the app loop moving the NDL plane (`set_display_area`); `Stream::set_picture_in_picture` only records its flag. Paused PiP fallback sets both sink and session background after an NDL area failure, and `media_policy.hpp` holds the shared policy plus bounded NDL v2 audio-open fallback |
+| Media output | `Ss4sSink : MediaSinkPort` receives an `AudioDecoder : AudioDecoderPort` constructed in the composition root: H.264 to SS4S/NDL and Opus to PCM inside the sink. `Stream::set_background` drops incoming media/RTCP before `RtcpReceivingSession` and suppresses periodic/ad-hoc keyframe/PLI requests, adaptive windows, REMB and audio decode/feed while its keepalive continues; resume re-applies the bitrate cap once. `Ss4sSink::set_background` also suppresses video/audio feed and keyframe requests. Live PiP is driven by the app loop moving the NDL plane (`set_display_area`); `Stream::set_picture_in_picture` only records its flag. Paused PiP fallback sets both sink and session background after an NDL area failure, and `media_policy.hpp` holds the shared policy plus bounded NDL v2 audio-open fallback |
 | Artwork metadata and images | `ArtService` over `XboxArtworkClient : ArtworkPort` backed by `CurlHttpClient : HttpPort` |
 | Logging and refresh clock | `PosixLog : LogPort` normally (or `DebugLogSink : LogPort` wrapping it in debug mode); `PosixClock : ClockPort` for Home refresh scheduling |
 | Settings list and Home tabs | `navigate_focus` and `home_navigation.hpp` pure helpers |
@@ -116,7 +116,8 @@ Known remaining boundaries, stated plainly:
   internally, and `Stream::stop` deletes the Xbox session.
 - `Stream::set_picture_in_picture` stores a flag but does not alter transport behavior. Live PiP
   works through the app loop and `Ss4sSink::set_display_area`; paused PiP fallback is what sets the
-  background flags that suppress keyframes, RTP recovery and audio while keepalive continues.
+  background flags that gate incoming media/RTCP and suppress keyframes, adaptive bitrate/REMB,
+  RTP recovery and audio while keepalive continues.
 - The app loop still takes the SDL `ui::Ui` presenter and owns `EvdevGamepad`; those are
   composition-root UI/input surfaces, not core dependencies.
 - The debug diagnostics bridge is compiled into `xcloud-native` but constructed only when
@@ -168,7 +169,8 @@ native-app/
       http.*                     libcurl helpers + CurlHttpClient (HttpPort)
     transport/webrtc/
       stream.*                   libdatachannel session/peer, data channels, input reports, link-aware
-                                 adaptive bitrate, keepalive loop, background media suppression
+                                 adaptive bitrate, keepalive loop, background media gate/suppression
+      stream_pause_control.hpp   paused/resume transition, media gate flag and one-shot cap re-apply state
       stream_session_adapter.*   partial Session/Signaling/Transport port bridge over Stream
       rtp_recovery.*             RTCP NACK/RTX/PLI recovery with bounded reorder/missing maps
       audio_decoder.*            AudioDecoder (AudioDecoderPort), Opus to S16LE 48 kHz stereo PCM
@@ -270,11 +272,12 @@ not linked into shipping binaries.
 ## Verification guardrails
 
 - `./tests/run-host-tests.sh` compiles and runs pure domain/application/protocol tests plus
-  localized UI i18n, P0 network policy/stream metrics/HUD formatting/recovery timing tests, the
-  production media-sink background policy test, and diagnostics redaction/framing/action/lease/
-  socket tests plus the mock-bridge CLI wait/scenario test, with no TV toolchain, SDL, curl or
-  libdatachannel; CMake host build compiles `xcloud-native-host`; cross-build compiles the webOS
-  binary and IPK. Current suite: 669 C++ checks across five host binaries plus 29 CLI checks.
+  localized UI i18n, P0 network policy/stream metrics (including cross-window gaps)/HUD
+  formatting/recovery timing/pause-resume control tests, the production media-sink background
+  policy test, and diagnostics redaction/framing/action/lease/socket tests plus the mock-bridge CLI
+  wait/scenario test, with no TV toolchain, SDL, curl or libdatachannel; CMake host build compiles
+  `xcloud-native-host`; cross-build compiles the webOS binary and IPK. Current suite: 711 C++
+  checks across five host binaries plus 29 CLI checks.
 - `tools/check-core-boundaries.sh` (CMake `check-core-boundaries`) rejects forbidden includes,
   OS/time/atomic I/O and wire vocabulary in `core/`, and rejects adapter-to-adapter includes
   except the documented `transport/webrtc -> protocol/xbox` edge.
