@@ -27,6 +27,10 @@ public:
         session_ = *started;
         session_.state = SessionState::Connecting;
         active_ = true;
+        background_ = false;
+        pip_ = false;
+        transport_.set_background(false);
+        transport_.set_picture_in_picture(false);
         return session_;
     }
 
@@ -38,6 +42,10 @@ public:
         session_ = *started;
         session_.state = SessionState::Connecting;
         active_ = true;
+        background_ = false;
+        pip_ = false;
+        transport_.set_background(false);
+        transport_.set_picture_in_picture(false);
         return session_;
     }
 
@@ -61,14 +69,22 @@ public:
         active_ = false;
         background_ = false;
         pip_ = false;
+        transport_.set_background(false);
+        transport_.set_picture_in_picture(false);
         session_.state = SessionState::Failed;
         auto stopped = session_port_.stop(session_.id);
         if (!stopped) return stopped;
         return Result<void>{};
     }
 
-    void set_background(bool enabled) { background_ = enabled; }
-    void set_picture_in_picture(bool enabled) { pip_ = enabled; }
+    void set_background(bool enabled) {
+        background_ = enabled;
+        transport_.set_background(enabled);
+    }
+    void set_picture_in_picture(bool enabled) {
+        pip_ = enabled;
+        transport_.set_picture_in_picture(enabled);
+    }
     bool background() const { return background_; }
     bool picture_in_picture() const { return pip_; }
     bool active() const { return active_; }

@@ -50,6 +50,10 @@ public:
     bool send_control(const std::string &message) override;
     bool send_input(const std::vector<std::byte> &report) override;
     void request_keyframe() override;
+    void set_background(bool enabled) override;
+    void set_picture_in_picture(bool enabled) override;
+    StreamStats stats_snapshot() const override;
+    bool network_trouble() const override;
 
 private:
     Result<Session> start_session(bool console, const std::string &id);
@@ -61,6 +65,8 @@ private:
     std::unique_ptr<Stream> stream_;
     StreamObserver observer_;
     Session session_;
+    bool background_ = false;
+    bool picture_in_picture_ = false;
 };
 
 }  // namespace xs

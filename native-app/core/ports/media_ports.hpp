@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <string>
 #include <utility>
 
 namespace xs {
@@ -55,6 +56,10 @@ public:
     virtual uint64_t audio_decode_errors() const = 0;
     virtual double audio_feed_rate() const = 0;
     virtual std::pair<unsigned, unsigned> take_buffer_range() = 0;
+    // Platform video backend label (e.g. "ndl-webos5"); empty when unknown.
+    virtual std::string video_backend() const = 0;
+    // Module-reported video lag in microseconds from SS4S_PlayerGetVideoLatency; <0 unavailable.
+    virtual int64_t video_latency_us() const = 0;
     virtual void close() = 0;
 };
 

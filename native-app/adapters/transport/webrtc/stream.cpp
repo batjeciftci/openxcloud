@@ -58,16 +58,64 @@ bool candidate_is_ipv6(const std::string &candidate) {
 }  // namespace
 
 Stream::Stream(ports::SessionAuthPort &auth, MediaSink &sink, StreamOptions options)
-    : auth_(auth), sink_(sink), options_(std::move(options)), bitrate_cap_kbps_(options_.max_kbps) {
+    : auth_(auth), sink_(sink), options_(std::move(options)) {
     auth_.begin_session();
     auth_pinned_ = true;
+    network_policy_.configure(options_.max_kbps, options_.link_hint);
+    bitrate_cap_kbps_.store(network_policy_.effective_cap_kbps());
+    cap_reason_.store(network_policy_.reason());
+    const char *link_name = options_.link_hint == LinkHint::Wifi   ? "wifi"
+                            : options_.link_hint == LinkHint::Ethernet ? "ethernet"
+                                                                       : "unknown";
+    const char *cap_source = options_.max_kbps ? "user" : "auto";
+    LOGI("stream", "Initial bitrate cap %u kbit/s (target %s %s)", bitrate_cap_kbps_.load(), link_name, cap_source);
 }
 
 Stream::~Stream() { stop(); }
 
 StreamStats Stream::stats() const {
-    std::lock_guard<std::mutex> lock(stats_mutex_);
-    return stats_;
+    StreamStats out;
+    {
+        std::lock_guard<std::mutex> lock(stats_mutex_);
+        out.video_frames = stats_.video_frames;
+        out.video_bytes = stats_.video_bytes;
+        out.keyframes = stats_.keyframes;
+        out.audio_packets = stats_.audio_packets;
+    }
+    {
+        std::lock_guard<std::mutex> lock(codec_mutex_);
+        out.video_codec = video_codec_info_;
+    }
+    out.region = options_.region;
+    out.backend = options_.backend;
+    out.receive_buffer_kib = options_.receive_buffer_kib;
+    out.link_hint = options_.link_hint;
+    out.effective_cap_kbps = bitrate_cap_kbps_.load();
+    out.cap_reason = cap_reason_.load();
+    const int rtt = rtt_ms_.load();
+    if (rtt >= 0) {
+        out.rtt_valid = true;
+        out.rtt_ms = static_cast<uint32_t>(rtt);
+    }
+    if (recovery_) {
+        RecoverySnapshot rs = recovery_->snapshot(steady_ms());
+        out.recovery = rs.counters;
+        out.window = rs.window;
+        out.reorder_buffer = rs.reorder_buffer;
+        out.pending_missing = rs.pending_missing;
+    }
+    {
+        std::lock_guard<std::mutex> lock(meta_mutex_);
+        out.frame_queue = static_cast<uint32_t>(frame_meta_.size());
+    }
+    const int64_t key_at = last_keyframe_ms_.load();
+    if (key_at > 0) {
+        const int64_t age = steady_ms() - key_at;
+        out.keyframe_age_valid = true;
+        out.keyframe_age_ms = age > 0 ? static_cast<uint32_t>(age) : 0;
+    }
+    out.network_trouble = network_trouble_.load();
+    return out;
 }
 
 std::string Stream::video_codec_info() const {
@@ -304,6 +352,7 @@ void Stream::setup_peer() {
     auto opus = std::make_shared<rtc::OpusRtpDepacketizer>();
     audio_->setMediaHandler(opus);
     audio_->onFrame([this](rtc::binary data, rtc::FrameInfo info) {
+        if (!application::media_pipeline_allowed(paused_.load())) return;  // no audio decode/feed while paused
         {
             std::lock_guard<std::mutex> lock(stats_mutex_);
             stats_.audio_packets++;
@@ -350,7 +399,9 @@ void Stream::setup_peer() {
     RtpRecovery::Config rc;
     rc.rtx_to_media = {{100, 99}, {102, 101}, {104, 103}};
     recovery_ = std::make_shared<RtpRecovery>(rc);
+    recovery_->set_metrics_enabled(true, steady_ms());
     recovery_->on_loss([this] {
+        if (!application::keyframe_request_allowed(paused_.load())) return;
         {
             std::lock_guard<std::mutex> lock(mutex_);
             keyframe_wanted_ = true;
@@ -367,7 +418,10 @@ void Stream::setup_peer() {
             std::lock_guard<std::mutex> lock(stats_mutex_);
             first = stats_.video_frames++ == 0;
             stats_.video_bytes += data.size();
-            if (key) stats_.keyframes++;
+            if (key) {
+                stats_.keyframes++;
+                last_keyframe_ms_.store(steady_ms());
+            }
         }
         if (first) LOGI("stream", "First video frame (%zu bytes, key=%d)", data.size(), key);
         queue_frame_metadata(info.timestamp);
@@ -416,7 +470,7 @@ void Stream::negotiate() {
     if (!local) throw std::runtime_error("No local description");
     std::string sdp = std::string(*local);
     LOGD("webrtc", "Local SDP:\n%s", sdp.c_str());
-    std::string offer_sdp = patch_sdp_video_bitrate(sdp, options_.max_kbps);
+    std::string offer_sdp = patch_sdp_video_bitrate(sdp, bitrate_cap_kbps_.load());
 
     Response post = session_api("POST", endpoints::kSdp, make_sdp_offer_body(offer_sdp));
     json answer;
@@ -747,9 +801,21 @@ void Stream::send_bitrate_cap() {
     if (kbps && video_ && video_->isOpen()) video_->requestBitrate(kbps * 1000);
 }
 
+void Stream::sample_rtt() {
+    if (!pc_) return;
+    int ms = -1;
+    try {
+        auto rtt = pc_->rtt();
+        if (rtt && rtt->count() >= 0) ms = static_cast<int>(rtt->count());
+    } catch (...) {
+    }
+    rtt_ms_.store(ms);
+    if (recovery_) recovery_->set_rtt_ms(ms);
+}
+
 void Stream::after_handshake() {
     LOGI("stream", "Handshake acknowledged; authorising control channel (os %s, %dx%d, max %d fps, cap %u kbit/s)",
-         options_.os_name.c_str(), options_.width, options_.height, options_.max_fps, options_.max_kbps);
+         options_.os_name.c_str(), options_.width, options_.height, options_.max_fps, bitrate_cap_kbps_.load());
     send_bitrate_cap();
     send_text(control_, make_authorization_request_message());
     {
@@ -777,10 +843,19 @@ void Stream::after_handshake() {
 }
 
 void Stream::request_keyframe() {
+    if (!application::keyframe_request_allowed(paused_.load())) return;
     if (handshake_done_)
         send_text(control_, json{{"message", "videoKeyframeRequested"}, {"ifrRequested", true}}.dump());
     if (video_) video_->requestKeyframe();
 }
+
+void Stream::set_background(bool enabled) {
+    paused_.store(enabled);
+    if (enabled) keyframe_wanted_ = false;
+    if (recovery_) recovery_->set_paused(enabled, steady_ms());
+}
+
+void Stream::set_picture_in_picture(bool enabled) { picture_in_picture_.store(enabled); }
 
 // Keyframe request every 5 s, REMB/adaptive bitrate every 3 s, and keepalive every keepalive_s_.
 void Stream::background_loop() {
@@ -788,64 +863,53 @@ void Stream::background_loop() {
     auto last_keyframe = std::chrono::steady_clock::now();
     auto last_bitrate = std::chrono::steady_clock::now();
     uint64_t last_video_bytes = stats().video_bytes;
-    uint64_t last_rtp_packets = recovery_ ? recovery_->stats().packets.load() : 0;
-    uint64_t last_rtp_missing = recovery_ ? recovery_->stats().missing.load() : 0;
-    int clean_intervals = 0;
     while (running_ && !ended_) {
         try {        {
             std::unique_lock<std::mutex> lock(mutex_);
             cv_.wait_for(lock, 1s, [this] { return !running_ || ended_.load() || keyframe_wanted_.load(); });
         }
         if (!running_ || ended_) break;
+        sample_rtt();
         auto now = std::chrono::steady_clock::now();
         if (keyframe_wanted_.exchange(false)) {
-            request_keyframe();
+            if (application::keyframe_request_allowed(paused_.load())) request_keyframe();
             last_keyframe = now;
             continue;
         }
-        if (handshake_done_ && now - last_keyframe > 5s) {
+        if (!application::keyframe_request_allowed(paused_.load())) {
+            last_keyframe = now;  // paused/background: no periodic keyframe requests
+        } else if (handshake_done_ && now - last_keyframe > 5s) {
             send_text(control_, json{{"message", "videoKeyframeRequested"}, {"ifrRequested", true}}.dump());
             last_keyframe = now;
         }
         if (now - last_bitrate > 3s) {
             double dt = std::chrono::duration<double>(now - last_bitrate).count();
             if (recovery_) {
-                const auto &rs = recovery_->stats();
-                uint64_t packets = rs.packets.load(), missing = rs.missing.load();
-                uint64_t bytes = stats().video_bytes;
-                uint64_t d_packets = packets - last_rtp_packets, d_missing = missing - last_rtp_missing;
-                uint64_t d_bytes = bytes - last_video_bytes;
-                last_rtp_packets = packets;
-                last_rtp_missing = missing;
+                const WindowMetrics window = recovery_->take_window_metrics(steady_ms());
+                const uint64_t bytes = stats().video_bytes;
+                const uint64_t d_bytes = bytes - last_video_bytes;
                 last_video_bytes = bytes;
-                unsigned cap = bitrate_cap_kbps_.load();
-                unsigned user_cap = options_.max_kbps;
-                unsigned ceiling = user_cap ? user_cap : 15000;
-                bool lossy = d_missing >= 4 && (d_packets == 0 || d_missing * 100 >= d_packets * 2);
-                if (lossy) {
-                    unsigned measured = dt > 0 ? static_cast<unsigned>(d_bytes * 8.0 / dt / 1000.0) : 0;
-                    unsigned target = cap ? cap * 3 / 4 : (measured ? measured * 3 / 4 : 6000);
-                    if (target < 2500) target = 2500;
-                    if (user_cap && target > user_cap) target = user_cap;
-                    if (!cap || target < cap) {
-                        if (target != cap) {
-                            bitrate_cap_kbps_ = target;
-                            LOGI("stream", "Adaptive bitrate: %llu missing / %llu RTP packets -> cap %u kbit/s",
-                                 (unsigned long long) d_missing, (unsigned long long) d_packets, target);
-                        }
-                    }
-                    clean_intervals = 0;
-                } else if (cap > 0 && cap < ceiling) {
-                    if (++clean_intervals >= 3) {
-                        unsigned target = std::min(ceiling, cap + std::max(500u, cap / 10));
-                        if (target != cap) {
-                            bitrate_cap_kbps_ = target;
-                            LOGI("stream", "Adaptive bitrate: clean link -> cap %u kbit/s", target);
-                        }
-                        clean_intervals = 0;
-                    }
-                } else {
-                    clean_intervals = 0;
+                const unsigned measured = dt > 0 ? static_cast<unsigned>(d_bytes * 8.0 / dt / 1000.0) : 0;
+                const application::CapDecision decision = network_policy_.observe(window, measured);
+                const CapReason reason = cap_reason_.load();
+                if (decision.effective_kbps != bitrate_cap_kbps_.load() || decision.reason != reason || decision.changed) {
+                    bitrate_cap_kbps_ = decision.effective_kbps;
+                    cap_reason_ = decision.reason;
+                }
+                if (decision.loss_reduction) {
+                    network_trouble_ = true;
+                    LOGI("stream",
+                         "Adaptive bitrate: %u missing / %u RTP packets (gap max %u ms) -> cap %u kbit/s (loss)",
+                         window.missing, window.packets, window.max_gap_ms, decision.effective_kbps);
+                } else if (decision.gap_reduction) {
+                    network_trouble_ = true;
+                    LOGI("stream",
+                         "Adaptive bitrate: delivery gap max %u / p95 %u ms -> cap %u kbit/s (gap, %u RTP packets)",
+                         window.max_gap_ms, window.p95_gap_ms, decision.effective_kbps, window.packets);
+                } else if (decision.ramped) {
+                    const char *cap_source = decision.reason == CapReason::User ? "user" : "auto";
+                    LOGI("stream", "Adaptive bitrate: clean link -> cap %u kbit/s (%s)", decision.effective_kbps,
+                         cap_source);
                 }
             }
             send_bitrate_cap();

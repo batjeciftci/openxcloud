@@ -179,6 +179,12 @@ int main(int argc, char *argv[]) {
                  (unsigned long long) r->packets, (unsigned long long) r->missing, (unsigned long long) r->recovered,
                  (unsigned long long) r->rtx, (unsigned long long) r->lost, (unsigned long long) r->nacks,
                  (unsigned long long) r->plis);
+        const char *rtt_prefix = s.rtt_valid ? "" : "n/a ";
+        LOGI("main", "network: rtt %s%u ms, cap %u kbit/s (reason %d), gap max %u / p95 %u ms, jitter %u ms, "
+                     "loss %u permille, queue %u/%u/%u",
+             rtt_prefix, s.rtt_ms, s.effective_cap_kbps, static_cast<int>(s.cap_reason),
+             s.window.max_gap_ms, s.window.p95_gap_ms, s.window.jitter_ms, s.window.loss_permille,
+             s.reorder_buffer, s.pending_missing, s.frame_queue);
         stream.stop();
     } catch (const std::exception &e) {
         LOGE("main", "%s", e.what());

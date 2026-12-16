@@ -200,6 +200,17 @@ public:
     bool failed() const override { return failed_; }
     uint64_t fed() const override { return fed_; }
     uint64_t errors() const override { return errors_; }
+    std::string video_backend() const override {
+        const char *name = SS4S_GetVideoModuleName();
+        return name ? name : "";
+    }
+    // SS4S module-reported video lag (not glass-to-glass); queried only when the HUD samples.
+    int64_t video_latency_us() const override {
+        if (!player_) return -1;
+        int latency_us = 0;
+        if (!SS4S_PlayerGetVideoLatency(player_, 1000000, &latency_us)) return -1;
+        return latency_us >= 0 ? static_cast<int64_t>(latency_us) : -1;
+    }
 
 private:
     bool open_audio_if_needed() {

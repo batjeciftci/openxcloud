@@ -24,6 +24,8 @@ void StreamSessionAdapter::release_stream() {
 Result<Session> StreamSessionAdapter::start_session(bool console, const std::string &id) {
     release_stream();
     stream_ = std::make_unique<Stream>(auth_, sink_, options_);
+    stream_->set_background(background_);
+    stream_->set_picture_in_picture(picture_in_picture_);
     if (observer_) observer_(stream_.get());
     try {
         if (console) stream_->start_console(id);
@@ -93,6 +95,24 @@ bool StreamSessionAdapter::send_input(const std::vector<std::byte> &) { return f
 
 void StreamSessionAdapter::request_keyframe() {
     if (stream_) stream_->request_keyframe();
+}
+
+void StreamSessionAdapter::set_background(bool enabled) {
+    background_ = enabled;
+    if (stream_) stream_->set_background(enabled);
+}
+
+void StreamSessionAdapter::set_picture_in_picture(bool enabled) {
+    picture_in_picture_ = enabled;
+    if (stream_) stream_->set_picture_in_picture(enabled);
+}
+
+StreamStats StreamSessionAdapter::stats_snapshot() const {
+    return stream_ ? stream_->stats() : StreamStats{};
+}
+
+bool StreamSessionAdapter::network_trouble() const {
+    return stream_ && stream_->network_trouble();
 }
 
 }  // namespace xs

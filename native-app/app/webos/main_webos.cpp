@@ -50,8 +50,10 @@
 #include "adapters/platform/webos/sdl_window.hpp"
 #include "adapters/platform/webos/ss4s_media_sink.hpp"
 #include "adapters/platform/webos/webos_luna.hpp"
+#include "adapters/platform/webos/webos_network.hpp"
 #include "adapters/platform/webos/webos_platform.hpp"
 #include "core/application/catalog_use_case.hpp"
+#include "core/application/hud_format.hpp"
 #include "core/application/home_navigation.hpp"
 #include "core/application/navigation.hpp"
 #include "core/application/session_use_case.hpp"
@@ -80,11 +82,17 @@ namespace {
 
 namespace {
 
-void log_stats(Stream &stream, ports::MediaSinkPort &sink) {
-    auto s = stream.stats();
+void log_stats(ports::TransportPort &transport, ports::MediaSinkPort &sink) {
+    auto s = transport.stats_snapshot();
     LOGD("stats", "received %llu frames (%llu key), decoded-fed %llu, feed errors %llu, audio %llu",
          (unsigned long long) s.video_frames, (unsigned long long) s.keyframes, (unsigned long long) sink.fed(),
          (unsigned long long) sink.errors(), (unsigned long long) s.audio_packets);
+    const char *rtt_prefix = s.rtt_valid ? "" : "n/a ";
+    LOGD("stats", "network: rtt %s%u ms, cap %u kbit/s (reason %d), gap max %u / p95 %u ms, jitter %u ms, "
+                  "loss %u permille, rxbuf %u KiB",
+         rtt_prefix, s.rtt_ms, s.effective_cap_kbps, static_cast<int>(s.cap_reason),
+         s.window.max_gap_ms, s.window.p95_gap_ms, s.window.jitter_ms, s.window.loss_permille,
+         s.receive_buffer_kib);
     LOGD("stats", "audio: %llu samples decoded, %llu concealed, %llu decode errors, %llu feed errors",
          (unsigned long long) sink.audio_decoded(), (unsigned long long) sink.audio_concealed(),
          (unsigned long long) sink.audio_decode_errors(), (unsigned long long) sink.audio_feed_errors());
@@ -95,12 +103,12 @@ void log_stats(Stream &stream, ports::MediaSinkPort &sink) {
                   "feed rate %.1f samples/s; dropped %.0f ms in total",
          ndl_remain / 192.0, ndl_rc, range.first == ~0u ? 0 : range.first / 192.0, range.second / 192.0,
          sink.audio_feed_rate(), sink.audio_dropped() / 48.0);
-    if (auto r = stream.recovery_stats())
-        LOGD("stats", "rtp: %llu packets, %llu missing, %llu recovered (%llu rtx), %llu lost, %llu nacks, "
-                      "%llu keyframe requests",
-             (unsigned long long) r->packets, (unsigned long long) r->missing, (unsigned long long) r->recovered,
-             (unsigned long long) r->rtx, (unsigned long long) r->lost, (unsigned long long) r->nacks,
-             (unsigned long long) r->plis);
+    LOGD("stats", "rtp: %llu packets, %llu missing, %llu recovered (%llu rtx), %llu lost, %llu nacks, "
+                  "%llu keyframe requests; queue %u/%u/%u",
+         (unsigned long long) s.recovery.packets, (unsigned long long) s.recovery.missing,
+         (unsigned long long) s.recovery.recovered, (unsigned long long) s.recovery.rtx,
+         (unsigned long long) s.recovery.lost, (unsigned long long) s.recovery.nacks,
+         (unsigned long long) s.recovery.plis, s.reorder_buffer, s.pending_missing, s.frame_queue);
 }
 
 // User settings, saved as conf/settings.json.
@@ -136,7 +144,7 @@ struct Settings : SettingsState {
             {"Frame rate", fps_label(modern),
              "Auto uses this TV's maximum decoder rate: 60 fps on webOS 5+, 30 fps on webOS 4.", false, ui::Icon::Gauge},
             {"Maximum bitrate", b,
-             "Auto adapts the bitrate cap to network loss. Pick a limit if Wi-Fi stutters or breaks up.", false, ui::Icon::Signal},
+             "Auto caps at 15 Mbit/s on Ethernet and 12 Mbit/s on Wi-Fi, then adapts to loss or stalls. Ethernet is recommended; if Wi-Fi stutters, pick 10-15 Mbit/s or 720p.", false, ui::Icon::Signal},
             {"Video codec", kCodecLabels[std::clamp(codec_profile, 0, 2)],
              "Auto offers H.264 Main for 60 fps with Baseline fallback. Compatibility forces Baseline.", false, ui::Icon::Display},
             {"Audio buffer", std::to_string(kAudio[audio]) + " ms",
@@ -149,7 +157,7 @@ struct Settings : SettingsState {
             {"Prefer IPv6", prefer_ipv6 ? "On" : "Off",
              "Try IPv6 server candidates first; IPv4 candidates stay available as fallback.", false, ui::Icon::Globe},
             {"Performance HUD", hud ? "On" : "Off",
-             "Shows live fps, bitrate, codec, region, decoder errors and packet loss while streaming.", false, ui::Icon::PictureInPicture},
+             "Shows live fps, bitrate, cap, ping, codec, backend, region, delivery gap, jitter, loss and module-reported video lag while streaming.", false, ui::Icon::PictureInPicture},
             {"Controllers", "Manage",
              modern ? "View connected controllers; pair new ones in the TV's Bluetooth settings."
                     : "Scan and pair Bluetooth controllers directly from this app.",
@@ -1155,6 +1163,7 @@ private:
                 drew_transparent_ = false;
                 drew_hud_ = false;
                 drew_stream_hint_ = false;
+                drew_stall_hint_ = false;
                 stream_started_ = {};
                 drawn_hud_lines_.clear();
                 hud_lines_.clear();
@@ -2042,6 +2051,10 @@ private:
         opts.tz_offset_minutes = tz_offset_minutes();
         opts.h264_profile = std::clamp(settings_.codec_profile, 0, 2);
         opts.prefer_ipv6 = settings_.prefer_ipv6 != 0;
+        opts.link_hint = detect_link_hint();
+        opts.region = console ? auth_.selected_console_region() : auth_.selected_cloud_region();
+        opts.backend = sink_.video_backend();
+        opts.receive_buffer_kib = static_cast<uint32_t>(std::max(0, receive_buffer_kib()));
         opts.on_status = [this](const std::string &text) {
             std::lock_guard<std::mutex> lock(m_);
             busy_detail_ = text;
@@ -2218,7 +2231,6 @@ private:
             std::lock_guard<std::mutex> lock(m_);
             busy_detail_ = *wait;
         }
-        std::string region = auth_.selected_cloud_region();
         stream_adapter_.set_options(opts);
         ports::TransportConfig config;
         config.prefer_ipv6 = opts.prefer_ipv6;
@@ -2232,6 +2244,10 @@ private:
         last_stats_ = std::chrono::steady_clock::now();
         stream_started_ = std::chrono::steady_clock::now();
         drew_stream_hint_ = false;
+        drew_stall_hint_ = false;
+        stall_hint_pending_ = false;
+        stall_hint_shown_ = false;
+        stall_hint_until_ = {};
         hud_lines_.clear();
         drawn_hud_lines_.clear();
         last_hud_ = {};
@@ -2239,7 +2255,6 @@ private:
         if (cancel_) throw Stream::Cancelled();
         stream_kind_cloud_ = true;
         stream_desc_ = t.name;
-        stream_region_ = region;
         session_overlay_ = false;
         pip_live_ = false;
         pip_paused_ = false;
@@ -2274,6 +2289,10 @@ private:
         last_stats_ = std::chrono::steady_clock::now();
         stream_started_ = std::chrono::steady_clock::now();
         drew_stream_hint_ = false;
+        drew_stall_hint_ = false;
+        stall_hint_pending_ = false;
+        stall_hint_shown_ = false;
+        stall_hint_until_ = {};
         hud_lines_.clear();
         drawn_hud_lines_.clear();
         last_hud_ = {};
@@ -2281,7 +2300,6 @@ private:
         if (cancel_) throw Stream::Cancelled();
         stream_kind_cloud_ = false;
         stream_desc_ = c.name;
-        stream_region_.clear();
         session_overlay_ = false;
         pip_live_ = false;
         pip_paused_ = false;
@@ -2309,8 +2327,10 @@ private:
             show_error("Couldn\xE2\x80\x99t start the video", "The TV\xE2\x80\x99s video decoder failed to open.");
             return;
         }
+        if (!stall_hint_pending_ && !stall_hint_shown_ && stream_adapter_.network_trouble())
+            stall_hint_pending_ = true;
         if (ports::log_debug_enabled() && std::chrono::steady_clock::now() - last_stats_ > std::chrono::seconds(5)) {
-            log_stats(*stream_, sink_);
+            log_stats(stream_adapter_, sink_);
             last_stats_ = std::chrono::steady_clock::now();
         }
     }
@@ -2354,50 +2374,34 @@ private:
         if (!stream_) return;
         auto now = std::chrono::steady_clock::now();
         if (last_hud_.time_since_epoch().count() == 0) {
-            auto initial = stream_->stats();
+            auto initial = stream_adapter_.stats_snapshot();
             last_hud_ = now;
             hud_prev_frames_ = initial.video_frames;
             hud_prev_bytes_ = initial.video_bytes;
             return;
         }
         double dt = std::chrono::duration<double>(now - last_hud_).count();
-        auto s = stream_->stats();
+        auto s = stream_adapter_.stats_snapshot();
         uint64_t frames = s.video_frames, bytes = s.video_bytes;
         double fps = dt > 0.05 ? (frames - hud_prev_frames_) / dt : 0;
         double mbps = dt > 0.05 ? (bytes - hud_prev_bytes_) * 8.0 / dt / 1e6 : 0;
         last_hud_ = now;
         hud_prev_frames_ = frames;
         hud_prev_bytes_ = bytes;
-        std::vector<std::string> lines;
-        char buf[200];
-        std::string codec = stream_->video_codec_info();
-        std::string head = std::string("Performance  \xC2\xB7  ") +
-                           (stream_kind_cloud_ ? "Cloud gaming" : "Remote play");
-        if (!stream_region_.empty()) head += "  \xC2\xB7  " + stream_region_;
-        if (!codec.empty()) head += "  \xC2\xB7  " + codec;
-        lines.push_back(head);
-        unsigned cap = stream_->bitrate_cap_kbps();
-        snprintf(buf, sizeof buf, "Video   %dx%d  %4.1f fps  %5.1f Mbit/s  (cap %s)",
-                 stream_width_.load(), stream_height_.load(), fps, mbps,
-                 cap ? (std::to_string(cap / 1000) + " Mbit/s").c_str() : "Auto");
-        lines.push_back(buf);
-        snprintf(buf, sizeof buf, "Frames  %llu received \xC2\xB7 %llu decoded \xC2\xB7 %llu decoder errors",
-                 (unsigned long long) frames, (unsigned long long) sink_.fed(),
-                 (unsigned long long) sink_.errors());
-        lines.push_back(buf);
-        snprintf(buf, sizeof buf, "Audio   48 kHz stereo \xC2\xB7 %.0f ms dropped \xC2\xB7 %llu errors",
-                 sink_.audio_dropped() / 48.0, (unsigned long long) sink_.audio_feed_errors());
-        lines.push_back(buf);
-        if (auto r = stream_->recovery_stats()) {
-            snprintf(buf, sizeof buf,
-                     "RTP     %llu packets \xC2\xB7 %llu lost \xC2\xB7 %llu recovered \xC2\xB7 %llu nacks \xC2\xB7 %llu PLI",
-                     (unsigned long long) r->packets, (unsigned long long) r->lost,
-                     (unsigned long long) r->recovered, (unsigned long long) r->nacks,
-                     (unsigned long long) r->plis);
-            lines.push_back(buf);
-        }
-        lines.push_back("Menu    EXIT remote / hold Xbox Guide 0.6 s");
-        hud_lines_ = std::move(lines);
+        application::HudInputs in;
+        in.stats = std::move(s);
+        in.cloud = stream_kind_cloud_;
+        in.width = stream_width_.load();
+        in.height = stream_height_.load();
+        in.fps_tenths = static_cast<uint32_t>(std::max(0.0, fps) * 10.0 + 0.5);
+        in.mbps_tenths = static_cast<uint32_t>(std::max(0.0, mbps) * 10.0 + 0.5);
+        in.decoded_frames = sink_.fed();
+        in.decoder_errors = sink_.errors();
+        const uint64_t dropped = sink_.audio_dropped();
+        in.audio_dropped_ms_tenths = static_cast<uint32_t>((dropped * 10 + 24) / 48);
+        in.audio_feed_errors = sink_.audio_feed_errors();
+        in.video_latency_us = sink_.video_latency_us();
+        hud_lines_ = application::format_hud_lines(in, &i18n::tr);
     }
 
     void draw(Screen screen, double t) {
@@ -2451,13 +2455,22 @@ private:
                 auto now = std::chrono::steady_clock::now();
                 bool active_hint = stream_started_.time_since_epoch().count() != 0 &&
                                    now - stream_started_ < std::chrono::seconds(6);
-                if (active_hint) {
-                    if (!drew_stream_hint_) {
+                if (!active_hint && stall_hint_pending_ && !stall_hint_shown_) {
+                    stall_hint_pending_ = false;
+                    stall_hint_shown_ = true;
+                    stall_hint_until_ = now + std::chrono::seconds(6);
+                }
+                bool stall_hint = !active_hint && stall_hint_shown_ && now < stall_hint_until_;
+                if (active_hint || stall_hint) {
+                    if (!drew_stream_hint_ || drew_stall_hint_ != stall_hint) {
                         ui_.clear({0, 0, 0, 0});
-                        screens::stream_hint(ui_, "EXIT / hold Guide: menu");
+                        screens::stream_hint(ui_, stall_hint
+                                                      ? i18n::tr("Wi-Fi stalls detected. Try Ethernet or a lower bitrate.")
+                                                      : "EXIT / hold Guide: menu");
                         SDL_RenderPresent(ui_.renderer());
                         drew_transparent_ = true;
                         drew_stream_hint_ = true;
+                        drew_stall_hint_ = stall_hint;
                     }
                     return;
                 }
@@ -2466,6 +2479,7 @@ private:
                     SDL_RenderPresent(ui_.renderer());
                     drew_transparent_ = true;
                     drew_stream_hint_ = false;
+                    drew_stall_hint_ = false;
                     return;
                 }
                 if (drew_hud_ || drew_log_) {
@@ -2648,11 +2662,14 @@ private:
         drew_hud_ = false;
         drew_transparent_ = false;
         drew_stream_hint_ = false;
+        drew_stall_hint_ = false;
+        stall_hint_pending_ = false;
+        stall_hint_shown_ = false;
+        stall_hint_until_ = {};
         last_hud_ = {};
         session_overlay_ = false;
         pip_live_ = false;
         pip_paused_ = false;
-        stream_region_.clear();
         session_use_case_.stop();
         sink_.close();
     }
@@ -2690,13 +2707,14 @@ private:
     int home_dialog_focus_ = 1;
     int stream_confirm_ = 0;         // 0 none, 1 end session, 2 quit app
     int stream_dialog_focus_ = 1;
-    std::string stream_region_;
     int pointer_x_ = 0, pointer_y_ = 0;
     bool pointer_active_ = false;
     bool cursor_shown_ = true;
     std::chrono::steady_clock::time_point last_pointer_move_{};
     std::chrono::steady_clock::time_point stream_started_{};
-    bool drew_stream_hint_ = false;
+    bool drew_stream_hint_ = false, drew_stall_hint_ = false;
+    bool stall_hint_pending_ = false, stall_hint_shown_ = false;
+    std::chrono::steady_clock::time_point stall_hint_until_{};
     std::chrono::steady_clock::time_point nexus_since_[4]{};
     bool nexus_triggered_[4]{};
     std::atomic<bool> last_input_pad_{false};
@@ -2807,6 +2825,7 @@ int main(int argc, char *argv[]) {
     SS4S_PostInit(argc, argv);
     LOGI("main", "webOS output modules: video %s, audio %s", SS4S_GetVideoModuleName() ? SS4S_GetVideoModuleName() : "none",
          SS4S_GetAudioModuleName() ? SS4S_GetAudioModuleName() : "none");
+    webos::probe_receive_buffer();
 
     SS4S_Player *player = SS4S_PlayerOpen();
     // webOS 5+ NDL v2 loads audio+video as one media unit; the sink has a bounded audio-open

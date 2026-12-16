@@ -8,6 +8,8 @@
 #include "adapters/platform/webos/ss4s_media_sink.hpp"
 
 extern "C" {
+const char *SS4S_GetVideoModuleName() { return "fake-module"; }
+bool SS4S_PlayerGetVideoLatency(SS4S_Player *, int, int *) { return false; }
 SS4S_VideoOpenResult SS4S_PlayerVideoOpen(SS4S_Player *, const SS4S_VideoInfo *) { return SS4S_VIDEO_OPEN_ERROR; }
 SS4S_VideoFeedResult SS4S_PlayerVideoFeed(SS4S_Player *, const unsigned char *, size_t,
                                           SS4S_VideoFeedFlags) {
@@ -69,6 +71,8 @@ int main() {
     resumed.set_background(false);
     check(resumed.take_keyframe_request(), "resuming requests one keyframe");
     check(!resumed.take_keyframe_request(), "resume keyframe request is consumed once");
+    check(paused.video_latency_us() == -1, "unavailable SS4S video latency reports -1");
+    check(paused.video_backend() == "fake-module", "video backend comes from the SS4S module name");
 
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
