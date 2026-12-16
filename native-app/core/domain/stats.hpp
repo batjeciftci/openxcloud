@@ -3,14 +3,77 @@
 #pragma once
 
 #include <cstdint>
+#include <string>
 
 namespace xs {
+
+enum class LinkHint : uint8_t { Unknown = 0, Ethernet = 1, Wifi = 2 };
+
+enum class CapReason : uint8_t { Auto = 0, User = 1, Loss = 2, Gap = 3 };
+
+// Cumulative receive-side RTP recovery counters (mirrors RtpRecovery::RecoveryStats).
+struct RecoveryCounters {
+    uint64_t packets = 0;    // media packets received (first copy)
+    uint64_t missing = 0;    // sequence numbers detected missing
+    uint64_t recovered = 0;  // missing packets that arrived later (RTX or reordered)
+    uint64_t rtx = 0;        // RTX packets received
+    uint64_t lost = 0;       // given up on (frame damaged, keyframe requested)
+    uint64_t nacks = 0;      // NACK packets sent
+    uint64_t plis = 0;       // keyframe requests sent
+};
+
+// Fixed-window delivery and recovery metrics. All values are deltas for one window.
+struct WindowMetrics {
+    uint32_t window_ms = 0;
+    uint32_t arrival_packets = 0;  // media arrivals timestamped by the estimator
+    uint32_t packets = 0;          // distinct media packets delivered (counter delta)
+    uint32_t missing = 0;
+    uint32_t recovered = 0;
+    uint32_t rtx = 0;
+    uint32_t lost = 0;
+    uint32_t nacks = 0;
+    uint32_t plis = 0;
+    uint32_t max_gap_ms = 0;   // max inter-arrival gap
+    uint32_t p95_gap_ms = 0;   // 95th percentile inter-arrival gap
+    uint32_t jitter_ms = 0;    // arrival-based RTP interarrival jitter (RFC 3550 style)
+    uint32_t loss_permille = 0;  // lost / (delivered + lost), per mille
+};
+
+struct RecoverySnapshot {
+    RecoveryCounters counters;
+    WindowMetrics window;
+    uint32_t reorder_buffer = 0;   // packets held waiting for an earlier sequence number
+    uint32_t pending_missing = 0;  // sequence gaps still tracked for NACK/RTX
+};
 
 struct StreamStats {
     uint64_t video_frames = 0;
     uint64_t video_bytes = 0;
     uint64_t keyframes = 0;
     uint64_t audio_packets = 0;
+
+    // Transport / session labels (plain, non-secret; formatter sanitizes before display).
+    bool rtt_valid = false;             // SCTP data-channel SRTT (not RTP/ICMP RTT)
+    uint32_t rtt_ms = 0;
+    uint32_t effective_cap_kbps = 0;    // current REMB cap after auto/user/adaptive policy
+    CapReason cap_reason = CapReason::Auto;
+    LinkHint link_hint = LinkHint::Unknown;
+    std::string video_codec;            // e.g. "H.264 Main L4.2"; empty if not negotiated yet
+    std::string region;                 // region label only; never a hostname/URI/IP
+    std::string backend;                // platform video module name, e.g. "ndl-webos5"
+    uint32_t receive_buffer_kib = 0;    // startup UDP SO_RCVBUF probe (0 = not probed)
+
+    RecoveryCounters recovery;  // cumulative
+    WindowMetrics window;       // latest estimator window
+
+    // Queue / keyframe state.
+    uint32_t reorder_buffer = 0;
+    uint32_t pending_missing = 0;
+    uint32_t frame_queue = 0;
+    bool keyframe_age_valid = false;
+    uint32_t keyframe_age_ms = 0;
+
+    bool network_trouble = false;  // policy observed a loss or delivery-gap reduction
 };
 
 }  // namespace xs

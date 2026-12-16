@@ -8,6 +8,9 @@ namespace xs::application {
 // doing so would flood keyframe requests while the hardware decoder is intentionally paused.
 inline bool keyframe_request_allowed(bool background) { return !background; }
 inline bool background_frame_sets_keyframe_request(bool background) { return !background; }
+// Paused/background transport work (RTP recovery, PLI, audio decode/feed) is suppressed while the
+// keepalive/session loop stays alive.
+inline bool media_pipeline_allowed(bool background) { return !background; }
 
 enum class AudioWaitAction {
     Wait,            // audio may still open from incoming packets; keep waiting

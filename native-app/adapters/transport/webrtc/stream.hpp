@@ -19,6 +19,8 @@
 #include <rtc/rtc.hpp>
 
 #include "adapters/protocol/xbox/http.hpp"
+#include "core/application/media_policy.hpp"
+#include "core/application/network_policy.hpp"
 #include "core/ports/session_auth_port.hpp"
 #include "adapters/transport/webrtc/rtp_recovery.hpp"
 #include "core/domain/console.hpp"
@@ -31,7 +33,7 @@ namespace xs {
 struct StreamOptions {
     // Web/xbox.com device profile: "windows" = 1080p tier, "android" = 720p tier (PROTOCOL.md §2.1).
     std::string os_name = "android";
-    unsigned max_kbps = 0;            // video bitrate cap sent as REMB; 0 = no cap
+    unsigned max_kbps = 0;            // user video bitrate cap sent as REMB; 0 = Auto (policy ceiling)
     int width = 1280, height = 720;   // display size reported to the cloud service
     int max_fps = 30;                 // SDP max-fr hint (webOS 4 NDL API1 policy <= 30 fps); 0 = omit
     std::string locale = "en-US";     // UI language hint
@@ -41,6 +43,11 @@ struct StreamOptions {
     int h264_profile = 0;
     // Prefer server ICE candidates with an IPv6 address (falls back to IPv4 candidates).
     bool prefer_ipv6 = false;
+    // Platform hints for the adaptive network policy and HUD (labels never contain secrets/IPs).
+    LinkHint link_hint = LinkHint::Unknown;
+    std::string region;                 // region label only
+    std::string backend;                // platform video module name
+    uint32_t receive_buffer_kib = 0;    // startup UDP SO_RCVBUF probe result
     // Session progress text for the UI (called from the worker thread while start() blocks).
     std::function<void(const std::string &)> on_status;
 };
@@ -79,6 +86,12 @@ public:
 
     bool running() const { return running_ && !ended_; }
     void request_keyframe();
+    // Paused/background state: suppresses keyframe requests, RTP recovery and audio decode/feed
+    // while keepalive and the session stay alive. Live PiP (picture_in_picture without background)
+    // keeps media flowing.
+    void set_background(bool enabled);
+    void set_picture_in_picture(bool enabled);
+    bool background() const { return paused_.load(); }
 
     // TV remote virtual gamepad (gamepad 0 unless physical pads are connected).
     void send_gamepad(uint16_t buttons);
@@ -89,8 +102,9 @@ public:
 
     StreamStats stats() const;
     const RecoveryStats *recovery_stats() const { return recovery_ ? &recovery_->stats() : nullptr; }
-    // Current video bitrate cap in kbit/s (0 = no explicit cap / Auto). Lowered temporarily on loss.
+    // Current effective video bitrate cap in kbit/s (Auto ceiling, user cap or adaptive reduction).
     unsigned bitrate_cap_kbps() const { return bitrate_cap_kbps_.load(); }
+    bool network_trouble() const { return network_trouble_.load(); }
     // Negotiated H.264 profile/level parsed from the SDP answer (e.g. "H.264 Main L4.2").
     std::string video_codec_info() const;
 
@@ -115,6 +129,7 @@ private:
     void send_input_report();
     void queue_frame_metadata(uint32_t rtp_ts);
     void send_bitrate_cap();
+    void sample_rtt();
     rtc::binary input_header(uint16_t report_type, size_t total);
     void end(EndReason why);
     void check_cancel() const {
@@ -138,11 +153,17 @@ private:
     std::atomic<bool> input_dirty_{false};
     bool gathering_done_ = false;
     std::atomic<bool> handshake_done_{false}, keyframe_wanted_{false};
+    std::atomic<bool> paused_{false}, picture_in_picture_{false};
     std::shared_ptr<RtpRecovery> recovery_;
     std::atomic<bool> running_{false}, ended_{false}, cancelled_{false};
     std::atomic<uint32_t> input_seq_{1};
     std::atomic<int> keepalive_s_{20};
     std::atomic<unsigned> bitrate_cap_kbps_{0};
+    application::NetworkPolicy network_policy_;
+    std::atomic<CapReason> cap_reason_{CapReason::Auto};
+    std::atomic<int> rtt_ms_{-1};
+    std::atomic<int64_t> last_keyframe_ms_{0};
+    std::atomic<bool> network_trouble_{false};
     mutable std::mutex codec_mutex_;
     std::string video_codec_info_;
     std::string end_detail_;
@@ -151,7 +172,7 @@ private:
         uint32_t rtp_ts, arrival_ms;
     };
     std::vector<FrameMeta> frame_meta_;
-    std::mutex meta_mutex_;
+    mutable std::mutex meta_mutex_;
     std::mutex pad_mutex_;
     GamepadState pads_[4];
     uint8_t pads_mask_ = 0;

@@ -140,6 +140,7 @@ add_library(xc_platform_webos STATIC
     adapters/platform/webos/sdl_window.cpp
     adapters/platform/webos/ss4s_media_sink.cpp
     adapters/platform/webos/webos_luna.cpp
+    adapters/platform/webos/webos_network.cpp
     adapters/platform/webos/webos_platform.cpp)
 target_include_directories(xc_platform_webos PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(xc_platform_webos SYSTEM PRIVATE ${TP}/libdatachannel/deps/json/include)

@@ -1,7 +1,7 @@
 // Receive-side packet-loss recovery for the video track (libdatachannel only ships the sender
 // side): detects RTP sequence gaps, sends RTCP NACKs, unwraps RTX retransmissions (RFC 4588)
-// and releases packets in order to the depacketizer, waiting briefly for missing ones. If a
-// packet can't be recovered in time it is skipped and a keyframe is requested (PLI).
+// and releases packets in order to the depacketizer, waiting for missing ones. If a packet can't
+// be recovered in time it is skipped and a keyframe is requested (PLI).
 //
 // Chain it between RtcpReceivingSession and the depacketizer (incoming runs last-to-first):
 //   track->setMediaHandler(depacketizer); track->chainMediaHandler(recovery);
@@ -14,8 +14,13 @@
 #include <functional>
 #include <map>
 #include <mutex>
+#include <vector>
 
 #include <rtc/rtc.hpp>
+
+#include "core/application/network_policy.hpp"
+#include "core/application/stream_metrics.hpp"
+#include "core/domain/stats.hpp"
 
 namespace xs {
 
@@ -33,9 +38,14 @@ class RtpRecovery : public rtc::MediaHandler {
 public:
     struct Config {
         std::map<uint8_t, uint8_t> rtx_to_media;  // RTX payload type -> original payload type
-        std::chrono::milliseconds max_wait{50};   // how long to hold later packets for a missing one
-        std::chrono::milliseconds nack_retry{20}; // re-send a NACK if still missing after this
+        // 0 = derive from the RTT/gap wait policy; explicit values inject a fixed wait.
+        std::chrono::milliseconds max_wait{0};
+        std::chrono::milliseconds nack_retry{0};
         int max_nacks = 3;
+        size_t max_queue_packets = 512;    // bound reorder buffer memory
+        size_t max_missing_packets = 1024; // bound tracked sequence gaps
+        bool metrics_enabled = false;      // timestamp arrivals for gap/jitter metrics when true
+        std::function<application::RecoveryTiming(int rtt_ms, int observed_gap_ms)> timing_policy;
     };
 
     explicit RtpRecovery(Config config);
@@ -45,6 +55,22 @@ public:
     const RecoveryStats &stats() const { return stats_; }
     // Called (from the network thread) when a packet was given up on.
     void on_loss(std::function<void()> cb) { on_loss_ = std::move(cb); }
+
+    // Metrics are zero-cost when disabled: no estimator work or timestamp conversion in incoming().
+    void set_metrics_enabled(bool enabled, int64_t now_ms);
+    bool metrics_enabled() const;
+    void reset_metrics_window(int64_t now_ms);
+    // Paused/background: drop media without NACK/PLI/recovery work and reset ordering state so
+    // resuming starts cleanly from the next sequence number.
+    void set_paused(bool paused, int64_t now_ms);
+    bool paused() const;
+    // SCTP data-channel RTT sample (ms) used by the wait policy; -1 = unknown.
+    void set_rtt_ms(int rtt_ms) { rtt_ms_.store(rtt_ms); }
+    RecoveryCounters counters_snapshot() const;
+    // Snapshot under lock for the HUD/transport; does not reset the estimator window.
+    RecoverySnapshot snapshot(int64_t now_ms);
+    // Closes the fixed metrics window and returns its deltas (used by the adaptive policy).
+    WindowMetrics take_window_metrics(int64_t now_ms);
 
 private:
     struct Missing {
@@ -56,9 +82,10 @@ private:
     rtc::message_ptr unwrap_rtx(const rtc::message_ptr &msg, uint8_t media_pt);
     void send_nack(const std::vector<int64_t> &seqs, const rtc::message_callback &send);
     void send_pli(const rtc::message_callback &send);
+    application::RecoveryTiming timing() const;
 
     Config config_;
-    std::mutex mutex_;
+    mutable std::mutex mutex_;
     bool started_ = false;
     int64_t next_ = 0, highest_ = -1;
     uint32_t media_ssrc_ = 0;
@@ -68,6 +95,11 @@ private:
     RecoveryStats stats_;
     std::function<void()> on_loss_;
     double test_drop_percent_ = 0;
+
+    bool metrics_enabled_ = false;  // guarded by mutex_
+    bool paused_ = false;           // guarded by mutex_
+    std::atomic<int> rtt_ms_{-1};
+    application::StreamMetricsEstimator metrics_;
 };
 
 }  // namespace xs

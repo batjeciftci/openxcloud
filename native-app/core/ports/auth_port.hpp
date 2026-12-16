@@ -26,6 +26,7 @@ public:
     // Cloud region preference used by settings; defaults are no-ops for accounts without regions.
     virtual std::vector<std::string> cloud_regions() const { return {}; }
     virtual std::string selected_cloud_region() const { return {}; }
+    virtual std::string selected_console_region() const { return {}; }
     virtual void set_preferred_region(const std::string &) {}
 };
 

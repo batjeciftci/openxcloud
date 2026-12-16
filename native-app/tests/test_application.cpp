@@ -180,14 +180,27 @@ static void test_sign_in_and_session_use_cases() {
     use_case.set_picture_in_picture(true);
     CHECK(use_case.background());
     CHECK(use_case.picture_in_picture());
+    CHECK(transport.background);
+    CHECK(transport.picture_in_picture);
+    use_case.set_background(false);
+    CHECK(!transport.background);
+    use_case.set_background(true);
     CHECK(use_case.keep_alive().ok());
     CHECK(use_case.stop().ok());
     CHECK(!use_case.active());
+    CHECK(!use_case.background());
+    CHECK(!use_case.picture_in_picture());
+    CHECK(!transport.background);
+    CHECK(!transport.picture_in_picture);
     CHECK(sessions.stopped);
     CHECK(!transport.connected);
 
+    use_case.set_background(true);
+    use_case.set_picture_in_picture(true);
     auto console = use_case.start_console("C1", config);
     CHECK(console.ok());
+    CHECK(!transport.background);
+    CHECK(!transport.picture_in_picture);
     CHECK_EQ(console->source, PlaySource::Console);
     CHECK_EQ(*console->console_id, std::string("C1"));
 }
@@ -222,6 +235,8 @@ static void test_paused_pip_and_audio_fallback_policy() {
     CHECK(application::keyframe_request_allowed(false));
     CHECK(!application::background_frame_sets_keyframe_request(true));
     CHECK(application::background_frame_sets_keyframe_request(false));
+    CHECK(!application::media_pipeline_allowed(true));
+    CHECK(application::media_pipeline_allowed(false));
     using application::AudioWaitAction;
     CHECK(application::audio_wait_step(0, false, false, false) == AudioWaitAction::Wait);
     CHECK(application::audio_wait_step(1600, false, false, false) == AudioWaitAction::OpenAudioNow);

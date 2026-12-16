@@ -23,3 +23,7 @@ out=${TMPDIR:-/tmp}/xcloud-native-host-tests
 "$CXX" -std=c++17 -Wall -Wextra -O1 -I . -I core -I third_party/ss4s/include \
     tests/test_media_sink.cpp -o "${out}-media-sink"
 "${out}-media-sink"
+
+"$CXX" -std=c++17 -Wall -Wextra -O1 -I . -I core \
+    tests/test_network_policy.cpp -o "${out}-network"
+"${out}-network"

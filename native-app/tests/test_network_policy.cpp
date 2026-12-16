@@ -1,0 +1,404 @@
+// Host tests for pure P0 network policy, stream metrics estimator, recovery timing and HUD formatting.
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "core/application/hud_format.hpp"
+#include "core/application/network_policy.hpp"
+#include "core/application/stream_metrics.hpp"
+#include "core/domain/stats.hpp"
+
+using namespace xs;
+using namespace xs::application;
+
+static int g_fail = 0, g_checks = 0;
+
+#define CHECK(cond)                                                          \
+    do {                                                                     \
+        g_checks++;                                                          \
+        if (!(cond)) {                                                       \
+            g_fail++;                                                        \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);  \
+        }                                                                    \
+    } while (0)
+
+#define CHECK_EQ(a, b)                                                                        \
+    do {                                                                                      \
+        g_checks++;                                                                           \
+        auto _a = (a);                                                                        \
+        auto _b = (b);                                                                        \
+        if (!(_a == _b)) {                                                                    \
+            g_fail++;                                                                         \
+            fprintf(stderr, "FAIL %s:%d: %s == %s\n", __FILE__, __LINE__, #a, #b);            \
+        }                                                                                     \
+    } while (0)
+
+static const char *identity(const char *s) { return s; }
+static const char *fake_tr(const char *s) {
+    if (std::string(s) == "Ping (data channel)") return "PINGFR";
+    return s;
+}
+
+static WindowMetrics clean_window() {
+    WindowMetrics w;
+    w.window_ms = 3000;
+    w.arrival_packets = 300;
+    w.packets = 300;
+    w.max_gap_ms = 20;
+    w.p95_gap_ms = 20;
+    w.jitter_ms = 1;
+    return w;
+}
+
+static void test_estimator() {
+    RecoveryCounters c0;
+    StreamMetricsEstimator est;
+    est.start(0, c0);
+    int64_t t = 0;
+    uint32_t rtp = 0;
+    for (int i = 0; i < 51; i++) {
+        est.on_packet(t, rtp);
+        t += 20;
+        rtp += 1800;  // 90 kHz / 20 ms
+    }
+    WindowMetrics snap = est.snapshot(1020, c0);
+    CHECK_EQ(snap.window_ms, 1020u);
+    CHECK_EQ(snap.arrival_packets, 51u);
+    CHECK_EQ(snap.max_gap_ms, 20u);
+    CHECK_EQ(snap.p95_gap_ms, 20u);
+    CHECK(snap.jitter_ms <= 1u);
+
+    RecoveryCounters c1;
+    c1.packets = 51;
+    c1.missing = 5;
+    c1.recovered = 3;
+    c1.rtx = 2;
+    c1.lost = 2;
+    c1.nacks = 7;
+    c1.plis = 1;
+    WindowMetrics w = est.take_window(1200, c1);
+    CHECK_EQ(w.packets, 51u);
+    CHECK_EQ(w.missing, 5u);
+    CHECK_EQ(w.recovered, 3u);
+    CHECK_EQ(w.rtx, 2u);
+    CHECK_EQ(w.lost, 2u);
+    CHECK_EQ(w.nacks, 7u);
+    CHECK_EQ(w.plis, 1u);
+    CHECK_EQ(w.loss_permille, 37u);  // 2 / (51 + 2) * 1000
+    WindowMetrics empty = est.snapshot(1500, c1);
+    CHECK_EQ(empty.packets, 0u);
+    CHECK_EQ(empty.arrival_packets, 0u);
+    CHECK_EQ(empty.max_gap_ms, 0u);
+
+    RecoveryCounters c2 = c1;
+    c2.packets += 10;
+    c2.recovered += 2;
+    c2.rtx += 1;
+    est.on_packet(1700, 90000);
+    est.on_packet(1720, 91800);
+    WindowMetrics w2 = est.take_window(2000, c2);
+    CHECK_EQ(w2.packets, 10u);
+    CHECK_EQ(w2.recovered, 2u);
+    CHECK_EQ(w2.rtx, 1u);
+    CHECK_EQ(w2.missing, 0u);
+    CHECK_EQ(w2.arrival_packets, 2u);
+
+    // 235 ms delivery pause (zero sequence loss) must surface as max gap.
+    StreamMetricsEstimator pause;
+    pause.start(0, {});
+    for (int i = 0; i < 10; i++) pause.on_packet(i * 20, static_cast<uint32_t>(i * 1800));
+    pause.on_packet(180 + 235, 10 * 1800);
+    CHECK_EQ(pause.last_gap_ms(), 235u);
+    WindowMetrics pw = pause.take_window(1000, {});
+    CHECK_EQ(pw.max_gap_ms, 235u);
+
+    // p95 delivery gap: 10% of gaps at 90 ms -> p95 >= 90 ms.
+    StreamMetricsEstimator p95;
+    p95.start(0, {});
+    int64_t at = 0;
+    uint32_t ts = 0;
+    p95.on_packet(0, 0);
+    for (int i = 0; i < 100; i++) {
+        int gap = (i % 10 == 0) ? 90 : 16;
+        at += gap;
+        ts += static_cast<uint32_t>(gap * 90);
+        p95.on_packet(at, ts);
+    }
+    WindowMetrics p95w = p95.take_window(at + 1, {});
+    CHECK(p95w.p95_gap_ms >= 90u);
+    CHECK_EQ(p95w.max_gap_ms, 90u);
+
+    // RTX arrivals still count as delivery gap but must not spike jitter.
+    StreamMetricsEstimator rtx;
+    rtx.start(0, {});
+    for (int i = 0; i < 20; i++) rtx.on_packet(i * 20, static_cast<uint32_t>(i * 1800));
+    rtx.on_packet(1000, 0, true);
+    WindowMetrics rw = rtx.take_window(1100, {});
+    CHECK(rw.jitter_ms <= 1u);
+    CHECK_EQ(rw.max_gap_ms, 620u);
+}
+
+static void test_recovery_timing() {
+    CHECK_EQ(recovery_max_wait_ms(-1), 120u);
+    CHECK_EQ(recovery_max_wait_ms(0), 120u);
+    CHECK_EQ(recovery_max_wait_ms(20), 120u);
+    CHECK_EQ(recovery_max_wait_ms(60), 120u);
+    CHECK_EQ(recovery_max_wait_ms(100), 200u);
+    CHECK_EQ(recovery_max_wait_ms(200), 300u);
+    CHECK_EQ(recovery_max_wait_ms(20, 235), 235u);
+    CHECK_EQ(recovery_max_wait_ms(20, 1000), 300u);
+    CHECK_EQ(recovery_max_wait_ms(100, 235), 235u);
+    CHECK_EQ(recovery_nack_retry_ms(5), 20u);
+    CHECK_EQ(recovery_nack_retry_ms(80), 80u);
+    CHECK_EQ(recovery_nack_retry_ms(500), 120u);
+    RecoveryTiming rt = recovery_timing(100, 235, 4);
+    CHECK_EQ(rt.max_wait_ms, 235u);
+    CHECK_EQ(rt.nack_retry_ms, 100u);
+    CHECK_EQ(rt.max_nacks, 4);
+    CHECK_EQ(recovery_timing(20, 0, 0).max_nacks, 1);
+}
+
+static void test_network_policy() {
+    NetworkPolicy p;
+    p.configure(0, LinkHint::Ethernet);
+    CHECK_EQ(p.initial_cap_kbps(), 15000u);
+    CHECK(p.reason() == CapReason::Auto);
+    p.configure(0, LinkHint::Unknown);
+    CHECK_EQ(p.initial_cap_kbps(), 15000u);
+    p.configure(0, LinkHint::Wifi);
+    CHECK_EQ(p.initial_cap_kbps(), 12000u);
+    CHECK_EQ(auto_ceiling_kbps(LinkHint::Wifi), 12000u);
+    CHECK_EQ(auto_ceiling_kbps(LinkHint::Ethernet), 15000u);
+    // Explicit user caps are authoritative and replace the Auto ceiling.
+    p.configure(20000, LinkHint::Wifi);
+    CHECK_EQ(p.effective_cap_kbps(), 20000u);
+    CHECK(p.reason() == CapReason::User);
+    p.configure(5000, LinkHint::Ethernet);
+    CHECK_EQ(p.effective_cap_kbps(), 5000u);
+    CHECK(p.reason() == CapReason::User);
+
+    // Gap guard triggers with zero loss: max > 120 ms or p95 > 80 ms.
+    NetworkPolicy g;
+    g.configure(0, LinkHint::Ethernet);
+    WindowMetrics boundary = clean_window();
+    boundary.max_gap_ms = 120;
+    boundary.p95_gap_ms = 80;
+    CapDecision bd = g.observe(boundary);
+    CHECK(!bd.gap_reduction);
+    CHECK_EQ(bd.effective_kbps, 15000u);
+    WindowMetrics gap = clean_window();
+    gap.max_gap_ms = 121;
+    gap.missing = 0;
+    gap.lost = 0;
+    CapDecision d = g.observe(gap);
+    CHECK(d.gap_reduction);
+    CHECK(!d.loss_reduction);
+    CHECK_EQ(d.effective_kbps, 12000u);
+    CHECK(d.reason == CapReason::Gap);
+    CHECK_EQ(g.effective_cap_kbps(), 12000u);
+
+    WindowMetrics p95gap = clean_window();
+    p95gap.max_gap_ms = 90;
+    p95gap.p95_gap_ms = 81;
+    NetworkPolicy gp;
+    gp.configure(0, LinkHint::Ethernet);
+    CapDecision pd = gp.observe(p95gap);
+    CHECK(pd.gap_reduction);
+    CHECK_EQ(pd.effective_kbps, 12000u);
+
+    // Clean ramp requires 3 clean, gap-free windows with activity; then ~10% step (min 500).
+    CapDecision c1 = g.observe(clean_window());
+    CHECK(!c1.ramped);
+    CHECK_EQ(c1.effective_kbps, 12000u);
+    CapDecision c2 = g.observe(clean_window());
+    CHECK(!c2.ramped);
+    CapDecision c3 = g.observe(clean_window());
+    CHECK(c3.ramped);
+    CHECK_EQ(c3.effective_kbps, 13200u);
+    CHECK(!g.observe(clean_window()).ramped);
+    CHECK(!g.observe(clean_window()).ramped);
+    CHECK(g.observe(clean_window()).ramped);
+    for (int i = 0; i < 100; i++) g.observe(clean_window());
+    CHECK_EQ(g.effective_cap_kbps(), 15000u);
+    CHECK(g.reason() == CapReason::Auto);
+    // Inactive windows must not ramp.
+    NetworkPolicy inactive;
+    inactive.configure(0, LinkHint::Wifi);
+    CapDecision ig = inactive.observe(gap);
+    CHECK_EQ(ig.effective_kbps, 9600u);
+    for (int i = 0; i < 10; i++) {
+        CapDecision id = inactive.observe(WindowMetrics{});
+        CHECK(!id.ramped);
+    }
+    CHECK_EQ(inactive.effective_cap_kbps(), 9600u);
+
+    // Floor 2.5 Mbit/s on Auto, never above ceiling for user caps.
+    NetworkPolicy floorp;
+    floorp.configure(0, LinkHint::Ethernet);
+    for (int i = 0; i < 100; i++) floorp.observe(gap);
+    CHECK_EQ(floorp.effective_cap_kbps(), 2500u);
+    CHECK(floorp.reason() == CapReason::Gap);
+
+    NetworkPolicy userp;
+    userp.configure(5000, LinkHint::Ethernet);
+    CHECK_EQ(userp.observe(gap).effective_kbps, 4000u);
+    CHECK_EQ(userp.observe(gap).effective_kbps, 3200u);
+    CHECK_EQ(userp.observe(gap).effective_kbps, 2560u);
+    CHECK_EQ(userp.observe(gap).effective_kbps, 2500u);
+    CHECK_EQ(userp.observe(gap).effective_kbps, 2500u);
+    for (int i = 0; i < 2; i++) CHECK(!userp.observe(clean_window()).ramped);
+    CHECK(userp.observe(clean_window()).ramped);
+    for (int i = 0; i < 100; i++) userp.observe(clean_window());
+    CHECK_EQ(userp.effective_cap_kbps(), 5000u);
+    CHECK(userp.reason() == CapReason::User);
+
+    // Preserved existing lossy rule: missing >= 4 and >= 2% of received packets.
+    NetworkPolicy lp;
+    lp.configure(0, LinkHint::Ethernet);
+    WindowMetrics lossy = clean_window();
+    lossy.missing = 4;  // 4*100=400 < 300*2=600 -> not lossy
+    CapDecision ld0 = lp.observe(lossy);
+    CHECK(!ld0.loss_reduction);
+    CHECK_EQ(ld0.effective_kbps, 15000u);
+    lossy.missing = 6;  // 600 >= 600 -> lossy, 25% reduction
+    CapDecision ld = lp.observe(lossy);
+    CHECK(ld.loss_reduction);
+    CHECK(!ld.gap_reduction);
+    CHECK_EQ(ld.effective_kbps, 11250u);
+    CHECK(ld.reason == CapReason::Loss);
+
+    NetworkPolicy zero_packets;
+    zero_packets.configure(0, LinkHint::Ethernet);
+    WindowMetrics z;
+    z.missing = 4;
+    CapDecision zd = zero_packets.observe(z);
+    CHECK(zd.loss_reduction);
+    CHECK_EQ(zd.effective_kbps, 11250u);
+
+    NetworkPolicy user_loss;
+    user_loss.configure(10000, LinkHint::Ethernet);
+    CapDecision ul = user_loss.observe(lossy);
+    CHECK(ul.loss_reduction);
+    CHECK_EQ(ul.effective_kbps, 7500u);
+    CHECK(ul.effective_kbps <= 10000u);
+}
+
+static void test_hud_format() {
+    CHECK_EQ(sanitize_label("East US"), std::string("East US"));
+    CHECK_EQ(sanitize_label("us-east-1"), std::string("us-east-1"));
+    CHECK_EQ(sanitize_label("ndl-webos5"), std::string("ndl-webos5"));
+    CHECK(sanitize_label("10.0.0.5").empty());
+    CHECK(sanitize_label("https://host.example/x?token=abc").empty());
+    CHECK(sanitize_label("user@example.com").empty());
+    CHECK(sanitize_label("my-token-host").empty());
+    CHECK(sanitize_label("C:\\secret\\path").empty());
+
+    HudInputs in;
+    in.cloud = true;
+    in.width = 1280;
+    in.height = 720;
+    in.fps_tenths = 600;
+    in.mbps_tenths = 123;
+    in.decoded_frames = 1000;
+    in.decoder_errors = 0;
+    in.audio_dropped_ms_tenths = 15;
+    in.audio_feed_errors = 2;
+    in.video_latency_us = 42000;
+    in.stats.region = "East US";
+    in.stats.video_codec = "H.264 Main L4.2";
+    in.stats.backend = "ndl-webos5";
+    in.stats.rtt_valid = true;
+    in.stats.rtt_ms = 24;
+    in.stats.effective_cap_kbps = 12000;
+    in.stats.cap_reason = CapReason::Gap;
+    in.stats.window.window_ms = 3000;
+    in.stats.window.arrival_packets = 300;
+    in.stats.window.packets = 300;
+    in.stats.window.missing = 2;
+    in.stats.window.recovered = 3;
+    in.stats.window.rtx = 2;
+    in.stats.window.lost = 1;
+    in.stats.window.nacks = 4;
+    in.stats.window.plis = 1;
+    in.stats.window.max_gap_ms = 235;
+    in.stats.window.p95_gap_ms = 42;
+    in.stats.window.jitter_ms = 3;
+    in.stats.window.loss_permille = 33;
+    in.stats.reorder_buffer = 1;
+    in.stats.pending_missing = 2;
+    in.stats.frame_queue = 3;
+    in.stats.keyframes = 12;
+    in.stats.keyframe_age_valid = true;
+    in.stats.keyframe_age_ms = 1234;
+    in.stats.receive_buffer_kib = 1024;
+
+    std::vector<std::string> lines = format_hud_lines(in, identity);
+    CHECK_EQ(lines.size(), 7u);
+    CHECK(lines[0].find("Performance") != std::string::npos);
+    CHECK(lines[0].find("Cloud gaming") != std::string::npos);
+    CHECK(lines[0].find("East US") != std::string::npos);
+    CHECK(lines[0].find("H.264 Main L4.2") != std::string::npos);
+    CHECK(lines[0].find("ndl-webos5") != std::string::npos);
+    CHECK(lines[1].find("1280x720") != std::string::npos);
+    CHECK(lines[1].find("60.0") != std::string::npos);
+    CHECK(lines[1].find("12.3") != std::string::npos);
+    CHECK(lines[1].find("Cap 12 Mbit/s") != std::string::npos);
+    CHECK(lines[1].find("(Gap)") != std::string::npos);
+    CHECK(lines[2].find("Ping (data channel) 24 ms") != std::string::npos);
+    CHECK(lines[2].find("max 235 / p95 42 ms") != std::string::npos);
+    CHECK(lines[2].find("Jitter 3 ms") != std::string::npos);
+    CHECK(lines[2].find("RX buffer 1024 KiB") != std::string::npos);
+    CHECK(lines[3].find("Loss 3.3%") != std::string::npos);
+    CHECK(lines[3].find("Recovered 3") != std::string::npos);
+    CHECK(lines[3].find("RTX 2") != std::string::npos);
+    CHECK(lines[3].find("NACK 4") != std::string::npos);
+    CHECK(lines[3].find("PLI 1") != std::string::npos);
+    CHECK(lines[4].find("Video lag (module-reported) 42.0 ms") != std::string::npos);
+    CHECK(lines[4].find("Keyframes 12 (1.2 s)") != std::string::npos);
+    CHECK(lines[4].find("Queue 1/2/3") != std::string::npos);
+    CHECK(lines[5].find("1.5 ms dropped") != std::string::npos);
+    CHECK(lines[6].find("Menu") != std::string::npos);
+
+    // Unavailable values render as "--" (never NaN/invented values).
+    HudInputs empty;
+    empty.width = 1280;
+    empty.height = 720;
+    std::vector<std::string> el = format_hud_lines(empty, identity);
+    CHECK_EQ(el.size(), 7u);
+    CHECK(el[0].find("--") != std::string::npos);
+    CHECK(el[1].find("Cap --") != std::string::npos);
+    CHECK(el[2].find("Ping (data channel) --") != std::string::npos);
+    CHECK(el[2].find("Gap --") != std::string::npos);
+    CHECK(el[2].find("Jitter --") != std::string::npos);
+    CHECK(el[3].find("Loss --") != std::string::npos);
+    CHECK(el[4].find("Video lag (module-reported) --") != std::string::npos);
+    CHECK(el[4].find("Keyframes --") != std::string::npos);
+
+    // Redaction: URLs, IPs, emails and secret-looking labels must not leak into the HUD.
+    HudInputs red;
+    red.stats.region = "https://evil.example:8443/path?token=abc";
+    red.stats.video_codec = "10.0.0.5";
+    red.stats.backend = "user@example.com";
+    std::vector<std::string> rl = format_hud_lines(red, identity);
+    for (const auto &line : rl) {
+        CHECK(line.find("evil") == std::string::npos);
+        CHECK(line.find("token") == std::string::npos);
+        CHECK(line.find("10.0.0.5") == std::string::npos);
+        CHECK(line.find("user@") == std::string::npos);
+        CHECK(line.find("@") == std::string::npos);
+    }
+    CHECK(rl[0].find("--") != std::string::npos);
+
+    // Translation callback is used for every visible label.
+    std::vector<std::string> trl = format_hud_lines(in, fake_tr);
+    CHECK(trl[2].find("PINGFR 24 ms") != std::string::npos);
+}
+
+int main() {
+    test_estimator();
+    test_recovery_timing();
+    test_network_policy();
+    test_hud_format();
+    printf("%d checks, %d failures\n", g_checks, g_fail);
+    return g_fail == 0 ? 0 : 1;
+}

@@ -82,6 +82,7 @@ public:
     void set_preferred_region(const std::string &region);
     std::vector<std::string> cloud_regions() const;
     std::string selected_cloud_region() const;
+    std::string console_region() const { return xhome_.region; }
     // Keep cached cloud tokens pinned while a live session still uses them; a region change
     // requested during the session is applied when the last session ends.
     void begin_session();
@@ -123,6 +124,7 @@ public:
     void sign_out() override { auth_.sign_out(); }
     std::vector<std::string> cloud_regions() const override { return auth_.cloud_regions(); }
     std::string selected_cloud_region() const override { return auth_.selected_cloud_region(); }
+    std::string selected_console_region() const override { return auth_.console_region(); }
     void set_preferred_region(const std::string &region) override { auth_.set_preferred_region(region); }
 
     std::vector<ports::CloudCredential> cloud_credentials() override;
