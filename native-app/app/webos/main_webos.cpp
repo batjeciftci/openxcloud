@@ -894,10 +894,12 @@ public:
         if (action == UiAction::Exit || action == UiAction::Menu) {
             LOGI("input", "Virtual stream menu");
             release_pad();
+            std::lock_guard<std::mutex> lock(m_);
             menu_open_ = true;
             menu_focus_ = 0;
             stream_confirm_ = 0;
             stream_dialog_focus_ = 1;
+            sync_stream_gamepads_locked(false);
             return;
         }
         uint16_t bit = 0;
@@ -957,14 +959,20 @@ public:
         settings_rows_ = settings_.rows(g_modern_tv, auth_.selected_cloud_region(), auth_.cloud_regions());
     }
 
+    // Caller holds m_: keep the physical pad mask stable for the session; only active gameplay
+    // forwards live states, while UI focus or focus transitions report neutral states.
+    void sync_stream_gamepads_locked(bool live = true) {
+        if (!stream_) return;
+        GamepadState arr[4];
+        bool forward_live = live && screen_ == Screen::Streaming && !menu_open_;
+        uint8_t mask = application::gamepad_stream_report(pads_, pads_mask_, forward_live, arr);
+        stream_->set_gamepads(arr, mask);
+    }
+
     void on_stream_created(Stream *stream) {
         std::lock_guard<std::mutex> lock(m_);
         stream_ = stream;
-        if (stream && pads_mask_) {
-            GamepadState arr[4];
-            for (int i = 0; i < 4; i++) arr[i] = pads_[i];
-            stream->set_gamepads(arr, pads_mask_);
-        }
+        if (pads_mask_) sync_stream_gamepads_locked();
     }
 
     void request_refresh() { last_refresh_ms_ = clock_.monotonic_ms() - 60000; }
@@ -1045,12 +1053,7 @@ public:
                     }
                 pad_present_ = count > 0;
                 pad_name_ = count == 1 ? first : (count > 1 ? std::to_string(count) + " controllers" : "");
-                if (stream_) {
-                    GamepadState arr[4];
-                    for (int i = 0; i < 4; i++) arr[i] = pads_[i];
-                    uint8_t mask = (screen_ == Screen::Streaming && !menu_open_ && present) ? pads_mask_ : 0;
-                    stream_->set_gamepads(arr, mask);
-                }
+                sync_stream_gamepads_locked();
                 if (changed) LOGI("input", "Gamepad %d %s (%s)", index, present ? "connected" : "disconnected",
                                   name.c_str());
                 uint16_t ui_buttons =
@@ -1203,10 +1206,15 @@ private:
                 const int restart_index = stream_kind_cloud_ ? -1 : 5;
                 if (k == UiAction::Up) menu_focus_ = std::max(0, menu_focus_ - 1);
                 else if (k == UiAction::Down) menu_focus_ = std::min(menu_count - 1, menu_focus_ + 1);
-                else if (k == UiAction::Back || k == UiAction::Exit) menu_open_ = false;
-                else if (k == UiAction::Confirm) {
+                else if (k == UiAction::Back || k == UiAction::Exit) {
+                    std::lock_guard<std::mutex> lock(m_);
+                    menu_open_ = false;
+                    sync_stream_gamepads_locked(false);
+                } else if (k == UiAction::Confirm) {
                     if (menu_focus_ == 0) {
+                        std::lock_guard<std::mutex> lock(m_);
                         menu_open_ = false;
+                        sync_stream_gamepads_locked(false);
                     } else if (menu_focus_ == 1) {
                         enter_pip_browse();
                     } else if (menu_focus_ == 2) {
@@ -1245,10 +1253,12 @@ private:
         if (down && k.keysym.scancode == SDL_SCANCODE_WEBOS_EXIT) {
             LOGI("input", "Exit: stream menu");
             release_pad();
+            std::lock_guard<std::mutex> lock(m_);
             menu_open_ = true;
             menu_focus_ = 0;
             stream_confirm_ = 0;
             stream_dialog_focus_ = 1;
+            sync_stream_gamepads_locked(false);
             return;
         }
         uint16_t bit = remote::pad_button(k.keysym.scancode);
@@ -1785,6 +1795,7 @@ private:
         home_.tab_cursor = 0;
         home_.focus = -2;
         screen_ = Screen::Home;
+        sync_stream_gamepads_locked(false);
         session_use_case_.set_picture_in_picture(true);
         session_use_case_.set_background(false);
         screens::PipRect r = screens::pip_rect(ui_);
@@ -1803,6 +1814,7 @@ private:
                 set_ndl_fullscreen();
                 screen_ = Screen::Streaming;
                 menu_open_ = false;
+                sync_stream_gamepads_locked(false);
                 stream_confirm_ = 0;
                 session_overlay_ = false;
                 pip_live_ = false;
@@ -3039,15 +3051,11 @@ private:
         }
         if (trigger) {
             release_pad();
-            if (stream_) {
-                GamepadState arr[4];
-                for (int i = 0; i < 4; i++) arr[i] = pads_[i];
-                stream_->set_gamepads(arr, 0);
-            }
             menu_open_ = true;
             menu_focus_ = 0;
             stream_confirm_ = 0;
             stream_dialog_focus_ = 1;
+            sync_stream_gamepads_locked(false);
             LOGI("input", "Controller Guide long-press: opening native stream menu");
         }
     }

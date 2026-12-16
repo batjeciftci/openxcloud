@@ -139,6 +139,10 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Fixed
 
+- Gamepads stay registered for the whole session while browsing PiP/Home/Settings or the
+  in-stream menu, reporting neutral input instead of removing/re-adding pads; returning to
+  the stream no longer triggers the Xbox remote-play-started notification or leaks held
+  navigation input into the game.
 - Preview IPK install/launch on webOS: `appinfo.json` and package versions now stay numeric
   (`0.1.11` instead of `0.1.11-preview`), because webOS does not register or launch apps with
   hyphenated prerelease versions. `tools/build-webos.sh` rejects non-numeric versions and

@@ -230,6 +230,21 @@ static void test_home_tabs_three_way() {
     CHECK_EQ(tabs.cursor, 0);
 }
 
+static void test_gamepad_stream_report_policy() {
+    GamepadState pads[4]{};
+    pads[0] = gamepad_from_buttons(GamepadButton::kA | GamepadButton::kUp);
+    pads[0].lx = 1234;
+    pads[0].rt = 65535;
+    pads[1].ly = -500;
+    GamepadState out[4]{};
+    out[2].buttons = GamepadButton::kB;
+    CHECK_EQ(application::gamepad_stream_report(pads, 0x3, false, out), uint8_t(0x3));
+    for (int i = 0; i < 4; i++)
+        CHECK(!out[i].buttons && !out[i].lx && !out[i].ly && !out[i].rx && !out[i].ry && !out[i].lt && !out[i].rt);
+    CHECK_EQ(application::gamepad_stream_report(pads, 0x3, true, out), uint8_t(0x3));
+    for (int i = 0; i < 4; i++) CHECK(gamepad_equal(out[i], pads[i]));
+}
+
 static void test_paused_pip_and_audio_fallback_policy() {
     CHECK(!application::keyframe_request_allowed(true));
     CHECK(application::keyframe_request_allowed(false));
@@ -266,6 +281,7 @@ static void test_localization_selector_and_fallback() {
 
 int main() {
     test_home_tabs_three_way();
+    test_gamepad_stream_report_policy();
     test_paused_pip_and_audio_fallback_policy();
     test_localization_selector_and_fallback();
     test_merge_and_recent();
