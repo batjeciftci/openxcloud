@@ -35,6 +35,11 @@ No cloud cliché, no controller cliché; survives 16 px, one colour and reversed
   Liberation Sans Bold, `OPEN` + Lime `X` + `CLOUD`, tagline "CLOUD GAMING, NATIVELY")
 - `PLATFORMS.md` — multi-platform application rules (webOS now; Tizen, Android and other
   targets reuse this master identity and only adapt packaging/asset sizes)
+- `../native-app/tools/preview/icon.png` (80 px) and `icon_large.png` (130 px): generated
+  preview-build icons with a diagonal bright blue (`#1668F0`) PREVIEW ribbon and Paper text,
+  overlaid on the webOS release icons. Preview blue is a non-release overlay accent, not part
+  of the product palette; release icons in `native-app/webos/app/` stay unchanged. Regenerate
+  with `native-app/tools/render-preview-icon.py` (Python 3, Pillow, Liberation Sans Bold).
 
 ## Usage
 

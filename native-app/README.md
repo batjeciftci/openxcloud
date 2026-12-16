@@ -34,7 +34,8 @@ Hexagonal ports-and-adapters architecture, enforced by CMake target boundaries a
 | `adapters/fake/` | Deterministic in-memory fakes for ports (host tests). |
 | `app/webos/` | webOS composition root (`main_webos.cpp`): probes capabilities, wires ports/use cases/adapters, starts the diagnostics bridge only with the explicit debug opt-in, runs the UI loop. |
 | `app/host/`, `app/preview/` | Desktop host protocol client and BMP UI preview renderer (not shipped). |
-| `webos/app/` | Manifest and icons staged into the IPK. |
+| `webos/app/` | Manifest and release icons staged into the IPK. |
+| `tools/preview/` | Generated preview-build icons with the diagonal PREVIEW badge (built by `tools/render-preview-icon.py`). |
 
 ## Build
 
@@ -51,6 +52,8 @@ cmake -S . -B build/host -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build/host --target xcloud-native-host
 ./tools/build-webos.sh "$(cat ../VERSION)"
 # -> dist/io.github.batjeciftci.openxcloud_<version>_arm.ipk, dist/apps.json, homebrew/apps.json
+./tools/build-webos.sh --preview 0.1.11
+# -> dist/io.github.batjeciftci.openxcloud_0.1.11-preview_arm.ipk (local preview build)
 ```
 
 - Third-party ARM code is built with `-O1`/`-O2`, never `-O3` (GCC 12 hangs in
@@ -62,6 +65,20 @@ cmake --build build/host --target xcloud-native-host
   ships `conf/` as `root:5000` mode `1770`. `appinfo.json` `main` is the ELF binary itself.
 - `tools/make-homebrew.sh` writes the webosbrew `HomebrewRepository` schema and derives
   `ipkUrl` from the release tag unless a URL base is passed.
+- Preview builds accept `--preview` in any position (or `PREVIEW_BUILD=1`), for example
+  `./tools/build-webos.sh --preview 0.1.11` or `./tools/build-webos.sh 0.1.11 --preview`.
+  They stage the diagonal PREVIEW icon badge from `tools/preview/` and produce
+  `dist/io.github.batjeciftci.openxcloud_<version>-preview_arm.ipk`. `appinfo.json` and
+  package metadata keep the numeric `<version>` because webOS does not register hyphenated
+  prerelease versions such as `0.1.11-preview`; the `-preview` marker is only in the IPK
+  filename. Preview builds skip the Homebrew release manifest update, and release icons in
+  `webos/app/icon*.png` stay untouched. A legacy `0.1.11-preview` positional argument is
+  accepted, stripped to `0.1.11`, and enables preview mode.
+- `tools/render-preview-icon.py` regenerates `tools/preview/icon.png` (80x80) and
+  `tools/preview/icon_large.png` (130x130) from the release icons with the diagonal bright
+  blue PREVIEW ribbon. It needs Python 3, Pillow and Liberation Sans Bold (override with
+  `--font`); generated PNGs are committed so builds need no image tooling. See
+  [`brand/README.md`](https://github.com/batjeciftci/openxcloud/blob/main/brand/README.md).
 - `tools/render-ui-preview.sh` renders deterministic 1080p/720p BMP UI previews on the host;
   see [`UI_PREVIEW.md`](https://github.com/batjeciftci/openxcloud/blob/main/UI_PREVIEW.md).
 - `tools/xc-diag` and `tools/xc-diag-scenario` drive the opt-in local diagnostics bridge over an

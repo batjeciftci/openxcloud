@@ -1,12 +1,66 @@
 #!/bin/bash
 # Build Xbox Cloud Native for webOS 4.x (ARMv7 EABI5 soft-float), package the IPK, write the
 # Homebrew repo manifest (homebrew/apps.json) and copy key deliverables to dist/.
-# Usage: tools/build-webos.sh [version]   (default: repository VERSION)
+# Usage: tools/build-webos.sh [--preview] [version]   (default: repository VERSION)
+#   --preview (or PREVIEW_BUILD=1) stages the diagonal PREVIEW icon badge and builds a local
+#   preview IPK named ..._<version>-preview_arm.ipk. appinfo/package versions stay numeric
+#   because webOS rejects hyphenated prerelease versions. Preview builds do not update
+#   Homebrew release manifests. Flags and the version may appear in any order; a legacy
+#   <version>-preview argument is accepted and normalized to the numeric version plus preview mode.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here"
-version=${1:-$(cat "$here/../VERSION" 2>/dev/null || echo 0.0.0-dev)}
+
+usage() {
+    cat <<'EOF'
+Usage: tools/build-webos.sh [--preview] [version]
+
+  version    Numeric webOS appinfo/package version (default: repository VERSION).
+  --preview  Build a local preview IPK with the diagonal PREVIEW icon badge. Also enabled by
+             PREVIEW_BUILD=1 or a legacy <version>-preview argument (suffix is stripped from
+             appinfo/package metadata and kept only in the IPK filename).
+  -h, --help Show this help.
+
+Examples:
+  tools/build-webos.sh --preview 0.1.11
+  tools/build-webos.sh 0.1.11 --preview
+  PREVIEW_BUILD=1 tools/build-webos.sh 0.1.11
+EOF
+}
+
+preview=${PREVIEW_BUILD:-0}
+version=""
+for arg in "$@"; do
+    case "$arg" in
+        --preview) preview=1 ;;
+        -h|--help) usage; exit 0 ;;
+        --*) echo "Unknown option: $arg" >&2; usage >&2; exit 2 ;;
+        *)
+            if [[ -n $version ]]; then
+                echo "Unexpected extra argument: $arg" >&2
+                usage >&2
+                exit 2
+            fi
+            version=$arg
+            ;;
+    esac
+done
+case "$preview" in
+    1|true|TRUE|yes|YES|on|ON) preview=1 ;;
+    0|false|FALSE|no|NO|off|OFF|"") preview=0 ;;
+    *) echo "PREVIEW_BUILD must be 0 or 1 (got '$preview')" >&2; exit 2 ;;
+esac
+version=${version:-$(cat "$here/../VERSION" 2>/dev/null || echo 0.0.0-dev)}
+if [[ $version == *-preview ]]; then
+    version=${version%-preview}
+    preview=1
+fi
+if [[ ! $version =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+    echo "Invalid version '$version': webOS requires a numeric appinfo/package version (e.g. 0.1.11)." >&2
+    echo "Use --preview for preview builds; hyphenated prerelease versions are not registered by webOS." >&2
+    exit 2
+fi
 tc=${WEBOS_TOOLCHAIN:-$HOME/toolchains/arm-webos-linux-gnueabi_sdk-buildroot}
 tp=third_party
 build=${BUILD_DIR:-build/tv-webos}
@@ -37,19 +91,35 @@ echo "== Building xcloud-native"
 cmake --build "$build" --target xcloud-native
 
 echo "== Staging app"
-tools/stage-app.sh "$version" xcloud-native
+if [[ $preview == 1 ]]; then
+    tools/stage-app.sh --preview "$version" xcloud-native
+else
+    tools/stage-app.sh "$version" xcloud-native
+fi
 
 echo "== Packaging IPK"
 mkdir -p dist
-BUILD_DIR="$build" tools/make-ipk.sh build/stage dist
-ipk="dist/io.github.batjeciftci.openxcloud_${version}_arm.ipk"
+if [[ $preview == 1 ]]; then
+    package_dir=$(mktemp -d)
+    trap 'rm -rf "$package_dir"' EXIT
+    BUILD_DIR="$build" tools/make-ipk.sh build/stage "$package_dir" >/dev/null
+    ipk="dist/io.github.batjeciftci.openxcloud_${version}-preview_arm.ipk"
+    mv -f "$package_dir/io.github.batjeciftci.openxcloud_${version}_arm.ipk" "$ipk"
+else
+    BUILD_DIR="$build" tools/make-ipk.sh build/stage dist
+    ipk="dist/io.github.batjeciftci.openxcloud_${version}_arm.ipk"
+fi
 ls -l "$ipk"
-echo "== Homebrew manifest"
-tools/make-homebrew.sh "$ipk" homebrew/apps.json
+if [[ $preview == 1 ]]; then
+    echo "== Preview build: skipping Homebrew release manifests"
+else
+    echo "== Homebrew manifest"
+    tools/make-homebrew.sh "$ipk" homebrew/apps.json
+    cp homebrew/apps.json dist/apps.json
+    cp homebrew/*.manifest.json dist/
+fi
 
 # Copy key deliverables under dist/ so the orchestrator can grab them without hunting in build/.
-cp homebrew/apps.json dist/apps.json
-cp homebrew/*.manifest.json dist/
 cp README.md dist/README.md 2>/dev/null || true
 
 echo "== Done"

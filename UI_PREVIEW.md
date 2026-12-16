@@ -9,7 +9,7 @@ dock is where the live NDL video plane appears on TV.
 
 - **1080p set (39 images):** [`docs/ui-preview/1080p/`](docs/ui-preview/1080p/)
 - **720p legacy set (39 images):** [`docs/ui-preview/720p/`](docs/ui-preview/720p/)
-- **Preview IPK:** local-only build artifact at `native-app/dist/io.github.batjeciftci.openxcloud_0.1.11-preview_arm.ipk` (gitignored; not present in a clean checkout)
+- **Preview IPK:** local-only build artifact at `native-app/dist/io.github.batjeciftci.openxcloud_0.1.11-preview_arm.ipk` (gitignored; not present in a clean checkout), built with `native-app/tools/build-webos.sh --preview 0.1.11`. The IPK filename keeps the `-preview` marker while `appinfo.json` and package metadata stay numeric `0.1.11` for webOS registration; staged `icon.png` and `icon_large.png` carry the diagonal PREVIEW badge from `native-app/tools/preview/`. Release icons in `native-app/webos/app/` stay unchanged.
 
 ## What is covered
 

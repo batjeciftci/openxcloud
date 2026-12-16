@@ -61,7 +61,22 @@ Additional rules:
 Never re-upload or replace the asset of a published tag with different bytes. If the build
 is broken, cut the next PATCH (e.g. `1.0.1`).
 
-## 4. Update strategy
+## 4. Local preview builds
+
+- webOS only registers apps whose `appinfo.json` and package `version` are numeric (for
+  example `0.1.11`). A hyphenated value such as `0.1.11-preview` is rejected: the IPK may
+  appear to install, but the app does not register or launch.
+- Local preview builds use `native-app/tools/build-webos.sh --preview 0.1.11` (also accept
+  `0.1.11 --preview`, `PREVIEW_BUILD=1`, or the legacy `0.1.11-preview` argument, which is
+  normalized). The package metadata version stays numeric `0.1.11`, the IPK filename carries
+  the local marker `io.github.batjeciftci.openxcloud_0.1.11-preview_arm.ipk`, and the staged
+  icons carry the diagonal PREVIEW badge from `native-app/tools/preview/`.
+- Preview builds are local-only and do not update `homebrew/apps.json` or release manifests.
+  Do not publish a preview IPK through the Homebrew channel; use the normal release process
+  with numeric versions only. Pre-release git tags (`X.Y.Z-rc.N`) are release-process labels,
+  never the `appinfo.json` version.
+
+## 5. Update strategy
 
 - **Distribution channel:** the webOS Homebrew app repository (`apps.json`, `type: native`,
   `rootRequired: false`). Homebrew Channel compares `version` against the installed app and
@@ -83,7 +98,7 @@ is broken, cut the next PATCH (e.g. `1.0.1`).
 - **Pre-1.0:** update manifest on every public `0.y.z`/`1.0.0-rc.N` test release, but label
   prereleases as such in release notes; `ipkUrl` must still point at immutable assets.
 
-## 5. Changelog rules
+## 6. Changelog rules
 
 - Follow [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Always keep an `[Unreleased]` section; add entries in the same PR that changes behavior.

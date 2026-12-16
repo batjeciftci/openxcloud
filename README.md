@@ -117,7 +117,12 @@ Run commands from `native-app/`:
 ./tools/build-deps.sh webos                  # TV libdatachannel + static libopus
 cmake -S . -B build/host -G Ninja && cmake --build build/host --target xcloud-native-host
 ./tools/build-webos.sh "$(cat ../VERSION)"   # cross-build IPK + Homebrew manifest
+./tools/build-webos.sh --preview 0.1.11      # local preview IPK with PREVIEW icon badge
 ```
+
+Release icons in `native-app/webos/app/` stay untouched. Preview builds use a numeric webOS
+`appinfo.json`/package version (for example `0.1.11`) and put `-preview` only in the local IPK
+filename; see [native-app/README.md](native-app/README.md) and [docs/SEMVER.md](docs/SEMVER.md).
 
 Developer reference, protocol notes, and build details live in
 [native-app/README.md](native-app/README.md). Architecture boundaries are documented in

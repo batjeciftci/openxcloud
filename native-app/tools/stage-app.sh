@@ -1,14 +1,48 @@
 #!/bin/bash
 # Stage the webOS app directory from a TV build, ready for make-ipk.sh.
-# Usage: tools/stage-app.sh <version> <program> [extra files to put in media/...]
+# Usage: tools/stage-app.sh [--preview] <version> <program> [extra files to put in media/...]
 #   <program> is the binary in build/tv-webos that appinfo.json's "main" launches directly
 #   (webOS ties Luna bus permissions to that executable, so no wrapper script).
+#   --preview (or PREVIEW_BUILD=1) replaces the staged icons with tools/preview/icon*.png.
+#   <version> must be numeric; a legacy -preview suffix is stripped and enables preview mode.
 # Output: build/stage/ (wiped first). Every copy is its own command so `set -e` stops on any failure.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
-version=$1; shift
-program=$1; shift
+preview=${PREVIEW_BUILD:-0}
+args=()
+for arg in "$@"; do
+    case "$arg" in
+        --preview) preview=1 ;;
+        -h|--help) sed -n '2,6p' "$0"; exit 0 ;;
+        --*) echo "stage-app.sh: unknown option: $arg" >&2; exit 2 ;;
+        *) args+=("$arg") ;;
+    esac
+done
+set -- "${args[@]}"
+version=${1:?missing version}; shift
+program=${1:?missing program}; shift
+case "$preview" in
+    1|true|TRUE|yes|YES|on|ON) preview=1 ;;
+    0|false|FALSE|no|NO|off|OFF|"") preview=0 ;;
+    *) echo "stage-app.sh: PREVIEW_BUILD must be 0 or 1 (got '$preview')" >&2; exit 2 ;;
+esac
+if [[ $version == *-preview ]]; then
+    version=${version%-preview}
+    preview=1
+fi
+if [[ ! $version =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
+    echo "stage-app.sh: webOS requires a numeric appinfo version (got '$version')" >&2
+    exit 2
+fi
+if [[ $preview == 1 ]]; then
+    for f in icon.png icon_large.png; do
+        [[ -f "$here/tools/preview/$f" ]] || {
+            echo "stage-app.sh: missing preview icon tools/preview/$f" >&2
+            exit 1
+        }
+    done
+fi
 
 tc=${WEBOS_TOOLCHAIN:-$HOME/toolchains/arm-webos-linux-gnueabi_sdk-buildroot}
 build=$here/${BUILD_DIR:-build/tv-webos}
@@ -18,6 +52,10 @@ rm -rf "$stage"
 mkdir -p "$stage/bin" "$stage/lib" "$stage/media"
 
 cp "$here"/webos/app/* "$stage/"
+if [[ $preview == 1 ]]; then
+    cp "$here/tools/preview/icon.png" "$stage/icon.png"
+    cp "$here/tools/preview/icon_large.png" "$stage/icon_large.png"
+fi
 # Licences of the app and everything bundled with it. This is a fork of TDGalea/xbStreamTV (MIT):
 # keep the original copyright/licence text and the third-party notices alongside the app.
 mkdir -p "$stage/licenses"
