@@ -1,6 +1,6 @@
 {
     "id": "io.github.batjeciftci.openxcloud",
-    "version": "0.1.10",
+    "version": "0.1.11",
     "vendor": "batjeciftci",
     "type": "native",
     "main": "bin/xcloud-native",
@@ -8,7 +8,7 @@
     "icon": "icon.png",
     "largeIcon": "icon_large.png",
     "iconColor": "#0B1115",
-    "appDescription": "Native cloud and console streaming client for webOS (community project)",
+    "appDescription": "Open-source native cloud gaming and Remote Play for webOS. No Chromium.",
     "supportTouchMode": "none",
     "splashBackground": "splash.png"
 }

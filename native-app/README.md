@@ -4,7 +4,7 @@ Native C++17 LG webOS client for Xbox Cloud Gaming and Remote Play. No Chromium:
 libdatachannel WebRTC, SS4S/NDL hardware decode, Opus to PCM audio, SDL2-webOS UI.
 
 - App id: `io.github.batjeciftci.openxcloud`; binary: `bin/xcloud-native`
-- Version: `0.1.10` (`1.0.0` is the first stable release; see
+- Version: `0.1.11` (`1.0.0` is the first stable release; see
   [`VERSION`](https://github.com/batjeciftci/openxcloud/blob/main/VERSION))
 - Targets: webOS 4.x ARMv7 (primary, NDL v1, 30 fps cap) and webOS 5+/11.x
   (`ndl-webos5`, up to 1080p60)
@@ -207,7 +207,7 @@ into the IPK.
 cd native-app && ./tests/run-host-tests.sh
 ```
 
-Current host suite: **711 C++ checks, 0 failures** across five host binaries plus **29 CLI
+Current host suite: **785 C++ checks, 0 failures** across five host binaries plus **29 CLI
 checks** (protocol wire parsing + catalog merge/recent/filter/search + sign-in/session/navigation
 use cases + fake ports + input layout/deadzone + gamepad discovery + session URLs/SDP + UUID; pure
 application tests including Home three-way tab navigation, paused-background/audio fallback policy,
