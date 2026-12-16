@@ -12,6 +12,7 @@
 #include <thread>
 
 #include "adapters/protocol/xbox/http.hpp"
+#include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "core/ports/log_port.hpp"
 
 namespace xs {
@@ -69,6 +70,12 @@ json jwt_claims(const std::string &jwt) {
 std::string trim_slash(std::string s) {
     while (!s.empty() && s.back() == '/') s.pop_back();
     return s;
+}
+
+std::string json_string(const json &j, const char *key) {
+    if (!j.is_object()) return "";
+    auto it = j.find(key);
+    return it != j.end() && it->is_string() ? it->get<std::string>() : "";
 }
 
 }  // namespace
@@ -484,6 +491,56 @@ std::string Auth::transfer_token() {
     return lpt;
 }
 
+void Auth::restart_console(const ConsoleId &console_id) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (console_id.empty()) throw std::runtime_error("No linked console was found.");
+    std::string user_token;
+    try {
+        user_token = xbl_user_token(refresh_msa());
+    } catch (const SignInRejected &) {
+        throw;
+    } catch (const std::exception &) {
+        LOGW("auth", "Xbox restart sign-in refresh failed");
+        throw std::runtime_error("Couldn't refresh your Xbox sign-in. Try again.");
+    }
+    auto x = http::post_json("https://xsts.auth.xboxlive.com/xsts/authorize",
+                             {{"Properties", {{"SandboxId", "RETAIL"}, {"UserTokens", {user_token}}}},
+                              {"RelyingParty", "http://xboxlive.com"},
+                              {"TokenType", "JWT"}},
+                             kXblHeaders);
+    if (!x.ok()) {
+        LOGW("auth", "Xbox restart XSTS failed (%ld)", x.status);
+        throw std::runtime_error(x.status == 0
+                                     ? "Couldn't reach Xbox Live. Check your connection and try again."
+                                     : "Xbox Live authorization failed (HTTP " + std::to_string(x.status) + ").");
+    }
+    json xj = x.json_body();
+    std::string xsts = json_string(xj, "Token"), uhs;
+    if (xj.is_object()) {
+        auto dc = xj.find("DisplayClaims");
+        if (dc != xj.end() && dc->is_object()) {
+            auto xui = dc->find("xui");
+            if (xui != dc->end() && xui->is_array() && !xui->empty()) uhs = json_string((*xui)[0], "uhs");
+        }
+    }
+    if (xsts.empty() || uhs.empty()) {
+        LOGW("auth", "Xbox restart XSTS response incomplete");
+        throw std::runtime_error("Xbox Live authorization response was incomplete.");
+    }
+    Headers headers = {{"Authorization", "XBL3.0 x=" + uhs + ";" + xsts},
+                       {"x-xbl-contract-version", "4"},
+                       {"skillplatform", "RemoteManagement"},
+                       {"Accept", "application/json"}};
+    auto r = http::post_json("https://xccs.xboxlive.com/commands",
+                             make_restart_console_body(console_id, uuid4()), headers);
+    auto status = parse_restart_console_response(r.status, r.json_body());
+    if (!status.ok) {
+        LOGW("auth", "Xbox restart command failed (%ld): %s", r.status, status.detail.c_str());
+        throw std::runtime_error(status.detail);
+    }
+    LOGI("auth", "Xbox restart command accepted");
+}
+
 
 namespace {
 CatalogOffering offering_for(const std::string &wire) {
@@ -546,6 +603,17 @@ Result<PlayerProfile> XboxAuthClient::profile() {
         return auth_.profile();
     } catch (const std::exception &) {
         return Result<PlayerProfile>::failure({"profile", "profile.failed"});
+    }
+}
+
+Result<void> XboxAuthClient::restart_console(const ConsoleId &console_id) {
+    try {
+        auth_.restart_console(console_id);
+        return Result<void>();
+    } catch (const Auth::SignInRejected &) {
+        return Result<void>::failure({"rejected", "Your sign-in has expired. Please sign in again."});
+    } catch (const std::exception &e) {
+        return Result<void>::failure({"restart", e.what()});
     }
 }
 

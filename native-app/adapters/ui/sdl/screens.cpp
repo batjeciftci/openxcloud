@@ -1300,24 +1300,27 @@ void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, const std::string
     ui.text(T("Streaming"), px + 28, py + 158, 19, kFog, Weight::Regular);
 
     static const char *const items[] = {"Resume", "Browse while playing", "Performance HUD", "Session logs",
-                                        "End session", "Quit app"};
+                                        "End session", "Restart Xbox", "Quit app"};
     static const Icon icons[] = {Icon::Play, Icon::PictureInPicture, Icon::Gauge, Icon::Info, Icon::Power,
-                                 Icon::Exit};
+                                 Icon::Reset, Icon::Exit};
+    const int count = cloud ? 6 : 7;
+    auto item_at = [cloud](int i) { return cloud && i >= 5 ? i + 1 : i; };
     const int iy0 = py + 206, ih = 86, igap = 8;
     const int ix = px + 20, iw = pw - 40;
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < count; i++) {
+        const int k = item_at(i);
         int iy = iy0 + i * (ih + igap);
         bool f = focus == i;
         bool hov = ui.hover(hit::kStreamItemBase + i, ix, iy, iw, ih);
-        bool danger = i == 4;
+        bool danger = k == 4 || k == 5;
         if (f || hov) ui.rounded(ix, iy, iw, ih, 10, f ? kSurfaceHi : kSurface);
         else ui.rounded(ix, iy, iw, ih, 10, kInk);
         item_state_ring(ui, ix, iy, iw, ih, 10, f, hov && !f);
-        ui.icon(icons[i], ix + 36, iy + ih / 2, 24, danger ? kCoral : (f || hov ? kSnow : kSteel));
-        fit_text(ui, T(items[i]), ix + 70, vcenter(ui, iy, ih, 24, Weight::Regular), 24, 18, iw - 70 - 112,
+        ui.icon(icons[k], ix + 36, iy + ih / 2, 24, danger ? kCoral : (f || hov ? kSnow : kSteel));
+        fit_text(ui, T(items[k]), ix + 70, vcenter(ui, iy, ih, 24, Weight::Regular), 24, 18, iw - 70 - 112,
                  danger ? kCoral : (f || hov ? kSnow : kFog), Weight::Regular, Align::Left);
-        if (i == 2 || i == 3) {
-            bool on = i == 2 ? hud_on : logs_on;
+        if (k == 2 || k == 3) {
+            bool on = k == 2 ? hud_on : logs_on;
             const int sw = 54, sh = 30;
             int sx = ix + iw - 20 - sw, sy = iy + (ih - sh) / 2;
             ui.text(T(on ? "On" : "Off"), sx - 12, vcenter(ui, iy, ih, 18, Weight::Regular), 18,
@@ -1330,10 +1333,13 @@ void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, const std::string
     const int hy = py + ph - 54;
     int hx = px + 28;
     if (confirm_dialog != 0) {
-        confirm_modal(ui, confirm_dialog == 1 ? "End session?" : "Quit app?",
-                      confirm_dialog == 1 ? "This closes the game on the server." : "This ends your stream and closes the app.",
-                      confirm_dialog == 1 ? "End" : "Quit", confirm_focus,
-                      confirm_dialog == 1 ? Icon::Power : Icon::Exit);
+        const char *title = confirm_dialog == 1 ? "End session?" : confirm_dialog == 2 ? "Quit app?" : "Restart Xbox?";
+        const char *body = confirm_dialog == 1 ? "This closes the game on the server."
+                           : confirm_dialog == 2 ? "This ends your stream and closes the app."
+                           : "This restarts your console and ends Remote Play. Reconnect once it is back online.";
+        const char *action = confirm_dialog == 1 ? "End" : confirm_dialog == 2 ? "Quit" : "Restart";
+        Icon icon = confirm_dialog == 1 ? Icon::Power : confirm_dialog == 2 ? Icon::Exit : Icon::Reset;
+        confirm_modal(ui, title, body, action, confirm_focus, icon);
         hx += inline_hint(ui, "LEFT / RIGHT", "Choose", hx, hy) + 22;
         hx += inline_hint(ui, "A", "Confirm", hx, hy) + 22;
         inline_hint(ui, "B", "Cancel", hx, hy);

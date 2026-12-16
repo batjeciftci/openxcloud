@@ -238,6 +238,49 @@ static void test_input_domain() {
     CHECK(!looks_like_gamepad("USB Keyboard", "046d", "c31c"));
 }
 
+static void test_restart_console_protocol() {
+    auto body = make_restart_console_body("console-123", "6f9619ff-8b86-d011-b42d-00c04fc964ff");
+    CHECK_EQ(body["destination"].get<std::string>(), std::string("Xbox"));
+    CHECK_EQ(body["type"].get<std::string>(), std::string("Power"));
+    CHECK_EQ(body["command"].get<std::string>(), std::string("Reboot"));
+    CHECK_EQ(body["sessionId"].get<std::string>(), std::string("6f9619ff-8b86-d011-b42d-00c04fc964ff"));
+    CHECK_EQ(body["sourceId"].get<std::string>(), std::string("com.microsoft.smartglass"));
+    CHECK(body["parameters"].is_array());
+    CHECK_EQ(body["parameters"].size(), 1u);
+    CHECK(body["parameters"][0].is_object());
+    CHECK(body["parameters"][0].empty());
+    CHECK_EQ(body["linkedXboxId"].get<std::string>(), std::string("console-123"));
+
+    auto ok = parse_restart_console_response(200, json{{"status", {{"errorCode", "OK"}}}});
+    CHECK(ok.ok);
+    CHECK(ok.detail.empty());
+    auto ok_snake = parse_restart_console_response(200, json{{"status", {{"error_code", "OK"}}}});
+    CHECK(ok_snake.ok);
+    auto declined = parse_restart_console_response(
+        200, json{{"status", {{"errorCode", "RemoteManagementDisabled"},
+                              {"errorMessage", "Enable remote features on your Xbox."}}}});
+    CHECK(!declined.ok);
+    CHECK_EQ(declined.code, std::string("RemoteManagementDisabled"));
+    CHECK(declined.detail.find("RemoteManagementDisabled") != std::string::npos);
+    CHECK(declined.detail.find("Enable remote features") != std::string::npos);
+    auto declined_snake = parse_restart_console_response(
+        200, json{{"status", {{"error_code", "NATBlocked"}, {"error_message", "NAT traversal failed."}}}});
+    CHECK(!declined_snake.ok);
+    CHECK(declined_snake.detail.find("NATBlocked") != std::string::npos);
+    CHECK(declined_snake.detail.find("NAT traversal failed") != std::string::npos);
+    auto http_err = parse_restart_console_response(403, json{{"status", {{"errorCode", "Forbidden"}}}});
+    CHECK(!http_err.ok);
+    CHECK(http_err.detail.find("403") != std::string::npos);
+    CHECK(http_err.detail.find("Forbidden") != std::string::npos);
+    auto no_response = parse_restart_console_response(0, nullptr);
+    CHECK(!no_response.ok);
+    CHECK(no_response.detail.find("did not respond") != std::string::npos);
+    auto malformed = parse_restart_console_response(200, nullptr);
+    CHECK(!malformed.ok);
+    CHECK(!malformed.detail.empty());
+    CHECK(parse_restart_console_response(204, nullptr).ok);
+}
+
 static void test_sdp_bitrate_patch() {
     const std::string sdp = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\n"
                             "m=video 9 UDP/TLS/RTP/SAVPF 99 101\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\n";
@@ -264,6 +307,7 @@ int main() {
     test_failure();
     test_device_info_and_play_body();
     test_session_urls();
+    test_restart_console_protocol();
     test_sdp_bitrate_patch();
     test_uuid();
     test_input_domain();

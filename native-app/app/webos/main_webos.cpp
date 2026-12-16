@@ -69,6 +69,7 @@
 #include "core/ports/artwork_port.hpp"
 #include "core/ports/auth_port.hpp"
 #include "core/ports/clock_port.hpp"
+#include "core/ports/console_control_port.hpp"
 #include "core/ports/diagnostics_port.hpp"
 #include "core/ports/http_port.hpp"
 #include "core/ports/media_ports.hpp"
@@ -226,13 +227,15 @@ std::vector<screens::PairDevice> to_pair_devices(const std::vector<webos::Blueto
 // The main thread owns SDL: it draws the current screen and handles the remote.
 class App {
 public:
-    App(ports::AuthPort &auth, application::SignInUseCase &sign_in, application::CatalogUseCase &catalog,
+    App(ports::AuthPort &auth, ports::ConsoleControlPort &console_control,
+        application::SignInUseCase &sign_in, application::CatalogUseCase &catalog,
         application::SessionUseCase &session_use_case, StreamSessionAdapter &stream_adapter,
         ports::StoragePort &storage, ports::ClockPort &clock, ports::WindowPort &window, ports::HttpPort &http,
         ports::ArtworkPort &artwork, ports::MediaSinkPort &sink, ui::Ui &ui,
         diagnostics::LocalDiagnostics *diagnostics, VirtualInputSource *virtual_input,
         std::string platform_release)
-        : auth_(auth), sign_in_(sign_in), catalog_(catalog), session_use_case_(session_use_case),
+        : auth_(auth), console_control_(console_control), sign_in_(sign_in), catalog_(catalog),
+          session_use_case_(session_use_case),
           stream_adapter_(stream_adapter), storage_(storage), clock_(clock), window_(window), http_(http),
           sink_(sink), ui_(ui), diagnostics_(diagnostics), virtual_input_(virtual_input),
           platform_release_(std::move(platform_release)),
@@ -659,20 +662,27 @@ public:
         } else if (screen_ == Screen::Streaming) {
             if (menu_open_) {
                 st.stream.menu_open = true;
-                static const char *const ids[] = {"menu:resume", "menu:pip", "menu:hud",
-                                                  "menu:logs", "menu:end_session", "menu:quit_app"};
+                static const char *const ids[] = {"menu:resume", "menu:pip", "menu:hud", "menu:logs",
+                                                  "menu:end_session", "menu:restart_console", "menu:quit_app"};
                 static const char *const labels[] = {"Resume", "Browse while playing", "Performance HUD",
-                                                     "Session logs", "End session", "Quit app"};
+                                                     "Session logs", "End session", "Restart Xbox", "Quit app"};
+                auto item_at = [&](int i) { return stream_kind_cloud_ && i >= 5 ? i + 1 : i; };
+                const int menu_count = stream_kind_cloud_ ? 6 : 7;
                 if (stream_confirm_ != 0) {
-                    st.modal = stream_confirm_ == 1 ? "stream_end_session" : "stream_quit_app";
-                    add_dialog(stream_confirm_ == 1 ? "End" : "Quit", stream_dialog_focus_);
+                    st.modal = stream_confirm_ == 1 ? "stream_end_session"
+                             : stream_confirm_ == 2 ? "stream_quit_app" : "stream_restart_console";
+                    add_dialog(stream_confirm_ == 1 ? "End" : stream_confirm_ == 2 ? "Quit" : "Restart",
+                               stream_dialog_focus_);
                 } else {
-                    for (int i = 0; i < 6; i++)
-                        add_action(ids[i], i18n::tr(labels[i]), "menu", i == menu_focus_, i == menu_focus_);
-                    int focus = std::clamp(menu_focus_, 0, 5);
+                    for (int i = 0; i < menu_count; i++) {
+                        const int k = item_at(i);
+                        add_action(ids[k], i18n::tr(labels[k]), "menu", i == menu_focus_, i == menu_focus_);
+                    }
+                    int focus = std::clamp(menu_focus_, 0, menu_count - 1);
+                    const int k = item_at(focus);
                     st.focus.kind = "menu";
-                    st.focus.id = ids[focus];
-                    st.focus.label = i18n::tr(labels[focus]);
+                    st.focus.id = ids[k];
+                    st.focus.label = i18n::tr(labels[k]);
                     st.focus.path = "streaming/menu/" + st.focus.id;
                 }
             } else {
@@ -1182,12 +1192,17 @@ private:
                         } else if (do_it && action == 2) {
                             menu_open_ = false;
                             quit_ = true;
+                        } else if (do_it && action == 3) {
+                            restart_console(stream_console_id_);
                         }
                     }
                     break;
                 }
+                const int menu_count = stream_kind_cloud_ ? 6 : 7;
+                const int quit_index = stream_kind_cloud_ ? 5 : 6;
+                const int restart_index = stream_kind_cloud_ ? -1 : 5;
                 if (k == UiAction::Up) menu_focus_ = std::max(0, menu_focus_ - 1);
-                else if (k == UiAction::Down) menu_focus_ = std::min(5, menu_focus_ + 1);
+                else if (k == UiAction::Down) menu_focus_ = std::min(menu_count - 1, menu_focus_ + 1);
                 else if (k == UiAction::Back || k == UiAction::Exit) menu_open_ = false;
                 else if (k == UiAction::Confirm) {
                     if (menu_focus_ == 0) {
@@ -1208,7 +1223,10 @@ private:
                     } else if (menu_focus_ == 4) {
                         stream_confirm_ = 1;
                         stream_dialog_focus_ = 1;
-                    } else if (menu_focus_ == 5) {
+                    } else if (menu_focus_ == restart_index) {
+                        stream_confirm_ = 3;
+                        stream_dialog_focus_ = 1;
+                    } else if (menu_focus_ == quit_index) {
                         stream_confirm_ = 2;
                         stream_dialog_focus_ = 1;
                     }
@@ -1731,7 +1749,8 @@ private:
                     }
                     return;
                 }
-                if (hit_id >= kStreamItemBase && hit_id < kStreamItemBase + 6) {
+                const int menu_count = stream_kind_cloud_ ? 6 : 7;
+                if (hit_id >= kStreamItemBase && hit_id < kStreamItemBase + menu_count) {
                     menu_focus_ = hit_id - kStreamItemBase;
                     lock.unlock();
                     on_key(UiAction::Confirm);
@@ -1829,6 +1848,25 @@ private:
         run([this, c] { job_connect_console(c); }, std::string(i18n::tr("Connecting to")) + " " + c.name, true, true);
         on_error_ok_ = [this, c] { connect_console(c); };
         on_error_back_ = [this] { set_screen(Screen::Home); };
+    }
+
+    void restart_console(ConsoleId console_id) {
+        menu_open_ = false;
+        stream_confirm_ = 0;
+        stream_dialog_focus_ = 1;
+        stop_stream();
+        set_failure_title("Couldn\xE2\x80\x99t restart Xbox");
+        on_error_ok_ = [this] {
+            set_screen(Screen::Home);
+            request_refresh();
+        };
+        on_error_back_ = [this] {
+            set_screen(Screen::Home);
+            request_refresh();
+        };
+        run([this, console_id = std::move(console_id)] { job_restart_console(console_id); }, "Restarting Xbox",
+            false);
+        last_stats_ = std::chrono::steady_clock::now();
     }
 
     void sync_controller_settings() {
@@ -2885,11 +2923,23 @@ private:
         std::lock_guard<std::mutex> lock(m_);
         if (cancel_) throw Stream::Cancelled();
         stream_kind_cloud_ = true;
+        stream_console_id_.clear();
         stream_desc_ = t.name;
         session_overlay_ = false;
         pip_live_ = false;
         pip_paused_ = false;
         screen_ = Screen::Streaming;
+    }
+
+    // Worker: ask Xbox SmartGlass to restart the linked console after the stream stopped.
+    void job_restart_console(const ConsoleId &console_id) {
+        auto result = console_control_.restart_console(console_id);
+        if (result) {
+            show_error("Restarting Xbox",
+                       "Your console is restarting. It will be back online in about a minute.", "OK");
+            return;
+        }
+        show_error("Couldn\xE2\x80\x99t restart Xbox", result.error().message_key, "OK");
     }
 
     // Worker: start a Remote Play session on console `c` -> Streaming.
@@ -2930,6 +2980,7 @@ private:
         std::lock_guard<std::mutex> lock(m_);
         if (cancel_) throw Stream::Cancelled();
         stream_kind_cloud_ = false;
+        stream_console_id_ = c.id;
         stream_desc_ = c.name;
         session_overlay_ = false;
         pip_live_ = false;
@@ -3380,6 +3431,7 @@ private:
         menu_open_ = false;
         stream_confirm_ = 0;
         stream_dialog_focus_ = 1;
+        stream_console_id_.clear();
         hud_lines_.clear();
         drawn_hud_lines_.clear();
         drew_hud_ = false;
@@ -3398,6 +3450,7 @@ private:
     }
 
     ports::AuthPort &auth_;
+    ports::ConsoleControlPort &console_control_;
     application::SignInUseCase &sign_in_;
     application::CatalogUseCase &catalog_;
     application::SessionUseCase &session_use_case_;
@@ -3431,7 +3484,7 @@ private:
     int home_confirm_ = 0;           // 0 none, 1 quit confirmation (Home Back/Exit)
     bool home_confirm_session_ = false;
     int home_dialog_focus_ = 1;
-    int stream_confirm_ = 0;         // 0 none, 1 end session, 2 quit app
+    int stream_confirm_ = 0;         // 0 none, 1 end session, 2 quit app, 3 restart console
     int stream_dialog_focus_ = 1;
     int pointer_x_ = 0, pointer_y_ = 0;
     bool pointer_active_ = false;
@@ -3450,6 +3503,7 @@ private:
     std::chrono::steady_clock::time_point last_hud_{}, last_logs_{};
     uint64_t hud_prev_frames_ = 0, hud_prev_bytes_ = 0;
     bool stream_kind_cloud_ = true;
+    ConsoleId stream_console_id_;
     std::atomic<int> stream_width_{1280}, stream_height_{720};
     bool session_overlay_ = false;
     std::string stream_desc_;
@@ -3641,8 +3695,9 @@ int main(int argc, char *argv[]) {
             logo = ui.load_image(bytes, false);
         }
         screens::set_logo(logo);
-        App app(auth_client, sign_in_use_case, catalog_use_case, session_use_case, stream_adapter, storage,
-                clock, window, http_client, artwork_client, sink, ui, diagnostics.get(), virtual_input.get(), release);
+        App app(auth_client, auth_client, sign_in_use_case, catalog_use_case, session_use_case, stream_adapter,
+                storage, clock, window, http_client, artwork_client, sink, ui, diagnostics.get(),
+                virtual_input.get(), release);
         app_ptr = &app;
         if (diagnostics) {
             std::string diag_error;

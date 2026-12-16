@@ -20,13 +20,13 @@ bridges; the residual wiring is listed under "Known remaining boundaries".
    contain only `core/`.
 3. **Adapters implement ports and depend inward.** Shared I/O primitives are ports:
    `HttpPort`, `LogPort`, `StoragePort`, `ClockPort`, `WindowPort`, `ArtworkPort`,
-   `SessionAuthPort`, `AuthPort`, `CatalogPort`, `SessionPort`, `SignalingPort`,
+   `SessionAuthPort`, `AuthPort`, `ConsoleControlPort`, `CatalogPort`, `SessionPort`, `SignalingPort`,
    `TransportPort`, `InputSourcePort`, `MediaSinkPort`, `AudioDecoderPort`, `DiagnosticsPort`.
    - `core/ports/log_port.hpp` defines `LogPort` and adapter-facing log formatting; the
      composition root installs `adapters/platform/posix/log.hpp` (`PosixLog`) and adapters never
      include the posix logger.
-   - `Auth` persists through `StoragePort`; `XboxAuthClient` implements `AuthPort` and
-     `SessionAuthPort`; `CurlHttpClient` implements `HttpPort`; `XboxCatalogClient` implements
+   - `Auth` persists through `StoragePort`; `XboxAuthClient` implements `AuthPort`,
+     `SessionAuthPort` and `ConsoleControlPort`; `CurlHttpClient` implements `HttpPort`; `XboxCatalogClient` implements
      `CatalogPort`; `XboxArtworkClient` implements `ArtworkPort`; `FileStorage` implements
      `StoragePort`; `PosixClock`, `SdlWindow`, `Ss4sSink`, and `AudioDecoder` implement the
      clock, window, media sink, and audio decoder ports. `LocalDiagnostics : DiagnosticsPort`
@@ -83,6 +83,7 @@ input queue and production input handlers; release mode never constructs or star
 | Production path | Wired through |
 |---|---|
 | Sign-in, profile restore, sign-out | `SignInUseCase` over `XboxAuthClient : AuthPort` |
+| Manual console restart (Remote Play menu) | `XboxAuthClient : ConsoleControlPort` over `Auth::restart_console`, which reuses the Xbox Live/XSTS flow and SmartGlass `xccs.xboxlive.com/commands` |
 | Cloud catalog, recently played, consoles, wait text | `CatalogUseCase` over `XboxCatalogClient : CatalogPort` |
 | Cloud/console stream lifecycle | `SessionUseCase` over `SessionPort::start_*/stop` on `StreamSessionAdapter`, which creates/destroys the real `Stream`; `Stream` owns HTTP signaling, libdatachannel, the 5 s/PLI/REMB/keepalive loop and session `DELETE`. `SessionUseCase` also forwards background/PiP state with `TransportPort::set_background`/`set_picture_in_picture` |
 | Settings persistence | `FileStorage : StoragePort` with `settings_store` text serialization |

@@ -10,6 +10,11 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Added
 
+- Manual Remote Play console management: a **Restart Xbox** action in the Remote Play stream menu
+  (Cloud menu unchanged) with a destructive confirmation modal that stops the current session and
+  sends the SmartGlass `Power`/`Reboot` command through a new `ConsoleControlPort` and the existing
+  Xbox Live/XSTS token flow, then returns Home with a result dialog and catalog refresh. Host
+  tests cover the command body and SmartGlass status parsing.
 - Opt-in, local-only diagnostics/preview bridge for development, bug fixing, worker reviews and
   screenshot capture: narrow `DiagnosticsPort` in `core/ports`, pure redaction and semantic action
   validation/lease/rate-limit helpers in `core/application`, and `adapters/diagnostics/local`

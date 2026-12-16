@@ -227,6 +227,10 @@ int main(int argc, char *argv[]) {
             {"stream-menu", [&] { screens::stream_menu(ui, 1, true, false, "Sample Game 1", true); }},
             {"stream-menu-confirm", [&] { screens::stream_menu(ui, 4, true, false, "Sample Game 1", true, 1, 1); }},
             {"stream-menu-quit-confirm", [&] { screens::stream_menu(ui, 5, true, false, "Sample Game 1", true, 2, 1); }},
+            {"stream-menu-remote", [&] { screens::stream_menu(ui, 5, true, false, "Sample Game 1", false); }},
+            {"stream-menu-restart-confirm", [&] {
+                 screens::stream_menu(ui, 5, true, false, "Sample Game 1", false, 3, 1);
+             }},
             {"stream-hint", [&] {
                  clear_transparent(ui);
                  screens::stream_hint(ui, "EXIT / hold Guide: menu");

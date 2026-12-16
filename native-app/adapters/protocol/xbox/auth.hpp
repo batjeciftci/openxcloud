@@ -13,8 +13,10 @@
 #include <vector>
 
 #include "adapters/protocol/xbox/http.hpp"
+#include "core/domain/console.hpp"
 #include "core/domain/player_profile.hpp"
 #include "core/ports/auth_port.hpp"
+#include "core/ports/console_control_port.hpp"
 #include "core/ports/session_auth_port.hpp"
 #include "core/ports/storage_port.hpp"
 
@@ -74,6 +76,9 @@ public:
     // Long Play Token (Passport console-transfer token) for POST {session}/connect. Throws on failure.
     std::string transfer_token();
 
+    // Send the SmartGlass power/reboot command to the linked console. Throws a user-safe reason on failure.
+    void restart_console(const ConsoleId &console_id);
+
     // xHome (Remote Play) token; refreshed via the saved refresh token when needed.
     const XhomeToken &xhome();
 
@@ -113,8 +118,8 @@ private:
     mutable std::recursive_mutex mutex_;
 };
 
-// AuthPort + SessionAuthPort adapter over the Xbox wire client.
-class XboxAuthClient : public ports::AuthPort, public ports::SessionAuthPort {
+// AuthPort + SessionAuthPort + ConsoleControlPort adapter over the Xbox wire client.
+class XboxAuthClient : public ports::AuthPort, public ports::SessionAuthPort, public ports::ConsoleControlPort {
 public:
     explicit XboxAuthClient(Auth &auth) : auth_(auth) {}
     bool has_session() const override { return auth_.has_refresh_token(); }
@@ -133,6 +138,7 @@ public:
     std::string transfer_token() override { return auth_.transfer_token(); }
     void begin_session() override { auth_.begin_session(); }
     void end_session() override { auth_.end_session(); }
+    Result<void> restart_console(const ConsoleId &console_id) override;
 
 private:
     Auth &auth_;

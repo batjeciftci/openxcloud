@@ -132,7 +132,7 @@ std::vector<std::vector<std::string>> keyboard_rows();
 void search(ui::Ui &ui, const SearchState &s, bool pip = false);
 
 void idle_warning(ui::Ui &ui, int seconds);
-// confirm_dialog: 0 = none, 1 = end session, 2 = quit app.
+// confirm_dialog: 0 = none, 1 = end session, 2 = quit app, 3 = restart Xbox (Remote Play only).
 void stream_menu(ui::Ui &ui, int focus, bool hud_on, bool logs_on, const std::string &title = "",
                  bool cloud = true, int confirm_dialog = 0, int confirm_focus = 1);
 // Transparent on-stream log overlay (caller clears to transparent first).
@@ -165,7 +165,7 @@ constexpr int kSettingRowBase = 160;      // + setting row index (max ~15)
 constexpr int kPairRowBase = 200;         // + pairing row index (max ~20)
 constexpr int kPairScan = 220;
 constexpr int kKeyboardBase = 230;        // + flattened keyboard key index (max ~30)
-constexpr int kStreamItemBase = 270;      // + stream menu item index (6)
+constexpr int kStreamItemBase = 270;      // + stream menu item index (7)
 constexpr int kPip = 290;                 // floating PiP window (resume on click, blocks hit-through)
 constexpr int kTitleBase = 10000;         // + absolute title index in the current filtered list
 constexpr int kSearchResultBase = 1000000;  // + absolute search result index

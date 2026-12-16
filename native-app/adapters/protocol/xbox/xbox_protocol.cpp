@@ -591,6 +591,57 @@ json make_console_play_body(const std::string &console_id, const std::string &os
                 {"fallbackRegionNames", json::array()}};
 }
 
+json make_restart_console_body(const std::string &console_id, const std::string &session_id) {
+    return json{{"destination", "Xbox"},
+                {"type", "Power"},
+                {"command", "Reboot"},
+                {"sessionId", session_id},
+                {"sourceId", "com.microsoft.smartglass"},
+                {"parameters", json::array({json::object()})},
+                {"linkedXboxId", console_id}};
+}
+
+RestartConsoleStatus parse_restart_console_response(long http_status, const json &body) {
+    RestartConsoleStatus out;
+    const json *status = child_object(body, "status");
+    std::string code = status ? string_field(*status, "errorCode") : "";
+    if (code.empty() && status) code = string_field(*status, "error_code");
+    if (code.empty()) code = string_field(body, "errorCode");
+    if (code.empty()) code = string_field(body, "error_code");
+    std::string message = status ? string_field(*status, "errorMessage") : "";
+    if (message.empty() && status) message = string_field(*status, "error_message");
+    if (message.empty() && status) message = string_field(*status, "message");
+    if (message.empty()) message = string_field(body, "errorMessage");
+    if (message.empty()) message = string_field(body, "error_message");
+    if (message.empty()) message = string_field(body, "message");
+    out.code = code;
+    auto fail_with = [&](std::string detail) {
+        if (detail.size() > 240) detail = detail.substr(0, 237) + "...";
+        out.detail = std::move(detail);
+        return out;
+    };
+    if (http_status < 200 || http_status >= 300) {
+        if (http_status == 0)
+            return fail_with("Xbox did not respond. Check the connection and try again.");
+        std::string detail = "Xbox returned HTTP " + std::to_string(http_status) +
+                             (code.empty() ? "." : " (" + code + ").");
+        if (!message.empty()) detail += " " + message;
+        return fail_with(std::move(detail));
+    }
+    if (http_status == 204) {
+        out.ok = true;
+        return out;
+    }
+    if (!body.is_object() || code.empty()) return fail_with("Xbox returned an unexpected response.");
+    if (code.size() == 2 && (code[0] == 'O' || code[0] == 'o') && (code[1] == 'K' || code[1] == 'k')) {
+        out.ok = true;
+        return out;
+    }
+    std::string detail = "Xbox declined the restart (" + code + ")";
+    detail += message.empty() ? "." : ": " + message;
+    return fail_with(std::move(detail));
+}
+
 std::string parse_session_path(const json &body) {
     return body.is_object() ? body.value("sessionPath", "") : "";
 }

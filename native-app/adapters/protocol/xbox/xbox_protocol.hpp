@@ -50,6 +50,14 @@ std::string uuid4();
 std::vector<Console> parse_consoles(const nlohmann::json &body);
 nlohmann::json make_console_play_body(const std::string &console_id, const std::string &os_name,
                                       const std::string &locale, int tz_offset_minutes);
+// SmartGlass console management: reboot command body and response validation.
+nlohmann::json make_restart_console_body(const std::string &console_id, const std::string &session_id);
+struct RestartConsoleStatus {
+    bool ok = false;
+    std::string code;
+    std::string detail;
+};
+RestartConsoleStatus parse_restart_console_response(long http_status, const nlohmann::json &body);
 std::string parse_session_path(const nlohmann::json &body);
 struct SessionStatus {
     SessionPhase phase = SessionPhase::Unknown;
