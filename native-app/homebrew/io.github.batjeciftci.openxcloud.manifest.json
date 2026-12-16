@@ -8,9 +8,9 @@
   "sourceUrl": "https://github.com/batjeciftci/openxcloud",
   "ipkUrl": "io.github.batjeciftci.openxcloud_0.1.11_arm.ipk",
   "ipkHash": {
-    "sha256": "a62b0a40d8d0a75bc63a73f02af6da6cabe18733ebdac0554ae0e66d2ef30210"
+    "sha256": "e3fe894d063ca142f3d57c2dbbb928a6f873d2d99535f9b6833d3011767cc6c3"
   },
-  "ipkSize": 3953518,
-  "installedSize": 8851380,
+  "ipkSize": 3962296,
+  "installedSize": 8851324,
   "rootRequired": false
 }
