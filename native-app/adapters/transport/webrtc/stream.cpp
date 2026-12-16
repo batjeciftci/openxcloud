@@ -829,13 +829,15 @@ void Stream::input_loop() {
 }
 
 // REMB to the service: the receiver's estimate of the bandwidth available, which the encoder keeps under.
+// Wait for video RTP/RTX so libdatachannel's receiving session has learned the media SSRC.
 void Stream::send_bitrate_cap_locked() {
     if (!pause_control_.media_allowed()) return;
     unsigned kbps = bitrate_cap_kbps_.load();
-    if (kbps && video_ && video_->isOpen()) {
-        video_->requestBitrate(kbps * 1000);
-        pause_control_.note_cap_sent();
-    }
+    if (!kbps || !video_ || !video_->isOpen()) return;
+    auto recovery = recovery_shared();
+    if (!recovery || (recovery->stats().packets.load() == 0 && recovery->stats().rtx.load() == 0)) return;
+    video_->requestBitrate(kbps * 1000);
+    pause_control_.note_cap_sent();
 }
 
 void Stream::send_bitrate_cap() {
