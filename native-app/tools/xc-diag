@@ -1,0 +1,657 @@
+#!/usr/bin/env python3
+"""Host-side CLI for the opt-in local OpenXCloud diagnostics bridge.
+
+Connects to the app's local Unix socket (for example through an SSH Unix-socket forward),
+keeps artifacts under the git-ignored .local/ directory, and never exposes raw tokens,
+account identifiers or private screenshots.
+"""
+import argparse
+import base64
+import json
+import os
+import re
+import socket
+import struct
+import sys
+import time
+import zlib
+from pathlib import Path
+
+SCRIPT_PATH = Path(__file__).resolve()
+REPO_ROOT = SCRIPT_PATH.parents[2]
+LOCAL_ROOT = (REPO_ROOT / ".local").resolve()
+DEFAULT_SOCKET = LOCAL_ROOT / "tv-diag.sock"
+DEFAULT_TIMEOUT = 10.0
+DEFAULT_INTERVAL = 0.15
+
+
+class CliError(Exception):
+    def __init__(self, message, code="error", extra=None):
+        super().__init__(message)
+        self.code = code
+        self.extra = extra or {}
+
+
+class Bridge:
+    def __init__(self, socket_path, connect_timeout=5.0, read_timeout=20.0):
+        self.socket_path = Path(socket_path)
+        self.connect_timeout = connect_timeout
+        self.read_timeout = read_timeout
+        self._next_id = 1
+
+    def _connect(self):
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.connect_timeout)
+        try:
+            sock.connect(str(self.socket_path))
+        except OSError as exc:
+            sock.close()
+            raise CliError(
+                f"cannot connect to {self.socket_path}: {exc}",
+                "connection_failed",
+            ) from exc
+        return sock
+
+    def call(self, cmd, timeout=None, **fields):
+        req = {"id": self._next_id, "cmd": cmd}
+        self._next_id += 1
+        for key, value in fields.items():
+            if value is not None:
+                req[key] = value
+        payload = json.dumps(req, separators=(",", ":"), ensure_ascii=False).encode("utf-8") + b"\n"
+        sock = self._connect()
+        try:
+            effective_timeout = self.read_timeout if timeout is None else max(0.05, float(timeout))
+            sock.settimeout(effective_timeout)
+            sock.sendall(payload)
+            buf = bytearray()
+            while b"\n" not in buf:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+        except OSError as exc:
+            raise CliError(f"bridge I/O failed: {exc}", "io_error") from exc
+        finally:
+            sock.close()
+        if b"\n" not in buf:
+            raise CliError("bridge closed the connection without a response", "protocol_error")
+        line = bytes(buf).split(b"\n", 1)[0]
+        try:
+            resp = json.loads(line.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise CliError(f"invalid JSON from bridge: {exc}", "protocol_error") from exc
+        if not resp.get("ok", False):
+            extra = {k: v for k, v in resp.items() if k not in ("id", "ok", "error", "message")}
+            raise CliError(resp.get("message", "bridge error"), resp.get("error", "error"), extra)
+        return resp
+
+
+def parse_socket(args):
+    return Path(args.socket) if args.socket else Path(os.environ.get("XC_DIAG_SOCKET", DEFAULT_SOCKET))
+
+
+def ensure_local_artifact(path_str, default_name=None, default_suffix=".json"):
+    if path_str is None:
+        if default_name is None:
+            raise CliError("artifact path is required")
+        candidate = LOCAL_ROOT / "diagnostics" / (default_name + default_suffix)
+    else:
+        candidate = Path(path_str)
+    if candidate.is_absolute():
+        resolved = candidate.resolve()
+    else:
+        # Accept paths relative to the caller's cwd or to the repo root, but only under .local/.
+        cwd_resolved = (Path.cwd() / candidate).resolve()
+        root_resolved = (REPO_ROOT / candidate).resolve()
+        resolved = None
+        for option in (cwd_resolved, root_resolved):
+            try:
+                option.relative_to(LOCAL_ROOT)
+                resolved = option
+                break
+            except ValueError:
+                pass
+        if resolved is None:
+            resolved = cwd_resolved
+    try:
+        resolved.relative_to(LOCAL_ROOT)
+    except ValueError as exc:
+        raise CliError(
+            f"refusing to write artifacts outside {LOCAL_ROOT} (use a path under .local/)",
+            "artifact_path",
+        ) from exc
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    return resolved
+
+
+def write_artifact(path_str, data, default_name=None, default_suffix=".json"):
+    path = ensure_local_artifact(path_str, default_name=default_name, default_suffix=default_suffix)
+    if isinstance(data, str):
+        path.write_text(data, encoding="utf-8")
+    else:
+        path.write_bytes(data)
+    return path
+
+
+def json_pretty(obj):
+    return json.dumps(obj, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def bmp_to_png(data):
+    if len(data) < 54 or data[:2] != b"BM":
+        return None
+    pixel_offset = struct.unpack_from("<I", data, 10)[0]
+    width, height = struct.unpack_from("<ii", data, 18)
+    bpp = struct.unpack_from("<H", data, 28)[0]
+    compression = struct.unpack_from("<I", data, 30)[0]
+    if width <= 0 or height == 0 or bpp != 32 or compression != 0:
+        return None
+    bottom_up = height > 0
+    height = abs(height)
+    stride = width * 4
+    if pixel_offset + stride * height > len(data):
+        return None
+    raw = bytearray()
+    rows = range(height - 1, -1, -1) if bottom_up else range(height)
+    for y in rows:
+        start = pixel_offset + y * stride
+        raw.append(0)
+        for x in range(width):
+            off = start + x * 4
+            b, g, r, a = data[off : off + 4]
+            raw.extend((r, g, b, a))
+
+    def chunk(tag, body):
+        return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body) & 0xFFFFFFFF)
+
+    png = b"\x89PNG\r\n\x1a\n"
+    png += chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+    png += chunk(b"IDAT", zlib.compress(bytes(raw), 6))
+    png += chunk(b"IEND", b"")
+    return png
+
+
+def ensure_png_if_possible(raw, mime, suffix):
+    if suffix.lower() == ".png" and mime == "image/bmp":
+        converted = bmp_to_png(raw)
+        if converted is None:
+            raise CliError("could not convert BMP screenshot to PNG", "image")
+        return converted
+    return raw
+
+
+def normalize_action(action):
+    return action.strip().lower().replace("-", "_")
+
+
+def cmd_ping(args):
+    bridge = Bridge(parse_socket(args))
+    print(json_pretty(bridge.call("ping")))
+
+
+def cmd_state(args):
+    bridge = Bridge(parse_socket(args))
+    resp = bridge.call("state")
+    state = resp["state"]
+    text = json_pretty(state)
+    if args.out:
+        path = write_artifact(args.out, text)
+        print(path)
+    else:
+        sys.stdout.write(text)
+
+
+def cmd_logs(args):
+    bridge = Bridge(parse_socket(args))
+    fields = {}
+    for key, attr in (("since", "since"), ("limit", "limit")):
+        val = getattr(args, attr)
+        if val is not None:
+            fields[key] = val
+    for key, attr in (("level", "level"), ("tag", "tag"), ("grep", "grep")):
+        val = getattr(args, attr)
+        if val is not None:
+            fields[key] = val
+    resp = bridge.call("logs", **fields)
+    text = json_pretty(resp)
+    if args.out:
+        path = write_artifact(args.out, text)
+        print(path)
+    else:
+        sys.stdout.write(text)
+
+
+def cmd_marker(args):
+    bridge = Bridge(parse_socket(args))
+    resp = bridge.call("marker", name=args.name, detail=args.detail)
+    print(json_pretty({"seq": resp["seq"]}))
+
+
+def screenshot_to_artifact(bridge, mode, out_path, name=None, default_dir=None, label=None):
+    resp = bridge.call("screenshot", mode=mode, timeout=12.0)
+    image = resp["image"]
+    mime = image.get("mime", "application/octet-stream")
+    raw = base64.b64decode(image.get("data_b64", ""), validate=True)
+    extension = ".png" if mime == "image/png" else ".bmp"
+    if out_path is not None:
+        target = Path(out_path)
+        suffix = target.suffix or extension
+        if not target.suffix:
+            target = target.with_suffix(suffix)
+        if suffix.lower() == ".png" and mime == "image/bmp":
+            raw = ensure_png_if_possible(raw, mime, suffix)
+        target = ensure_local_artifact(str(target))
+    else:
+        if default_dir is not None:
+            base = Path(default_dir) / (label or name or (mode + "-" + time.strftime("%Y%m%d-%H%M%S")))
+            target = ensure_local_artifact(str(base) + ".png")
+            raw = ensure_png_if_possible(raw, mime, ".png")
+        else:
+            base = name or ("shot-" + time.strftime("%Y%m%d-%H%M%S"))
+            target = ensure_local_artifact(str(LOCAL_ROOT / "diagnostics" / (base + ".png")))
+            raw = ensure_png_if_possible(raw, mime, ".png")
+    target.write_bytes(raw)
+    meta = {
+        "path": str(target),
+        "mode": image.get("mode", mode),
+        "mime": "image/png" if target.suffix.lower() == ".png" else image.get("mime", mime),
+        "width": image.get("width", 0),
+        "height": image.get("height", 0),
+        "bytes": len(raw),
+        "note": image.get("note", ""),
+    }
+    if target.suffix.lower() == ".png" and image.get("mime") == "image/bmp":
+        meta["mime"] = "image/png"
+    return target, meta
+
+
+def cmd_screenshot(args):
+    bridge = Bridge(parse_socket(args))
+    target, meta = screenshot_to_artifact(bridge, args.mode, args.out, name=args.name)
+    print(json_pretty(meta))
+
+
+def cmd_act(args):
+    bridge = Bridge(parse_socket(args))
+    fields = {"action": normalize_action(args.action)}
+    if args.value is not None:
+        fields["value"] = args.value
+    if args.x is not None:
+        fields["x"] = args.x
+    if args.y is not None:
+        fields["y"] = args.y
+    if args.lease is not None:
+        fields["lease"] = args.lease
+    resp = bridge.call("act", **fields)
+    print(json_pretty({k: v for k, v in resp.items() if k not in ("id", "ok")}))
+
+
+def cmd_lock(args):
+    bridge = Bridge(parse_socket(args))
+    fields = {"owner": args.owner}
+    if args.ttl is not None:
+        fields["ttl_ms"] = int(args.ttl * 1000)
+    resp = bridge.call("lock", **fields)
+    print(json_pretty({k: v for k, v in resp.items() if k not in ("id", "ok")}))
+
+
+def cmd_unlock(args):
+    bridge = Bridge(parse_socket(args))
+    resp = bridge.call("unlock", lease=args.lease)
+    print(json_pretty({k: v for k, v in resp.items() if k not in ("id", "ok")}))
+
+
+def cmd_panic(args):
+    bridge = Bridge(parse_socket(args))
+    resp = bridge.call("panic", timeout=3.0)
+    print(json_pretty({k: v for k, v in resp.items() if k not in ("id", "ok")}))
+
+
+def cmd_resume(args):
+    bridge = Bridge(parse_socket(args))
+    resp = bridge.call("resume")
+    print(json_pretty({k: v for k, v in resp.items() if k not in ("id", "ok")}))
+
+
+def lookup_path(obj, path):
+    current = obj
+    for part in path.split("."):
+        if isinstance(current, dict):
+            if part not in current:
+                return None, False
+            current = current[part]
+        elif isinstance(current, list):
+            try:
+                index = int(part)
+            except ValueError:
+                return None, False
+            if index < 0 or index >= len(current):
+                return None, False
+            current = current[index]
+        else:
+            return None, False
+    return current, True
+
+
+def scalar_text(value):
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    if value is None:
+        return "null"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, sort_keys=True, ensure_ascii=False)
+
+
+def wait_until(bridge, expectations, timeout, interval):
+    deadline = time.monotonic() + timeout
+    last_state = None
+    last_error = None
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            detail = f"wait failed after {timeout:.1f}s for " + ", ".join(f"{k}={v}" for k, v in expectations)
+            if last_error is not None:
+                detail += f" (last error: {last_error})"
+            elif last_state is not None:
+                detail += f" (last state: screen={last_state.get('screen')}, modal={last_state.get('modal')}, "
+                detail += f"focus={last_state.get('focus', {}).get('id')})"
+            raise CliError(detail, "timeout")
+        try:
+            state = bridge.call("state", timeout=max(0.05, remaining))["state"]
+            last_state = state
+            last_error = None
+            matched = True
+            for path, expected in expectations:
+                actual, found = lookup_path(state, path)
+                if not found or scalar_text(actual) != expected:
+                    matched = False
+                    break
+            if matched:
+                return state
+        except CliError as exc:
+            last_error = exc
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            detail = f"wait failed after {timeout:.1f}s for " + ", ".join(f"{k}={v}" for k, v in expectations)
+            if last_error is not None:
+                detail += f" (last error: {last_error})"
+            elif last_state is not None:
+                detail += f" (last state: screen={last_state.get('screen')}, modal={last_state.get('modal')}, "
+                detail += f"focus={last_state.get('focus', {}).get('id')})"
+            raise CliError(detail, "timeout")
+        time.sleep(min(interval, max(0.0, remaining)))
+
+
+def parse_expectations(items):
+    expectations = []
+    for item in items:
+        if "=" not in item:
+            raise CliError(f"expected key=value, got {item!r}", "usage")
+        key, expected = item.split("=", 1)
+        if not key:
+            raise CliError(f"empty key in {item!r}", "usage")
+        expectations.append((key, expected))
+    return expectations
+
+
+def cmd_wait_state(args):
+    bridge = Bridge(parse_socket(args))
+    expectations = parse_expectations(args.expect)
+    if not expectations:
+        raise CliError("wait-state needs at least one key=value expectation", "usage")
+    state = wait_until(bridge, expectations, args.timeout, args.interval)
+    print(json_pretty({"matched": True, "screen": state.get("screen"), "focus": state.get("focus", {}).get("id")}))
+
+
+def cmd_wait_screen(args):
+    bridge = Bridge(parse_socket(args))
+    state = wait_until(bridge, [("screen", args.screen), ("modal", "none")] if args.require_no_modal else [("screen", args.screen)],
+                       args.timeout, args.interval)
+    print(json_pretty({"matched": True, "screen": state.get("screen")}))
+
+
+def cmd_wait_idle(args):
+    bridge = Bridge(parse_socket(args))
+    state = wait_until(
+        bridge,
+        [("idle", "true"), ("input.pending_virtual", "0")],
+        args.timeout,
+        args.interval,
+    )
+    print(json_pretty({"matched": True, "screen": state.get("screen")}))
+
+
+def sanitize_label(label):
+    if not isinstance(label, str) or not label:
+        raise CliError("checkpoint/screenshot name must be a non-empty string", "usage")
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", label).strip(".-")
+    if not cleaned:
+        raise CliError(f"invalid artifact label {label!r}", "usage")
+    return cleaned
+
+
+def scenario_act(bridge, step, lease):
+    action = normalize_action(str(step["act"]))
+    fields = {"action": action, "lease": lease}
+    if "value" in step:
+        fields["value"] = step["value"]
+    if "x" in step:
+        fields["x"] = step["x"]
+    if "y" in step:
+        fields["y"] = step["y"]
+    return bridge.call("act", **fields)
+
+
+def save_checkpoint(bridge, out_dir, label, timeout, interval, include_logs=True):
+    label = sanitize_label(label)
+    checkpoint_dir = out_dir / "checkpoints" / label
+    checkpoint_dir.mkdir(parents=True, exist_ok=True)
+    state = wait_until(bridge, [("idle", "true"), ("input.pending_virtual", "0")], timeout, interval)
+    (checkpoint_dir / "state.json").write_text(json_pretty(state), encoding="utf-8")
+    if include_logs:
+        logs = bridge.call("logs", limit=200)
+        (checkpoint_dir / "logs.json").write_text(json_pretty(logs), encoding="utf-8")
+    try:
+        target, meta = screenshot_to_artifact(bridge, "ui", None, default_dir=checkpoint_dir, label="screenshot")
+        meta_path = checkpoint_dir / "screenshot.json"
+        meta_path.write_text(json_pretty(meta), encoding="utf-8")
+    except CliError as exc:
+        (checkpoint_dir / "screenshot-error.txt").write_text(f"{exc.code}: {exc}\n", encoding="utf-8")
+    return checkpoint_dir
+
+
+def cmd_scenario(args):
+    scenario_path = Path(args.file)
+    if not scenario_path.is_absolute():
+        scenario_path = Path.cwd() / scenario_path
+    try:
+        scenario = json.loads(scenario_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise CliError(f"cannot load scenario {scenario_path}: {exc}", "usage") from exc
+    if not isinstance(scenario, dict) or not isinstance(scenario.get("steps"), list):
+        raise CliError("scenario must be a JSON object with a steps array", "usage")
+    name = sanitize_label(args.name or scenario.get("name") or scenario_path.stem)
+    out_dir = ensure_local_artifact(str(LOCAL_ROOT / "diagnostics" / name), default_name=name + "-dir", default_suffix="")
+    if args.out_dir:
+        out_dir = ensure_local_artifact(args.out_dir)
+    else:
+        out_dir.mkdir(parents=True, exist_ok=True)
+    default_timeout = float(scenario.get("timeout", DEFAULT_TIMEOUT)) if not args.timeout else args.timeout
+    interval = float(scenario.get("interval", DEFAULT_INTERVAL))
+    bridge = Bridge(parse_socket(args))
+    panic_on_fail = bool(scenario.get("panic_on_fail", True))
+    lease = None
+    try:
+        lock = bridge.call("lock", owner=args.owner or ("scenario:" + name),
+                           ttl_ms=max(30000, int((default_timeout * 4 + 30) * 1000)))
+        lease = lock["lease"]
+        (out_dir / "lease.json").write_text(json_pretty({"owner": lock.get("owner"), "ttl_ms": lock.get("ttl_ms")}),
+                                            encoding="utf-8")
+        for index, step in enumerate(scenario["steps"]):
+            if not isinstance(step, dict):
+                raise CliError(f"step {index} must be an object", "usage")
+            timeout = float(step.get("timeout", default_timeout))
+            if "wait_screen" in step or "wait-screen" in step:
+                screen = step.get("wait_screen", step.get("wait-screen"))
+                expectations = [("screen", str(screen))]
+                if step.get("no_modal", True):
+                    expectations.append(("modal", "none"))
+                wait_until(bridge, expectations, timeout, interval)
+            elif "wait_state" in step or "wait-state" in step:
+                spec = step.get("wait_state", step.get("wait-state"))
+                if not isinstance(spec, dict) or not spec:
+                    raise CliError(f"step {index}: wait_state must be a non-empty object", "usage")
+                wait_until(bridge, [(str(k), scalar_text(v) if not isinstance(v, str) else v) for k, v in spec.items()],
+                           timeout, interval)
+            elif "wait_idle" in step or "wait-idle" in step:
+                wait_until(bridge, [("idle", "true"), ("input.pending_virtual", "0")], timeout, interval)
+            elif "act" in step:
+                scenario_act(bridge, step, lease)
+            elif "sleep" in step:
+                time.sleep(max(0.0, float(step["sleep"])))
+            elif "marker" in step:
+                bridge.call("marker", name=str(step["marker"]), detail=step.get("detail"))
+            elif "screenshot" in step:
+                label = sanitize_label(str(step["screenshot"]))
+                mode = step.get("mode", "ui")
+                target, meta = screenshot_to_artifact(bridge, mode, None, default_dir=out_dir, label=label)
+                (out_dir / (label + ".json")).write_text(json_pretty(meta), encoding="utf-8")
+            elif "checkpoint" in step:
+                label = sanitize_label(str(step["checkpoint"]))
+                save_checkpoint(bridge, out_dir, label, timeout, interval)
+            else:
+                raise CliError(f"step {index}: unknown step fields {sorted(step.keys())}", "usage")
+        print(json_pretty({"scenario": name, "ok": True, "artifacts": str(out_dir)}))
+    except (CliError, KeyboardInterrupt) as exc:
+        error = {"scenario": name, "ok": False, "error": str(exc) if str(exc) else "interrupted"}
+        if isinstance(exc, CliError):
+            error["code"] = exc.code
+        try:
+            (out_dir / "error.json").write_text(json_pretty(error), encoding="utf-8")
+        except OSError:
+            pass
+        if panic_on_fail:
+            try:
+                bridge.call("panic", timeout=3.0)
+            except Exception:
+                pass
+        if isinstance(exc, KeyboardInterrupt):
+            raise CliError("scenario interrupted", "interrupted")
+        raise
+    finally:
+        if lease:
+            try:
+                bridge.call("unlock", lease=lease)
+            except Exception:
+                pass
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(
+        prog="xc-diag",
+        description="Local-only OpenXCloud diagnostics/preview bridge CLI (artifacts stay under .local/).",
+    )
+    parser.add_argument("--socket", default=None, help="local Unix socket (default: $XC_DIAG_SOCKET or .local/tv-diag.sock)")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("ping", help="check that the bridge is reachable")
+    p.set_defaults(func=cmd_ping)
+
+    p = sub.add_parser("state", help="print the sanitized UI/state snapshot")
+    p.add_argument("--out", help="save JSON under .local/ instead of printing")
+    p.set_defaults(func=cmd_state)
+
+    p = sub.add_parser("logs", help="query the sanitized bounded log ring")
+    p.add_argument("--since", type=int)
+    p.add_argument("--limit", type=int)
+    p.add_argument("--level", choices=["debug", "info", "warn", "error"])
+    p.add_argument("--tag")
+    p.add_argument("--grep")
+    p.add_argument("--out", help="save JSON under .local/ instead of printing")
+    p.set_defaults(func=cmd_logs)
+
+    p = sub.add_parser("marker", help="append a marker to the local log")
+    p.add_argument("name")
+    p.add_argument("--detail")
+    p.set_defaults(func=cmd_marker)
+
+    p = sub.add_parser("screenshot", help="capture a redacted SDL UI readback or full TV composite")
+    p.add_argument("--mode", choices=["ui", "full"], default="ui")
+    p.add_argument("--out", help="file under .local/ (default: .local/diagnostics/<name>.png)")
+    p.add_argument("--name", help="deterministic artifact name")
+    p.set_defaults(func=cmd_screenshot)
+
+    p = sub.add_parser("act", help="drive one semantic UI action through virtual input")
+    p.add_argument("action")
+    p.add_argument("--value", help="tab (cloud/consoles/settings) or filter (recent/all/game_pass/free_to_play/owned)")
+    p.add_argument("--x", type=int)
+    p.add_argument("--y", type=int)
+    p.add_argument("--lease", help="lease token from `lock`")
+    p.set_defaults(func=cmd_act)
+
+    p = sub.add_parser("lock", help="acquire the exclusive TV automation lease")
+    p.add_argument("--owner", default="worker")
+    p.add_argument("--ttl", type=float, help="lease TTL in seconds")
+    p.set_defaults(func=cmd_lock)
+
+    p = sub.add_parser("unlock", help="release the TV automation lease")
+    p.add_argument("--lease", required=True)
+    p.set_defaults(func=cmd_unlock)
+
+    p = sub.add_parser("panic", help="stop automation: drop virtual input, release lease, end active session")
+    p.set_defaults(func=cmd_panic)
+
+    p = sub.add_parser("resume", help="clear the panic latch so actions are accepted again")
+    p.set_defaults(func=cmd_resume)
+
+    p = sub.add_parser("wait-state", aliases=["wait_state"], help="wait for state key=value matches")
+    p.add_argument("expect", nargs="*")
+    p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
+    p.add_argument("--interval", type=float, default=DEFAULT_INTERVAL)
+    p.set_defaults(func=cmd_wait_state)
+
+    p = sub.add_parser("wait-screen", aliases=["wait_screen"], help="wait for a screen name")
+    p.add_argument("screen")
+    p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
+    p.add_argument("--interval", type=float, default=DEFAULT_INTERVAL)
+    p.add_argument("--require-no-modal", action="store_true")
+    p.set_defaults(func=cmd_wait_screen)
+
+    p = sub.add_parser("wait-idle", aliases=["wait_idle"], help="wait for the app to settle")
+    p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
+    p.add_argument("--interval", type=float, default=DEFAULT_INTERVAL)
+    p.set_defaults(func=cmd_wait_idle)
+
+    p = sub.add_parser("scenario", help="run a deterministic JSON scenario holding the automation lease")
+    p.add_argument("file")
+    p.add_argument("--name")
+    p.add_argument("--owner")
+    p.add_argument("--out-dir")
+    p.add_argument("--timeout", type=float)
+    p.set_defaults(func=cmd_scenario)
+
+    return parser
+
+
+def main(argv=None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        args.func(args)
+    except CliError as exc:
+        payload = {"ok": False, "error": exc.code, "message": str(exc)}
+        if exc.extra:
+            payload.update(exc.extra)
+        sys.stderr.write(json_pretty(payload))
+        return 2 if exc.code in ("timeout", "usage", "artifact_path") else 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

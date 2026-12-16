@@ -93,8 +93,15 @@ Network facts, stated plainly:
   Cloudflare). No OpenXCloud relay or account server is involved.
 
 Diagnostic logging is local and opt-in: create `conf/debug` or set `XS_DEBUG=1` to enable debug
-logging and the local `/tmp/xcloud-native.log` file. Debug logs can include console/game names and
-Bluetooth device details, so review them before sharing. On-screen session logs stay on the TV.
+logging, the local `/tmp/xcloud-native.log` file and the local-only diagnostics bridge. The bridge
+listens only on an app-private mode-0600 Unix domain socket (`$HOME/conf/diagnostics.sock`), never on
+TCP/LAN, and is never started in a normal release run. It exposes sanitized logs/state snapshots,
+semantic UI automation over a virtual `InputSourcePort`, and redacted SDL UI or optional webOS
+composite screenshots to a host CLI over an SSH Unix-socket tunnel; tokens, device codes, emails,
+gamertags, IPs, MACs, serials and query secrets are redacted before leaving the process. There is no
+telemetry, external connection or OpenXCloud backend. Details, security boundaries and worker
+scenarios: [docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md). Debug logs can include console/game names
+and Bluetooth device details, so review them before sharing. On-screen session logs stay on the TV.
 Never paste tokens, account names, private IPs, or unredacted logs into public issues; report
 vulnerabilities privately per [SECURITY.md](SECURITY.md).
 
@@ -113,8 +120,9 @@ cmake -S . -B build/host -G Ninja && cmake --build build/host --target xcloud-na
 
 Developer reference, protocol notes, and build details live in
 [native-app/README.md](native-app/README.md). Architecture boundaries are documented in
-[docs/HEXAGONAL.md](docs/HEXAGONAL.md), and deterministic UI renders are in
-[UI_PREVIEW.md](UI_PREVIEW.md).
+[docs/HEXAGONAL.md](docs/HEXAGONAL.md), deterministic UI renders are in
+[UI_PREVIEW.md](UI_PREVIEW.md), and the opt-in local diagnostics/preview bridge is in
+[docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md).
 
 ## Contributing
 

@@ -1,0 +1,18 @@
+{
+  "name": "home-settings",
+  "timeout": 20,
+  "steps": [
+    {"wait_screen": "home", "timeout": 30},
+    {"wait_idle": true, "timeout": 15},
+    {"marker": "scenario.home", "detail": "home settled"},
+    {"checkpoint": "01-home"},
+    {"act": "tab", "value": "settings"},
+    {"wait_screen": "settings"},
+    {"wait_idle": true},
+    {"checkpoint": "02-settings"},
+    {"act": "back"},
+    {"wait_screen": "home"},
+    {"wait_idle": true},
+    {"checkpoint": "03-home-return"}
+  ]
+}

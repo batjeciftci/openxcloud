@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -28,6 +29,9 @@
 
 #include <SDL2/SDL.h>
 
+#include "adapters/diagnostics/local/diagnostics_local.hpp"
+#include "adapters/diagnostics/local/diagnostics_protocol.hpp"
+#include "adapters/input/virtual/virtual_input.hpp"
 #include "adapters/ui/sdl/artwork.hpp"
 #include "adapters/ui/sdl/i18n.hpp"
 #include "adapters/ui/sdl/screens.hpp"
@@ -51,16 +55,20 @@
 #include "adapters/platform/webos/ss4s_media_sink.hpp"
 #include "adapters/platform/webos/webos_luna.hpp"
 #include "adapters/platform/webos/webos_platform.hpp"
+#include "adapters/platform/webos/webos_screenshot.hpp"
 #include "core/application/catalog_use_case.hpp"
+#include "core/application/diagnostics_redaction.hpp"
 #include "core/application/home_navigation.hpp"
 #include "core/application/navigation.hpp"
 #include "core/application/session_use_case.hpp"
 #include "core/application/settings.hpp"
 #include "core/application/sign_in_use_case.hpp"
+#include "core/application/ui_automation.hpp"
 #include "core/domain/input.hpp"
 #include "core/ports/artwork_port.hpp"
 #include "core/ports/auth_port.hpp"
 #include "core/ports/clock_port.hpp"
+#include "core/ports/diagnostics_port.hpp"
 #include "core/ports/http_port.hpp"
 #include "core/ports/media_ports.hpp"
 #include "core/ports/storage_port.hpp"
@@ -74,7 +82,44 @@ using namespace xs::webos;
 
 namespace {
 
+// Debug-only log sink: keeps stderr + on-screen ring behavior and mirrors sanitized records
+// into the local diagnostics bridge when it is enabled.
+class DebugLogSink : public ports::LogPort {
+public:
+    explicit DebugLogSink(diagnostics::LocalDiagnostics *diag) : diag_(diag) {}
+    void log(ports::LogLevel level, const char *tag, const std::string &message) override {
+        posix_log().log(level, tag, message);
+        if (diag_) diag_->record_log(level, tag, message);
+    }
 
+private:
+    diagnostics::LocalDiagnostics *diag_;
+};
+
+// Stable semantic slug for a Settings row (used by automation IDs).
+std::string setting_slug(const std::string &label) {
+    if (label == "Video quality") return "video_quality";
+    if (label == "Frame rate") return "frame_rate";
+    if (label == "Maximum bitrate") return "maximum_bitrate";
+    if (label == "Video codec") return "video_codec";
+    if (label == "Audio buffer") return "audio_buffer";
+    if (label == "Stream language") return "stream_language";
+    if (label == "Cloud region") return "cloud_region";
+    if (label == "Prefer IPv6") return "prefer_ipv6";
+    if (label == "Performance HUD") return "performance_hud";
+    if (label == "Controllers") return "controllers";
+    if (label == "Controller layout") return "controller_layout";
+    if (label == "Controller deadzone") return "controller_deadzone";
+    if (label == "Restore defaults") return "restore_defaults";
+    if (label == "Sign out") return "sign_out";
+    std::string out;
+    for (unsigned char c : label) {
+        if (std::isalnum(c)) out.push_back(static_cast<char>(std::tolower(c)));
+        else if (!out.empty() && out.back() != '_') out.push_back('_');
+    }
+    while (!out.empty() && out.back() == '_') out.pop_back();
+    return out.empty() ? "row" : out;
+}
 
 }  // namespace
 
@@ -177,10 +222,13 @@ public:
     App(ports::AuthPort &auth, application::SignInUseCase &sign_in, application::CatalogUseCase &catalog,
         application::SessionUseCase &session_use_case, StreamSessionAdapter &stream_adapter,
         ports::StoragePort &storage, ports::ClockPort &clock, ports::WindowPort &window, ports::HttpPort &http,
-        ports::ArtworkPort &artwork, ports::MediaSinkPort &sink, ui::Ui &ui)
+        ports::ArtworkPort &artwork, ports::MediaSinkPort &sink, ui::Ui &ui,
+        diagnostics::LocalDiagnostics *diagnostics, VirtualInputSource *virtual_input,
+        std::string platform_release)
         : auth_(auth), sign_in_(sign_in), catalog_(catalog), session_use_case_(session_use_case),
           stream_adapter_(stream_adapter), storage_(storage), clock_(clock), window_(window), http_(http),
-          sink_(sink), ui_(ui),
+          sink_(sink), ui_(ui), diagnostics_(diagnostics), virtual_input_(virtual_input),
+          platform_release_(std::move(platform_release)),
           art_(artwork, storage_.cache_path("titles.json"),
                g_modern_tv ? 48u * 1024u * 1024u : 20u * 1024u * 1024u) {
         settings_.load(storage_);
@@ -204,6 +252,20 @@ public:
 
     enum class Screen { SignIn, Busy, Home, Settings, Search, Pair, Streaming, Error };
 
+    static const char *screen_id(Screen s) {
+        switch (s) {
+            case Screen::SignIn: return "signin";
+            case Screen::Busy: return "busy";
+            case Screen::Home: return "home";
+            case Screen::Settings: return "settings";
+            case Screen::Search: return "search";
+            case Screen::Pair: return "pair";
+            case Screen::Streaming: return "streaming";
+            case Screen::Error: return "error";
+        }
+        return "unknown";
+    }
+
     // Sign in if needed, then load the profile and consoles and show the start screen.
     void load_home() {
         run([this] { job_home(); }, sign_in_.has_session() ? "Loading your profile" : "");
@@ -211,8 +273,487 @@ public:
         on_error_back_ = [this] { quit_ = true; };
     }
 
+    // Dev-bridge panic/stop: drop virtual input, cancel a busy job, or end a live session safely.
+    void panic() {
+        release_pad();
+        if (current() == Screen::Busy) {
+            std::lock_guard<std::mutex> lock(m_);
+            cancel_ = true;
+            if (stream_) stream_->cancel();
+            busy_title_ = "Cancelling\xE2\x80\xA6";
+            busy_detail_.clear();
+            after_cancel_ = true;
+        } else if (stream_) {
+            stop_stream();
+            set_screen(Screen::Home);
+            request_refresh();
+            last_stats_ = std::chrono::steady_clock::now();
+        }
+        if (diagnostics_) diagnostics_->record_event({"marker", "panic", "released input and stopped active session"});
+        LOGW("main", "Diagnostics panic: automation stopped");
+    }
+
+    // Queued by the local bridge poll; completed in draw() while the frame is rendered.
+    void request_ui_screenshot(std::function<void(diagnostics::DiagnosticImage, std::string)> done) {
+        if (pending_ui_screenshot_) {
+            done({}, "another UI screenshot is already pending");
+            return;
+        }
+        pending_ui_screenshot_ = std::move(done);
+    }
+
+    // Full TV/NDL composite capture via webOS executeOneShot when available. Refuses screens
+    // that can expose credentials, account chips, device addresses or raw log panels.
+    diagnostics::DiagnosticImage capture_full_screenshot(std::string &error) {
+        Screen cur = Screen::Busy;
+        bool log_visible = false;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            cur = screen_;
+            log_visible = (cur == Screen::Busy && busy_show_log_) || (cur == Screen::Error && err_show_log_);
+        }
+        if (cur == Screen::SignIn) {
+            error = "sign-in screen contains a device code/QR and is not capturable; use sanitized state/logs";
+            return {};
+        }
+        if (cur == Screen::Home) {
+            error = "Home shows the account chip; use UI readback (account chip masked) or capture Settings/Search/Streaming";
+            return {};
+        }
+        if (cur == Screen::Pair) {
+            error = "pairing screen shows controller device addresses; use sanitized state/logs instead";
+            return {};
+        }
+        if (log_visible || (cur == Screen::Streaming && settings_.logs != 0)) {
+            error = "log overlay is visible and raw debug logs may contain private endpoints; disable the log overlay";
+            return {};
+        }
+        diagnostics::DiagnosticImage img;
+        img.mode = "full";
+        img.mime = "image/png";
+        if (!webos::capture_screen_composite(img.bytes, error)) return img;
+        diagnostics::png_dimensions(img.bytes, img.width, img.height);
+        img.note = "webOS capture service composite (SCREEN_WITH_SOURCE_VIDEO); verify NDL plane on the dev TV and "
+                   "redact before publishing";
+        return img;
+    }
+
+    // Sanitized state snapshot for the dev bridge (contains no tokens, codes, emails, gamertag or IPs).
+    ports::DiagnosticState build_diagnostics_state() {
+        ports::DiagnosticState st;
+        std::lock_guard<std::mutex> lock(m_);
+        auto screen_name = [](Screen s) -> std::string {
+            switch (s) {
+                case Screen::SignIn: return "signin";
+                case Screen::Busy: return "busy";
+                case Screen::Home: return "home";
+                case Screen::Settings: return "settings";
+                case Screen::Search: return "search";
+                case Screen::Pair: return "pair";
+                case Screen::Streaming: return "streaming";
+                case Screen::Error: return "error";
+            }
+            return "unknown";
+        };
+        st.screen = screen_name(screen_);
+        st.busy = screen_ == Screen::Busy;
+        st.loading = st.busy;
+        if (st.busy) {
+            st.busy_title = busy_title_;
+            st.busy_detail = busy_detail_;
+        }
+        st.has_error = screen_ == Screen::Error;
+        if (st.has_error) {
+            st.error_title = err_title_;
+            st.error_message = err_msg_;
+            st.error_ok_label = err_ok_label_;
+        }
+        st.idle = job_finished_.load() && screen_ != Screen::Busy && !after_cancel_;
+
+        auto add_action = [&](const std::string &id, const std::string &label, const std::string &kind,
+                              bool selected, bool focused) {
+            ports::DiagnosticActionView a;
+            a.id = id;
+            a.label = label;
+            a.kind = kind;
+            a.selected = selected;
+            a.focused = focused;
+            st.actions.push_back(std::move(a));
+        };
+        auto tab_label = [](int i) -> std::string {
+            static const char *const names[] = {"Cloud", "Consoles", "Settings"};
+            return i18n::tr(names[std::clamp(i, 0, 2)]);
+        };
+        auto tab_slug = [](int i) -> std::string {
+            static const char *const slugs[] = {"cloud", "consoles", "settings"};
+            return slugs[std::clamp(i, 0, 2)];
+        };
+        auto filter_label = [](int i) -> std::string {
+            static const char *const names[] = {"Recently played", "All games", "Game Pass", "Free to play", "Owned"};
+            return i18n::tr(names[std::clamp(i, 0, 4)]);
+        };
+        auto filter_slug = [](int i) -> std::string {
+            static const char *const slugs[] = {"recent", "all", "game_pass", "free_to_play", "owned"};
+            return slugs[std::clamp(i, 0, 4)];
+        };
+        auto add_tabs = [&]() {
+            for (int i = 0; i < 3; i++) {
+                std::string id = std::string("tab:") + tab_slug(i);
+                bool focused = home_.focus == -2 && home_.tab_cursor == i;
+                add_action(id, tab_label(i), "tab", home_.tab == i, focused);
+            }
+        };
+        auto add_dialog = [&](const std::string &confirm_label, int dialog_focus) {
+            std::string confirm = i18n::tr(confirm_label.c_str());
+            std::string cancel = i18n::tr("Cancel");
+            add_action("dialog:confirm", confirm, "dialog", dialog_focus == 0, dialog_focus == 0);
+            add_action("dialog:cancel", cancel, "dialog", dialog_focus == 1, dialog_focus == 1);
+            st.focus.kind = "dialog";
+            st.focus.id = dialog_focus == 0 ? "dialog:confirm" : "dialog:cancel";
+            st.focus.label = dialog_focus == 0 ? confirm : cancel;
+            st.focus.path = st.screen + "/dialog/" + st.focus.id;
+        };
+
+        if (screen_ == Screen::Home) {
+            if (home_confirm_ != 0) {
+                st.modal = "home_quit";
+                add_dialog("Quit", home_dialog_focus_);
+            } else {
+                add_tabs();
+                if (home_.tab == 0) {
+                    std::string search_label = home_.search_query.empty()
+                                                   ? std::string(i18n::tr("Search games"))
+                                                   : std::string(i18n::tr("Search")) + ": " + home_.search_query;
+                    add_action("search:open", search_label, "search", false, home_.focus == -5);
+                    for (int i = 0; i < 5; i++)
+                        add_action(std::string("filter:") + filter_slug(i), filter_label(i), "filter",
+                                   home_.filter == i, home_.focus == -3 && home_.filter == i);
+                    int n = static_cast<int>(titles_.size());
+                    int grid_focus = home_.focus >= 1 ? home_.focus : std::max(1, home_.saved_grid_focus);
+                    int focus_idx = (grid_focus >= 1 && grid_focus <= n) ? grid_focus - 1 : -1;
+                    int page = focus_idx >= 0 ? focus_idx / screens::kTitlesPerPage : 0;
+                    int start = page * screens::kTitlesPerPage;
+                    int count = std::max(0, std::min(n - start, screens::kTitlesPerPage));
+                    for (int local = 0; local < count; local++) {
+                        int i = start + local;
+                        const Game &t = titles_[static_cast<size_t>(i)];
+                        std::string label = t.name.empty() ? t.id : t.name;
+                        add_action("title:" + t.id, label, "title", home_.focus == i + 1,
+                                   home_.focus == i + 1);
+                    }
+                    int show_consoles = std::min(static_cast<int>(consoles_.size()), 3);
+                    for (int i = 0; i < show_consoles; i++) {
+                        const Console &c = consoles_[static_cast<size_t>(i)];
+                        bool focused = home_.focus == -4 && home_.console_card_focus == i;
+                        add_action("console:" + std::to_string(i), c.name.empty() ? "Xbox" : c.name,
+                                   "console_quick", focused, focused);
+                    }
+                    st.focus.path = "home/cloud";
+                    if (home_.focus == -2) {
+                        int cursor = std::clamp(home_.tab_cursor, 0, 2);
+                        st.focus.kind = "tab";
+                        st.focus.id = std::string("tab:") + tab_slug(cursor);
+                        st.focus.label = tab_label(cursor);
+                        st.focus.path = "home/tabs/" + st.focus.id;
+                    } else if (home_.focus == -5) {
+                        st.focus.kind = "search";
+                        st.focus.id = "search:open";
+                        st.focus.label = search_label;
+                        st.focus.path = "home/cloud/search";
+                    } else if (home_.focus == -3) {
+                        st.focus.kind = "filter";
+                        st.focus.id = std::string("filter:") + filter_slug(home_.filter);
+                        st.focus.label = filter_label(home_.filter);
+                        st.focus.path = "home/cloud/filters/" + st.focus.id;
+                    } else if (home_.focus == -4) {
+                        int i = std::clamp(home_.console_card_focus, 0, std::max(0, static_cast<int>(consoles_.size()) - 1));
+                        st.focus.kind = "console";
+                        st.focus.id = "console:" + std::to_string(i);
+                        st.focus.label = i < static_cast<int>(consoles_.size()) && !consoles_[static_cast<size_t>(i)].name.empty()
+                                             ? consoles_[static_cast<size_t>(i)].name
+                                             : "Xbox";
+                        st.focus.path = "home/cloud/consoles/" + st.focus.id;
+                    } else if (home_.focus >= 1 && home_.focus <= n) {
+                        const Game &t = titles_[static_cast<size_t>(home_.focus - 1)];
+                        st.focus.kind = "title";
+                        st.focus.id = "title:" + t.id;
+                        st.focus.label = t.name.empty() ? t.id : t.name;
+                        st.focus.path = "home/cloud/grid/" + st.focus.id;
+                    } else {
+                        st.focus.kind = "none";
+                        st.focus.path = "home/cloud";
+                    }
+                } else {
+                    int n = static_cast<int>(consoles_.size());
+                    int focus_idx = home_.focus >= 1 ? home_.focus - 1 : -1;
+                    int show = std::min(n, 5);
+                    int start = 0;
+                    if (focus_idx >= show && show > 0)
+                        start = std::clamp(focus_idx - (show - 1) / 2, 0, std::max(0, n - show));
+                    for (int s = 0; s < show; s++) {
+                        int i = start + s;
+                        const Console &c = consoles_[static_cast<size_t>(i)];
+                        add_action("console:" + std::to_string(i), c.name.empty() ? "Xbox" : c.name,
+                                   "console", home_.focus == i + 1, focus_idx == i);
+                    }
+                    st.focus.path = "home/consoles";
+                    if (home_.focus == -2) {
+                        int cursor = std::clamp(home_.tab_cursor, 0, 2);
+                        st.focus.kind = "tab";
+                        st.focus.id = std::string("tab:") + tab_slug(cursor);
+                        st.focus.label = tab_label(cursor);
+                        st.focus.path = "home/tabs/" + st.focus.id;
+                    } else if (home_.focus >= 1 && home_.focus <= n) {
+                        const Console &c = consoles_[static_cast<size_t>(home_.focus - 1)];
+                        st.focus.kind = "console";
+                        st.focus.id = "console:" + std::to_string(home_.focus - 1);
+                        st.focus.label = c.name.empty() ? "Xbox" : c.name;
+                        st.focus.path = "home/consoles/grid/" + st.focus.id;
+                    } else {
+                        st.focus.kind = "none";
+                    }
+                }
+            }
+        } else if (screen_ == Screen::Settings) {
+            if (settings_confirm_action_ != 0) {
+                st.modal = settings_confirm_action_ == 1 ? "settings_sign_out" : "settings_restore_defaults";
+                add_dialog(settings_confirm_action_ == 1 ? "Sign out" : "Reset", settings_dialog_focus_);
+            } else if (!settings_rows_.empty()) {
+                int focus = std::clamp(settings_focus_, 0, static_cast<int>(settings_rows_.size()) - 1);
+                for (int i = 0; i < static_cast<int>(settings_rows_.size()); i++) {
+                    const auto &row = settings_rows_[static_cast<size_t>(i)];
+                    add_action("setting:" + setting_slug(row.label), i18n::tr(row.label.c_str()),
+                               row.action ? "action" : "setting", i == focus, i == focus);
+                }
+                const auto &row = settings_rows_[static_cast<size_t>(focus)];
+                st.focus.kind = "setting";
+                st.focus.id = "setting:" + setting_slug(row.label);
+                st.focus.label = i18n::tr(row.label.c_str());
+                st.focus.path = "settings/rows/" + st.focus.id;
+            } else {
+                st.focus.kind = "none";
+                st.focus.path = "settings";
+            }
+        } else if (screen_ == Screen::Search) {
+            auto rows = screens::keyboard_rows();
+            int flat = 0;
+            std::string focused_key_label;
+            for (const auto &row : rows) {
+                for (const auto &key : row) {
+                    bool focused = search_.result_focus < 0 && flat == search_.key_focus;
+                    std::string shown = key;
+                    if (key == "SPACE") shown = i18n::tr("Space");
+                    else if (key == "CLEAR") shown = i18n::tr("Clear");
+                    else if (key == "SEARCH") shown = i18n::tr("Search");
+                    else if (key == "DEL") shown = i18n::tr("Del");
+                    add_action("key:" + key, shown, "key", focused, focused);
+                    if (focused) focused_key_label = shown;
+                    flat++;
+                }
+            }
+            int n = static_cast<int>(search_.results.size());
+            int pages = std::max(1, (n + screens::kSearchVisible - 1) / screens::kSearchVisible);
+            int page = search_.result_focus >= 0
+                           ? search_.result_focus / screens::kSearchVisible
+                           : std::clamp(search_.result_page, 0, pages - 1);
+            int start = page * screens::kSearchVisible;
+            int count = std::max(0, std::min(n - start, screens::kSearchVisible));
+            for (int local = 0; local < count; local++) {
+                int i = start + local;
+                const auto &r = search_.results[static_cast<size_t>(i)];
+                add_action("result:" + r.game_id, r.name.empty() ? r.game_id : r.name, "result",
+                           search_.result_focus == i, search_.result_focus == i);
+            }
+            st.search_query = search_.query;
+            st.search_results = n;
+            st.search_result_page = page;
+            if (search_.result_focus >= 0 && search_.result_focus < n) {
+                const auto &r = search_.results[static_cast<size_t>(search_.result_focus)];
+                st.focus.kind = "result";
+                st.focus.id = "result:" + r.game_id;
+                st.focus.label = r.name.empty() ? r.game_id : r.name;
+                st.focus.path = "search/results/" + st.focus.id;
+            } else if (!focused_key_label.empty()) {
+                std::string key_id;
+                flat = 0;
+                for (const auto &row : rows)
+                    for (const auto &key : row) {
+                        if (flat == search_.key_focus) key_id = key;
+                        flat++;
+                    }
+                st.focus.kind = "key";
+                st.focus.id = "key:" + key_id;
+                st.focus.label = focused_key_label;
+                st.focus.path = "search/keyboard/" + st.focus.id;
+            } else {
+                st.focus.kind = "none";
+                st.focus.path = "search";
+            }
+        } else if (screen_ == Screen::Pair) {
+            st.pair_can_pair = pair_state_.can_pair;
+            st.pair_scanning = pair_state_.scanning;
+            st.pair_busy = pair_state_.busy;
+            st.pair_paired = pair_state_.paired.size();
+            st.pair_devices = pair_state_.devices.size();
+            st.pair_status = pair_state_.status;
+            if (pair_state_.confirm_unpair) {
+                st.modal = "pair_unpair";
+                add_dialog("Unpair", pair_state_.confirm_focus);
+            } else if (pair_state_.can_pair) {
+                int paired_n = static_cast<int>(pair_state_.paired.size());
+                int disc_n = static_cast<int>(pair_state_.devices.size());
+                int total = 1 + paired_n + disc_n;
+                int focus = std::clamp(pair_state_.focus, 0, std::max(0, total - 1));
+                add_action("pair:scan", i18n::tr(pair_state_.scanning ? "Scanning" : "Scan for controllers"),
+                           "action", focus == 0, focus == 0);
+                for (int i = 0; i < paired_n; i++) {
+                    const auto &d = pair_state_.paired[static_cast<size_t>(i)];
+                    add_action("pair:paired:" + std::to_string(i), d.name, "pair_row", focus == 1 + i,
+                               focus == 1 + i);
+                }
+                for (int i = 0; i < disc_n; i++) {
+                    const auto &d = pair_state_.devices[static_cast<size_t>(i)];
+                    add_action("pair:device:" + std::to_string(i), d.name, "pair_row", focus == 1 + paired_n + i,
+                               focus == 1 + paired_n + i);
+                }
+                st.focus.kind = "pair_row";
+                st.focus.id = focus == 0 ? "pair:scan"
+                                         : (focus <= paired_n ? "pair:paired:" + std::to_string(focus - 1)
+                                                              : "pair:device:" + std::to_string(focus - 1 - paired_n));
+                st.focus.label = focus == 0 ? i18n::tr("Scan for controllers") : "";
+                for (const auto &a : st.actions)
+                    if (a.id == st.focus.id) st.focus.label = a.label;
+                st.focus.path = "pair/" + st.focus.id;
+            } else {
+                st.focus.kind = "none";
+                st.focus.path = "pair";
+            }
+        } else if (screen_ == Screen::Busy) {
+            st.focus.kind = "none";
+            st.focus.path = "busy";
+            add_action("action:cancel", i18n::tr("Cancel"), "action", false, false);
+        } else if (screen_ == Screen::Error) {
+            std::string ok = err_ok_label_.empty() ? "Try again" : err_ok_label_;
+            add_action("action:ok", i18n::tr(ok.c_str()), "action", true, true);
+            add_action("action:back", i18n::tr("Back"), "action", false, false);
+            st.focus.kind = "action";
+            st.focus.id = "action:ok";
+            st.focus.label = i18n::tr(ok.c_str());
+            st.focus.path = "error/action:ok";
+        } else if (screen_ == Screen::SignIn) {
+            st.signin_waiting = true;
+            st.signin_code_ready = !signin_.code.empty();
+            st.signin_seconds_left = std::max(
+                0, static_cast<int>(std::chrono::duration<double>(code_deadline_ - std::chrono::steady_clock::now()).count()));
+            st.signin_error = signin_.error;
+            add_action("action:back", i18n::tr("Exit"), "action", false, false);
+            st.focus.kind = "none";
+            st.focus.path = "signin";
+        } else if (screen_ == Screen::Streaming) {
+            if (menu_open_) {
+                st.stream.menu_open = true;
+                static const char *const ids[] = {"menu:resume", "menu:pip", "menu:hud",
+                                                  "menu:logs", "menu:end_session", "menu:quit_app"};
+                static const char *const labels[] = {"Resume", "Browse while playing", "Performance HUD",
+                                                     "Session logs", "End session", "Quit app"};
+                if (stream_confirm_ != 0) {
+                    st.modal = stream_confirm_ == 1 ? "stream_end_session" : "stream_quit_app";
+                    add_dialog(stream_confirm_ == 1 ? "End" : "Quit", stream_dialog_focus_);
+                } else {
+                    for (int i = 0; i < 6; i++)
+                        add_action(ids[i], i18n::tr(labels[i]), "menu", i == menu_focus_, i == menu_focus_);
+                    int focus = std::clamp(menu_focus_, 0, 5);
+                    st.focus.kind = "menu";
+                    st.focus.id = ids[focus];
+                    st.focus.label = i18n::tr(labels[focus]);
+                    st.focus.path = "streaming/menu/" + st.focus.id;
+                }
+            } else {
+                st.focus.kind = "none";
+                st.focus.path = "streaming";
+            }
+        }
+
+        auto &sv = st.settings;
+        sv.resolution = settings_.resolution;
+        sv.fps_mode = settings_.fps_mode;
+        sv.bitrate = settings_.bitrate;
+        sv.audio = settings_.audio;
+        sv.locale = settings_.locale;
+        sv.hud = settings_.hud;
+        sv.layout = settings_.layout;
+        sv.deadzone = settings_.deadzone;
+        sv.logs = settings_.logs;
+        sv.codec_profile = settings_.codec_profile;
+        sv.prefer_ipv6 = settings_.prefer_ipv6;
+        sv.resolution_label = settings_.resolution_label(g_modern_tv);
+        sv.fps_label = settings_.fps_label(g_modern_tv);
+        int bi = std::clamp(settings_.bitrate, 0, Settings::kBitrateCount - 1);
+        sv.bitrate_label = Settings::kBitrates[bi] ? std::to_string(Settings::kBitrates[bi] / 1000) + " Mbit/s"
+                                                   : std::string(i18n::tr("Auto"));
+        sv.audio_label = std::to_string(Settings::kAudio[std::clamp(settings_.audio, 0, Settings::kAudioCount - 1)]) + " ms";
+        sv.locale_label = Settings::kLocales[std::clamp(settings_.locale, 0, Settings::kLocaleCount - 1)];
+        sv.codec_label = Settings::kCodecLabels[std::clamp(settings_.codec_profile, 0, 2)];
+        sv.layout_label = Settings::kLayouts[std::clamp(settings_.layout, 0, 3)];
+        sv.deadzone_label = Settings::kDeadzones[std::clamp(settings_.deadzone, 0, 3)];
+        sv.region = settings_.region;
+
+        auto &stv = st.stream;
+        stv.active = stream_ != nullptr;
+        stv.streaming_screen = screen_ == Screen::Streaming;
+        stv.menu_open = menu_open_;
+        stv.pip = session_overlay_ && stream_ != nullptr;
+        stv.pip_live = pip_live_;
+        stv.pip_paused = pip_paused_;
+        stv.background = session_use_case_.background();
+        stv.cloud = stream_kind_cloud_;
+        stv.item = stream_desc_;
+        stv.region = stream_region_;
+        stv.width = stream_width_.load();
+        stv.height = stream_height_.load();
+        stv.max_fps = settings_.effective_fps(g_modern_tv);
+        if (stream_) {
+            StreamStats stats = stream_->stats();
+            stv.video_frames = stats.video_frames;
+            stv.video_bytes = stats.video_bytes;
+            stv.keyframes = stats.keyframes;
+            stv.audio_packets = stats.audio_packets;
+            stv.decoded_frames = sink_.fed();
+            stv.decode_errors = sink_.errors();
+            stv.audio_dropped_samples = sink_.audio_dropped();
+            stv.audio_feed_errors = sink_.audio_feed_errors();
+            stv.bitrate_cap_kbps = stream_->bitrate_cap_kbps();
+            stv.codec = stream_->video_codec_info();
+            if (const RecoveryStats *r = stream_->recovery_stats()) {
+                stv.rtp_packets = r->packets;
+                stv.rtp_lost = r->lost;
+                stv.rtp_recovered = r->recovered;
+                stv.rtp_nacks = r->nacks;
+                stv.rtp_plis = r->plis;
+            }
+        }
+
+        auto &iv = st.input;
+        iv.capabilities = {"up", "down", "left", "right", "confirm", "back", "exit", "menu", "page_up",
+                           "page_down", "tab", "filter", "pointer_move", "pointer_click"};
+        iv.physical_gamepad = pad_present_;
+        iv.pad_name = pad_name_;
+        iv.pointer_active = pointer_active_;
+        iv.pointer_visible = cursor_shown_;
+        iv.pointer_x = pointer_x_;
+        iv.pointer_y = pointer_y_;
+        iv.virtual_input = virtual_input_ != nullptr;
+        iv.pending_virtual = virtual_input_ ? virtual_input_->pending() : 0;
+
+        st.webos_release = platform_release_;
+        st.modern_tv = g_modern_tv;
+        st.cloudgame_capable = g_cloudgame_capable;
+        return st;
+    }
+
     // One pass of the main loop: input, stream housekeeping, drawing. False when the app should exit.
     bool tick(double t) {
+        if (diagnostics_) diagnostics_->poll();
         bool streaming_screen = current() == Screen::Streaming;
         if (streaming_screen != cloudgame_on_) {
             window_.set_gamepad_exclusive(streaming_screen);
@@ -257,6 +798,11 @@ public:
             cursor_shown_ = false;
         }
         if (quit_) return false;
+        if (virtual_input_) {
+            std::vector<ports::InputEvent> events = virtual_input_->poll();
+            for (const auto &ev : events) dispatch_virtual_input(ev);
+            if (quit_) return false;
+        }
         drain_pad_ui();
         if (session_overlay_ && stream_ && !pip_paused_ && sink_.take_pip_failure()) {
             pip_paused_ = true;
@@ -275,6 +821,14 @@ public:
         if (current() == Screen::Home) maybe_refresh();
         if (current() != Screen::Streaming) update_art();
         draw(current(), t);
+        if (diagnostics_) {
+            Screen cur = current();
+            std::string sid = screen_id(cur);
+            if (sid != last_diag_screen_) {
+                last_diag_screen_ = sid;
+                diagnostics_->record_event({"screen", sid, ""});
+            }
+        }
         return true;
     }
 
@@ -283,21 +837,98 @@ public:
         return screen_ == Screen::Streaming;
     }
 
+    void set_pointer_logical(int lx, int ly) {
+        int lw = ui_.width(), lh = ui_.height();
+        pointer_x_ = std::clamp(lx, 0, lw - 1);
+        pointer_y_ = std::clamp(ly, 0, lh - 1);
+        pointer_active_ = true;
+        last_pointer_move_ = std::chrono::steady_clock::now();
+        ui_.set_pointer(pointer_x_, pointer_y_, true);
+        if (!cursor_shown_) {
+            SDL_ShowCursor(SDL_ENABLE);
+            cursor_shown_ = true;
+        }
+    }
+
     void set_pointer_from_window(int wx, int wy, Uint32 window_id) {
         int ww = 0, wh = 0;
         if (SDL_Window *win = SDL_GetWindowFromID(window_id)) SDL_GetWindowSize(win, &ww, &wh);
         int lw = ui_.width(), lh = ui_.height();
         int lx = ww > 0 ? std::clamp(wx * lw / ww, 0, lw - 1) : wx;
         int ly = wh > 0 ? std::clamp(wy * lh / wh, 0, lh - 1) : wy;
-        pointer_x_ = lx;
-        pointer_y_ = ly;
-        pointer_active_ = true;
-        last_pointer_move_ = std::chrono::steady_clock::now();
-        ui_.set_pointer(lx, ly, true);
-        if (!cursor_shown_) {
-            SDL_ShowCursor(SDL_ENABLE);
-            cursor_shown_ = true;
+        set_pointer_logical(lx, ly);
+    }
+
+    // Magic Remote / mouse click path shared by real pointer events and virtual pointer automation.
+    void click_pointer_logical(int lx, int ly) {
+        set_pointer_logical(lx, ly);
+        int hit = ui_.hit_at(pointer_x_, pointer_y_);
+        if (hit) dispatch_pointer(hit);
+    }
+
+    void click_hit_target(int hit_id) {
+        int cx = 0, cy = 0;
+        if (!ui_.hit_center(hit_id, cx, cy)) return;
+        set_pointer_logical(cx, cy);
+        int hit = ui_.hit_at(pointer_x_, pointer_y_);
+        if (hit == hit_id) dispatch_pointer(hit);
+    }
+
+    // Streaming remote buttons go through the same production gamepad path as stream_key().
+    void virtual_stream_action(UiAction action) {
+        if (action == UiAction::Exit || action == UiAction::Menu) {
+            LOGI("input", "Virtual stream menu");
+            release_pad();
+            menu_open_ = true;
+            menu_focus_ = 0;
+            stream_confirm_ = 0;
+            stream_dialog_focus_ = 1;
+            return;
         }
+        uint16_t bit = 0;
+        switch (action) {
+            case UiAction::Up: bit = GamepadButton::kUp; break;
+            case UiAction::Down: bit = GamepadButton::kDown; break;
+            case UiAction::Left: bit = GamepadButton::kLeft; break;
+            case UiAction::Right: bit = GamepadButton::kRight; break;
+            case UiAction::Confirm: bit = GamepadButton::kA; break;
+            case UiAction::Back: bit = GamepadButton::kB; break;
+            case UiAction::PageUp: bit = GamepadButton::kMenu; break;
+            case UiAction::PageDown: bit = GamepadButton::kView; break;
+            default: return;
+        }
+        auto now = std::chrono::steady_clock::now();
+        pending_release_ &= static_cast<uint16_t>(~bit);
+        pressed_at_[__builtin_ctz(bit)] = now;
+        set_pad(static_cast<uint16_t>(pad_buttons_ | bit));
+        pending_release_ |= bit;
+    }
+
+    void dispatch_virtual_input(const ports::InputEvent &ev) {
+        using Kind = ports::InputEvent::Kind;
+        if (ev.kind == Kind::PointerMove) {
+            set_pointer_logical(ev.x, ev.y);
+            return;
+        }
+        if (ev.kind == Kind::PointerClick) {
+            click_pointer_logical(ev.x, ev.y);
+            return;
+        }
+        if (ev.kind == Kind::SemanticClick) {
+            click_hit_target(ev.hit_id);
+            return;
+        }
+        if (ev.kind != Kind::RemoteAction) return;
+        UiAction action = ev.action;
+        if (action == UiAction::None) return;
+        if (current() == Screen::Streaming && !menu_open_) {
+            virtual_stream_action(action);
+            return;
+        }
+        clear_pointer_hover();
+        last_input_pad_ = false;
+        last_input_ps_ = false;
+        on_key(action);
     }
 
     // D-pad/gamepad navigation must own the highlight: drop any hovering pointer visual.
@@ -2064,6 +2695,8 @@ private:
                 auto signed_in = sign_in_.sign_in(
                     [this](const SignInRequest &request) {
                         LOGI("auth", "Sign-in code shown (expires in %d s)", request.expires_in_seconds);
+                        if (diagnostics_ && !request.code.empty())
+                            diagnostics_->add_private_terms({request.code});
                         std::lock_guard<std::mutex> lock(m_);
                         signin_.uri = request.uri;
                         signin_.code = request.code;
@@ -2174,6 +2807,8 @@ private:
             LOGD("main", "Title: %s (%s)", titles[i].name.c_str(), titles[i].id.c_str());
         LOGI("main", "Cloud catalog: %zu titles, %zu recent, %zu consoles", titles.size(), recent_count,
              consoles.size());
+        if (diagnostics_)
+            diagnostics_->add_private_terms({p.gamertag, p.display_name, p.real_name});
         std::lock_guard<std::mutex> lock(m_);
         if (cancel_) throw Stream::Cancelled();
         home_.gamertag = p.gamertag;
@@ -2400,6 +3035,79 @@ private:
         hud_lines_ = std::move(lines);
     }
 
+    void mask_pixel_rect(std::vector<uint8_t> &pixels, int w, int h, int lx, int ly, int lw, int lh) {
+        int logic_w = std::max(1, ui_.width());
+        int logic_h = std::max(1, ui_.height());
+        int x0 = std::clamp(lx * w / logic_w, 0, w);
+        int y0 = std::clamp(ly * h / logic_h, 0, h);
+        int x1 = std::clamp((lx + lw) * w / logic_w, 0, w);
+        int y1 = std::clamp((ly + lh) * h / logic_h, 0, h);
+        for (int y = y0; y < y1; y++) {
+            uint8_t *row = pixels.data() + static_cast<size_t>(y) * static_cast<size_t>(w) * 4;
+            for (int x = x0; x < x1; x++) {
+                row[x * 4 + 0] = 10;
+                row[x * 4 + 1] = 12;
+                row[x * 4 + 2] = 16;
+                row[x * 4 + 3] = 255;
+            }
+        }
+    }
+
+    // Reads back the rendered frame before SDL_RenderPresent for dev-only UI screenshots.
+    // Redacts/refuses screens that can expose credentials, account chips or device addresses.
+    void capture_pending_ui_screenshot(Screen screen) {
+        if (!pending_ui_screenshot_) return;
+        auto done = std::move(pending_ui_screenshot_);
+        pending_ui_screenshot_ = nullptr;
+        auto fail = [&](const std::string &err) { done({}, err); };
+        if (screen == Screen::SignIn) {
+            fail("sign-in screen contains a device code/QR and is not capturable; use sanitized state/logs");
+            return;
+        }
+        if (screen == Screen::Pair) {
+            fail("pairing screen shows controller device addresses; use sanitized state/logs instead");
+            return;
+        }
+        if ((screen == Screen::Busy && busy_show_log_) || (screen == Screen::Error && err_show_log_) ||
+            (screen == Screen::Streaming && settings_.logs != 0)) {
+            fail("log overlay is visible and raw debug logs may contain private endpoints; use the sanitized logs "
+                 "command or disable the log overlay");
+            return;
+        }
+        SDL_Renderer *ren = ui_.renderer();
+        int w = 0, h = 0;
+        SDL_GetRendererOutputSize(ren, &w, &h);
+        if (w <= 0 || h <= 0 || w > 4096 || h > 4096) {
+            fail("unsupported renderer output size");
+            return;
+        }
+        std::vector<uint8_t> pixels(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+        if (SDL_RenderReadPixels(ren, nullptr, SDL_PIXELFORMAT_RGBA32, pixels.data(), w * 4) != 0) {
+            fail(std::string("SDL_RenderReadPixels: ") + SDL_GetError());
+            return;
+        }
+        std::string note = "SDL UI readback (NDL video plane not included; transparent PiP hole is intentional)";
+        if (screen == Screen::Home) {
+            int margin = std::max(48, ui_.width() * 64 / 1920);
+            int right = ui_.width() - margin;
+            mask_pixel_rect(pixels, w, h, right - 300, 16, 316, 68);
+            note += "; account chip masked";
+        }
+        std::vector<uint8_t> bmp = diagnostics::encode_bmp_rgba(pixels.data(), w, h);
+        if (bmp.empty()) {
+            fail("BMP encoding failed");
+            return;
+        }
+        diagnostics::DiagnosticImage img;
+        img.mode = "ui";
+        img.mime = "image/bmp";
+        img.width = w;
+        img.height = h;
+        img.bytes = std::move(bmp);
+        img.note = std::move(note);
+        done(std::move(img), "");
+    }
+
     void draw(Screen screen, double t) {
         ui_.begin_frame();
         screens::set_controller_hints(last_input_pad_.load() && last_input_ps_.load(), layout_atomic_.load());
@@ -2423,6 +3131,7 @@ private:
         if (screen == Screen::Streaming && menu_open_) {
             screens::stream_menu(ui_, menu_focus_, settings_.hud != 0, settings_.logs != 0, stream_desc_,
                                  stream_kind_cloud_, stream_confirm_, stream_dialog_focus_);
+            capture_pending_ui_screenshot(screen);
             SDL_RenderPresent(ui_.renderer());
             drew_transparent_ = false;
             drew_hud_ = false;
@@ -2434,8 +3143,9 @@ private:
             // Transparent: the hardware video plane is underneath. Only needs drawing once.
             int idle = stream_ ? stream_->idle_kick_seconds() : 0;
             if (idle) {
-                if (idle != drew_idle_) {
+                if (idle != drew_idle_ || pending_ui_screenshot_) {
                     screens::idle_warning(ui_, idle);
+                    capture_pending_ui_screenshot(screen);
                     SDL_RenderPresent(ui_.renderer());
                     drew_idle_ = idle;
                     drew_transparent_ = false;
@@ -2452,9 +3162,10 @@ private:
                 bool active_hint = stream_started_.time_since_epoch().count() != 0 &&
                                    now - stream_started_ < std::chrono::seconds(6);
                 if (active_hint) {
-                    if (!drew_stream_hint_) {
+                    if (!drew_stream_hint_ || pending_ui_screenshot_) {
                         ui_.clear({0, 0, 0, 0});
                         screens::stream_hint(ui_, "EXIT / hold Guide: menu");
+                        capture_pending_ui_screenshot(screen);
                         SDL_RenderPresent(ui_.renderer());
                         drew_transparent_ = true;
                         drew_stream_hint_ = true;
@@ -2463,6 +3174,7 @@ private:
                 }
                 if (drew_stream_hint_) {
                     ui_.clear({0, 0, 0, 0});
+                    capture_pending_ui_screenshot(screen);
                     SDL_RenderPresent(ui_.renderer());
                     drew_transparent_ = true;
                     drew_stream_hint_ = false;
@@ -2470,11 +3182,21 @@ private:
                 }
                 if (drew_hud_ || drew_log_) {
                     ui_.clear({0, 0, 0, 0});
+                    capture_pending_ui_screenshot(screen);
                     SDL_RenderPresent(ui_.renderer());
                     drew_transparent_ = true;
                     drew_hud_ = drew_log_ = false;
                     drawn_hud_lines_.clear();
                     drawn_log_lines_.clear();
+                    return;
+                }
+                if (pending_ui_screenshot_) {
+                    ui_.clear({0, 0, 0, 0});
+                    capture_pending_ui_screenshot(screen);
+                    SDL_RenderPresent(ui_.renderer());
+                    drew_transparent_ = true;
+                    drew_stream_hint_ = false;
+                    drew_hud_ = drew_log_ = false;
                     return;
                 }
                 if (!drew_transparent_) {
@@ -2501,10 +3223,11 @@ private:
             bool hud_changed = want_hud && hud_lines_ != drawn_hud_lines_;
             bool logs_changed = want_logs && logs != drawn_log_lines_;
             bool clearing = drew_stream_hint_ || (drew_hud_ && !want_hud) || (drew_log_ && !want_logs);
-            if (hud_changed || logs_changed || clearing || (!drew_hud_ && !drew_log_)) {
+            if (hud_changed || logs_changed || clearing || (!drew_hud_ && !drew_log_) || pending_ui_screenshot_) {
                 ui_.clear({0, 0, 0, 0});
                 if (want_hud && !hud_lines_.empty()) screens::hud(ui_, hud_lines_);
                 if (want_logs && !logs.empty()) screens::log_overlay(ui_, logs);
+                capture_pending_ui_screenshot(screen);
                 SDL_RenderPresent(ui_.renderer());
                 drew_transparent_ = true;
                 drew_stream_hint_ = false;
@@ -2602,16 +3325,20 @@ private:
         if (pip_active && !pip_modal &&
             (screen == Screen::Home || screen == Screen::Settings || screen == Screen::Search || screen == Screen::Pair))
             screens::pip_overlay(ui_, pip_title, pip_live, pip_paused);
+        capture_pending_ui_screenshot(screen);
         SDL_RenderPresent(ui_.renderer());
     }
 
     void show_error(const std::string &title, const std::string &msg, const char *ok_label = "Try again") {
-        std::lock_guard<std::mutex> lock(m_);
-        err_title_ = title;
-        err_msg_ = msg;
-        err_ok_label_ = ok_label ? ok_label : "Try again";
-        err_show_log_ = busy_show_log_;
-        screen_ = Screen::Error;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            err_title_ = title;
+            err_msg_ = msg;
+            err_ok_label_ = ok_label ? ok_label : "Try again";
+            err_show_log_ = busy_show_log_;
+            screen_ = Screen::Error;
+        }
+        if (diagnostics_) diagnostics_->record_event({"error", title, msg});
     }
 
     void set_failure_title(const std::string &title) {
@@ -2668,6 +3395,9 @@ private:
     ports::HttpPort &http_;
     ports::MediaSinkPort &sink_;
     ui::Ui &ui_;
+    diagnostics::LocalDiagnostics *diagnostics_ = nullptr;
+    VirtualInputSource *virtual_input_ = nullptr;
+    std::string platform_release_;
     std::thread worker_;
     std::atomic<bool> job_finished_{true};
     std::mutex m_;
@@ -2755,20 +3485,76 @@ private:
     std::atomic<int> layout_atomic_{0};
     std::atomic<int> deadzone_atomic_{4};
     bool cloudgame_on_ = false;
+    std::string last_diag_screen_;
+    std::function<void(diagnostics::DiagnosticImage, std::string)> pending_ui_screenshot_;
 };
 
 }  // namespace
 
 int main(int argc, char *argv[]) {
     app_setup();
-    // Verbose logging (and the local log file) is opt-in: XS_DEBUG=1 or conf/debug.
+    // Verbose logging and the local-only diagnostics bridge are opt-in: XS_DEBUG=1 or conf/debug.
     bool debug = getenv("XS_DEBUG") || access("conf/debug", F_OK) == 0;
     if (debug && getenv("APPID")) {
         if (!freopen("/tmp/xcloud-native.log", "w", stderr)) perror("freopen");
         setvbuf(stderr, nullptr, _IOLBF, 0);
     }
+    std::string home = getenv("HOME") ? getenv("HOME") : ".";
+    std::unique_ptr<VirtualInputSource> virtual_input;
+    std::unique_ptr<diagnostics::LocalDiagnostics> diagnostics;
+    App *app_ptr = nullptr;
+    if (debug) {
+        virtual_input = std::make_unique<VirtualInputSource>();
+        VirtualInputSource *vi = virtual_input.get();
+        diagnostics::LocalDiagnosticsOptions opts;
+        opts.socket_path = home + "/conf/diagnostics.sock";
+        diagnostics::DiagnosticHooks hooks;
+        hooks.get_state = [&app_ptr]() -> ports::DiagnosticState {
+            return app_ptr ? app_ptr->build_diagnostics_state() : ports::DiagnosticState{};
+        };
+        hooks.request_ui_screenshot =
+            [&app_ptr](std::function<void(diagnostics::DiagnosticImage, std::string)> done) {
+                if (!app_ptr) {
+                    done({}, "app is not ready");
+                    return;
+                }
+                app_ptr->request_ui_screenshot(std::move(done));
+            };
+        hooks.capture_full_screenshot = [&app_ptr](std::string &error) -> diagnostics::DiagnosticImage {
+            if (!app_ptr) {
+                error = "app is not ready";
+                return {};
+            }
+            return app_ptr->capture_full_screenshot(error);
+        };
+        hooks.panic = [&app_ptr]() {
+            if (app_ptr) app_ptr->panic();
+        };
+        hooks.inject = [vi](const application::UiAct &act) -> bool {
+            switch (act.kind) {
+                case application::UiActKind::Tab:
+                    return vi->enqueue_semantic_click(screens::hit::kTabBase + act.index);
+                case application::UiActKind::Filter:
+                    return vi->enqueue_semantic_click(screens::hit::kFilterBase + act.index);
+                case application::UiActKind::PointerMove:
+                    return vi->enqueue_pointer_move(act.x, act.y);
+                case application::UiActKind::PointerClick:
+                    return vi->enqueue_pointer_click(act.x, act.y);
+                default:
+                    return vi->enqueue_remote(application::to_ui_action(act.kind));
+            }
+        };
+        hooks.clear_input = [vi]() { vi->clear(); };
+        diagnostics = std::make_unique<diagnostics::LocalDiagnostics>(std::move(opts), std::move(hooks));
+    }
+    std::unique_ptr<DebugLogSink> debug_log;
+    if (diagnostics) {
+        debug_log = std::make_unique<DebugLogSink>(diagnostics.get());
+        ports::set_log_port(debug_log.get());
+    } else {
+        install_posix_log();
+    }
     ports::set_log_debug(debug);
-    install_posix_log();
     LOGI("main", "OpenXCloud starting (debug=%s)", debug ? "on" : "off");
     if (argc > 1) LOGD("main", "Launch parameters present");
 
@@ -2814,7 +3600,6 @@ int main(int argc, char *argv[]) {
     SS4S_PlayerSetWaitAudioVideoReady(player, true);
     int ret = 0;
     {
-        std::string home = getenv("HOME") ? getenv("HOME") : ".";
         storage::FileStorage storage(home + "/conf");
         Auth auth(storage, "tokens.json");
         XboxAuthClient auth_client(auth);
@@ -2842,13 +3627,25 @@ int main(int argc, char *argv[]) {
         }
         screens::set_logo(logo);
         App app(auth_client, sign_in_use_case, catalog_use_case, session_use_case, stream_adapter, storage,
-                clock, window, http_client, artwork_client, sink, ui);
+                clock, window, http_client, artwork_client, sink, ui, diagnostics.get(), virtual_input.get(), release);
+        app_ptr = &app;
+        if (diagnostics) {
+            std::string diag_error;
+            if (diagnostics->start(&diag_error)) {
+                LOGI("diag", "Local diagnostics bridge ready at %s (0600 Unix socket)", diagnostics->socket_path().c_str());
+            } else {
+                LOGW("diag", "Local diagnostics bridge unavailable: %s", diag_error.c_str());
+            }
+        }
         app.start_gamepads();
         app.load_home();
         auto t0 = std::chrono::steady_clock::now();
         while (app.tick(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()))
             SDL_Delay(app.streaming() ? 4 : 16);
         app.shutdown();
+        app_ptr = nullptr;
+        if (diagnostics) diagnostics->stop();
+        install_posix_log();
         screens::set_logo(nullptr);
         if (logo) SDL_DestroyTexture(logo);
     }

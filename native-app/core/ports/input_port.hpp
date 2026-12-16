@@ -1,4 +1,4 @@
-// Input source port: normalised gamepad / remote events.
+// Input source port: normalised gamepad / remote / pointer events.
 #pragma once
 
 #include <functional>
@@ -10,7 +10,15 @@
 namespace xs::ports {
 
 struct InputEvent {
-    enum class Kind { GamepadButton, Axis, RemoteAction, Hotplug };
+    enum class Kind {
+        GamepadButton,
+        Axis,
+        RemoteAction,
+        Hotplug,
+        PointerMove,
+        PointerClick,
+        SemanticClick,  // click a drawn semantic hit target by stable hit id (dev automation)
+    };
     Kind kind = Kind::RemoteAction;
     int index = 0;
     uint16_t button = 0;
@@ -18,6 +26,8 @@ struct InputEvent {
     UiAction action = UiAction::None;
     bool present = false;
     std::string name;
+    int x = 0, y = 0;       // logical canvas coordinates for pointer events
+    int hit_id = 0;         // target id for SemanticClick
 };
 
 class InputSourcePort {
