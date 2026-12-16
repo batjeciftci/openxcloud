@@ -98,7 +98,7 @@ int main(int argc, char *argv[]) {
         std::vector<screens::SettingRow> settings_rows = {
             {"Video quality", "Auto (1080p)", "Auto picks 1080p on newer TVs and 720p on webOS 4. 1080p HQ requests the Tizen profile; some Xbox 360 titles may not support it.", false, ui::Icon::Display},
             {"Frame rate", "Auto (60 fps)", "Auto uses this TV's maximum decoder rate: 60 fps on webOS 5+, 30 fps on webOS 4.", false, ui::Icon::Gauge},
-            {"Maximum bitrate", "Auto", "Auto caps at 15 Mbit/s on Ethernet and 12 Mbit/s on Wi-Fi, then adapts to loss or stalls. Ethernet is recommended; if Wi-Fi stutters, pick 10-15 Mbit/s or 720p.", false, ui::Icon::Signal},
+            {"Maximum bitrate", "Auto", "Auto uses up to 20 Mbit/s for capable 1080p60 (Wi-Fi starts at 15 and ramps when clean; Ethernet starts at 20), keeps 15 Mbit/s Ethernet / 12 Mbit/s Wi-Fi on legacy 720p30, and adapts to loss or stalls. Explicit caps win; Ethernet is recommended if Wi-Fi stutters.", false, ui::Icon::Signal},
             {"Video codec", "Auto", "Auto offers H.264 Main for 60 fps with Baseline fallback. Compatibility forces Baseline.", false, ui::Icon::Display},
             {"Audio buffer", "40 ms", "Raise it if you hear crackles; lower means less audio delay.", false, ui::Icon::Audio},
             {"Stream language", "System", "Language hint sent to the game stream.", false, ui::Icon::Globe},

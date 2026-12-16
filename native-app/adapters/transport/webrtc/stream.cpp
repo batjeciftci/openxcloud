@@ -73,7 +73,10 @@ Stream::Stream(ports::SessionAuthPort &auth, MediaSink &sink, StreamOptions opti
     : auth_(auth), sink_(sink), options_(std::move(options)) {
     auth_.begin_session();
     auth_pinned_ = true;
-    network_policy_.configure(options_.max_kbps, options_.link_hint);
+    const bool capable_1080p60 =
+        options_.width >= 1920 && options_.height >= 1080 && options_.max_fps >= 60;
+    network_policy_.configure(options_.max_kbps, options_.link_hint,
+                              application::auto_policy_for_profile(capable_1080p60));
     bitrate_cap_kbps_.store(network_policy_.effective_cap_kbps());
     cap_reason_.store(network_policy_.reason());
     const char *link_name = options_.link_hint == LinkHint::Wifi   ? "wifi"

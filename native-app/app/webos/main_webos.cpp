@@ -188,7 +188,7 @@ struct Settings : SettingsState {
             {"Frame rate", fps_label(modern),
              "Auto uses this TV's maximum decoder rate: 60 fps on webOS 5+, 30 fps on webOS 4.", false, ui::Icon::Gauge},
             {"Maximum bitrate", b,
-             "Auto caps at 15 Mbit/s on Ethernet and 12 Mbit/s on Wi-Fi, then adapts to loss or stalls. Ethernet is recommended; if Wi-Fi stutters, pick 10-15 Mbit/s or 720p.", false, ui::Icon::Signal},
+             "Auto uses up to 20 Mbit/s for capable 1080p60 (Wi-Fi starts at 15 and ramps when clean; Ethernet starts at 20), keeps 15 Mbit/s Ethernet / 12 Mbit/s Wi-Fi on legacy 720p30, and adapts to loss or stalls. Explicit caps win; Ethernet is recommended if Wi-Fi stutters.", false, ui::Icon::Signal},
             {"Video codec", kCodecLabels[std::clamp(codec_profile, 0, 2)],
              "Auto offers H.264 Main for 60 fps with Baseline fallback. Compatibility forces Baseline.", false, ui::Icon::Display},
             {"Audio buffer", std::to_string(kAudio[audio]) + " ms",

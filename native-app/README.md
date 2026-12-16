@@ -139,9 +139,12 @@ into the IPK.
   missing maps, in-order release, PLI) <- `RtcpReceivingSession` <- paused media gate (drops
   incoming RTP/RTCP while backgrounded before RTCP reports/REMB and recovery run); Opus depacketizer
   to software `AudioDecoder` to PCM at NDL. `Stream` owns the internal 5 s keyframe, 3 s
-  REMB/adaptive bitrate and configured keepalive loop; Auto bitrate starts at a link-aware ceiling
-  (15 Mbit/s Ethernet/unknown, 12 Mbit/s Wi-Fi) with loss and delivery-gap reductions (delivery
-  gaps crossing the 3 s window boundary are preserved) and clean-link ramp.
+  REMB/adaptive bitrate and configured keepalive loop; Auto bitrate uses a capability profile:
+  capable 1080p60 sessions (1920x1080 at >=60 fps) get a 20 Mbit/s ceiling on Ethernet/unknown
+  and Wi-Fi, with Wi-Fi starting at 15 Mbit/s and ramping to 20 on clean links, while legacy
+  profiles keep 15 Mbit/s Ethernet/unknown and 12 Mbit/s Wi-Fi. Loss and delivery-gap reductions
+  (delivery gaps crossing the 3 s window boundary are preserved), the 2.5 Mbit/s floor and
+  clean-link ramp apply unchanged; explicit user caps stay authoritative.
   `StreamSessionAdapter`'s `SignalingPort`/`TransportPort` methods are a residual bridge
   (no-op/empty/failure stubs; see `docs/HEXAGONAL.md`); start/stop, background/PiP forwarding,
   keyframe requests, stats snapshot and network-trouble state are wired.

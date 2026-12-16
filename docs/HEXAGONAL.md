@@ -153,7 +153,7 @@ native-app/
       navigation.hpp             grid/list focus navigation over UiAction
       home_navigation.hpp        3-tab Home bar cursor (Cloud / Consoles / Settings)
       media_policy.hpp           paused/background suppression and NDL v2 audio-open fallback
-      network_policy.hpp         link-aware Auto ceilings, loss/gap adaptation and clean ramp
+      network_policy.hpp         capability/link-aware Auto ceilings, loss/gap adaptation and clean ramp
       stream_metrics.hpp         bounded-window delivery gap, jitter, loss and recovery estimator
       hud_format.hpp             pure Performance HUD line formatting/redaction
       settings.hpp               SettingsState + effective quality/fps policy and locale list

@@ -9,7 +9,7 @@
 
 namespace xs::application {
 
-// Auto ceiling: 15 Mbit/s on Ethernet/unknown, 12 Mbit/s on a Wi-Fi link hint.
+// Legacy/default Auto ceiling: 15 Mbit/s on Ethernet/unknown, 12 Mbit/s on a Wi-Fi link hint.
 inline unsigned auto_ceiling_kbps(LinkHint link) {
     return link == LinkHint::Wifi ? 12000u : 15000u;
 }
@@ -55,7 +55,21 @@ struct NetworkPolicyConfig {
     unsigned gap_reduction_pct = 20;  // 20-25% cap reduction
     int ramp_clean_windows = 3;       // clean, gap-free windows before ramping up
     unsigned ramp_min_step_kbps = 500;
+    unsigned auto_initial_wifi_kbps = 0;  // Wi-Fi Auto starting cap; 0 = start at ceiling
 };
+
+// Capability profile: legacy/default keeps 15 Mbit/s Ethernet/unknown and 12 Mbit/s Wi-Fi Auto
+// ceilings. Capable 1080p60 sessions raise both ceilings to 20 Mbit/s; Wi-Fi starts at 15 Mbit/s
+// and ramps to 20 on clean links, while Ethernet/unknown starts at the 20 Mbit/s ceiling.
+inline NetworkPolicyConfig auto_policy_for_profile(bool capable_1080p60) {
+    NetworkPolicyConfig cfg;
+    if (capable_1080p60) {
+        cfg.auto_ceiling_wired_kbps = 20000;
+        cfg.auto_ceiling_wifi_kbps = 20000;
+        cfg.auto_initial_wifi_kbps = 15000;
+    }
+    return cfg;
+}
 
 struct CapDecision {
     unsigned effective_kbps = 0;
@@ -85,7 +99,9 @@ public:
             reason_ = CapReason::User;
         } else {
             ceiling_kbps_ = link_ == LinkHint::Wifi ? cfg_.auto_ceiling_wifi_kbps : cfg_.auto_ceiling_wired_kbps;
-            adaptive_kbps_ = ceiling_kbps_;
+            adaptive_kbps_ = link_ == LinkHint::Wifi && cfg_.auto_initial_wifi_kbps > 0
+                                 ? std::min(cfg_.auto_initial_wifi_kbps, ceiling_kbps_)
+                                 : ceiling_kbps_;
             reason_ = CapReason::Auto;
         }
     }

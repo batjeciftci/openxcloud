@@ -382,6 +382,77 @@ static void test_network_policy() {
     CHECK(ul.loss_reduction);
     CHECK_EQ(ul.effective_kbps, 7500u);
     CHECK(ul.effective_kbps <= 10000u);
+
+    // Capability profile: legacy/default keeps current ceilings; capable 1080p60 raises both
+    // ceilings to 20 Mbit/s with Wi-Fi starting at 15 and ramping on clean windows.
+    NetworkPolicyConfig legacy_cfg = auto_policy_for_profile(false);
+    CHECK_EQ(legacy_cfg.auto_ceiling_wired_kbps, 15000u);
+    CHECK_EQ(legacy_cfg.auto_ceiling_wifi_kbps, 12000u);
+    CHECK_EQ(legacy_cfg.auto_initial_wifi_kbps, 0u);
+    NetworkPolicy legacy_wifi;
+    legacy_wifi.configure(0, LinkHint::Wifi, legacy_cfg);
+    CHECK_EQ(legacy_wifi.initial_cap_kbps(), 12000u);
+    CHECK_EQ(legacy_wifi.ceiling_kbps(), 12000u);
+
+    NetworkPolicyConfig capable_cfg = auto_policy_for_profile(true);
+    CHECK_EQ(capable_cfg.auto_ceiling_wired_kbps, 20000u);
+    CHECK_EQ(capable_cfg.auto_ceiling_wifi_kbps, 20000u);
+    CHECK_EQ(capable_cfg.auto_initial_wifi_kbps, 15000u);
+
+    NetworkPolicy capable_wired;
+    capable_wired.configure(0, LinkHint::Ethernet, capable_cfg);
+    CHECK_EQ(capable_wired.initial_cap_kbps(), 20000u);
+    CHECK_EQ(capable_wired.ceiling_kbps(), 20000u);
+    CHECK(capable_wired.reason() == CapReason::Auto);
+    capable_wired.configure(0, LinkHint::Unknown, capable_cfg);
+    CHECK_EQ(capable_wired.initial_cap_kbps(), 20000u);
+    CHECK_EQ(capable_wired.ceiling_kbps(), 20000u);
+
+    NetworkPolicy capable_wifi;
+    capable_wifi.configure(0, LinkHint::Wifi, capable_cfg);
+    CHECK_EQ(capable_wifi.initial_cap_kbps(), 15000u);
+    CHECK_EQ(capable_wifi.ceiling_kbps(), 20000u);
+    CHECK(capable_wifi.reason() == CapReason::Auto);
+    for (int i = 0; i < 2; i++) CHECK(!capable_wifi.observe(clean_window()).ramped);
+    CapDecision wramp = capable_wifi.observe(clean_window());
+    CHECK(wramp.ramped);
+    CHECK_EQ(wramp.effective_kbps, 16500u);
+    for (int i = 0; i < 100; i++) capable_wifi.observe(clean_window());
+    CHECK_EQ(capable_wifi.effective_cap_kbps(), 20000u);
+    CHECK(capable_wifi.reason() == CapReason::Auto);
+
+    // Capable profile keeps gap/loss reductions, the 2.5 Mbit/s floor and clean-link recovery.
+    NetworkPolicy capable_gap;
+    capable_gap.configure(0, LinkHint::Ethernet, capable_cfg);
+    CapDecision cgd = capable_gap.observe(gap);
+    CHECK(cgd.gap_reduction);
+    CHECK_EQ(cgd.effective_kbps, 16000u);
+    for (int i = 0; i < 100; i++) capable_gap.observe(gap);
+    CHECK_EQ(capable_gap.effective_cap_kbps(), 2500u);
+
+    NetworkPolicy capable_wifi_gap;
+    capable_wifi_gap.configure(0, LinkHint::Wifi, capable_cfg);
+    CHECK_EQ(capable_wifi_gap.observe(gap).effective_kbps, 12000u);
+    for (int i = 0; i < 100; i++) capable_wifi_gap.observe(clean_window());
+    CHECK_EQ(capable_wifi_gap.effective_cap_kbps(), 20000u);
+
+    NetworkPolicy capable_loss;
+    capable_loss.configure(0, LinkHint::Wifi, capable_cfg);
+    CapDecision cld = capable_loss.observe(lossy);
+    CHECK(cld.loss_reduction);
+    CHECK_EQ(cld.effective_kbps, 11250u);
+
+    // Explicit user caps win over the capable profile, including the Wi-Fi initial cap.
+    NetworkPolicy capable_user;
+    capable_user.configure(20000, LinkHint::Wifi, capable_cfg);
+    CHECK_EQ(capable_user.initial_cap_kbps(), 20000u);
+    CHECK_EQ(capable_user.ceiling_kbps(), 20000u);
+    CHECK(capable_user.reason() == CapReason::User);
+    capable_user.configure(5000, LinkHint::Ethernet, capable_cfg);
+    CHECK_EQ(capable_user.initial_cap_kbps(), 5000u);
+    CHECK_EQ(capable_user.ceiling_kbps(), 5000u);
+    CHECK(capable_user.reason() == CapReason::User);
+    CHECK_EQ(capable_user.observe(gap).effective_kbps, 4000u);
 }
 
 static void test_hud_format() {

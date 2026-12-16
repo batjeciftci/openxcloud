@@ -391,19 +391,29 @@ void Auth::fetch_xhome_with_user_token(const std::string &user_token) {
     json xh = h.json_body();
     if (!xh.is_object()) throw std::runtime_error("xHome login: response is not JSON");
     std::string gs = xh.value("gsToken", ""), base, region;
-    if (xh.contains("offeringSettings") && xh["offeringSettings"].is_object() &&
-        xh["offeringSettings"].contains("regions") && xh["offeringSettings"]["regions"].is_array()) {
+    const bool has_regions = xh.contains("offeringSettings") && xh["offeringSettings"].is_object() &&
+                             xh["offeringSettings"].contains("regions") &&
+                             xh["offeringSettings"]["regions"].is_array();
+    std::string regions_log;
+    if (has_regions) {
+        bool selected_default = false;
         for (const auto &r : xh["offeringSettings"]["regions"]) {
             if (!r.is_object()) continue;
-            std::string bu = r.value("baseUri", "");
-            if (bu.empty()) continue;
-            if (base.empty() || r.value("isDefault", false)) {
+            const std::string bu = r.value("baseUri", "");
+            const std::string name = r.value("name", "");
+            const bool is_default = r.value("isDefault", false);
+            if (!regions_log.empty()) regions_log += ", ";
+            regions_log += name + "=" + bu + (is_default ? " (default)" : "");
+            if (bu.empty() || selected_default) continue;
+            if (base.empty() || is_default) {
                 base = bu;
-                region = r.value("name", "");
-                if (r.value("isDefault", false)) break;
+                region = name;
+                selected_default = is_default;
             }
         }
     }
+    LOGI("auth", "xHome regions: %s",
+         has_regions ? (regions_log.empty() ? "none" : regions_log.c_str()) : "absent");
     if (gs.empty() || base.empty()) throw std::runtime_error("xHome login: missing gsToken or region");
     xhome_ = {gs, trim_slash(base), region, now() + xh.value("durationInSeconds", 0)};
     LOGI("auth", "xHome region %s (%s)", region.c_str(), xhome_.base_uri.c_str());

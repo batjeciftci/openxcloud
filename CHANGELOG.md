@@ -41,11 +41,13 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   fixtures remain the primary source for marketing screenshots.
 - Focused host tests for diagnostics redaction, bounded log ring, JSON/BMP/base64 framing, action
   validation/bounds, lease/rate-limit transitions, local Unix-socket request limits/timeouts and
-  CLI wait/scenario artifact handling; host suite now 711 C++ checks across five binaries plus 29
+  CLI wait/scenario artifact handling; host suite now 747 C++ checks across five binaries plus 29
   CLI checks.
-- P0 network tuning and HUD metrics: link-aware Auto bitrate ceilings (15 Mbit/s Ethernet/unknown,
-  12 Mbit/s Wi-Fi) with loss and delivery-gap adaptation, a clean-link ramp and a 2.5 Mbit/s floor
-  while explicit user caps stay authoritative; RTT/gap-aware NACK wait bounds and bounded reorder/
+- P0 network tuning and HUD metrics: capability-first Auto bitrate with explicit user caps
+  authoritative: capable 1080p60 sessions use up to 20 Mbit/s on Ethernet/unknown and Wi-Fi
+  (Wi-Fi starts at 15 Mbit/s and ramps to 20 on clean links), while legacy profiles keep
+  15 Mbit/s Ethernet/unknown and 12 Mbit/s Wi-Fi; loss and delivery-gap adaptation, a 2.5 Mbit/s
+  floor and clean-link ramp apply unchanged; RTT/gap-aware NACK wait bounds and bounded reorder/
   missing maps; startup UDP receive-buffer and link-type probes; a seven-line Performance HUD and
   debug stats showing ping over the data channel, cap and reason, delivery gap (max/p95), jitter,
   loss, RX buffer, keyframe age, queues and module-reported video lag; a one-time Wi-Fi stall hint
@@ -63,7 +65,7 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   vocabulary in core.
 - Host application tests using deterministic fake ports (catalog merge/search/recent,
   sign-in lifecycle, cloud/console session start/stop/background/PiP, navigation focus,
-  auth/session/storage/clock/window fakes, production i18n and media-sink policy): 711 C++ checks
+  auth/session/storage/clock/window fakes, production i18n and media-sink policy): 747 C++ checks
   across five binaries total (plus 29 CLI checks) including diagnostics bridge and P0 network
   policy tests.
 - `tools/render-ui-preview.sh` for deterministic host UI preview rendering from the new
