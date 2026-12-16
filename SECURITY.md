@@ -40,6 +40,9 @@ In scope (examples):
 - Path/permission issues on the TV: writing outside the app's `conf/`/cache dirs, opening
   devices with excessive permissions, or requiring root when the manifest claims
   `rootRequired: false`.
+- Dev diagnostics bridge issues when explicitly enabled with `conf/debug` or `XS_DEBUG=1`:
+  listening beyond the app-private Unix socket, failing to redact tokens/codes/account data,
+  exposing raw input/shell commands, or writing captures outside the local git-ignored dir.
 
 Out of scope:
 

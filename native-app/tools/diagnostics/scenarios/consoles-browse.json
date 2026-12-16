@@ -1,0 +1,14 @@
+{
+  "name": "consoles-browse",
+  "timeout": 20,
+  "steps": [
+    {"wait_screen": "home"},
+    {"wait_idle": true},
+    {"act": "tab", "value": "consoles"},
+    {"wait_state": {"screen": "home", "focus.id": "tab:consoles"}},
+    {"checkpoint": "01-consoles"},
+    {"act": "tab", "value": "cloud"},
+    {"wait_state": {"screen": "home", "focus.id": "tab:cloud"}},
+    {"checkpoint": "02-cloud"}
+  ]
+}

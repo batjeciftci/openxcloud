@@ -1,0 +1,4 @@
+#!/bin/bash
+# Convenience wrapper for deterministic dev-bridge scenarios; artifacts stay under .local/.
+set -euo pipefail
+exec "$(dirname "$0")/xc-diag" scenario "$@"

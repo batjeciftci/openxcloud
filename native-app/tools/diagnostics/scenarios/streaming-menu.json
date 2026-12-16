@@ -1,0 +1,15 @@
+{
+  "name": "streaming-menu",
+  "timeout": 25,
+  "steps": [
+    {"wait_screen": "streaming", "timeout": 45},
+    {"sleep": 0.5},
+    {"act": "menu"},
+    {"wait_state": {"stream.menu_open": true, "focus.id": "menu:resume"}},
+    {"checkpoint": "01-stream-menu"},
+    {"act": "down"},
+    {"wait_state": {"focus.id": "menu:pip"}},
+    {"act": "back"},
+    {"wait_state": {"stream.menu_open": false}}
+  ]
+}

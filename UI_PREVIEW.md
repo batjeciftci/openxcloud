@@ -31,6 +31,16 @@ IPv6 preference, audio buffer, language (System plus all ten supported locales),
 controller options. Dialogs guard quit, end session, sign out, and restore defaults; hover is a
 quiet secondary state that clears on navigation input and hides the cursor after 3 seconds.
 
+## Deterministic previews versus live device captures
+
+These renderer fixtures are the primary source for reproducible marketing/preview screenshots:
+seeded sample data, host SDL2 software renderer, fixed outputs. The opt-in local diagnostics
+bridge (`docs/DIAGNOSTICS.md`) is for hardware verification and real-device bug repros (NDL video
+plane, codec/PiP/overlay states) and for worker checkpoints. Its SDL UI readback does not include the
+NDL video plane, the PiP hole is intentionally transparent, and full TV composite capture depends on
+the TV's webOS screenshot service. Never use a real account's data or publish unredacted device
+captures; prefer the seeded fixtures for marketing.
+
 ## Regenerate
 
 Requires a host C++17 compiler and SDL2 development files (`pkg-config sdl2`). From the

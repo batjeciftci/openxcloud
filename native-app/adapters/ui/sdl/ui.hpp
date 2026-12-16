@@ -131,6 +131,8 @@ public:
     bool hover(int id, int x, int y, int w, int h);
     void set_hover_enabled(bool enabled) { hover_enabled_ = enabled; }
     int hit_at(int x, int y) const;
+    // Centre of the most recently drawn hit region with this id (for semantic pointer automation).
+    bool hit_center(int id, int &x, int &y) const;
 
     // Rotating arc spinner: `t` in seconds.
     void spinner(int cx, int cy, int radius, double t, Color c);

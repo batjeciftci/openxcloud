@@ -317,6 +317,16 @@ int Ui::hit_at(int x, int y) const {
     return 0;
 }
 
+bool Ui::hit_center(int id, int &x, int &y) const {
+    for (auto it = hits_.rbegin(); it != hits_.rend(); ++it)
+        if (it->id == id) {
+            x = it->x + it->w / 2;
+            y = it->y + it->h / 2;
+            return true;
+        }
+    return false;
+}
+
 void Ui::outline(int x, int y, int w, int h, int t, Color c) {
     fill(x, y, w, t, c);
     fill(x, y + h - t, w, t, c);

@@ -46,7 +46,9 @@ endif ()
 
 # ---- core ring: pure C++17, platform-agnostic, no third-party headers -------------------------
 add_library(xc_core STATIC
-    core/application/catalog_use_case.cpp)
+    core/application/catalog_use_case.cpp
+    core/application/diagnostics_redaction.cpp
+    core/application/ui_automation.cpp)
 target_include_directories(xc_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core)
 target_compile_options(xc_core PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections)
 
@@ -86,6 +88,19 @@ target_include_directories(xc_transport_webrtc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR
 target_link_libraries(xc_transport_webrtc PUBLIC
     xc_core xc_protocol_xbox LibDataChannel::LibDataChannel ${XC_OPUS} Threads::Threads)
 target_compile_options(xc_transport_webrtc PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections)
+
+add_library(xc_diagnostics_local STATIC
+    adapters/diagnostics/local/diagnostics_local.cpp
+    adapters/diagnostics/local/diagnostics_protocol.cpp
+    adapters/diagnostics/local/diagnostics_ring.cpp)
+target_include_directories(xc_diagnostics_local PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(xc_diagnostics_local PUBLIC xc_core Threads::Threads)
+target_compile_options(xc_diagnostics_local PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections)
+
+add_library(xc_input_virtual STATIC adapters/input/virtual/virtual_input.cpp)
+target_include_directories(xc_input_virtual PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_link_libraries(xc_input_virtual PUBLIC xc_core)
+target_compile_options(xc_input_virtual PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections)
 
 add_library(xc_input_evdev STATIC
     adapters/input/evdev/gamepad_discovery.cpp
@@ -141,7 +156,8 @@ add_library(xc_platform_webos STATIC
     adapters/platform/webos/ss4s_media_sink.cpp
     adapters/platform/webos/webos_luna.cpp
     adapters/platform/webos/webos_network.cpp
-    adapters/platform/webos/webos_platform.cpp)
+    adapters/platform/webos/webos_platform.cpp
+    adapters/platform/webos/webos_screenshot.cpp)
 target_include_directories(xc_platform_webos PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(xc_platform_webos SYSTEM PRIVATE ${TP}/libdatachannel/deps/json/include)
 target_link_libraries(xc_platform_webos PUBLIC
@@ -158,8 +174,8 @@ set(CMAKE_INSTALL_RPATH_USE_LINK_PATH OFF)
 add_executable(xcloud-native app/webos/main_webos.cpp)
 target_include_directories(xcloud-native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(xcloud-native PRIVATE
-    xc_ui_sdl xc_platform_webos xc_input_evdev xc_input_remote
-    xc_transport_webrtc xc_protocol_xbox xc_storage_file xc_core
+    xc_ui_sdl xc_platform_webos xc_input_evdev xc_input_virtual xc_input_remote
+    xc_diagnostics_local xc_transport_webrtc xc_protocol_xbox xc_storage_file xc_core
     ss4s SDL2 ${CMAKE_DL_LIBS})
 target_compile_options(xcloud-native PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections)
 # Output modules the app ships (tools/stage-app.sh copies the same list); picked at runtime by webOS version.

@@ -20,7 +20,7 @@ and `core/domain`; composition roots choose the adapter set.
 3. **Adapters implement ports and depend inward.** Shared I/O primitives are ports:
    `HttpPort`, `LogPort`, `StoragePort`, `ClockPort`, `WindowPort`, `ArtworkPort`,
    `SessionAuthPort`, `AuthPort`, `CatalogPort`, `SessionPort`, `SignalingPort`,
-   `TransportPort`, `InputSourcePort`, `MediaSinkPort`, `AudioDecoderPort`.
+   `TransportPort`, `InputSourcePort`, `MediaSinkPort`, `AudioDecoderPort`, `DiagnosticsPort`.
    - `core/ports/log_port.hpp` defines `LogPort` and adapter-facing log formatting; the
      composition root installs `adapters/platform/posix/log.hpp` (`PosixLog`) and adapters never
      include the posix logger.
@@ -52,6 +52,8 @@ app/webos, app/host, app/preview   composition roots (wiring, capability probe, 
         +-- adapters/platform/webos    SS4S/NDL sink, SDL window, capability probe, cloudgame_active, Luna/Bluetooth
         +-- adapters/platform/posix    PosixLog + PosixClock adapters
         +-- adapters/input/{evdev,remote} raw gamepads + remote scancode -> UiAction
+        +-- adapters/input/virtual     dev-only InputSourcePort queue for diagnostics automation
+        +-- adapters/diagnostics/local opt-in local Unix-socket bridge (sanitized logs/state/screenshots)
         +-- adapters/ui/sdl            renderer, theme tokens, presenters/screens, artwork cache, i18n
         +-- adapters/storage/file      atomic 0600 writes, settings JSON store, FileStorage
         +-- adapters/fake              deterministic in-memory port fakes (host tests)
@@ -68,7 +70,10 @@ app/webos, app/host, app/preview   composition roots (wiring, capability probe, 
 over `$HOME/conf`, `Auth` through `StoragePort`, `XboxAuthClient`, `CurlHttpClient`,
 `XboxCatalogClient`, `XboxArtworkClient`, `SignInUseCase`, `CatalogUseCase`,
 `StreamSessionAdapter` + `SessionUseCase`, `PosixClock`, `SdlWindow`, `OpusAudioDecoder`, and
-`Ss4sSink`, then passes ports/use cases to the app loop and UI adapter.
+`Ss4sSink`, then passes ports/use cases to the app loop and UI adapter. Only in debug mode it also
+creates `VirtualInputSource` and `LocalDiagnostics` (mirroring logs into the bounded sanitized ring
+and exposing the local Unix socket) and routes bridge actions through the virtual input queue and
+production input handlers; release mode never constructs or starts the bridge.
 
 | Production path | Wired through |
 |---|---|
@@ -83,12 +88,14 @@ over `$HOME/conf`, `Auth` through `StoragePort`, `XboxAuthClient`, `CurlHttpClie
 | Logging and refresh clock | `PosixLog : LogPort` installed once; `PosixClock : ClockPort` for Home refresh scheduling |
 | Settings list and Home tabs | `navigate_focus` and `home_navigation.hpp` pure helpers |
 | Remote input | SDL events through `adapters/input/remote/remote_input` |
+| Local diagnostics / preview bridge (debug opt-in only) | `LocalDiagnostics : DiagnosticsPort` on `$HOME/conf/diagnostics.sock` (0600 Unix socket, never TCP/LAN), `VirtualInputSource : InputSourcePort`, sanitized state/event hooks, SDL readback + optional webOS capture service; see `docs/DIAGNOSTICS.md` |
 
 Known remaining boundaries, stated plainly:
 
 - `InputSourcePort` is defined for future cross-platform input; the webOS app loop still owns the
   raw `EvdevGamepad` callback adapter directly because its multi-pad state drives the stream
-  input reports.
+  input reports. The debug-only `VirtualInputSource` implements `InputSourcePort` and is drained by
+  the app loop through the same UI/application and stream input handlers.
 - `Stream` still includes Xbox protocol wire helpers and concrete HTTP response types inside the
   allowlisted `transport/webrtc -> protocol/xbox` edge; extracting a full session-protocol port is
   future work.
@@ -120,7 +127,7 @@ native-app/
       auth_port.hpp session_auth_port.hpp catalog_port.hpp session_port.hpp
       signaling_port.hpp transport_port.hpp media_ports.hpp input_port.hpp
       window_port.hpp storage_port.hpp http_port.hpp clock_port.hpp log_port.hpp
-      artwork_port.hpp
+      artwork_port.hpp diagnostics_port.hpp
     application/                 pure orchestration/policy
       catalog_use_case.*         merge scopes, recent marking, filter/search, CatalogUseCase
       sign_in_use_case.hpp       device-code sign-in, restore/profile/sign-out lifecycle
@@ -129,6 +136,8 @@ native-app/
       home_navigation.hpp        3-tab Home bar cursor (Cloud / Consoles / Settings)
       media_policy.hpp           paused-PiP keyframe suppression and NDL v2 audio-open fallback
       settings.hpp               SettingsState + effective quality/fps policy and locale list
+      diagnostics_redaction.*    pure redaction for tokens/codes/emails/IPs/account identifiers/query secrets
+      ui_automation.*            semantic action allow-list, exclusive lease and rate limiter
   adapters/
     protocol/xbox/
       xbox_protocol.*            wire parsers, endpoints, headers, SDP/ICE/control/message envelopes
@@ -151,10 +160,15 @@ native-app/
       posix/
         log.hpp                  PosixLog (LogPort) + on-screen log ring
         clock.hpp                PosixClock (ClockPort)
+    diagnostics/local/
+      diagnostics_local.*        opt-in local Unix-socket bridge, commands, lease/rate-limit/panic hooks
+      diagnostics_protocol.*     newline JSON framing, flat request parser, state JSON, BMP/base64 helpers
+      diagnostics_ring.*         bounded sanitized log ring with query filters
     input/
       evdev/input_evdev.*        raw evdev gamepad reader/hotplug
       evdev/gamepad_discovery.*  sysfs name/VID-PID and PlayStation detection
       remote/remote_input.*      SDL webOS scancodes -> UiAction / gamepad bits
+      virtual/virtual_input.*    dev InputSourcePort queue (remote actions + pointer/semantic clicks)
     ui/sdl/
       ui.*                       SDL renderer, theme tokens, procedural icons/QR/text
       screens.*                  pure screen drawing/presenters and focus hit targets
@@ -169,8 +183,9 @@ native-app/
     webos/main_webos.cpp         webOS composition root and app loop
     host/main_host.cpp           desktop protocol-test client
     preview/ui_preview.cpp       deterministic BMP preview renderer (non-shipping)
-  tests/                         host tests (run-host-tests.sh)
-  tools/                         fetch/build/package/preview/boundary-check scripts
+  tests/                         host tests (run-host-tests.sh) + diagnostics CLI mock-bridge test
+  tools/                         fetch/build/package/preview/boundary-check scripts, xc-diag CLI,
+                                 xc-diag-scenario wrapper, diagnostics/scenarios/*.json
 ```
 
 ## CMake target boundaries
@@ -181,12 +196,14 @@ native-app/
 | `xc_storage_file` | `xc_core` | atomic file/settings/FileStorage adapter; JSON include internal |
 | `xc_protocol_xbox` | `xc_core`, curl, Threads | protocol ACL; owns `nlohmann/json` include path; no storage link |
 | `xc_transport_webrtc` | `xc_core`, `xc_protocol_xbox`, libdatachannel, Opus | allowlisted composition edge for wire helpers; peer/session transport + RTP/Opus + session bridge |
+| `xc_diagnostics_local` | `xc_core`, Threads | local Unix-socket diagnostics bridge + bounded ring; no SDL/network link; starts only in debug mode |
 | `xc_input_evdev` | `xc_core` | raw evdev adapter |
+| `xc_input_virtual` | `xc_core` | debug/virtual `InputSourcePort` queue |
 | `xc_input_remote` (webOS) | `xc_core`, SDL2 | remote scancode mapping |
 | `xc_ui_sdl` (webOS) | `xc_core`, SDL2 | renderer/screens/artwork/i18n; stb/qrcodegen/JSON includes internal |
-| `xc_platform_webos` (webOS) | `xc_core`, SS4S, SDL2, dl | Ss4sSink, SdlWindow, capability probe, Luna/Bluetooth |
+| `xc_platform_webos` (webOS) | `xc_core`, SS4S, SDL2, dl | Ss4sSink, SdlWindow, capability probe, Luna/Bluetooth, dev screenshot helper |
 | `xcloud-native-host` (host) | `xc_transport_webrtc`, `xc_protocol_xbox`, `xc_core`, `xc_storage_file`, Threads | desktop protocol client |
-| `xcloud-native` (webOS) | all adapters + `ss4s`, SDL2 | ships IPK; static libstdc++/libgcc, RPATH `$ORIGIN/../lib` |
+| `xcloud-native` (webOS) | all adapters + `ss4s`, SDL2 | ships IPK; static libstdc++/libgcc, RPATH `$ORIGIN/../lib`; bridge inert unless debug opt-in |
 
 UI preview (`app/preview/`) is built by `tools/render-ui-preview.sh` on the host and is
 not linked into shipping binaries.
@@ -229,10 +246,11 @@ not linked into shipping binaries.
 ## Verification guardrails
 
 - `./tests/run-host-tests.sh` compiles and runs pure domain/application/protocol tests plus
-  localized UI i18n and the production media-sink background policy test, with no TV
-  toolchain, SDL, curl or libdatachannel; CMake host build compiles `xcloud-native-host`;
-  cross-build compiles the webOS binary and IPK. Current suite: 233 checks across three host
-  binaries.
+  localized UI i18n, the production media-sink background policy test and the diagnostics bridge
+  redaction/framing/action/lease/socket tests plus the mock-bridge CLI wait/scenario test, with no
+  TV toolchain, SDL, curl or libdatachannel; CMake host build compiles `xcloud-native-host`;
+  cross-build compiles the webOS binary and IPK. Current suite: 470 C++ checks across four host
+  binaries plus 29 CLI checks.
 - `tools/check-core-boundaries.sh` (CMake `check-core-boundaries`) rejects forbidden includes,
   OS/time/atomic I/O and wire vocabulary in `core/`, and rejects adapter-to-adapter includes
   except the documented `transport/webrtc -> protocol/xbox` edge.

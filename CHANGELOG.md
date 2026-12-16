@@ -10,6 +10,40 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Added
 
+- Opt-in, local-only diagnostics/preview bridge for development, bug fixing, worker reviews and
+  screenshot capture: narrow `DiagnosticsPort` in `core/ports`, pure redaction and semantic action
+  validation/lease/rate-limit helpers in `core/application`, and `adapters/diagnostics/local`
+  listening only on an app-private mode-0600 Unix domain socket (`$HOME/conf/diagnostics.sock`).
+  Off by default; starts only with the existing `conf/debug` or `XS_DEBUG=1` developer opt-in, with
+  zero telemetry, zero external connections and no first-party backend. Enabled resources are
+  bounded (512-entry sanitized log ring, 2048-byte messages, 8 KiB request frames, 8 clients, 16
+  queued main-thread requests, 64 virtual input events). Commands cover sanitized log tail/query,
+  state snapshots, markers, redacted SDL UI readback and optional webOS full composite capture via
+  the platform `executeOneShot` service; tokens, bearer credentials, auth/device codes, emails,
+  gamertags/account fields, IPv4/IPv6/MAC addresses, serials, URL query strings and long opaque
+  tokens are redacted before exposing anything.
+- Dev-gated semantic UI automation contract over the same local socket: `state` returns screen,
+  modal/dialog, focus path, visible actions with stable semantic IDs/labels, loading/busy/error
+  state, settings values, stream stats and input capabilities; `act` accepts strictly validated
+  `up/down/left/right/confirm/back/exit/menu/page_up/page_down`, `tab`/`filter` targets and
+  logical-canvas pointer move/click. Actions go through the production input/application path via a
+  debug `InputSourcePort` adapter (`adapters/input/virtual`) and the existing `on_key`/stream
+  gamepad/pointer hit-target paths, not direct app-state mutation. Exclusive TTL lease serializes
+  workers, actions are rate limited (120 ms), and `panic`/`resume` drop queued input, release the
+  lease and stop the active session or busy job safely.
+- Host-side `tools/xc-diag` CLI and `tools/xc-diag-scenario` runner with timeout-bounded
+  `wait-state`/`wait-screen`/`wait-idle` primitives, deterministic checkpoint capture (sanitized
+  state + logs + screenshot), example scenarios under `tools/diagnostics/scenarios/`, and
+  enforcement that every artifact stays inside the git-ignored `.local/` directory. Documented SSH
+  Unix-socket tunnel use and privacy rules in `docs/DIAGNOSTICS.md`; README, developer reference,
+  UI preview guide, architecture doc and security scope updated. UI screenshots mask the Home
+  account chip and refuse sign-in, pairing and visible-log screens; deterministic `ui_preview`
+  fixtures remain the primary source for marketing screenshots.
+- Focused host tests for diagnostics redaction, bounded log ring, JSON/BMP/base64 framing, action
+  validation/bounds, lease/rate-limit transitions, local Unix-socket request limits/timeouts and
+  CLI wait/scenario artifact handling; host suite now 470 C++ checks across four binaries plus 29
+  CLI checks.
+
 - Hexagonal / ports-and-adapters source layout: pure C++17 `core/domain`,
   `core/ports` and `core/application`, Xbox protocol anti-corruption layer
   (`adapters/protocol/xbox`), WebRTC transport (`adapters/transport/webrtc`),
@@ -21,7 +55,7 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   vocabulary in core.
 - Host application tests using deterministic fake ports (catalog merge/search/recent,
   sign-in lifecycle, cloud/console session start/stop/background/PiP, navigation focus,
-  auth/session/storage/clock/window fakes, production i18n and media-sink policy): 233 checks total.
+  auth/session/storage/clock/window fakes, production i18n and media-sink policy): 470 checks total including diagnostics bridge and CLI tests.
 - `tools/render-ui-preview.sh` for deterministic host UI preview rendering from the new
   `app/preview/` + `adapters/ui/sdl/` paths; PiP hole alpha verified at 1080p and 720p.
 - Atomic `0600` settings persistence (`adapters/storage/file`, temp+fsync+rename) and
