@@ -1,0 +1,32 @@
+// Authentication port: sign-in lifecycle, session restore and profile.
+#pragma once
+
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "domain/auth.hpp"
+#include "domain/errors.hpp"
+#include "domain/player_profile.hpp"
+
+namespace xs::ports {
+
+class AuthPort {
+public:
+    using CodeCallback = std::function<void(const SignInRequest &)>;
+    using CancelCheck = std::function<bool()>;
+
+    virtual ~AuthPort() = default;
+    virtual bool has_session() const = 0;
+    // Interactive device-code sign-in; returns the completed session or a domain error.
+    virtual Result<AuthSession> sign_in(const CodeCallback &on_code, const CancelCheck &cancelled) = 0;
+    virtual Result<AuthSession> restore_session() = 0;
+    virtual Result<PlayerProfile> profile() = 0;
+    virtual void sign_out() = 0;
+    // Cloud region preference used by settings; defaults are no-ops for accounts without regions.
+    virtual std::vector<std::string> cloud_regions() const { return {}; }
+    virtual std::string selected_cloud_region() const { return {}; }
+    virtual void set_preferred_region(const std::string &) {}
+};
+
+}  // namespace xs::ports

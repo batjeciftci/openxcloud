@@ -38,7 +38,7 @@ like `test`, `misc`, `changes`.
 
 ## Code guidelines
 
-- Follow the existing style and architecture; keep new code in `native-app/tv/src/` unless
+- Follow the existing style and architecture; keep new code in the matching `native-app/{core,adapters,app}/` ring unless
   it belongs in tools/tests/docs.
 - Keep pure logic (protocol shapes, catalog parsing, state/transition math, input mapping)
   free of SDL/NDL/evdev/HTTP calls so it stays host-testable; see [`HEXAGONAL.md`](HEXAGONAL.md).

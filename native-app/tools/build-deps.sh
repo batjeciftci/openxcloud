@@ -3,7 +3,7 @@
 #   third_party/install-host   libdatachannel for the desktop test client
 #   third_party/install-webos  libdatachannel + libopus (static) for the TV
 # Desktop also needs: libssl-dev libcurl4-openssl-dev libopus-dev (apt).
-# Usage: tools/build-deps.sh [webos]   (with "webos", skip the desktop build, as CI does)
+# Usage: tools/build-deps.sh [all|webos|host]   (default: all; CI uses webos)
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/.." && pwd)
 cd "$repo/third_party"
@@ -31,6 +31,7 @@ cmake --build libdatachannel/build-host >/dev/null
 cmake --install libdatachannel/build-host >/dev/null
 fi
 
+if [[ $only != host ]]; then
 sysroot="$tc_root/arm-webos-linux-gnueabi/sysroot"
 export PKG_CONFIG_SYSROOT_DIR="$sysroot"
 export PKG_CONFIG_LIBDIR="$sysroot/usr/lib/pkgconfig:$sysroot/usr/share/pkgconfig"
@@ -49,5 +50,6 @@ cmake -S opus -B opus/build-webos -G Ninja -DCMAKE_TOOLCHAIN_FILE="$toolchain" -
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_INSTALL_PREFIX="$tp/install-webos"
 cmake --build opus/build-webos >/dev/null
 cmake --install opus/build-webos >/dev/null
+fi
 
 echo "Done."

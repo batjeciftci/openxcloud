@@ -62,8 +62,6 @@ id_ed25519*
 # Logs, captured media and private mock-ups (may contain account data)
 *.log
 logs/
-/native-app/poc/frames/
-/native-app/poc/logs/
 /native-app/mock-images/
 *.h264
 *.h265

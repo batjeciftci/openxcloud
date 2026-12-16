@@ -1,0 +1,213 @@
+// Deterministic in-memory fakes for core ports, used by host tests. No OS, network or time.
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "core/domain/auth.hpp"
+#include "core/domain/catalog.hpp"
+#include "core/domain/console.hpp"
+#include "core/domain/errors.hpp"
+#include "core/domain/game.hpp"
+#include "core/domain/input.hpp"
+#include "core/domain/player_profile.hpp"
+#include "core/domain/recently_played.hpp"
+#include "core/domain/session.hpp"
+#include "core/ports/artwork_port.hpp"
+#include "core/ports/auth_port.hpp"
+#include "core/ports/catalog_port.hpp"
+#include "core/ports/clock_port.hpp"
+#include "core/ports/http_port.hpp"
+#include "core/ports/input_port.hpp"
+#include "core/ports/log_port.hpp"
+#include "core/ports/media_ports.hpp"
+#include "core/ports/session_port.hpp"
+#include "core/ports/signaling_port.hpp"
+#include "core/ports/storage_port.hpp"
+#include "core/ports/transport_port.hpp"
+#include "core/ports/window_port.hpp"
+
+namespace xs::fake {
+
+using namespace xs::ports;
+
+class AuthPort : public xs::ports::AuthPort {
+public:
+    bool signed_in = false;
+    PlayerProfile user;
+    SignInRequest pending;
+    bool has_session() const override { return signed_in; }
+    Result<AuthSession> sign_in(const CodeCallback &on_code, const CancelCheck &cancelled) override {
+        if (cancelled && cancelled()) return Result<AuthSession>::failure({"cancelled", "sign_in.cancelled"});
+        if (on_code) on_code(pending);
+        signed_in = true;
+        return AuthSession{{"fake-token", 0}, "account-1"};
+    }
+    Result<AuthSession> restore_session() override {
+        if (!signed_in) return Result<AuthSession>::failure({"unauthenticated", "auth.required"});
+        return AuthSession{{"fake-token", 0}, "account-1"};
+    }
+    Result<PlayerProfile> profile() override { return user; }
+    void sign_out() override { signed_in = false; }
+};
+
+class CatalogPort : public xs::ports::CatalogPort {
+public:
+    std::vector<Game> game_pass;
+    std::vector<Game> owned_and_free;
+    std::vector<RecentlyPlayedEntry> recent;
+    std::vector<Console> consoles;
+    int wait = 0;
+
+    Result<std::vector<Game>> list_games(CatalogOffering offering) override {
+        return offering == CatalogOffering::GamePass ? game_pass : owned_and_free;
+    }
+    Result<RecentlyPlayed> recently_played(int max) override {
+        RecentlyPlayed out;
+        for (const auto &e : recent) {
+            if (static_cast<int>(out.entries.size()) >= max) break;
+            out.entries.push_back(e);
+        }
+        return out;
+    }
+    Result<std::vector<Console>> list_consoles() override { return consoles; }
+    Result<std::string> wait_text(const GameId &) override { return std::to_string(wait); }
+};
+
+class StoragePort : public xs::ports::StoragePort {
+public:
+    std::map<std::string, std::string> files;
+    Result<std::optional<std::string>> load(const std::string &key) override {
+        auto it = files.find(key);
+        if (it == files.end()) return std::optional<std::string>{};
+        return std::optional<std::string>{it->second};
+    }
+    Result<void> save(const std::string &key, const std::string &value) override {
+        files[key] = value;
+        return Result<void>{};
+    }
+    Result<void> remove(const std::string &key) override {
+        files.erase(key);
+        return Result<void>{};
+    }
+    std::string cache_path(const std::string &key) override { return "fake-cache/" + key; }
+};
+
+class ClockPort : public xs::ports::ClockPort {
+public:
+    int64_t now = 0;
+    int64_t monotonic_ms() override { return now; }
+    double unix_seconds() override { return static_cast<double>(now) / 1000.0; }
+    void sleep_ms(int ms) override { now += ms; }
+};
+
+class WindowPort : public xs::ports::WindowPort {
+public:
+    bool opened = false;
+    bool exclusive = false;
+    Result<void> open(const WindowConfig &) override {
+        opened = true;
+        return Result<void>{};
+    }
+    void close() override { opened = false; }
+    void set_gamepad_exclusive(bool enabled) override { exclusive = enabled; }
+    void pump_events() override {}
+};
+
+class SessionPort : public xs::ports::SessionPort {
+public:
+    Session session;
+    bool started = false;
+    bool stopped = false;
+    Result<Session> start_cloud(const GameId &game_id) override {
+        started = true;
+        session = Session{"s1", "fake-host", PlaySource::Cloud, game_id, std::nullopt, SessionState::Starting, {}};
+        return session;
+    }
+    Result<Session> start_console(const ConsoleId &console_id) override {
+        started = true;
+        session = Session{"s2", "fake-host", PlaySource::Console, std::nullopt, console_id, SessionState::Starting, {}};
+        return session;
+    }
+    Result<Session> poll_state(const SessionId &) override { return session; }
+    Result<void> authorize_transfer(const SessionId &, const AuthToken &) override { return Result<void>{}; }
+    Result<void> keep_alive(const SessionId &) override { return Result<void>{}; }
+    Result<void> stop(const SessionId &) override {
+        stopped = true;
+        return Result<void>{};
+    }
+};
+
+class SignalingPort : public xs::ports::SignalingPort {
+public:
+    std::string answer = "fake-answer";
+    Result<std::string> exchange_offer(const SessionId &, const std::string &) override { return answer; }
+    Result<std::vector<std::string>> exchange_candidates(const SessionId &, const std::vector<std::string> &local) override {
+        return local;
+    }
+};
+
+class TransportPort : public xs::ports::TransportPort {
+public:
+    bool connected = false;
+    bool keyframe_requested = false;
+    std::vector<std::string> controls;
+    std::vector<std::vector<std::byte>> inputs;
+    Result<void> connect(const TransportConfig &) override {
+        connected = true;
+        return Result<void>{};
+    }
+    void disconnect() override { connected = false; }
+    bool send_control(const std::string &message) override {
+        controls.push_back(message);
+        return connected;
+    }
+    bool send_input(const std::vector<std::byte> &report) override {
+        inputs.push_back(report);
+        return connected;
+    }
+    void request_keyframe() override { keyframe_requested = true; }
+};
+
+class InputSourcePort : public xs::ports::InputSourcePort {
+public:
+    std::vector<InputEvent> queued;
+    void start(Callback) override {}
+    void stop() override {}
+    std::vector<InputEvent> poll() override { return queued; }
+};
+
+class HttpPort : public xs::ports::HttpPort {
+public:
+    HttpResponse response{200, "{}", ""};
+    std::vector<HttpRequest> requests;
+    Result<HttpResponse> send(const HttpRequest &request) override {
+        requests.push_back(request);
+        return response;
+    }
+};
+
+class LogPort : public xs::ports::LogPort {
+public:
+    std::vector<std::string> lines;
+    void log(LogLevel, const char *tag, const std::string &message) override {
+        lines.push_back(std::string(tag) + ": " + message);
+    }
+};
+
+class ArtworkPort : public xs::ports::ArtworkPort {
+public:
+    Result<std::vector<ArtworkMeta>> fetch_meta(const std::vector<ProductId> &ids) override {
+        std::vector<ArtworkMeta> out;
+        for (const auto &id : ids) out.push_back({id, "Name " + id, "tile-" + id, "hero-" + id});
+        return out;
+    }
+    Result<ImageBytes> fetch_image(const std::string &, const std::string &) override {
+        return ImageBytes{"fake-image", true};
+    }
+};
+
+}  // namespace xs::fake

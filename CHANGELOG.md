@@ -8,6 +8,120 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Added
+
+- Hexagonal / ports-and-adapters source layout: pure C++17 `core/domain`,
+  `core/ports` and `core/application`, Xbox protocol anti-corruption layer
+  (`adapters/protocol/xbox`), WebRTC transport (`adapters/transport/webrtc`),
+  webOS platform adapters (SS4S/NDL sink, capability probe, `cloudgame_active`,
+  Luna/Bluetooth helpers), evdev/remote input adapters, SDL UI adapter, atomic file
+  storage/settings store, deterministic fake ports, and composition roots under `app/`.
+- CMake target boundaries per ring with `xc_core` limited to `core/` include paths and a
+  `check-core-boundaries` target/script rejecting forbidden includes, OS I/O and wire
+  vocabulary in core.
+- Host application tests using deterministic fake ports (catalog merge/search/recent,
+  sign-in lifecycle, cloud/console session start/stop/background/PiP, navigation focus,
+  auth/session/storage/clock/window fakes, production i18n and media-sink policy): 233 checks total.
+- `tools/render-ui-preview.sh` for deterministic host UI preview rendering from the new
+  `app/preview/` + `adapters/ui/sdl/` paths; PiP hole alpha verified at 1080p and 720p.
+- Atomic `0600` settings persistence (`adapters/storage/file`, temp+fsync+rename) and
+  `StoragePort`/`HttpPort`/`AuthPort`/`CatalogPort` interfaces with adapter implementations.
+
+- Cloud and Search are combined: the Cloud tab has an integrated search field with the
+  remembered query/results for the session and opens the on-screen keyboard directly. The
+  top navigation is now Cloud / Consoles / Settings; Settings opens straight from its tab
+  with no promo screen, and the Cloud/Consoles tabs switch directly.
+- Confirmation dialogs for quitting the app from Home (Back/Exit) and for ending a session
+  or quitting from the in-stream Guide menu. Dialogs are navigable with D-pad, gamepad
+  A/B and the Magic Remote pointer; Back resumes an active PiP session instead of prompting.
+- Better xCloud-inspired streaming controls in Settings: Video codec
+  (Auto / Compatibility / Higher quality), Cloud region (Auto or a discovered xCloud
+  offering region), Prefer IPv6 server candidates, and 1080p HQ (requests the Tizen
+  device profile; some Xbox 360 titles may not support it). Auto defaults remain
+  1080p/60 + adaptive bitrate on modern TVs and 720p/30 on webOS 4.
+- H.264 offers now include Main profile level 4.2 (PT 103 + RTX 104) alongside Baseline
+  420/42e for 60 fps streams; Compatibility restricts offers to Baseline and Auto keeps
+  Baseline as fallback. The negotiated profile/level is shown in the Performance HUD.
+- Artwork caching: downloaded images are persisted under `cache/art-cache` with a bounded
+  disk budget (48 MB modern, 20 MB legacy), decoded off the UI thread, and evicted through
+  the existing LRU texture cache. The UI caches shapes, icons, gradients and text with
+  bounded LRU tables; search query/results and catalog state survive tab/search switches.
+- New/changed labels, hints, dialogs, statuses and error messages are translated for all
+  ten supported languages (English fallback remains for long settings explanations).
+
+### Changed
+
+- Reorganized the native client into documented hexagonal rings; obsolete prototypes
+  (`poc/`, `decode_test.c`) removed. `docs/HEXAGONAL.md` now documents the implemented
+  tree, CMake targets, dependency rules and wire↔domain mapping; READMEs and preview docs
+  compacted around one source of truth per topic.
+- Account profile/UI no longer displays or persists the Microsoft account email; the
+  account chip uses gamertag/display/real name and gamerpic only.
+- Settings are stored atomically via the storage adapter; search/filter/recent merging
+  lives in `core/application` and is covered by host tests.
+
+- Console UI restyled around one neutral ink ramp, quiet chrome and a single green accent:
+  white focus rings on surface steps, plain typography, no colored glows or icon tiles, and
+  game artwork carries the color. Home, Consoles, Settings, Controllers, Search, sign-in,
+  busy/error, Session Guide, HUD, PiP and idle screens share the same visual system.
+- Bigger TV-distance typography and clearer active/selected states through surface steps,
+  fills and contrast instead of decorative borders; 720p and 1080p layouts stay responsive,
+  with ellipsis/wrapping for long translations.
+- Pointer hover is supported on Magic Remote/mouse targets without stealing D-pad/gamepad
+  focus; the pointer clears hover on navigation input and hides after 3 seconds idle.
+  Clicking the floating PiP window resumes the session and blocks click-through.
+- PiP browsing is now a compact floating window in the bottom-right corner instead of a fixed
+  right rail, so pages keep their full width while a stream stays visible.
+- Video quality now defaults to Auto (1080p on webOS 5+, 720p on webOS 4; Remote Play stays
+  720p on webOS 4), joining Auto frame rate (60/30 by TV) and adaptive Auto bitrate. Existing
+  saved 720p/1080p choices still load; new/restored defaults pick Auto. Settings persistence
+  adds `video_codec`, `cloud_region` and `prefer_ipv6`; `1080p` remains the standard browser
+  profile and `1080p-hq` is opt-in.
+
+### Fixed
+
+- Modern webOS 5+ stutter/startup cleanup: SS4S/NDL v2 now waits for both audio and video
+  streams before loading the combined media pipeline (`SS4S_PlayerSetWaitAudioVideoReady`),
+  avoiding the unload/reload when audio opens just after video; video feed `NOT_READY` or
+  keyframe errors now wait for a fresh IDR instead of feeding delta frames into an unloaded
+  or out-of-sync decoder.
+- Prevented service-side resolution drops by capping the frame metadata decode-stage
+  timestamp delta at 10 ms in the 60 Hz input report (same guard as Better xCloud's
+  patchStreamMetadata).
+- SDP `b=AS:` bitrate patching now preserves CRLF/trailing-newline layout and inserts the
+  media-level line after `i=`/`c=` per RFC 4566; adaptive REMB evaluation runs every 3 s.
+- Error screen no longer draws the legacy duplicate hint line; the OK action label is
+  contextual (Try again / Reconnect / Back).
+- Empty console lists now return focus to the tabs instead of an invalid index; artwork
+  results dropped by backpressure release their request key so covers can retry.
+- Fixed Home three-way tab navigation: Confirm on Consoles selects Consoles, Right from
+  Consoles focuses the Settings entry tab, and Confirm there opens Settings; hints match
+  the reachable cursor. Settings opens on row 0 and confirms Restore defaults.
+- Fixed Spanish activation in i18n (only en falls back to English); the Settings language
+  selector now offers System plus all ten locales. Cursor idle hide still runs after key
+  input, search artwork requests use the current result page, and paused PiP fallback no
+  longer floods keyframe requests.
+- Production webOS wiring now uses the port/use-case adapters (SignInUseCase,
+  CatalogUseCase, SessionUseCase via StreamSessionAdapter, FileStorage, CurlHttpClient,
+  XboxArtworkClient, SdlWindow, PosixClock, PosixLog, OpusAudioDecoder/Ss4sSink), with
+  sibling-adapter includes removed except the documented transport -> protocol edge.
+- Cloud region changes defer while a live session pins tokens; background stream loop
+  errors end the session safely; NDL v2 combined audio/video wait has a bounded audio-open
+  fallback so video loads or fails cleanly. Diagnostic log files are debug-only
+  (XS_DEBUG=1 or conf/debug), and privacy docs list STUN and Store catalog traffic.
+
+### Better xCloud mapping
+
+Implemented natively: region selection (offering regions only, no VPN/region bypass),
+preferred game language (Stream language), H.264 profile preference (420/42e/4d), target
+resolution including 1080p HQ (Tizen profile), maximum bitrate (SDP `b=AS:` + REMB) with
+adaptive Auto, prefer IPv6 server candidates (priority ordering with IPv4 fallback),
+prevent resolution drops (metadata decode-time cap), hide idle cursor, simplified native
+stream menu and controller-friendly navigation. Not applicable/browser-only: Xbox splash
+video skip (no web splash video), DOM/animation reduction, social/analytics blocking,
+browser video filters/renderer choices, touch controller, mouse/keyboard emulation, volume
+boost and post-stream feedback dialog. No fake toggles were added.
+
 ## [0.1.10] - 2026-12-15
 
 ### Fixed

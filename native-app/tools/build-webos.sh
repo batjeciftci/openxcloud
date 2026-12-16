@@ -27,7 +27,7 @@ export PKG_CONFIG_LIBDIR="$sysroot/usr/lib/pkgconfig:$sysroot/usr/share/pkgconfi
 export PKG_CONFIG_PATH=""
 
 echo "== Configuring ($build)"
-cmake -S tv -B "$build" -G Ninja \
+cmake -S . -B "$build" -G Ninja \
     -DCMAKE_BUILD_TYPE=MinSizeRel \
     -DCMAKE_TOOLCHAIN_FILE="$here/cmake/webos-toolchain.cmake" \
     -DWEBOS_TOOLCHAIN="$tc" \

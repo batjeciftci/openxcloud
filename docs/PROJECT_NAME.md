@@ -46,7 +46,8 @@ not be confused with:
     notes; existing settings/tokens in the old app's `conf/` are not migrated
     automatically.
 - **Repository layout:** `.github/` and project docs live at the repository root;
-  `native-app/` is the source tree (`tv/`, `webos/`, `tools/`, `tests/`, `licenses/`).
+  `native-app/` is the source tree (`core/`, `adapters/`, `app/`, `webos/`, `tools/`,
+  `tests/`, `licenses/`).
   Legacy Chromium-kiosk and protocol-reference material is kept in local private notes,
   not in git.
 - **Version:** reset the public version line to SemVer (`VERSION` = `0.1.0` for the first

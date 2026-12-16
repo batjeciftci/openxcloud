@@ -14,7 +14,8 @@ Compatibility references (Xbox Cloud Gaming, Remote Play, webOS) are nominative 
 - First target: LG webOS (C++17 native client, no Chromium).
 - Planned targets: Samsung Tizen, Android TV/Android; share core/domain logic and brand
   masters, adapt platform/media/input layers per target.
-- Source tree: `native-app/` (`tv/src`, `webos/`, `tools/`, `tests/`, `licenses/`).
+- Source tree: `native-app/` (`core/domain`, `core/ports`, `core/application`, `adapters/`,
+  `app/`, `webos/`, `tools/`, `tests/`, `licenses/`).
 - Brand masters: `brand/`; platform-specific app assets: `native-app/webos/app/`.
 - Private/local material: `.local/` (gitignored; never commit it).
 
@@ -24,9 +25,9 @@ Run from `native-app/` unless noted.
 
 | Purpose | Command |
 |---|---|
-| Host tests (pure logic, no TV/network; fast) | `./tests/run-host-tests.sh` |
+| Host tests + core boundary check (pure logic; no TV/network) | `./tests/run-host-tests.sh` |
 | Fetch third-party sources | `tools/fetch-deps.sh` |
-| Build third-party deps for TV | `tools/build-deps.sh webos` |
+| Build third-party deps (host / TV / both) | `tools/build-deps.sh host` / `webos` / `all` |
 | Cross-build IPK + Homebrew manifest | `tools/build-webos.sh "$(cat ../VERSION)"` |
 | Install IPK over SSH (dev TV) | `tools/tv-install.sh dist/<app-id>_<version>_arm.ipk` |
 
@@ -52,13 +53,19 @@ device test unless you actually ran it.
 
 ## Architecture rules
 
-- Keep pure/domain logic (`tv/src/cloud_model.*`, `tv/src/input_state.hpp`) free of SDL,
-  NDL/SS4S, evdev, curl, filesystem, network and POSIX/OS headers so it stays host-testable
-  and reusable for Tizen/Android.
-- Put platform behavior behind adapters (`input_evdev.*`, `ui.*`, `screens.*`,
-  `main_webos.cpp`, bundled SS4S modules); `main_webos.cpp` is the webOS composition root.
-- Follow `docs/HEXAGONAL.md` for target boundaries and vocabulary; do not invent a second
-  parallel convention.
+- Keep `core/` pure C++17 (`core/domain`, `core/ports`, `core/application`) with no SDL,
+  NDL/SS4S, evdev, curl, OpenSSL, libdatachannel, `nlohmann/json`, filesystem, network or
+  POSIX/OS headers; it must compile on a host. Run `tools/check-core-boundaries.sh`
+  (CMake `check-core-boundaries`) before finishing core changes.
+- Put platform behavior behind adapters: `adapters/protocol/xbox/` (all Xbox wire
+  vocabulary, endpoints, parsers), `adapters/transport/webrtc/`, `adapters/platform/webos/`
+  (SS4S/NDL sink, capability probe, `cloudgame_active`, Luna/Bluetooth),
+  `adapters/input/{evdev,remote}/`, `adapters/ui/sdl/`, `adapters/storage/file/`.
+  `app/webos/main_webos.cpp` is the webOS composition root; `app/host/` and `app/preview/`
+  are non-shipping host tools.
+- Follow `docs/HEXAGONAL.md` for implemented boundaries and vocabulary; do not invent a
+  second parallel convention. Do not add wire names (`titleId`, `serverId`, `sessionPath`,
+  `xgpuweb`, `transferUri`, etc.) to `core/` or UI view models.
 - Reuse before reimplementing. Name files/modules after the concrete domain concept, never
   `utils`, `helpers`, `common` or `misc`. Comments only when code does not say it; keep
   them to one concise line.

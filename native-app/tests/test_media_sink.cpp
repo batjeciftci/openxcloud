@@ -1,0 +1,75 @@
+// Host test for the production SS4S media sink policy: background/paused PiP must not request
+// keyframes (regression for the paused-PiP keyframe flood). SS4S symbols are stubbed because
+// the background path must not touch the hardware decoder.
+#include <cstdio>
+#include <cstddef>
+#include <cstdint>
+
+#include "adapters/platform/webos/ss4s_media_sink.hpp"
+
+extern "C" {
+SS4S_VideoOpenResult SS4S_PlayerVideoOpen(SS4S_Player *, const SS4S_VideoInfo *) { return SS4S_VIDEO_OPEN_ERROR; }
+SS4S_VideoFeedResult SS4S_PlayerVideoFeed(SS4S_Player *, const unsigned char *, size_t,
+                                          SS4S_VideoFeedFlags) {
+    return SS4S_VIDEO_FEED_ERROR;
+}
+bool SS4S_PlayerVideoClose(SS4S_Player *) { return true; }
+SS4S_AudioOpenResult SS4S_PlayerAudioOpen(SS4S_Player *, const SS4S_AudioInfo *) { return SS4S_AUDIO_OPEN_ERROR; }
+SS4S_AudioFeedResult SS4S_PlayerAudioFeed(SS4S_Player *, const unsigned char *, size_t) {
+    return SS4S_AUDIO_FEED_ERROR;
+}
+bool SS4S_PlayerAudioClose(SS4S_Player *) { return true; }
+void SS4S_PlayerSetWaitAudioVideoReady(SS4S_Player *, bool) {}
+}
+
+namespace xs {
+int ndl_audio_buffered(unsigned int *) { return -1; }
+int ndl_video_set_area(int, int, int, int) { return 0; }
+}  // namespace xs
+
+namespace {
+
+struct FakeDecoder : xs::ports::AudioDecoderPort {
+    void decode(const std::byte *, size_t, uint32_t, const Output &) override {}
+    void reset() override {}
+    uint64_t decoded() const override { return 0; }
+    uint64_t concealed() const override { return 0; }
+    uint64_t errors() const override { return 0; }
+};
+
+int g_checks = 0;
+int g_fail = 0;
+
+void check(bool condition, const char *what) {
+    g_checks++;
+    if (!condition) {
+        g_fail++;
+        fprintf(stderr, "FAIL: %s\n", what);
+    }
+}
+
+}  // namespace
+
+int main() {
+    const std::byte frame[1] = {std::byte{0}};
+
+    FakeDecoder decoder;
+    xs::Ss4sSink paused(nullptr, decoder);
+    paused.set_background(true);
+    paused.video_frame(frame, 0, true, 0);
+    check(!paused.take_keyframe_request(), "background frames must not request keyframes");
+    paused.video_frame(frame, 0, false, 0);
+    check(!paused.take_keyframe_request(), "repeated background frames must not request keyframes");
+
+    FakeDecoder decoder2;
+    xs::Ss4sSink resumed(nullptr, decoder2);
+    resumed.video_frame(frame, 0, false, 0);  // pre-open delta frame requests one keyframe
+    resumed.set_background(true);
+    check(!resumed.take_keyframe_request(), "paused background must suppress pending keyframe requests");
+    resumed.set_background(false);
+    check(resumed.take_keyframe_request(), "resuming requests one keyframe");
+    check(!resumed.take_keyframe_request(), "resume keyframe request is consumed once");
+
+    printf("%d checks, %d failures\n", g_checks, g_fail);
+    return g_fail == 0 ? 0 : 1;
+}

@@ -1,0 +1,62 @@
+// Media sink ports: hardware video/audio adapters receive decoded-ready data.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <utility>
+
+namespace xs {
+
+// Callback boundary used by the transport to feed media sinks.
+class MediaSink {
+public:
+    virtual ~MediaSink() = default;
+    // One H.264 access unit in Annex B format (start codes included).
+    virtual void video_frame(const std::byte *data, size_t size, bool keyframe, uint32_t rtp_ts) = 0;
+    // One Opus packet (48 kHz).
+    virtual void audio_packet(const std::byte *data, size_t size, uint32_t rtp_ts) = 0;
+};
+
+namespace ports {
+
+// Opus -> PCM decoder boundary; the platform sink stays independent of the transport decoder.
+class AudioDecoderPort {
+public:
+    static constexpr int kSampleRate = 48000;
+    static constexpr int kChannels = 2;
+
+    using Output = std::function<void(const int16_t *pcm, int samples_per_channel)>;
+    virtual ~AudioDecoderPort() = default;
+    virtual void decode(const std::byte *data, size_t size, uint32_t rtp_ts, const Output &out) = 0;
+    virtual void reset() = 0;
+    virtual uint64_t decoded() const = 0;
+    virtual uint64_t concealed() const = 0;
+    virtual uint64_t errors() const = 0;
+};
+
+// Media sink controls used by the app loop (PiP area, background pause, keyframe/decoder status).
+class MediaSinkPort : public MediaSink {
+public:
+    ~MediaSinkPort() override = default;
+    virtual void set_video_info(int width, int height, int fps) = 0;
+    virtual void set_audio_target_ms(int ms) = 0;
+    virtual void set_background(bool bg) = 0;
+    virtual void set_display_area(int x, int y, int w, int h) = 0;
+    virtual bool take_pip_failure() = 0;
+    virtual bool take_keyframe_request() = 0;
+    virtual bool failed() const = 0;
+    virtual uint64_t fed() const = 0;
+    virtual uint64_t errors() const = 0;
+    virtual uint64_t audio_feed_errors() const = 0;
+    virtual uint64_t audio_dropped() const = 0;
+    virtual uint64_t audio_decoded() const = 0;
+    virtual uint64_t audio_concealed() const = 0;
+    virtual uint64_t audio_decode_errors() const = 0;
+    virtual double audio_feed_rate() const = 0;
+    virtual std::pair<unsigned, unsigned> take_buffer_range() = 0;
+    virtual void close() = 0;
+};
+
+}  // namespace ports
+}  // namespace xs

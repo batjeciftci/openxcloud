@@ -1,239 +1,241 @@
-# Architecture: ports, adapters, and the semantic domain model
+# Architecture: hexagonal ports and adapters
 
-Status: **target architecture** for the 1.0.0 line and the Tizen/Android ports. It describes
-how the current C++17 native client (`native-app/tv/src/`) is reorganized so the core is
-platform-agnostic and uses product vocabulary instead of Xbox/wire terminology. The protocol
-mapping is documented in `native-app/README.md`.
+Status: **implemented** in `native-app/` with one explicit adapter-to-adapter composition edge
+(`transport/webrtc` composes `protocol/xbox` wire helpers). The core is platform-agnostic C++17
+with no OS, JSON, network, media, UI, or thread headers; adapters depend inward on `core/ports`
+and `core/domain`; composition roots choose the adapter set.
 
-## 1. Goals and dependency rules
+## Dependency rules
 
-1. **Core knows what a Game, Console, Session, Game Pass membership, and Recently Played
-   list are — not what `titleId`, `serverId`, `sessionPath`, `xgpuweb`, or `MRU` mean.**
-   Wire names and XML/JSON shapes stay in the protocol adapter.
-2. **Core is platform-agnostic C++17** and compiles on a host with a plain compiler. It must
-   not include SDL, Wayland, NDL, SS4S, evdev, curl, OpenSSL, libdatachannel headers,
-   `nlohmann/json`, or POSIX/OS headers, and must not call `getenv`, files, sockets, or
-   spawn processes.
-3. **Adapters depend on core ports; core never depends on adapters.** Only the
-   composition root (`app/webos/`, later `app/tizen/`, `app/android/`, `app/host/`) knows
-   concrete adapters.
-4. **One platform per binary:** compile-time feature gates/selection in the composition
-   root pick the adapter set (e.g. webOS 4 NDL v1 vs webOS 5 NDL v2); unused adapter code is
-   not linked, keeping the IPK under the 5 MB compressed target.
-5. **UI is an adapter with pure presenters:** screen layout/state logic is testable without
-   SDL; navigation actions are semantic (`Confirm`, `Back`, `Up`, `Down`, `Left`, `Right`,
-   `Menu`), mapped from TV remote/Magic Remote/controller by input adapters.
-
-```text
-+---------------------------------------------------------------+
-| app/webos (composition root: capability probe, wiring, loop)  |
-+----------------------+------------------+---------------------+
-                       |                  |
-        +--------------v-----+   +--------v-------------------+
-        | adapters/platform  |   | adapters/ui, input,        |
-        | webos / tizen /    |   | storage, transport,        |
-        | android / fake     |   | protocol/xbox              |
-        +--------------+-----+   +--------+-------------------+
-                       |                  |
-                       +--------+---------+
-                                |
-                       +--------v---------+
-                       | core/ports       |  abstract interfaces + domain types
-                       +--------+---------+
-                                |
-                       +--------v---------+
-                       | core/domain +    |  no OS, no JSON, no wires
-                       | core/application |
-                       +------------------+
-```
-
-## 2. Target directory layout
+1. **Core knows domain concepts** (Game, Console, Session, PlayerProfile, Gamepad, UiAction,
+   SettingsState, StreamStats) and never wire names (`titleId`, `serverId`, `sessionPath`,
+   `xgpuweb`, `transferUri`, `cloudgame_active`).
+2. **Core is pure C++17** and compiles on a host compiler. `core/` must not include SDL, NDL,
+   SS4S, evdev, curl, OpenSSL, libdatachannel, `nlohmann/json`, POSIX/OS headers, or use
+   `<fstream>`, `<cstdio>`, `<ctime>`, `<atomic>`, `<mutex>`, `<thread>`, `<chrono>`, or call
+   `getenv`/`fopen`/sockets/clocks. `StreamStats` is a plain value snapshot; the
+   transport owns the atomic counters. Enforced by `tools/check-core-boundaries.sh` and the CMake
+   target `check-core-boundaries` (dependency of `xc_core`); `xc_core`'s include directories
+   contain only `core/`.
+3. **Adapters implement ports and depend inward.** Shared I/O primitives are ports:
+   `HttpPort`, `LogPort`, `StoragePort`, `ClockPort`, `WindowPort`, `ArtworkPort`,
+   `SessionAuthPort`, `AuthPort`, `CatalogPort`, `SessionPort`, `SignalingPort`,
+   `TransportPort`, `InputSourcePort`, `MediaSinkPort`, `AudioDecoderPort`.
+   - `core/ports/log_port.hpp` defines `LogPort` and adapter-facing log formatting; the
+     composition root installs `adapters/platform/posix/log.hpp` (`PosixLog`) and adapters never
+     include the posix logger.
+   - `Auth` persists through `StoragePort`; `XboxAuthClient` implements `AuthPort` and
+     `SessionAuthPort`; `CurlHttpClient` implements `HttpPort`; `XboxCatalogClient` implements
+     `CatalogPort`; `XboxArtworkClient` implements `ArtworkPort`; `FileStorage` implements
+     `StoragePort`; `PosixClock`, `SdlWindow`, `Ss4sSink`, and `OpusAudioDecoder` implement the
+     clock, window, media sink, and audio decoder ports.
+4. **One platform per binary.** Adapter selection and feature gates stay in the composition root
+   (webOS 4 NDL v1 vs webOS 5+ NDL v2, Bluetooth2 vs TV pairing, `cloudgame_active` only on
+   webOS >= 8.3). Unused adapters are not linked.
+5. **Explicit adapter-to-adapter edge.** `adapters/transport/webrtc` includes and links
+   `adapters/protocol/xbox` for Xbox session wire helpers and HTTP response helpers. This is the
+   only allowed sibling edge; it is allowlisted in `tools/check-core-boundaries.sh` and
+   implemented by CMake `xc_transport_webrtc` linking `xc_protocol_xbox`. All other adapter
+   targets link `xc_core` plus their own platform/third-party dependencies only.
+6. **UI presenters stay testable.** Screens and layout draw from view models; input adapters map
+   remote/gamepad events to semantic `UiAction`; pure navigation lives in
+   `core/application/navigation.hpp`, `core/application/home_navigation.hpp`, and
+   `core/application/media_policy.hpp`.
 
 ```text
-core/
-  domain/                 pure value types and invariants
-    game.hpp              Game, GameId, ProductId, GameBadge, AccessLevel
-    game_pass.hpp         GamePass (membership + included games)
-    console.hpp           Console, ConsoleId, ConsoleStatus
-    session.hpp           Session, SessionId, SessionState, PlaySource, QueueInfo
-    recently_played.hpp   RecentlyPlayed (ordered entries), PlayerProfile
-    catalog.hpp           GameCatalog, CatalogQuery, CatalogFilter
-    input.hpp             GamepadState, GamepadButton, PadAxis, UiAction
-    stats.hpp             StreamStats
-    errors.hpp            DomainError (no errno/hTTP codes)
-  ports/                  interfaces (virtual base or templates) over domain types
-    auth_port.hpp, catalog_port.hpp, session_port.hpp, signaling_port.hpp,
-    transport_port.hpp, media_ports.hpp (video/audio sinks), input_port.hpp,
-    window_port.hpp, storage_port.hpp, clock_port.hpp, log_port.hpp, http_port.hpp
-  application/            use cases orchestrating ports (no I/O of their own)
-    sign_in_use_case.*, browse_catalog.*, search_games.*, recently_played.*,
-    start_cloud_session.*, start_console_session.*, run_session.*,
-    settings_use_case.*, navigation.*
-adapters/
-  protocol/xbox/          anti-corruption layer for Xbox wire formats
-    wire/*.hpp            DTOs mirroring JSON/SDP names (titleId, details, servers, state)
-    auth_client.*         MSA device code, XBL/XSTS, LPT, catalogue endpoints
-    catalog_parser.*      wire JSON -> core::Game/Console (mapping in §3)
-    session_client.*      /play, state polling, keepalive, DELETE, transferUri
-    signaling.*           SDP/ICE exchange, control/message envelopes, input wire codec
-  transport/webrtc/       libdatachannel, RTP recovery, Opus decode (implements transport + media feed)
-  platform/webos/         SS4S/NDL video/audio sink, SDL2-webOS window, Luna/Bluetooth,
-                          OS capability probe (webos_release, NDL v1/v2), app paths,
-                          cloudgame_active window property
-  platform/tizen/         (planned) Tizen media sink/window/lifecycle
-  platform/android/       (planned) MediaCodec/AudioTrack/Android input
-  input/evdev/            raw evdev gamepad source + hotplug (implements InputSourcePort)
-  input/remote/           SDL/Magic Remote key -> UiAction / remote pad normalization
-  input/gamepad/          physical pad + remote fallback arbitration, layout profiles
-  ui/sdl/                 theme/tokens, procedural artwork, i18n table, screens/presenters,
-                          renderer adapter
-  storage/file/           tokens.json (0600, atomic temp+fsync+rename), settings.json,
-                          cache dirs; StoragePort implementation
-  fake/                   in-memory fakes for every port (host tests, previews)
-app/
-  webos/                  main_webos.cpp equivalent: probe -> wire -> run
-  host/                   host tests / preview harness
+app/webos, app/host, app/preview   composition roots (wiring, capability probe, loop)
+        |
+        +-- adapters/protocol/xbox     wire ACL: auth, catalog, HTTP (CurlHttpClient), artwork client,
+        |                              endpoints, SDP/ICE/control messages
+        +-- adapters/transport/webrtc  libdatachannel peer, Stream, RTP recovery, Opus decoder,
+        |                              StreamSessionAdapter; composes protocol/xbox wire helpers
+        +-- adapters/platform/webos    SS4S/NDL sink, SDL window, capability probe, cloudgame_active, Luna/Bluetooth
+        +-- adapters/platform/posix    PosixLog + PosixClock adapters
+        +-- adapters/input/{evdev,remote} raw gamepads + remote scancode -> UiAction
+        +-- adapters/ui/sdl            renderer, theme tokens, presenters/screens, artwork cache, i18n
+        +-- adapters/storage/file      atomic 0600 writes, settings JSON store, FileStorage
+        +-- adapters/fake              deterministic in-memory port fakes (host tests)
+                         |
+                  core/ports  (Auth, SessionAuth, Catalog, Session, Signaling, Transport, Media,
+                               Input, Window, Storage, HTTP, Clock, Log, Artwork)
+                         |
+                  core/domain + core/application
 ```
 
-The current prototype keeps `tv/src/` flat; this layout is the destination, not a
-requirement for a big-bang rename. Migration can be incremental (§6).
+## Production wiring (webOS)
 
-## 3. Semantic domain model (anti-corruption boundary)
+`app/webos/main_webos.cpp` is the composition root. It installs `PosixLog`, creates `FileStorage`
+over `$HOME/conf`, `Auth` through `StoragePort`, `XboxAuthClient`, `CurlHttpClient`,
+`XboxCatalogClient`, `XboxArtworkClient`, `SignInUseCase`, `CatalogUseCase`,
+`StreamSessionAdapter` + `SessionUseCase`, `PosixClock`, `SdlWindow`, `OpusAudioDecoder`, and
+`Ss4sSink`, then passes ports/use cases to the app loop and UI adapter.
 
-The protocol adapter translates Xbox wire names into domain names. Wire strings never leak
-into core/domain/application or UI view models.
+| Production path | Wired through |
+|---|---|
+| Sign-in, profile restore, sign-out | `SignInUseCase` over `XboxAuthClient : AuthPort` |
+| Cloud catalog, recently played, consoles, wait text | `CatalogUseCase` over `XboxCatalogClient : CatalogPort` |
+| Cloud/console stream lifecycle | `SessionUseCase` over `StreamSessionAdapter`, which maps the session ports onto the real `Stream`; `Stream` owns HTTP signaling and libdatachannel signaling/transport internals |
+| Settings persistence | `FileStorage : StoragePort` with `settings_store` text serialization |
+| Account token persistence and region pinning | `Auth` over `StoragePort`; region changes defer while a live session pins cached tokens |
+| Window and gamepad-exclusive hint | `SdlWindow : WindowPort` (`cloudgame_active` only on webOS >= 8.3 while streaming) |
+| Media output | `Ss4sSink : MediaSinkPort` with `OpusAudioDecoder : AudioDecoderPort`; paused/background keyframe suppression and bounded NDL v2 audio-open fallback use `media_policy.hpp` |
+| Artwork metadata and images | `ArtService` over `XboxArtworkClient : ArtworkPort` backed by `CurlHttpClient : HttpPort` |
+| Logging and refresh clock | `PosixLog : LogPort` installed once; `PosixClock : ClockPort` for Home refresh scheduling |
+| Settings list and Home tabs | `navigate_focus` and `home_navigation.hpp` pure helpers |
+| Remote input | SDL events through `adapters/input/remote/remote_input` |
 
-| Xbox / protocol technical name | Domain name | Meaning / notes |
+Known remaining boundaries, stated plainly:
+
+- `InputSourcePort` is defined for future cross-platform input; the webOS app loop still owns the
+  raw `EvdevGamepad` callback adapter directly because its multi-pad state drives the stream
+  input reports.
+- `Stream` still includes Xbox protocol wire helpers and concrete HTTP response types inside the
+  allowlisted `transport/webrtc -> protocol/xbox` edge; extracting a full session-protocol port is
+  future work.
+- `StreamSessionAdapter`'s `SignalingPort` and `TransportPort` methods are bridge methods because
+  `Stream` performs signaling and peer setup internally during `SessionPort::start_*`;
+  `SessionUseCase` currently drives start/stop and background/PiP state through the bridge.
+- The app loop still takes the SDL `ui::Ui` presenter and owns `EvdevGamepad`; those are
+  composition-root UI/input surfaces, not core dependencies.
+
+## Directory tree
+
+```text
+native-app/
+  CMakeLists.txt                 target boundaries for core/adapters/apps
+  core/
+    domain/                      pure semantic types and invariants
+      game.hpp                   GameId, ProductId, Game, Entitlement, GameBadge
+      game_pass.hpp              GamePass membership
+      catalog.hpp                CatalogOffering, CatalogFilter, CatalogQuery, GameCatalog
+      recently_played.hpp        RecentlyPlayed, RecentlyPlayedEntry
+      console.hpp                ConsoleId, ConsoleStatus, Console
+      session.hpp                Session, SessionId, PlaySource, SessionState, SessionPhase, QueueInfo
+      player_profile.hpp         PlayerProfile (no account email)
+      auth.hpp                   AuthToken, AuthSession, SignInRequest
+      input.hpp                  GamepadState, GamepadButton, PadAxis, UiAction
+      stats.hpp                  StreamStats (plain snapshot values)
+      errors.hpp                 DomainError, Result<T>
+    ports/                       abstract interfaces over domain types
+      auth_port.hpp session_auth_port.hpp catalog_port.hpp session_port.hpp
+      signaling_port.hpp transport_port.hpp media_ports.hpp input_port.hpp
+      window_port.hpp storage_port.hpp http_port.hpp clock_port.hpp log_port.hpp
+      artwork_port.hpp
+    application/                 pure orchestration/policy
+      catalog_use_case.*         merge scopes, recent marking, filter/search, CatalogUseCase
+      sign_in_use_case.hpp       device-code sign-in, restore/profile/sign-out lifecycle
+      session_use_case.hpp       cloud/console start, signaling hand-off, stop, background/PiP state
+      navigation.hpp             grid/list focus navigation over UiAction
+      home_navigation.hpp        3-tab Home bar cursor (Cloud / Consoles / Settings)
+      media_policy.hpp           paused-PiP keyframe suppression and NDL v2 audio-open fallback
+      settings.hpp               SettingsState + effective quality/fps policy and locale list
+  adapters/
+    protocol/xbox/
+      xbox_protocol.*            wire parsers, endpoints, headers, SDP/ICE/control/message envelopes
+      auth.*                     MSA device code, XBL/XSTS, offerings, region pinning, LPT,
+                                 XboxAuthClient (AuthPort + SessionAuthPort)
+      catalog.*                  XboxCatalogClient (CatalogPort)
+      artwork_client.*           XboxArtworkClient (ArtworkPort) over HttpPort
+      http.*                     libcurl helpers + CurlHttpClient (HttpPort)
+    transport/webrtc/
+      stream.*                   libdatachannel session/peer, data channels, input reports, adaptive bitrate
+      stream_session_adapter.*   Session/Signaling/Transport port bridge over Stream
+      rtp_recovery.*             RTCP NACK/RTX/PLI recovery
+      audio_decoder.*            OpusAudioDecoder (AudioDecoderPort), S16LE 48 kHz stereo PCM
+    platform/
+      webos/
+        ss4s_media_sink.*        Ss4sSink (MediaSinkPort), PiP plane, NDL audio/video fallback
+        sdl_window.*             SdlWindow (WindowPort), fullscreen window/renderer, cloudgame_active
+        webos_platform.*         capability probe, output-module selection, app paths, locale/tz
+        webos_luna.*             Luna/Bluetooth2 device discovery and pairing helpers
+      posix/
+        log.hpp                  PosixLog (LogPort) + on-screen log ring
+        clock.hpp                PosixClock (ClockPort)
+    input/
+      evdev/input_evdev.*        raw evdev gamepad reader/hotplug
+      evdev/gamepad_discovery.*  sysfs name/VID-PID and PlayStation detection
+      remote/remote_input.*      SDL webOS scancodes -> UiAction / gamepad bits
+    ui/sdl/
+      ui.*                       SDL renderer, theme tokens, procedural icons/QR/text
+      screens.*                  pure screen drawing/presenters and focus hit targets
+      artwork.*                  ArtService metadata/artwork cache over ArtworkPort
+      i18n.*                     translation table (all supported locales + English fallback)
+    storage/file/
+      atomic_file.*              temp+fsync+rename, 0600, parent-dir creation
+      settings_store.*           JSON settings load/save (text + file helpers)
+      file_storage.*             FileStorage (StoragePort)
+    fake/fake_ports.hpp          deterministic fakes for ports
+  app/
+    webos/main_webos.cpp         webOS composition root and app loop
+    host/main_host.cpp           desktop protocol-test client
+    preview/ui_preview.cpp       deterministic BMP preview renderer (non-shipping)
+  tests/                         host tests (run-host-tests.sh)
+  tools/                         fetch/build/package/preview/boundary-check scripts
+```
+
+## CMake target boundaries
+
+| Target | Depends on | Notes |
 |---|---|---|
-| `titleId` | `GameId` | Opaque stable game identifier. Parsing/formatting stays in the adapter. |
-| `productId`, `details.productId` | `ProductId` | Store product id; used for artwork/metadata lookup, not identity in core. |
-| `title`, catalog entry, `CloudTitle` | `Game` | Catalog entry: id, name, artwork ref, badges, access flags, cloud availability. |
-| `details.programs`, `userSubscriptions`, `hasEntitlement`, `isFreeInStore`, `earlyAccessProductIds` | `GamePass`, `AccessLevel`, `GameBadge` | Membership/entitlement concepts, not raw JSON arrays. |
-| `xgpuweb`, `xgpuwebf2p` offering tokens | `CatalogOffering::GamePass`, `CatalogOffering::OwnedAndFree` | Which catalog scope/service token was used; GSSV detail stays in adapter. |
-| `Get /v2/titles/mru`, `recent`, `recent_rank` | `RecentlyPlayed` | Ordered list of `RecentlyPlayedEntry { GameId, rank }`; most recent first. |
-| `v6/servers/home`, `serverId`, xHome console | `Console`, `ConsoleId`, `ConsoleStatus` | A console linked to the account; used for `PlaySource::Console`. |
-| `session`, `sessionPath`, `transferUri`, `sessionId` | `Session`, `SessionId`, `SessionHost` | A streaming session request/instance; host switching stays in adapter. |
-| session state `Provisioning`, `WaitingForResources`, `ReadyToConnect`, `Provisioned`, `Failed` | `SessionState::{Starting, Queued, Connecting, Streaming, Failed}` | `QueueInfo` carries estimated wait/position/remaining playtime. |
-| `v5/sessions/cloud/play` | `StartSession(PlaySource::Cloud, GameId)` | Use case/port call, not an endpoint name. |
-| `v5/sessions/home/play` + `serverId` | `StartSession(PlaySource::Console, ConsoleId)` | Same use case, different play source. |
-| `POST {session}/sdp`, `ice`, `connect`, `keepalive` | `SessionPort` / `SignalingPort` methods | `exchange_offer`, `exchange_candidates`, `authorize_transfer`, `keep_alive`. |
-| `baseUri`, region | `ServiceEndpoint`, `CloudRegion` | Region selection is adapter-owned; core only receives endpoints via config/port. |
-| device code / `user_code` / `verification_uri` | `SignInRequest` | `code`, `verification_url`, `expires_at`; QR generation is UI/application. |
-| MSAL/XBL/XSTS tokens, refresh token | `AuthSession`, `AuthToken` | Opaque token values; only `AuthPort` sees wire token fields. Tokens persisted only via `StoragePort` with restrictive mode. |
-| LPT / transfer token | `TransferToken` | Cloud session authorization token; adapter detail. |
-| gamertag, gamerpic, profile | `PlayerProfile` | Display name + avatar reference; never account email. |
-| `cloudgame_active` window property | `WindowPort::set_gamepad_exclusive(bool)` | Means gamepad buttons are not also remote keys; adapter-specific implementation. |
-| `NDL`, `SS4S`, `esplayer` | `VideoSinkPort`, `AudioSinkPort` | Hardware decode sink abstraction; no NDL types in core. |
-| `evdev`, `js0`, `eventN`, `SDL scancode` | `InputSourcePort`, `GamepadButton`, `UiAction` | Device discovery/reading in adapters; core sees normalized semantic events. |
-| `Nexus`, `View`, `Menu`, `LB`, `RB`, `Guide` | `GamepadButton::{Guide, View, Menu, LeftBumper, RightBumper}` | Xbox-branded button labels mapped to neutral names. `A/B/X/Y`, D-pad, sticks, triggers can stay as generic pad labels in UI prompts via i18n. |
+| `xc_core` | stdlib only | `core/application/*.cpp`; include path only `core/`; runs `check-core-boundaries` |
+| `xc_storage_file` | `xc_core` | atomic file/settings/FileStorage adapter; JSON include internal |
+| `xc_protocol_xbox` | `xc_core`, curl, Threads | protocol ACL; owns `nlohmann/json` include path; no storage link |
+| `xc_transport_webrtc` | `xc_core`, `xc_protocol_xbox`, libdatachannel, Opus | allowlisted composition edge for wire helpers; peer/session transport + RTP/Opus + session bridge |
+| `xc_input_evdev` | `xc_core` | raw evdev adapter |
+| `xc_input_remote` (webOS) | `xc_core`, SDL2 | remote scancode mapping |
+| `xc_ui_sdl` (webOS) | `xc_core`, SDL2 | renderer/screens/artwork/i18n; stb/qrcodegen/JSON includes internal |
+| `xc_platform_webos` (webOS) | `xc_core`, SS4S, SDL2, dl | Ss4sSink, SdlWindow, capability probe, Luna/Bluetooth |
+| `xcloud-native-host` (host) | `xc_transport_webrtc`, `xc_protocol_xbox`, `xc_core`, `xc_storage_file`, Threads | desktop protocol client |
+| `xcloud-native` (webOS) | all adapters + `ss4s`, SDL2 | ships IPK; static libstdc++/libgcc, RPATH `$ORIGIN/../lib` |
 
-### Core invariants
+UI preview (`app/preview/`) is built by `tools/render-ui-preview.sh` on the host and is
+not linked into shipping binaries.
 
-- `GameId` equality/hash are value-based; the domain never parses IDs or assumes they are
-  numeric/hex.
-- `Game` accessors: `id`, `name`, `artwork`, `entitlement` (`owned`, `gamePass`,
-  `freeToPlay`, `earlyAccess`), `cloudPlayable`, `recentRank` (optional).
-- `GamePass` describes membership/catalog access (`active`, entitles cloud play of included
-  games); it does not store tokens or endpoints.
-- `Console` is identified by `ConsoleId`; `ConsoleStatus` is a domain enum mapped from the
-  adapter (`Online`, `Offline`, `Unavailable`).
-- `Session` always has `PlaySource`, an optional `GameId`, an optional `ConsoleId`, a
-  `SessionState`, and `QueueInfo` while queued. Invalid transitions fail in domain/application
-  logic, not in UI callbacks.
-- `RecentlyPlayed` is an ordered domain collection mapping `GameId`s; the UI decides how
-  many to show.
-- Errors are `DomainError { code, message_key }` (message key resolves through i18n), never
-  raw HTTP/errno strings. Wire error codes are mapped in the adapter.
+## Wire to domain mapping
 
-## 4. Ports (core boundary)
-
-Ports are small interfaces in `core/ports/`; all take/return domain types and `Result<T,
-DomainError>` (or expected-like). Representative set (names may be tuned during migration):
-
-| Port | Responsibility | Typical adapters |
+| Xbox wire term | Domain type/value | Adapter boundary |
 |---|---|---|
-| `AuthPort` | Begin device-code sign-in, poll completion, refresh/restore session, sign out (erase credentials), fetch player profile. | `protocol/xbox/auth_client`, `fake/AuthPort` |
-| `CatalogPort` | List games for a scope, fetch metadata/artwork refs, waittime, recently played, consoles. | `protocol/xbox/catalog_parser`, `fake` |
-| `SessionPort` | Create/start session, poll state, authorize transfer, keep alive, stop; expose session host changes. | `protocol/xbox/session_client`, `fake` |
-| `SignalingPort` | SDP offer/answer exchange, ICE candidate exchange, control/message data. | `protocol/xbox/signaling`, `fake` |
-| `TransportPort` | WebRTC peer connection, data channels (chat/control/input/message), RTP/RTCP events, keyframe requests, stats. | `transport/webrtc/libdatachannel`, `fake` |
-| `VideoSinkPort` / `AudioSinkPort` | Open codec, feed access units/PCM, report capabilities, reconfigure, close. | `platform/webos/ndl` (SS4S), `fake` |
-| `InputSourcePort` | Poll normalized gamepad/remote events, capability probe, hotplug; `set_gamepad_exclusive`/window coupling handled by window port. | `input/evdev`, `input/remote`, `fake` |
-| `WindowPort` | Fullscreen window, event pump, overlay present, gamepad-exclusive property toggle. | `platform/webos/sdl`, `fake` |
-| `StoragePort` | Load/save settings/tokens atomically in app-private dirs, cache location; no raw paths in core. | `storage/file`, `fake` |
-| `HttpPort` | HTTP requests with headers/body; adapter owns TLS, timeouts, proxy/user-agent. | `protocol/xbox/http` (libcurl), `fake` |
-| `ClockPort` / `LogPort` | Monotonic time/sleep and structured logging; deterministic in tests. | system, `fake` |
-| `ArtworkPort` (optional) | Fetch/decode/cache cover images with size limits; procedural fallback stays UI-side. | `ui/sdl/artwork`, `fake` |
+| `titleId` | `GameId` on `Game::id` | `adapters/protocol/xbox` `parse_titles` |
+| `productId` / `details.productId` | `ProductId` on `Game::product_id` | `parse_titles` |
+| `details.programs`, `userSubscriptions`, `hasEntitlement`, `isFreeInStore`, `earlyAccessProductIds` | `Entitlement` flags / `GameBadge` | `parse_titles` |
+| `xgpuweb`, `xgpuwebf2p` | `CatalogOffering::{GamePass, OwnedAndFree}` | `catalog` + `XboxAuthClient` credential mapping |
+| `/v2/titles/mru`, `recent`, `recent_rank` | `RecentlyPlayed`, `Game::recent_rank` | `catalog` + application `mark_recent` |
+| `v6/servers/home`, `serverId`, `powerState` | `Console`, `ConsoleId`, `ConsoleStatus` | `parse_consoles` |
+| `sessionPath`, `transferUri`, `sessionId` | `Session`, `SessionId`, `SessionHost` | `session protocol` functions |
+| `Provisioning`, `WaitingForResources`, `ReadyToConnect`, `Provisioned`, `Failed` | `SessionPhase` / `QueueInfo` / failure text | `parse_session_status` |
+| `v5/sessions/cloud/play`, `v5/sessions/home/play` | `PlaySource::Cloud` / `Console` requests | `make_play_body`, `make_console_play_body`, `endpoints` |
+| `POST {session}/sdp`, `ice`, `connect`, `keepalive` | signaling/session port calls | `xbox_protocol` + `stream` transport |
+| device code/`user_code`/`verification_uri` | `SignInRequest` | `auth.*` + `XboxAuthClient : AuthPort` |
+| MSA/XBL/XSTS/LPT tokens | opaque `AuthToken`/`AuthSession` and `SessionAuthPort` credentials | `auth.*` wire fields private |
+| `cloudgame_active` window property | `WindowPort::set_gamepad_exclusive(bool)` | `SdlWindow` on webOS >= 8.3 only |
+| NDL/SS4S output (modules `ndl-webos4`, `ndl-webos5`) | `MediaSinkPort`, `AudioDecoderPort` | `platform/webos/ss4s_media_sink` |
+| evdev `eventN`, `js0`, scancodes | `InputSourcePort`, `GamepadState`, `UiAction` | `input/evdev`, `input/remote` |
+| `Nexus`, `View`, `Menu` | `GamepadButton::kGuide`, `kView`, `kMenu` | `core/domain/input.hpp` |
 
-Application use cases (`core/application/`) own orchestration: sign-in lifecycle, catalog
-loading/merging/filtering, search, recent list, starting a cloud or console session, the
-streaming session loop, settings, and menu/navigation state. They return view models/state
-snapshots to the UI and commands to the composition root; they perform no I/O directly.
+## Core invariants
 
-### UI adapter specifics
+- `GameId`/`ProductId` are opaque value types; domain/application never parse or re-case IDs.
+- `Game` has `id`, `product_id`, `name`, `artwork`, `entitlement` (`owned`, `game_pass`,
+  `free_to_play`, `early_access`), `cloud_playable`, `recent`, `recent_rank`, `meta_loaded`.
+- `GamePass` carries membership/entitlement, never tokens or endpoints.
+- `Console` has `id`, `name`, `type`, `status` (`Online`/`Standby`/`Offline`/`Unavailable`).
+- `Session` always has a `PlaySource`, optional `GameId`/`ConsoleId`, `SessionState`, and
+  `QueueInfo` while queued; wire lifecycle maps through `SessionPhase`.
+- `PlayerProfile` never includes the account email; UI shows gamertag/display/real name
+  and gamerpic only.
+- Errors are `DomainError { code, message_key }` / `Result<T>`; raw HTTP/errno text never
+  enters core.
 
-- `adapters/ui/sdl/` implements screens (Home, Search, Consoles, Settings, Sign-in,
-  Connecting, Streaming overlay) as pure layout/presenter functions over view models,
-  plus an SDL renderer. Theme tokens (contrast, focus ring, radius, spacing, colors) and
-  procedural artwork live here; i18n (`i18n.hpp/.cpp`) is UI-facing and called by presenters.
-- Input adapters translate TV remote/Magic Remote/controller/keyboard into
-  `UiAction`s for navigation and `GamepadState` for the stream. Focus is part of the
-  navigation state in `core/application/navigation`, so focus visibility and remote
-  navigability are testable with fake input events.
-- Accessibility contract (WCAG AA contrast, visible focus ring, rounded cards, safe-area
-  margins) is enforced by UI tokens/tests, not per-screen constants.
+## Verification guardrails
 
-## 5. Platform adapters
-
-| Adapter | Implements | Notes |
-|---|---|---|
-| `platform/webos` | `WindowPort`, `VideoSinkPort`, `AudioSinkPort`, `StoragePort`, capability probe, Bluetooth pairing (webOS < 5), `set_gamepad_exclusive` (webOS 8.3+) | Current prototype already proves the split: SS4S/NDL modules selected by webOS version (`ndl-webos4` vs `ndl-webos5`/esplayer), SDL2-webOS window, no `js0` dependency, raw evdev pads. |
-| `platform/tizen` (planned) | media sink (Tizen video/audio), window/lifecycle, storage, input | Reuses core, application, protocol/xbox, transport/webrtc, UI presenters. |
-| `platform/android` (planned) | MediaCodec/AudioTrack sinks, activity/window lifecycle, input | Reuses core, application, protocol/xbox, transport/webrtc, UI presenters. |
-| `fake` | All ports | Deterministic host tests; no TV, network, or sleep. |
-
-Compatibility rules (already encoded in the prototype, keep them in adapters):
-
-- Discover controllers from sysfs/evdev (name/VID/PID), never assume a fixed event node;
-  open event nodes read-only/non-blocking; hotplug rescan.
-- Probe webOS version (`/var/run/nyx/os_info.json`) and NDL symbols before selecting the
-  media sink; fail over/degrade without crashing.
-- `gamepad_exclusive`/`cloudgame_active` is enabled only on webOS 8.3+ while streaming, via
-  `WindowPort`; below that it is an explicit no-op.
-- Keep all credentials under app-private `conf/` with `0600` and atomic writes; sign-out
-  deletes them.
-
-## 6. Mapping the current code to the target
-
-| Current file (`native-app/tv/src/`) | Target layer | Notes |
-|---|---|---|
-| `cloud_model.{hpp,cpp}` | `adapters/protocol/xbox/catalog_parser` + domain types | Includes `nlohmann/json` and returns `CloudTitle` (wire-shaped). Move JSON parsing/URL rules to protocol adapter and map to `Game`/`Console`/`Session` domain types; keep pure URL/state helpers testable. |
-| `input_state.hpp` | `core/domain/input.hpp` | `PadState`/button bits are domain-shaped; rename to `GamepadState`, map `Nexus` → `Guide`, keep detection helper in `input/evdev`. |
-| `input_evdev.{hpp,cpp}` | `adapters/input/evdev/` | Implements `InputSourcePort`; sysfs scan and wire-ready normalization stay here. |
-| `auth.{hpp,cpp}` | `adapters/protocol/xbox/auth_client` + `AuthPort` | Token persistence goes through `StoragePort`; wire fields stay private to adapter. |
-| `catalog.{hpp,cpp}` | `adapters/protocol/xbox/catalog_client` + catalog use case | Merging/deduping/sorting/filtering is application/domain logic over `Game`. |
-| `stream.{hpp,cpp}` | `attempt session_client` + `signaling` + application `run_session` | Session REST state machine uses `SessionPort`/`ClockPort`; WebRTC/data channels behind `TransportPort`/`SignalingPort`. |
-| `http.{hpp,cpp}` | `adapters/protocol/xbox/http` | Implements `HttpPort`. |
-| `rtp_recovery.*`, `audio_decoder.*` | `adapters/transport/webrtc/` | Media feed adapters; Opus decode before `AudioSinkPort`. |
-| `ui.{hpp,cpp}`, `screens.*`, `artwork.*`, `i18n.*` | `adapters/ui/sdl/` | Renderer + presenters + theme tokens + procedural art + i18n. |
-| `main_webos.cpp` | `app/webos/` | Composition root only: capability probe, wire adapters, main loop, lifecycle. |
-
-## 7. Migration and testing plan
-
-1. **Vocabulary pass (no behavior change):** introduce `core/domain` types (`GameId`,
-   `Game`, `Console`, `Session`, `GamePass`, `RecentlyPlayed`, `PlayerProfile`) and mapping
-   functions in `adapters/protocol/xbox`; host-test parsing/mapping against existing wire
-   fixtures.
-2. **Ports + fakes:** define port interfaces and in-memory fakes; port session/catalog
-   state rules to use cases with deterministic clock; tests must not touch OS/network.
-3. **Split adapters:** move HTTP/WebRTC/auth/catalog/session adapters behind ports; keep
-   `main_webos.cpp` as the only file that includes both core and platform headers.
-4. **UI presenters/input actions:** expose focus/navigation as semantic actions; test
-   Magic Remote/controller paths with fake input events.
-5. **New platforms:** add `platform/tizen` or `platform/android` adapters + composition root;
-   build with fakes first, then device toolchain.
-
-Guardrails: compile a host target that links core + protocol + fake adapters (no platform
-libraries) in CI; a simple include check can reject SDL/NDL/evdev/nlohmann includes from
-`core/`. Feature-gate adapter selection per platform so unused media/input code is not
-linked into the IPK.
+- `./tests/run-host-tests.sh` compiles and runs pure domain/application/protocol tests plus
+  localized UI i18n and the production media-sink background policy test, with no TV
+  toolchain, SDL, curl or libdatachannel; CMake host build compiles `xcloud-native-host`;
+  cross-build compiles the webOS binary and IPK. Current suite: 233 checks across three host
+  binaries.
+- `tools/check-core-boundaries.sh` (CMake `check-core-boundaries`) rejects forbidden includes,
+  OS/time/atomic I/O and wire vocabulary in `core/`, and rejects adapter-to-adapter includes
+  except the documented `transport/webrtc -> protocol/xbox` edge.
+- New platforms add `adapters/platform/<target>/` + `app/<target>/` reusing `core/`,
+  `protocol/xbox`, `transport/webrtc`, `ui/sdl` presenters and `storage/file`; host tests
+  run against `adapters/fake/` without new services.

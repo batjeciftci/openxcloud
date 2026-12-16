@@ -1,0 +1,272 @@
+// Host unit tests for the pure Xbox protocol adapter + core domain/application + input state helpers.
+// Build/run: tests/run-host-tests.sh (no TV, network, SDL, curl or libdatachannel needed).
+#include <cstdio>
+#include <string>
+#include <vector>
+
+#include "adapters/protocol/xbox/xbox_protocol.hpp"
+#include "adapters/input/evdev/gamepad_discovery.hpp"
+#include "core/application/catalog_use_case.hpp"
+#include "core/application/navigation.hpp"
+#include "core/domain/input.hpp"
+
+using namespace xs;
+using namespace xs::application;
+using nlohmann::json;
+
+static int g_fail = 0, g_checks = 0;
+
+#define CHECK(cond)                                                              \
+    do {                                                                         \
+        g_checks++;                                                              \
+        if (!(cond)) {                                                           \
+            g_fail++;                                                            \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);      \
+        }                                                                        \
+    } while (0)
+
+#define CHECK_EQ(a, b)                                                           \
+    do {                                                                         \
+        g_checks++;                                                              \
+        auto _a = (a);                                                           \
+        auto _b = (b);                                                           \
+        if (!(_a == _b)) {                                                       \
+            g_fail++;                                                            \
+            fprintf(stderr, "FAIL %s:%d: %s == %s\n", __FILE__, __LINE__, #a, #b); \
+        }                                                                        \
+    } while (0)
+
+static void test_parse_titles() {
+    json body = {
+        {"results",
+         {{{"titleId", "HALOINFINITE"},
+           {"details", {{"productId", "9PP5G1F0WWL6"}, {"name", "Halo Infinite"}, {"hasEntitlement", true}}}},
+          {{"titleId", "FORZAHORIZON5"},
+           {"details", {{"productId", "9NKX70BBCDRN"}, {"productTitle", "Forza Horizon 5"}}}},
+          {{"titleId", "NOSUCHNAME"}, {"details", {{"productId", "ABC"}}}},
+          {{"titleId", "HALOINFINITE"}, {"details", {{"name", "Duplicate"}}}},
+          {{"details", {{"name", "No id"}}}}}}};
+    auto titles = parse_titles(body);
+    CHECK_EQ(titles.size(), 3u);
+    CHECK_EQ(titles[0].id, std::string("HALOINFINITE"));
+    CHECK_EQ(titles[0].product_id, std::string("9PP5G1F0WWL6"));
+    CHECK_EQ(titles[0].name, std::string("Halo Infinite"));
+    CHECK_EQ(titles[1].product_id, std::string("9NKX70BBCDRN"));
+    CHECK_EQ(titles[1].name, std::string("Forza Horizon 5"));
+    CHECK_EQ(titles[2].name, std::string("NOSUCHNAME"));
+    // MRU uses the same shape; top-level array and "titles" key are tolerated.
+    auto arr = parse_titles(json::array({{{"titleId", "T1"}, {"name", "Top Level"}}}));
+    CHECK_EQ(arr.size(), 1u);
+    CHECK_EQ(arr[0].name, std::string("Top Level"));
+    CHECK(parse_titles(json::object()).empty());
+    CHECK(parse_titles(nullptr).empty());
+}
+
+static void test_badges_filter_search() {
+    json pass_details = {{"productId", "P1"},
+                         {"hasEntitlement", false},
+                         {"isFreeInStore", false},
+                         {"programs", {"GPULTIMATE", "CALLISTO"}},
+                         {"userSubscriptions", {"XGPULTIMATE"}},
+                         {"earlyAccessProductIds", {"E1"}}};
+    json free_details = {{"productId", "P2"},
+                         {"hasEntitlement", false},
+                         {"isFreeInStore", true},
+                         {"programs", json::array()}};
+    json owned_details = {{"productId", "P3"},
+                          {"hasEntitlement", true},
+                          {"isFreeInStore", false},
+                          {"programs", {"GPESSENTIAL"}}};
+    json body = json::object();
+    body["results"] = json::array({
+        json{{"titleId", "GAMEPASSGAME"}, {"details", pass_details}},
+        json{{"titleId", "FREEGAME"}, {"details", free_details}},
+        json{{"titleId", "OWNEDGAME"}, {"details", owned_details}},
+    });
+    auto titles = parse_titles(body);
+    CHECK_EQ(titles.size(), 3u);
+    CHECK(titles[0].entitlement.game_pass);
+    CHECK(titles[0].entitlement.early_access);
+    CHECK(!titles[0].entitlement.owned);
+    CHECK(titles[1].entitlement.free_to_play);
+    CHECK(!titles[1].entitlement.game_pass);
+    CHECK(titles[2].entitlement.game_pass);
+    CHECK(titles[2].entitlement.owned);
+    CHECK(matches_filter(titles[0], CatalogFilter::GamePass));
+    CHECK(!matches_filter(titles[0], CatalogFilter::FreeToPlay));
+    CHECK(matches_filter(titles[1], CatalogFilter::FreeToPlay));
+    CHECK(!matches_filter(titles[1], CatalogFilter::Owned));
+    CHECK(matches_filter(titles[2], CatalogFilter::Owned));
+    CHECK(matches_filter(titles[0], CatalogFilter::All));
+    CHECK_EQ(normalize_search("  It Takes Two!  "), std::string("ittakestwo"));
+    CHECK(matches_query(titles[0], "Halo Infinite", "halo inf"));
+    CHECK(matches_query(titles[0], "", "gamepassg"));
+    CHECK(!matches_query(titles[0], "Halo Infinite", "forza"));
+    mark_recent(titles, {"OWNEDGAME", "GAMEPASSGAME"});
+    CHECK(titles[2].recent);
+    CHECK_EQ(titles[2].recent_rank, 0);
+    CHECK(titles[0].recent);
+    CHECK_EQ(titles[0].recent_rank, 1);
+    CHECK(!titles[1].recent);
+    CHECK(matches_filter(titles[0], CatalogFilter::Recent));
+    CHECK(!matches_filter(titles[1], CatalogFilter::Recent));
+    CHECK(matches_filter(titles[1], CatalogFilter::All));
+}
+
+static void test_wait_time_and_queue() {
+    CHECK_EQ(format_wait_time(json{{"estimatedTotalWaitTimeInSeconds", 90}}), std::string("Estimated wait: ~2 min"));
+    CHECK_EQ(format_wait_time(json{{"estimatedAllocationTimeInSeconds", 20},
+                                   {"estimatedProvisioningTimeInSeconds", 10}}),
+             std::string("Estimated wait: ~30 s"));
+    CHECK_EQ(format_wait_time(json{{"queuePosition", 7}}), std::string("Queue position 7"));
+    CHECK_EQ(format_wait_time(json{{"estimatedTotalWaitTimeInSeconds", 0}}), std::string(""));
+    CHECK_EQ(format_wait_time(nullptr), std::string(""));
+
+    auto d = queue_detail(json{{"state", "WaitingForResources"},
+                               {"estimatedAllocationTimeInSeconds", 60},
+                               {"queuePosition", 3},
+                               {"remainingPlaytimeInSeconds", 3600}});
+    CHECK(d.find("about 1 min") != std::string::npos);
+    CHECK(d.find("queue position 3") != std::string::npos);
+    CHECK(d.find("playtime remaining 60 min") != std::string::npos);
+    CHECK_EQ(queue_detail(json{{"state", "WaitingForResources"}}), std::string(""));
+}
+
+static void test_failure() {
+    auto f = describe_session_failure(
+        json{{"state", "Failed"}, {"errorDetails", {{"code", "SessionNotFound"}, {"message", "gone"}}}}, "");
+    CHECK(f.find("expired") != std::string::npos);
+    auto g = describe_session_failure(
+        json{{"state", "Failed"}, {"errorDetails", {{"code", "NoEntitlement"}, {"message", "not available"}}}}, "");
+    CHECK(g.find("can't play this title") != std::string::npos);
+    auto h = describe_session_failure(json{{"state", "Failed"}}, "raw failure text");
+    CHECK(h.find("raw failure text") != std::string::npos);
+}
+
+static void test_device_info_and_play_body() {
+    auto d = make_device_info("android", 1280, 720);
+    CHECK_EQ(d["appInfo"]["env"]["clientAppId"].get<std::string>(), std::string("www.xbox.com"));
+    CHECK_EQ(d["appInfo"]["env"]["clientAppType"].get<std::string>(), std::string("browser"));
+    CHECK_EQ(d["appInfo"]["env"]["clientSdkVersion"].get<std::string>(), std::string("8.5.3"));
+    CHECK_EQ(d["dev"]["hw"]["sdktype"].get<std::string>(), std::string("web"));
+    CHECK_EQ(d["dev"]["os"]["name"].get<std::string>(), std::string("android"));
+    CHECK_EQ(d["dev"]["browser"]["browserName"].get<std::string>(), std::string("chrome"));
+    CHECK_EQ(d["dev"]["displayInfo"]["dimensions"]["widthInPixels"].get<int>(), 1280);
+    CHECK_EQ(d["dev"]["displayInfo"]["dimensions"]["heightInPixels"].get<int>(), 720);
+    CHECK_EQ(d["dev"]["displayInfo"]["pixelDensity"]["dpiX"].get<int>(), 2);
+    auto hd = make_device_info("windows", 1920, 1080);
+    CHECK_EQ(hd["dev"]["os"]["name"].get<std::string>(), std::string("windows"));
+
+    auto b = make_play_body("HALOINFINITE", "android", "de-DE", 60);
+    CHECK_EQ(b["titleId"].get<std::string>(), std::string("HALOINFINITE"));
+    CHECK_EQ(b["systemUpdateGroup"].get<std::string>(), std::string(""));
+    CHECK_EQ(b["clientSessionId"].get<std::string>(), std::string(""));
+    CHECK_EQ(b["serverId"].get<std::string>(), std::string(""));
+    CHECK(b["fallbackRegionNames"].is_array());
+    CHECK_EQ(b["settings"]["nanoVersion"].get<std::string>(), std::string("V3;WebrtcTransport.dll"));
+    CHECK_EQ(b["settings"]["sdkType"].get<std::string>(), std::string("web"));
+    CHECK_EQ(b["settings"]["osName"].get<std::string>(), std::string("android"));
+    CHECK_EQ(b["settings"]["locale"].get<std::string>(), std::string("de-DE"));
+    CHECK_EQ(b["settings"]["timezoneOffsetMinutes"].get<int>(), 60);
+    CHECK_EQ(b["settings"]["useIceConnection"].get<bool>(), false);
+}
+
+static void test_session_urls() {
+    const std::string base = "https://weu.core.gssv-play-prod.xboxlive.com/";
+    const std::string sp = "v5/sessions/cloud/abc-123";
+    CHECK_EQ(resolve_session_url(base, sp, "", "/state"),
+             std::string("https://weu.core.gssv-play-prod.xboxlive.com/v5/sessions/cloud/abc-123/state"));
+    CHECK_EQ(resolve_session_url(base, "/" + sp, "", ""),
+             std::string("https://weu.core.gssv-play-prod.xboxlive.com/v5/sessions/cloud/abc-123"));
+    CHECK_EQ(resolve_session_url(base, "https://other.example/v5/sessions/cloud/x", "", "/connect"),
+             std::string("https://other.example/v5/sessions/cloud/x/connect"));
+    CHECK_EQ(resolve_session_url(base, sp, "https://newhost.example/", "/connect"),
+             std::string("https://newhost.example/v5/sessions/cloud/abc-123/connect"));
+    CHECK_EQ(resolve_session_url(base, sp, "https://newhost.example/v9/sessions/cloud/xyz", "/configuration"),
+             std::string("https://newhost.example/v9/sessions/cloud/xyz/configuration"));
+    CHECK_EQ(resolve_session_url(base, "https://other.example/v5/sessions/cloud/x",
+                                 "https://newhost.example", "/keepalive"),
+             std::string("https://newhost.example/v5/sessions/cloud/x/keepalive"));
+    CHECK_EQ(trim_trailing_slashes("https://x//"), std::string("https://x"));
+}
+
+static void test_uuid() {
+    std::string a = uuid4();
+    CHECK_EQ(a.size(), 36u);
+    CHECK_EQ(a[8], '-');
+    CHECK_EQ(a[13], '-');
+    CHECK_EQ(a[14], '4');
+    CHECK_EQ(a[18], '-');
+    CHECK_EQ(a[23], '-');
+    CHECK(a[19] == '8' || a[19] == '9' || a[19] == 'a' || a[19] == 'b');  // RFC 4122 variant 10xx
+    CHECK(a != uuid4());
+}
+
+static void test_input_domain() {
+    GamepadState p = gamepad_from_buttons(GamepadButton::kA | GamepadButton::kUp);
+    CHECK_EQ(p.buttons, uint16_t(16 | 256));
+    CHECK_EQ(p.lx, int16_t(0));
+    GamepadState q = p;
+    CHECK(gamepad_equal(p, q));
+    q.buttons ^= 1;
+    CHECK(!gamepad_equal(p, q));
+    GamepadState ab = gamepad_from_buttons(GamepadButton::kA | GamepadButton::kX);
+    GamepadState swapped = apply_controller_layout(ab, 1);
+    CHECK((swapped.buttons & GamepadButton::kB) != 0);
+    CHECK((swapped.buttons & GamepadButton::kA) == 0);
+    GamepadState both = apply_controller_layout(ab, 3);
+    CHECK((both.buttons & GamepadButton::kB) != 0);
+    CHECK((both.buttons & GamepadButton::kY) != 0);
+    GamepadState stick;
+    stick.lx = 500;
+    stick.rx = 3000;
+    GamepadState dz = apply_deadzone(stick, 8);
+    CHECK_EQ(dz.lx, int16_t(0));
+    CHECK_EQ(dz.rx, int16_t(3000));
+    CHECK(looks_like_gamepad("DualSense Wireless Controller", "", ""));
+    CHECK(looks_like_gamepad("Sony Interactive Entertainment DualSense", "054c", "0ce6"));
+    CHECK(looks_like_gamepad("Wireless Controller", "054c", "09cc"));
+    CHECK(looks_like_gamepad("Xbox Wireless Controller", "045e", "0b13"));
+    CHECK(looks_like_gamepad("8BitDo Pro 2", "", ""));
+    CHECK(is_playstation_gamepad("DualSense Wireless Controller"));
+    CHECK(is_playstation_gamepad("Sony Interactive Entertainment DualSense"));
+    CHECK(is_playstation_gamepad("Wireless Controller"));
+    CHECK(!is_playstation_gamepad("Xbox Wireless Controller"));
+    CHECK(!is_playstation_gamepad("8BitDo Pro 2"));
+    CHECK(!looks_like_gamepad("LGE RCU", "043e", "3001"));
+    CHECK(!looks_like_gamepad("Magic Remote", "", ""));
+    CHECK(!looks_like_gamepad("USB Keyboard", "046d", "c31c"));
+}
+
+static void test_sdp_bitrate_patch() {
+    const std::string sdp = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\n"
+                            "m=video 9 UDP/TLS/RTP/SAVPF 99 101\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\n";
+    auto patched = patch_sdp_video_bitrate(sdp, 12000);
+    CHECK(patched.find("m=video 9 UDP/TLS/RTP/SAVPF 99 101\r\nc=IN IP4 0.0.0.0\r\nb=AS:12000\r\n") !=
+          std::string::npos);
+    CHECK(patched.find("m=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\nm=video") != std::string::npos);
+    CHECK_EQ(patch_sdp_video_bitrate(sdp, 0), sdp);
+    const std::string existing = "v=0\nm=video 9 RTP/AVP 99\nc=IN IP4 0.0.0.0\nb=AS:8000\na=mid:1\nm=audio 9 RTP/AVP 111\n";
+    auto replaced = patch_sdp_video_bitrate(existing, 6000);
+    CHECK(replaced.find("b=AS:6000") != std::string::npos);
+    CHECK(replaced.find("b=AS:8000") == std::string::npos);
+    CHECK_EQ(patch_sdp_video_bitrate("v=0\nm=audio 9 RTP/AVP 111\n", 6000), std::string("v=0\nm=audio 9 RTP/AVP 111\n"));
+    // CRLF with a trailing newline keeps the exact line ending count.
+    const std::string crlf = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 99\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\n";
+    const std::string expected = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 99\r\nc=IN IP4 0.0.0.0\r\nb=AS:9000\r\na=mid:1\r\n";
+    CHECK_EQ(patch_sdp_video_bitrate(crlf, 9000), expected);
+}
+
+int main() {
+    test_parse_titles();
+    test_badges_filter_search();
+    test_wait_time_and_queue();
+    test_failure();
+    test_device_info_and_play_body();
+    test_session_urls();
+    test_sdp_bitrate_patch();
+    test_uuid();
+    test_input_domain();
+    printf("%d checks, %d failures\n", g_checks, g_fail);
+    return g_fail == 0 ? 0 : 1;
+}
