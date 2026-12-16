@@ -412,7 +412,10 @@ void Stream::setup_peer() {
     }
     for (const auto &o : offers) {
         video.addH264Codec(o.pt, std::string(o.fmtp) + fps_hint);
-        // Offer RTX (RFC 4588) so the service can resend packets we NACK; it supports nack/pli/fir.
+    }
+    // Offer all RTX (RFC 4588) payloads after the H264 codecs so the m=video payload order matches
+    // the historical offer (all H264, then all RTX); the service can resend packets we NACK.
+    for (const auto &o : offers) {
         video.addRtxCodec(o.rtx, o.pt, 90000);
     }
     video_ = pc_->addTrack(video);
@@ -499,7 +502,8 @@ void Stream::negotiate() {
     if (!local) throw std::runtime_error("No local description");
     std::string sdp = std::string(*local);
     LOGD("webrtc", "Local SDP:\n%s", sdp.c_str());
-    std::string offer_sdp = patch_sdp_video_bitrate(sdp, bitrate_cap_kbps_.load());
+    // Only an explicit user cap goes into the offer's b=AS; Auto/adaptive caps stay REMB-only.
+    std::string offer_sdp = patch_sdp_video_bitrate(sdp, options_.max_kbps);
 
     Response post = session_api("POST", endpoints::kSdp, make_sdp_offer_body(offer_sdp));
     json answer;

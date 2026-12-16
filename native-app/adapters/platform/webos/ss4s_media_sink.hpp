@@ -79,7 +79,8 @@ public:
             info.frameRateNumerator = video_fps_.load();
             info.frameRateDenominator = 1;
             int rc = SS4S_PlayerVideoOpen(player_, &info);
-            LOGI("video", "Decoder open %dx%d@%d -> %d", info.width, info.height, info.frameRateNumerator, rc);
+            LOGI("video", "Decoder open %dx%d@%d -> %d", info.width, info.height, info.frameRateNumerator,
+                 static_cast<int>(rc));
             if (rc != SS4S_VIDEO_OPEN_OK) {
                 failed_ = true;
                 return;
@@ -115,7 +116,7 @@ public:
             need_keyframe_ = true;
             await_keyframe_ = true;
         }
-        if (errors_ <= 10) LOGW("video", "Feed result %d (frame %llu)", rc, (unsigned long long) fed_);
+        if (errors_ <= 10) LOGW("video", "Feed result %d (frame %llu)", static_cast<int>(rc), (unsigned long long) fed_);
     }
 
     // Opus -> PCM here (NDL on webOS 4 takes PCM/AAC/AC3, not Opus), then to the TV's audio.
@@ -140,8 +141,12 @@ public:
                 return;
             }
             auto rc = SS4S_PlayerAudioFeed(player_, reinterpret_cast<const unsigned char *>(pcm), bytes);
-            if (rc != SS4S_AUDIO_FEED_OK && audio_feed_errors_++ < 10) LOGW("audio", "Feed result %d", rc);
-            audio_fed_ += samples;
+            if (rc == SS4S_AUDIO_FEED_OK) {
+                audio_fed_ += samples;
+            } else if (rc == SS4S_AUDIO_FEED_ERROR) {
+                if (audio_feed_errors_++ < 10) LOGW("audio", "Feed result %d", static_cast<int>(rc));
+            }
+            // NOT_READY (combined NDL pipeline still loading) and OVERFLOW are transient: drop this block.
         });
     }
 
@@ -227,7 +232,7 @@ private:
         info.appName = "XCloudNative";
         info.streamName = "Xbox Cloud";
         int rc = SS4S_PlayerAudioOpen(player_, &info);
-        LOGI("audio", "Audio open PCM 48k stereo -> %d", rc);
+        LOGI("audio", "Audio open PCM 48k stereo -> %d", static_cast<int>(rc));
         if (rc != SS4S_AUDIO_OPEN_OK) {
             audio_failed_ = true;
             return false;
