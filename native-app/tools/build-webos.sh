@@ -119,8 +119,5 @@ else
     cp homebrew/*.manifest.json dist/
 fi
 
-# Copy key deliverables under dist/ so the orchestrator can grab them without hunting in build/.
-cp README.md dist/README.md 2>/dev/null || true
-
 echo "== Done"
 if command -v sha256sum >/dev/null 2>&1; then sha256sum "$ipk"; else shasum -a 256 "$ipk"; fi
