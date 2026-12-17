@@ -19,7 +19,7 @@ C++17 all the way down: no Chromium, no Electron, no browser runtime. Hardware v
 through NDL/SS4S, raw evdev controllers, adaptive bitrate, and a floating picture-in-picture window
 while you browse. The same core is built to grow onto Samsung Tizen and Android TV/Android.
 
-**Status: public pre-release 0.3.0.** Verified on LG OLED65G45LW (webOS 11.2.0); the owner reports
+**Status: public pre-release 0.3.1.** Verified on LG OLED65G45LW (webOS 11.2.0); the owner reports
 OpenXCloud works fluently on the legacy LG webOS 4.x TV (LG 55SM8600PLA, webOS 4.10.2), while the
 formal 1.0.0 end-to-end feature matrix and real-TV verification of the new update checker and toast
 remain pending. `1.0.0` is the first stable release once all exit criteria complete.

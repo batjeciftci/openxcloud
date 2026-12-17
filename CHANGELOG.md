@@ -8,6 +8,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-17
+
 ### Fixed
 
 - Gamepad discovery now enumerates `/dev/input/event*` and identifies pads by evdev capabilities
@@ -393,7 +395,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v0.3.1...HEAD
+[0.3.1]: https://github.com/batjeciftci/openxcloud/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/batjeciftci/openxcloud/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/batjeciftci/openxcloud/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/batjeciftci/openxcloud/compare/v0.1.11...v0.2.0
