@@ -8,6 +8,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-17
+
 ### Added
 
 - Settings > Account now has a built-in **Check for updates** action: it compares the installed
@@ -34,6 +36,10 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 - Account settings now lists Check for updates and Automatic update check ahead of Restore
   defaults and Sign out; existing settings JSON files load with automatic update checking off.
+- Legacy LG webOS 4.x operation: the owner reports OpenXCloud works fluently on the legacy LG
+  55SM8600PLA TV (webOS 4.10.2); 0.3.0 remains a public pre-release, the formal 1.0.0
+  end-to-end feature matrix is still pending, and real-TV verification of the new update
+  checker and toast remains pending.
 
 ## [0.2.1] - 2026-12-17
 
@@ -380,6 +386,7 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/batjeciftci/openxcloud/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/batjeciftci/openxcloud/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/batjeciftci/openxcloud/compare/v0.1.11...v0.2.0

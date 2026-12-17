@@ -6,7 +6,7 @@ libdatachannel WebRTC, SS4S/NDL hardware decode, Opus to PCM audio, SDL2-webOS U
 - App id: release `io.github.batjeciftci.openxcloud`; local preview
   `io.github.batjeciftci.openxcloud.preview` (title `OpenXCloud Preview`); binary:
   `bin/xcloud-native`
-- Version: `0.2.1` (`1.0.0` is the first stable release; see
+- Version: `0.3.0` (`1.0.0` is the first stable release; see
   [`VERSION`](https://github.com/batjeciftci/openxcloud/blob/main/VERSION))
 - Targets: webOS 4.x ARMv7 (primary, NDL v1, 30 fps cap) and webOS 5+/11.x
   (`ndl-webos5`, up to 1080p60)
@@ -309,5 +309,7 @@ except the documented `transport/webrtc -> protocol/xbox` edge; CMake target
 produces the IPK under `dist/`; device behaviour (NDL, evdev, Bluetooth2, SDL lifecycle) is
 verified on a TV or reported as not device-tested.
 Legacy webOS 4.10.2 TV end-to-end verification remains the
-1.0.0 release gate; webOS 11.2.0 on LG OLED65G45LW has been verified for install, sign-in,
-catalog, cloud/Remote Play streams, DualSense input, overlay and background resume.
+1.0.0 release gate; the owner reports fluent operation on LG 55SM8600PLA (webOS 4.10.2), while the
+formal feature matrix and real-TV update checker/toast checks remain pending. webOS 11.2.0 on LG
+OLED65G45LW has been verified for install, sign-in, catalog, cloud/Remote Play streams, DualSense
+input, overlay and background resume.

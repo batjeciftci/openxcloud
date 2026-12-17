@@ -19,15 +19,17 @@ C++17 all the way down: no Chromium, no Electron, no browser runtime. Hardware v
 through NDL/SS4S, raw evdev controllers, adaptive bitrate, and a floating picture-in-picture window
 while you browse. The same core is built to grow onto Samsung Tizen and Android TV/Android.
 
-**Status: public pre-release 0.2.1.** Verified on LG OLED65G45LW (webOS 11.2.0); webOS 4.x ARMv7 is
-the primary cross-build target and end-to-end TV verification is still pending. `1.0.0` is the first
-stable release once that legacy hardware pass completes.
+**Status: public pre-release 0.3.0.** Verified on LG OLED65G45LW (webOS 11.2.0); the owner reports
+OpenXCloud works fluently on the legacy LG webOS 4.x TV (LG 55SM8600PLA, webOS 4.10.2), while the
+formal 1.0.0 end-to-end feature matrix and real-TV verification of the new update checker and toast
+remain pending. `1.0.0` is the first stable release once all exit criteria complete.
 
 ## Screenshots
 
 Real catalog data captured on LG OLED65G45LW (webOS 11.2.0) with the OpenXCloud 0.2.1 preview
 identity placeholders (`Alex Example`, `Player#1234`, `Living Room`); the cartoon avatar is
-non-personal. Click any image to open the full-size 1920x1080 WebP.
+non-personal. Click any image to open the full-size 1920x1080 WebP. These 0.2.1 preview captures
+do not show the 0.3.0 update checker or toast, whose real-TV verification remains pending.
 
 | | |
 |:---:|:---:|
@@ -93,7 +95,7 @@ Homebrew Channel through the relative `fullDescriptionUrl` in `apps.json`.
 
 | Platform | Status | Notes |
 |---|---|---|
-| LG webOS 4.x (ARMv7) | Primary target; cross-built | 720p/30 max NDL v1 path, raw evdev input, in-app Bluetooth pairing; end-to-end TV verification pending |
+| LG webOS 4.x (ARMv7) | Primary target; owner reports fluent operation | 720p/30 max NDL v1 path, raw evdev input, in-app Bluetooth pairing; owner reports fluent operation on LG 55SM8600PLA (webOS 4.10.2); formal 1.0.0 exit-criteria matrix remains pending |
 | LG webOS 5+ / 11.x | Verified on LG OLED65G45LW (webOS 11.2.0) | `ndl-webos5` path, up to 1080p/60, `cloudgame_active` on webOS 8.3+ |
 | Samsung Tizen | Planned | Shares core domain/ports/application, Xbox protocol, WebRTC transport, and UI presenters |
 | Android TV / Android | Planned | Same shared core and adapters with platform media/input layers |
