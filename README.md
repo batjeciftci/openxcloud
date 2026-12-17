@@ -19,7 +19,7 @@ C++17 all the way down: no Chromium, no Electron, no browser runtime. Hardware v
 through NDL/SS4S, raw evdev controllers, adaptive bitrate, and a floating picture-in-picture window
 while you browse. The same core is built to grow onto Samsung Tizen and Android TV/Android.
 
-**Status: public pre-release 0.1.11.** Verified on LG OLED65G45LW (webOS 11.2.0); webOS 4.x ARMv7 is
+**Status: public pre-release 0.2.0.** Verified on LG OLED65G45LW (webOS 11.2.0); webOS 4.x ARMv7 is
 the primary cross-build target and end-to-end TV verification is still pending. `1.0.0` is the first
 stable release once that legacy hardware pass completes.
 

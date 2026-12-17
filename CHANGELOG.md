@@ -8,6 +8,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-17
+
 ### Changed
 
 - Selecting the console or cloud game that is already active, including while browsing in
@@ -342,3 +344,6 @@ boost and post-stream feedback dialog. No fake toggles were added.
 
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
+
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/batjeciftci/openxcloud/compare/v0.1.11...v0.2.0
