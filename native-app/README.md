@@ -23,9 +23,10 @@ Hexagonal ports-and-adapters architecture, enforced by CMake target boundaries a
 | Path | Role |
 |---|---|
 | `core/domain/` | Pure C++17 semantic types: Game, GamePass, Console, Session, PlayerProfile, Gamepad, UiAction, StreamStats snapshot, errors. No OS/JSON/wire names, no atomics. |
-| `core/ports/` | Port interfaces: Auth, SessionAuth, Catalog, Session, Signaling, Transport, media sinks, AudioDecoder, Input, Window, Storage, HTTP, Clock, Log, Artwork, Diagnostics. |
-| `core/application/` | Pure use cases/policy: catalog merge/multi-select AND filter facets/per-facet counts/search/recent, vertical grid scroll and lookahead window math, shell focus normalization, navigation focus, link-aware network policy/stream metrics/HUD formatting, paused-background suppression and NDL v2 audio fallback policy, settings policy, diagnostics redaction and semantic action validation/lease/rate limiting. |
+| `core/ports/` | Port interfaces: Auth, SessionAuth, Catalog, Session, Signaling, Transport, media sinks, AudioDecoder, Input, Window, Storage, HTTP, Clock, Log, Artwork, Diagnostics, Update. |
+| `core/application/` | Pure use cases/policy: catalog merge/multi-select AND filter facets/per-facet counts/search/recent, vertical grid scroll and lookahead window math, shell focus normalization, navigation focus, link-aware network policy/stream metrics/HUD formatting, paused-background suppression and NDL v2 audio fallback policy, settings policy, strict version/update decision and opt-in auto-check gate, max-2 paused-expiry toast queue, diagnostics redaction and semantic action validation/lease/rate limiting. |
 | `adapters/protocol/xbox/` | Xbox anti-corruption layer: Auth (`AuthPort` + `SessionAuthPort`), `XboxCatalogClient`, `XboxArtworkClient`, libcurl `CurlHttpClient`, wire parsers/endpoints/SDP-ICE-control envelopes. |
+| `adapters/protocol/update/` | Homebrew release manifest parser and `HomebrewUpdateClient : UpdatePort` over the fixed HTTPS `apps.json` URL with bounded timeout/redirects, strict TLS defaults, no tokens/device data and a fixed release-page URL policy. |
 | `adapters/transport/webrtc/` | libdatachannel peer/session stream, data channels + input reports, RTP NACK/RTX/PLI recovery with bounded maps, `AudioDecoder` (Opus to PCM), partial `StreamSessionAdapter` bridge. |
 | `adapters/platform/webos/` | SS4S/NDL `Ss4sSink`, `SdlWindow`, capability probe/output module selection, network link + UDP receive-buffer probe, `cloudgame_active`, app paths, Luna/Bluetooth pairing helpers, dev-only `executeOneShot` composite capture helper. |
 | `adapters/platform/posix/` | `PosixLog` (`LogPort` + ring buffer) and `PosixClock` (`ClockPort`). |
@@ -234,8 +235,22 @@ into the IPK.
 - Settings (`conf/settings.json`, atomic JSON store): video quality Auto/720p/1080p/1080p
   HQ, frame rate Auto/60/30, max bitrate Auto/fixed, video codec Auto/Compatibility/Higher
   quality, cloud region Auto/discovered, prefer IPv6, audio buffer, stream language, HUD,
-  session logs, controller layout/deadzone, restore defaults (confirmed), sign out
-  (confirmed). Settings opens on row 0 every time.
+  session logs, controller layout/deadzone, Check for updates, Automatic update check
+  (opt-in, default off, preview builds disable automatic network checks), restore defaults
+  (confirmed), sign out (confirmed). Settings opens on row 0 every time. Check for updates
+  compares the build's `XC_APP_VERSION` against the published Homebrew release package id
+  (`io.github.batjeciftci.openxcloud`; preview ids ignored), shows up-to-date / available
+  (latest version + release page action) / error status dialogs in all locales, and can open
+  only the release page URL built from the validated version via webOS Luna browser launch
+  (falling back to Homebrew Channel guidance). Update checks never download/install, never
+  send tokens, account data, device IDs or query secrets, and remote JSON URLs are never
+  opened. Manual checks show the status dialog; automatic checks never open a dialog, run at
+  most once per app session after Home is idle with no active streaming/PiP session, and only
+  show the floating toast once per available version. The floating toast overlay on
+  Home/Library/Consoles/Settings uses the pure max-2 deduped queue with 5 s TTL paused while
+  hidden by modals/overlays/dialogs/full-screen screens, avoids the Settings panel and PiP dock,
+  wraps text, never captures input/focus, and is hidden in full-screen
+  Streaming/Busy/SignIn/Pair/Error.
 - Shell navigation: the top bar has Guide/brand, centered Home / Consoles / Library icons,
   Controllers and profile avatar. The Guide button opens or toggles the Guide sidebar; LB/RB
   (remote CH+/CH-) cycle header entries and Settings categories; in the Library grid LB/RB
@@ -271,18 +286,23 @@ into the IPK.
 cd native-app && ./tests/run-host-tests.sh
 ```
 
-Current host suite: **1178 C++ checks, 0 failures** across five host binaries plus **29 CLI
-checks** (protocol wire parsing + catalog merge/recent, multi-select AND filters/facet counts,
-vertical grid scroll and lookahead windows, shell focus normalization, preview identity +
-sign-in/session/navigation use cases + fake ports + input layout/deadzone + gamepad discovery +
-session URLs/SDP + UUID; pure application tests including session intent resolution, single
-active session replace ordering, start rollback and stop clearing,
-paused-background/audio fallback policy, text-wrap truncation edge cases, and locale
-selector/fallback plus Settings category translations against the real
-`i18n.cpp`; P0 network policy, stream metrics (including cross-window delivery gaps), recovery
-timing, pause/resume control and HUD formatting/redaction tests; production `Ss4sSink` test
-proving background frames do not request keyframes; diagnostics redaction/ring/framing/action/
-lease and Unix-socket request/timeout tests plus mock-bridge CLI wait/scenario tests).
+Current host suite: **1648 C++ checks, 0 failures** across six host binaries plus **29 CLI
+checks** and the preview/release packaging identity test (protocol wire parsing + catalog
+merge/recent, multi-select AND filters/facet counts, vertical grid scroll and lookahead
+windows, shell focus normalization, preview identity + sign-in/session/navigation use cases +
+fake ports + input layout/deadzone + gamepad discovery + session URLs/SDP + UUID; pure
+application tests including session intent resolution, single active session replace ordering,
+start rollback and stop clearing, paused-background/audio fallback policy, text-wrap truncation
+edge cases, and locale selector/fallback plus Settings category translations against the real
+`i18n.cpp`; update version policy `0.2.10 > 0.2.9`, invalid/prerelease rejection, fixed
+release-page URL and automatic-check gate, toast queue TTL/dedupe/max-2/paused-hidden expiry,
+Homebrew `apps.json` fixture parsing (release id only, preview id ignored, malformed/missing
+handling), backwards-compatible settings JSON and all new update translations; P0 network
+policy, stream metrics (including cross-window delivery gaps), recovery timing, pause/resume
+control and HUD formatting/redaction tests; production `Ss4sSink` test proving background
+frames do not request keyframes; diagnostics redaction/ring/framing/action/lease and
+Unix-socket request/timeout tests including update JSON fields plus mock-bridge CLI
+wait/scenario tests).
 `tools/check-core-boundaries.sh` verifies core purity and rejects adapter-to-adapter includes
 except the documented `transport/webrtc -> protocol/xbox` edge; CMake target
 `check-core-boundaries` runs it before building `xc_core`. Cross-build with the webOS toolchain

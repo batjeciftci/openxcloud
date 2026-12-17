@@ -50,7 +50,8 @@ endif ()
 add_library(xc_core STATIC
     core/application/catalog_use_case.cpp
     core/application/diagnostics_redaction.cpp
-    core/application/ui_automation.cpp)
+    core/application/ui_automation.cpp
+    core/application/update_check.cpp)
 target_include_directories(xc_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core)
 target_compile_options(xc_core PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections)
 
@@ -80,6 +81,15 @@ target_include_directories(xc_protocol_xbox PUBLIC
     ${TP}/libdatachannel/deps/json/include)
 target_link_libraries(xc_protocol_xbox PUBLIC xc_core CURL::libcurl Threads::Threads)
 target_compile_options(xc_protocol_xbox PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections)
+
+add_library(xc_update STATIC
+    adapters/protocol/update/homebrew_manifest.cpp
+    adapters/protocol/update/update_client.cpp)
+target_include_directories(xc_update PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${TP}/libdatachannel/deps/json/include)
+target_link_libraries(xc_update PUBLIC xc_core CURL::libcurl)
+target_compile_options(xc_update PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections)
 
 add_library(xc_transport_webrtc STATIC
     adapters/transport/webrtc/audio_decoder.cpp
@@ -177,8 +187,9 @@ add_executable(xcloud-native app/webos/main_webos.cpp)
 target_include_directories(xcloud-native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(xcloud-native PRIVATE
     xc_ui_sdl xc_platform_webos xc_input_evdev xc_input_virtual xc_input_remote
-    xc_diagnostics_local xc_transport_webrtc xc_protocol_xbox xc_storage_file xc_core
+    xc_diagnostics_local xc_transport_webrtc xc_update xc_protocol_xbox xc_storage_file xc_core
     ss4s SDL2 ${CMAKE_DL_LIBS})
+target_compile_definitions(xcloud-native PRIVATE XC_APP_VERSION="${XC_APP_VERSION}")
 target_compile_options(xcloud-native PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections)
 if (XC_PREVIEW_BUILD)
     target_compile_definitions(xcloud-native PRIVATE XC_PREVIEW_BUILD=1)

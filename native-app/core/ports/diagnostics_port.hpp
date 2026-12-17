@@ -39,6 +39,7 @@ struct DiagnosticSettingsView {
     int logs = 0;
     int codec_profile = 0;
     int prefer_ipv6 = 0;
+    int auto_update_check = 0;
     std::string resolution_label;
     std::string fps_label;
     std::string bitrate_label;
@@ -48,6 +49,18 @@ struct DiagnosticSettingsView {
     std::string layout_label;
     std::string deadzone_label;
     std::string region;
+};
+
+struct DiagnosticUpdateView {
+    std::string current_version;
+    bool auto_check = false;
+    bool checking = false;
+    std::string dialog = "none";  // none/checking/up_to_date/available/network_error/server_error/browser_error
+    std::string latest_version;
+    std::string release_url;
+    int toast_count = 0;
+    bool toast_visible = false;
+    std::string toast_text;
 };
 
 struct DiagnosticStreamView {
@@ -110,6 +123,7 @@ struct DiagnosticState {
     DiagnosticFocus focus;
     std::vector<DiagnosticActionView> actions;
     DiagnosticSettingsView settings;
+    DiagnosticUpdateView update;
     DiagnosticStreamView stream;
     DiagnosticInputView input;
     bool signin_waiting = false;

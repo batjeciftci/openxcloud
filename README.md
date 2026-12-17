@@ -63,6 +63,7 @@ Homebrew Channel through the relative `fullDescriptionUrl` in `apps.json`.
 | **Stream tuning** | Better xCloud-inspired controls: cloud region from the account's offering regions, stream language hint, H.264 Main/Baseline preference, opt-in 1080p HQ device profile, capability-first adaptive REMB bitrate with manual cap (capable 1080p60 Auto up to 20 Mbit/s, with Wi-Fi starting at 15 and ramping when clean; legacy 720p30 keeps 15 Mbit/s Ethernet/unknown and 12 Mbit/s Wi-Fi; adapting to loss or delivery-gap stalls; explicit caps win), IPv6 candidate preference with IPv4 fallback, RTT/gap-aware NACK/RTX recovery with bounded queues, and a metadata guard against resolution drops. |
 | **TV-first UI** | Xbox-style dark neutral palette with Signal Lime reserved for active/Play states, large TV-distance type scaled about 1.15x across typography, icons, spacing and panels, filled rounded pills and surfaces (no focus rings), centered Home / Consoles / Library top-bar navigation, logo-only white branding, floating Guide sidebar and Profile menu, floating Settings window with full wrapped labels/values/help (never truncated), five square art-only Jump back in cards, reference-style double-width console/featured row with distinct Series X/S/One console icons and type labels, Home-style square Library cards in a continuous vertically scrolling five-column grid with pinned inline search, keyboard overlay and multi-select AND filter chips, Performance HUD with fps, bitrate, cap, ping, delivery gap, jitter, loss and module-reported video lag, session logs, stall hint, idle warning, confirmations, and a floating PiP with click-to-resume. Paused/background sessions suppress keyframe/PLI, RTCP/REMB, adaptive, RTP recovery and audio work while keepalive continues. |
 | **Controllers and remote** | Up to 4 raw evdev controllers together (DualSense, DualShock 4, Xbox, Switch, third-party) with hotplug, layout/deadzone settings, D-pad/left-stick navigation, and PlayStation prompt glyphs; all active pads' buttons/axes/triggers are sent in parallel in each 60 Hz input report over one ordered input channel. Remote Play lets controllers paired directly to the Xbox stay independent/local while the app's remote input covers up to 4 slots — up to 4 controllers from the TV in parallel; direct-to-console pads stay independent (console/game limits apply; most co-op games cap at 4). Magic Remote pointer hover and TV remote keys. Legacy webOS 4 Bluetooth pairing is built in; webOS 5+ uses the TV Bluetooth UI. |
+| **Update notifications** | Settings > Account > Check for updates runs a manual comparison with the published Homebrew release and shows an up-to-date, update-available or error dialog; when a newer release exists it can open the release page in the TV browser or points you to Homebrew Channel. An opt-in Automatic update check (off by default) runs at most once per app session after Home is idle with no active streaming/PiP session, busy screen, overlay or dialog, never opens a dialog, and shows a floating in-app toast once per version. Notify only: no self-update, no token/device/telemetry data, and preview builds disable automatic checks. |
 | **Localization** | English, Dutch, Turkish, French, German, Spanish, Italian, Portuguese, Polish, and Russian. Every locale is selectable in Settings, with English fallback for missing strings. |
 | **Architecture** | Pure C++17 hexagonal core (`core/domain`, `core/ports`, `core/application`) with inward-only adapters and documented residual port bridges; see [docs/HEXAGONAL.md](docs/HEXAGONAL.md). |
 
@@ -89,6 +90,13 @@ Network facts, stated plainly:
   Microsoft's image CDN.
 - Remote Play WebRTC gathers NAT-traversal candidates through public STUN servers (Google and
   Cloudflare). No OpenXCloud relay or account server is involved.
+- Update checks fetch only the fixed published Homebrew `apps.json` manifest from GitHub over
+  HTTPS (`releases/latest/download/apps.json`) and send no account data, tokens, device IDs,
+  telemetry or query secrets. Manual checking is the default and shows a status dialog; the
+  opt-in Automatic update check never opens a dialog, runs at most once per app session after
+  Home is idle with no active streaming/PiP session, and is disabled in preview builds. The
+  checker never downloads or installs updates and never opens URLs from remote JSON; the only
+  page it can open is the fixed release page built from the validated version.
 
 Diagnostic logging is local and opt-in: create `conf/debug` or set `XS_DEBUG=1` to enable debug
 logging, the local `/tmp/xcloud-native.log` file and the local-only diagnostics bridge. The bridge
@@ -124,7 +132,9 @@ builds install side by side with the release app as `io.github.batjeciftci.openx
 `io.github.batjeciftci.openxcloud.preview_<version>_arm.ipk`. Preview builds skip Homebrew
 manifests and keep their own tokens/settings under the preview app's `conf/` directory: sign in
 separately on the preview app or deliberately seed local test credentials, never print
-secrets, and leave release data untouched. Preview IPKs are local-only and never published to
+secrets, and leave release data untouched. Preview builds disable the opt-in automatic update
+network check; the manual Check for updates action still reads only the release package id.
+Preview IPKs are local-only and never published to
 Homebrew; release app id, IPK filename, paths and Homebrew manifests are unchanged.
 Authoritative/reference screenshots use live TV data with real catalog/library/console/game
 content and PII removed or masked; host fixture renders are development smoke only. See

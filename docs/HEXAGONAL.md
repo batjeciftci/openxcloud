@@ -21,7 +21,8 @@ bridges; the residual wiring is listed under "Known remaining boundaries".
 3. **Adapters implement ports and depend inward.** Shared I/O primitives are ports:
    `HttpPort`, `LogPort`, `StoragePort`, `ClockPort`, `WindowPort`, `ArtworkPort`,
    `SessionAuthPort`, `AuthPort`, `ConsoleControlPort`, `CatalogPort`, `SessionPort`, `SignalingPort`,
-   `TransportPort`, `InputSourcePort`, `MediaSinkPort`, `AudioDecoderPort`, `DiagnosticsPort`.
+   `TransportPort`, `InputSourcePort`, `MediaSinkPort`, `AudioDecoderPort`, `DiagnosticsPort`,
+   `UpdatePort`.
    - `core/ports/log_port.hpp` defines `LogPort` and adapter-facing log formatting; the
      composition root installs `adapters/platform/posix/log.hpp` (`PosixLog`) and adapters never
      include the posix logger.
@@ -29,7 +30,9 @@ bridges; the residual wiring is listed under "Known remaining boundaries".
      `SessionAuthPort` and `ConsoleControlPort`; `CurlHttpClient` implements `HttpPort`; `XboxCatalogClient` implements
      `CatalogPort`; `XboxArtworkClient` implements `ArtworkPort`; `FileStorage` implements
      `StoragePort`; `PosixClock`, `SdlWindow`, `Ss4sSink`, and `AudioDecoder` implement the
-     clock, window, media sink, and audio decoder ports. `LocalDiagnostics : DiagnosticsPort`
+     clock, window, media sink, and audio decoder ports. `HomebrewUpdateClient` implements the
+     narrow `UpdatePort` (fixed HTTPS Homebrew release manifest; pure parser + core version/update
+     decision) and `webos::open_browser_url` launches only validated release page URLs. `LocalDiagnostics : DiagnosticsPort`
      and the debug-only `VirtualInputSource : InputSourcePort` implement the opt-in local
      diagnostics surfaces.
 4. **One platform per binary.** Adapter selection and feature gates stay in the composition root
@@ -91,7 +94,8 @@ input queue and production input handlers; release mode never constructs or star
 | Window and gamepad-exclusive hint | `SdlWindow : WindowPort` (`cloudgame_active` only on webOS >= 8.3 while streaming) |
 | Media output | `Ss4sSink : MediaSinkPort` receives an `AudioDecoder : AudioDecoderPort` constructed in the composition root: H.264 to SS4S/NDL and Opus to PCM inside the sink. `Stream::set_background` drops incoming media/RTCP before `RtcpReceivingSession` and suppresses periodic/ad-hoc keyframe/PLI requests, adaptive windows, REMB and audio decode/feed while its keepalive continues; resume re-applies the bitrate cap once. `Ss4sSink::set_background` also suppresses video/audio feed and keyframe requests. Live PiP is driven by the app loop moving the NDL plane (`set_display_area`); `Stream::set_picture_in_picture` only records its flag. Paused PiP fallback sets both sink and session background after an NDL area failure, and `media_policy.hpp` holds the shared policy plus bounded NDL v2 audio-open fallback |
 | Artwork metadata and images | `ArtService` over `XboxArtworkClient : ArtworkPort` backed by `CurlHttpClient : HttpPort` |
-| Logging and refresh clock | `PosixLog : LogPort` normally (or `DebugLogSink : LogPort` wrapping it in debug mode); `PosixClock : ClockPort` for Home refresh scheduling |
+| Update checker (notify only, no self-update) | `HomebrewUpdateClient : UpdatePort` over the fixed HTTPS Homebrew `apps.json` manifest; pure version/update decision and once-per-session auto-check gate in `core/application/update_check.*`; fixed release page URL built only from the validated version and opened via webOS Luna browser launch |
+| Logging and refresh clock | `PosixLog : LogPort` normally (or `DebugLogSink : LogPort` wrapping it in debug mode); `PosixClock : ClockPort` for Home refresh scheduling and toast expiry |
 | Grid/list focus movement | `navigate_focus` pure grid navigation helper |
 | Remote input | SDL events through `adapters/input/remote/remote_input`; raw gamepads through `EvdevGamepad` callbacks owned by the app loop |
 | Local diagnostics / preview bridge (debug opt-in only) | `LocalDiagnostics : DiagnosticsPort` on `$HOME/conf/diagnostics.sock` (0600 Unix socket, never TCP/LAN), `VirtualInputSource : InputSourcePort`, sanitized state/event hooks, SDL readback + optional webOS capture service; see `docs/DIAGNOSTICS.md` |
@@ -146,7 +150,7 @@ native-app/
       auth_port.hpp session_auth_port.hpp catalog_port.hpp session_port.hpp
       signaling_port.hpp transport_port.hpp media_ports.hpp input_port.hpp
       window_port.hpp storage_port.hpp http_port.hpp clock_port.hpp log_port.hpp
-      artwork_port.hpp diagnostics_port.hpp
+      artwork_port.hpp diagnostics_port.hpp update_port.hpp
     application/                 pure orchestration/policy
       catalog_use_case.*         merge scopes, recent marking, multi-select AND filters, facet counts, search, filter_games, CatalogUseCase
       art_lookahead.hpp          pure next-page and vertical grid scroll/lookahead math for artwork prefetch
@@ -161,6 +165,8 @@ native-app/
       stream_metrics.hpp         bounded-window delivery gap, jitter, loss and recovery estimator
       hud_format.hpp             pure Performance HUD line formatting/redaction
       settings.hpp               SettingsState + effective quality/fps policy and locale list
+      update_check.*             pure strict version parse/compare, update decision, fixed release URL and auto-check gate
+      toast.hpp                  pure max-2 deduped toast queue with injected clock and paused-while-hidden expiry
       diagnostics_redaction.*    pure redaction for tokens/codes/emails/IPs/account identifiers/query secrets
       ui_automation.*            semantic action allow-list, exclusive lease and rate limiter
   adapters/
@@ -171,6 +177,9 @@ native-app/
       catalog.*                  XboxCatalogClient (CatalogPort)
       artwork_client.*           XboxArtworkClient (ArtworkPort) over HttpPort
       http.*                     libcurl helpers + CurlHttpClient (HttpPort)
+    protocol/update/
+      homebrew_manifest.*        pure apps.json parser selecting only the release package id
+      update_client.*            HomebrewUpdateClient (UpdatePort), fixed HTTPS URL, bounded timeout/redirects
     transport/webrtc/
       stream.*                   libdatachannel session/peer, data channels, input reports, link-aware
                                  adaptive bitrate, keepalive loop, background media gate/suppression
@@ -222,9 +231,10 @@ native-app/
 
 | Target | Depends on | Notes |
 |---|---|---|
-| `xc_core` | stdlib only | `core/application/*.cpp` (catalog, diagnostics redaction, UI automation); include path only `core/`; runs `check-core-boundaries` |
+| `xc_core` | stdlib only | `core/application/*.cpp` (catalog, diagnostics redaction, UI automation, update decision); include path only `core/`; runs `check-core-boundaries` |
 | `xc_storage_file` | `xc_core` | atomic file/settings/FileStorage adapter; JSON include internal |
 | `xc_protocol_xbox` | `xc_core`, curl, Threads | protocol ACL; owns `nlohmann/json` include path; no storage link |
+| `xc_update` | `xc_core`, curl | fixed Homebrew release manifest fetch + parser behind `UpdatePort`; JSON include internal; no token/device data |
 | `xc_transport_webrtc` | `xc_core`, `xc_protocol_xbox`, libdatachannel, Opus | allowlisted composition edge for wire helpers; peer/session transport + RTP/Opus + partial session bridge |
 | `xc_diagnostics_local` | `xc_core`, Threads | local Unix-socket diagnostics bridge + bounded ring; no SDL/network link; constructed only in debug mode |
 | `xc_input_evdev` | `xc_core` | raw evdev adapter |
@@ -233,7 +243,7 @@ native-app/
 | `xc_ui_sdl` (webOS) | `xc_core`, SDL2 | renderer/screens/artwork/i18n; stb/qrcodegen/JSON includes internal |
 | `xc_platform_webos` (webOS) | `xc_core`, SS4S, SDL2, dl | Ss4sSink, SdlWindow, capability/network probes, Luna/Bluetooth, dev screenshot helper |
 | `xcloud-native-host` (host) | `xc_transport_webrtc`, `xc_protocol_xbox`, `xc_core`, `xc_storage_file`, Threads | desktop protocol client |
-| `xcloud-native` (webOS) | all adapters + `ss4s`, SDL2 | ships IPK; static libstdc++/libgcc, RPATH `$ORIGIN/../lib`; diagnostics bridge constructed only with debug opt-in |
+| `xcloud-native` (webOS) | all adapters + `ss4s`, SDL2 | ships IPK; static libstdc++/libgcc, RPATH `$ORIGIN/../lib`; diagnostics bridge constructed only with debug opt-in; `XC_APP_VERSION` defines the displayed/compared build version |
 
 UI preview (`app/preview/`) is built by `tools/render-ui-preview.sh` on the host and is
 not linked into shipping binaries. The renderer defaults to the tracked fixture art under

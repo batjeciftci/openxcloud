@@ -1,0 +1,22 @@
+{
+  "name": "settings-update",
+  "timeout": 20,
+  "steps": [
+    {"wait_screen": "home", "timeout": 30},
+    {"wait_idle": true, "timeout": 15},
+    {"act": "tab", "value": "settings"},
+    {"wait_screen": "settings"},
+    {"wait_state": {"focus.id": "setting:video_quality"}},
+    {"act": "page_down"},
+    {"act": "page_down"},
+    {"act": "page_down"},
+    {"wait_state": {"focus.id": "setting:check_for_updates"}},
+    {"checkpoint": "01-settings-update-row"},
+    {"act": "down"},
+    {"wait_state": {"focus.id": "setting:automatic_update_check"}},
+    {"checkpoint": "02-settings-auto-update"},
+    {"act": "back"},
+    {"wait_screen": "home"},
+    {"wait_idle": true}
+  ]
+}

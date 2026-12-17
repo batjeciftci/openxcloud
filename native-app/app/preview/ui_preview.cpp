@@ -197,6 +197,12 @@ int main(int argc, char *argv[]) {
              ui::Icon::Layout, screens::kGroupInput, 0, 4},
             {"Controller deadzone", "4%", "Ignore small stick movement near the center.", false, ui::Icon::Target,
              screens::kGroupInput, 1, 4},
+            {"Check for updates", screens::app_version(),
+             "Checks the latest Homebrew release. OpenXCloud only notifies you and never downloads or installs updates.",
+             true, ui::Icon::Info, screens::kGroupAccount, -1, 0},
+            {"Automatic update check", "Off",
+             "Checks once per app session after Home is idle and shows a notification when an update is available. Off by default.",
+             false, ui::Icon::Info, screens::kGroupAccount, -1, 0, true},
             {"Restore defaults", "Reset", "Reset all settings to their recommended values.", true, ui::Icon::Reset,
              screens::kGroupAccount, -1, 0},
             {"Sign out", "Sign out", "Remove your Microsoft account from this TV.", true, ui::Icon::SignOut,
@@ -565,17 +571,85 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-account", [&] {
             screens::SettingsState v;
-            v.focus = 13;
+            v.focus = 12;
             v.category = screens::kGroupAccount;
             screens::settings(ui, settings_rows, v, &base_home, &base_shell);
         }});
+        shots.push_back({"settings-update-auto", [&] {
+            auto rows = settings_rows;
+            rows[13].value = "On";
+            screens::SettingsState v;
+            v.focus = 13;
+            v.category = screens::kGroupAccount;
+            screens::settings(ui, rows, v, &base_home, &base_shell);
+        }});
         shots.push_back({"settings-confirm", [&] {
             screens::SettingsState v;
-            v.focus = 12;
+            v.focus = 14;
             v.category = screens::kGroupAccount;
             v.confirm_action = 2;
             v.dialog_focus = 1;
             screens::settings(ui, settings_rows, v, &base_home, &base_shell);
+        }});
+        shots.push_back({"settings-update-checking", [&] {
+            screens::SettingsState v;
+            v.focus = 12;
+            v.category = screens::kGroupAccount;
+            v.update_dialog = screens::update_dialog::kChecking;
+            v.update_dialog_focus = 0;
+            v.update_latest_version = "0.2.10";
+            screens::settings(ui, settings_rows, v, &base_home, &base_shell, 0.3);
+        }});
+        shots.push_back({"settings-update-up-to-date", [&] {
+            screens::SettingsState v;
+            v.focus = 12;
+            v.category = screens::kGroupAccount;
+            v.update_dialog = screens::update_dialog::kUpToDate;
+            v.update_dialog_focus = 0;
+            v.update_latest_version = "0.2.1";
+            screens::settings(ui, settings_rows, v, &base_home, &base_shell);
+        }});
+        shots.push_back({"settings-update-available", [&] {
+            screens::SettingsState v;
+            v.focus = 12;
+            v.category = screens::kGroupAccount;
+            v.update_dialog = screens::update_dialog::kAvailable;
+            v.update_dialog_focus = 0;
+            v.update_latest_version = "0.2.10";
+            screens::settings(ui, settings_rows, v, &base_home, &base_shell);
+        }});
+        shots.push_back({"settings-update-error", [&] {
+            screens::SettingsState v;
+            v.focus = 12;
+            v.category = screens::kGroupAccount;
+            v.update_dialog = screens::update_dialog::kNetworkError;
+            v.update_dialog_focus = 1;
+            screens::settings(ui, settings_rows, v, &base_home, &base_shell);
+        }});
+        shots.push_back({"settings-update-browser-error", [&] {
+            screens::SettingsState v;
+            v.focus = 12;
+            v.category = screens::kGroupAccount;
+            v.update_dialog = screens::update_dialog::kBrowserError;
+            v.update_dialog_focus = 0;
+            screens::settings(ui, settings_rows, v, &base_home, &base_shell);
+        }});
+        shots.push_back({"settings-update-server-error", [&] {
+            screens::SettingsState v;
+            v.focus = 12;
+            v.category = screens::kGroupAccount;
+            v.update_dialog = screens::update_dialog::kServerError;
+            v.update_dialog_focus = 0;
+            screens::settings(ui, settings_rows, v, &base_home, &base_shell);
+        }});
+        shots.push_back({"settings-toast", [&] {
+            std::vector<std::string> toasts = {i18n::tr_format("Update {version} available", "0.2.10")};
+            screens::SettingsState v;
+            v.focus = 12;
+            v.category = screens::kGroupAccount;
+            v.toast_height = screens::toast_overlay_height(ui, toasts, false);
+            screens::settings(ui, settings_rows, v, &base_home, &base_shell);
+            screens::toast_overlay(ui, toasts);
         }});
         shots.push_back({"settings-pip", [&] {
             screens::SettingsState v;
@@ -585,12 +659,23 @@ int main(int argc, char *argv[]) {
             screens::settings(ui, settings_rows, v, &base_home, &base_shell);
             screens::pip_overlay(ui, "Sea of Thieves", true, false);
         }});
+        shots.push_back({"settings-pip-toast", [&] {
+            std::vector<std::string> toasts = {i18n::tr_format("Update {version} available", "0.2.10")};
+            screens::SettingsState v;
+            v.focus = 12;
+            v.category = screens::kGroupAccount;
+            v.pip = true;
+            v.toast_height = screens::toast_overlay_height(ui, toasts, true);
+            screens::settings(ui, settings_rows, v, &base_home, &base_shell);
+            screens::pip_overlay(ui, "Sea of Thieves", true, false);
+            screens::toast_overlay(ui, toasts, true);
+        }});
         // Every Settings category in every supported locale: long labels, values, sliders, toggles
         // and help copy must wrap in full without truncation or overlap.
         {
             static const char *const locales[] = {"nl", "tr", "fr", "de", "es", "it", "pt", "pl", "ru"};
             static const char *const cat_ids[] = {"audio", "streaming", "input", "account"};
-            static const int cat_focus[] = {2, 8, 11, 13};
+            static const int cat_focus[] = {2, 8, 11, 12};
             for (const char *locale : locales) {
                 for (int cat = 0; cat < screens::kSettingCategories; cat++) {
                     const std::string lang = locale;
@@ -610,8 +695,58 @@ int main(int argc, char *argv[]) {
                                          i18n::set_language("en");
                                      }});
                 }
+                shots.push_back({std::string("settings-update-auto-") + locale, [&, locale] {
+                                     i18n::set_language(locale);
+                                     auto rows = settings_rows;
+                                     rows[13].value = i18n::tr("On");
+                                     screens::SettingsState v;
+                                     v.focus = 13;
+                                     v.category = screens::kGroupAccount;
+                                     screens::settings(ui, rows, v, &base_home, &base_shell);
+                                     i18n::set_language("en");
+                                 }});
+                shots.push_back({std::string("settings-update-available-") + locale, [&, locale] {
+                                     i18n::set_language(locale);
+                                     screens::SettingsState v;
+                                     v.focus = 12;
+                                     v.category = screens::kGroupAccount;
+                                     v.update_dialog = screens::update_dialog::kAvailable;
+                                     v.update_dialog_focus = 0;
+                                     v.update_latest_version = "0.2.10";
+                                     screens::settings(ui, settings_rows, v, &base_home, &base_shell);
+                                     i18n::set_language("en");
+                                 }});
+                shots.push_back({std::string("home-toast-") + locale, [&, locale] {
+                                     i18n::set_language(locale);
+                                     screens::home(ui, base_home, base_shell);
+                                     screens::toast_overlay(
+                                         ui, {i18n::tr_format("Update {version} available", "0.2.10")});
+                                     i18n::set_language("en");
+                                 }});
             }
         }
+        shots.push_back({"home-toast", [&] {
+            screens::home(ui, base_home, base_shell);
+            screens::toast_overlay(ui, {i18n::tr_format("Update {version} available", "0.2.10")});
+        }});
+        shots.push_back({"home-toast-stack", [&] {
+            screens::home(ui, base_home, base_shell);
+            screens::toast_overlay(ui, {i18n::tr_format("Update {version} available", "0.2.10"),
+                                        i18n::tr_format("Update {version} available", "0.2.11")});
+        }});
+        shots.push_back({"home-pip-toast", [&] {
+            screens::Shell sh = base_shell;
+            sh.session_active = true;
+            screens::home(ui, base_home, sh);
+            screens::pip_overlay(ui, "Sea of Thieves", true, false);
+            screens::toast_overlay(ui, {i18n::tr_format("Update {version} available", "0.2.10")}, true);
+        }});
+        shots.push_back({"library-toast", [&] {
+            screens::Shell sh = base_shell;
+            sh.header_cursor = screens::shell_focus::kLibrary;
+            screens::library(ui, base_library, sh);
+            screens::toast_overlay(ui, {i18n::tr_format("Update {version} available", "0.2.10")});
+        }});
         shots.push_back({"pairing", [&] { screens::pairing(ui, base_pair); }});
         shots.push_back({"pairing-pip", [&] {
             screens::pairing(ui, base_pair);

@@ -29,6 +29,16 @@ out=${TMPDIR:-/tmp}/xcloud-native-host-tests
     tests/test_network_policy.cpp -o "${out}-network"
 "${out}-network"
 
+"$CXX" -std=c++17 -Wall -Wextra -O1 -I . -I core \
+    -I third_party/libdatachannel/deps/json/include \
+    tests/test_update_check.cpp \
+    core/application/update_check.cpp \
+    adapters/protocol/update/homebrew_manifest.cpp \
+    adapters/storage/file/settings_store.cpp \
+    adapters/ui/sdl/i18n.cpp \
+    -o "${out}-update"
+"${out}-update"
+
 "$CXX" -std=c++17 -Wall -Wextra -O1 -pthread -I . -I core \
     tests/test_diagnostics.cpp \
     core/application/diagnostics_redaction.cpp \

@@ -1,0 +1,72 @@
+// Pure version parsing, update decisions and the opt-in automatic-check gate.
+#pragma once
+
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "ports/update_port.hpp"
+
+namespace xs::application {
+
+struct ParsedVersion {
+    std::vector<unsigned int> parts;
+};
+
+// Strict numeric dotted version: optional surrounding ASCII spaces and one optional leading
+// 'v'/'V', then digits separated by dots. Prerelease/build suffixes, empty or leading-zero
+// components and other malformed inputs are rejected.
+std::optional<ParsedVersion> parse_version(std::string_view text);
+int compare_versions(const ParsedVersion &a, const ParsedVersion &b);
+std::string canonical_version(const ParsedVersion &version);
+bool is_valid_version(std::string_view text);
+bool is_newer_version(std::string_view current_version, std::string_view candidate_version);
+
+// Fixed release page URL built only from a validated version; empty when invalid.
+std::string release_page_url(std::string_view version);
+// True only for an exact https release page URL built from a validated version.
+bool is_release_page_url(std::string_view url);
+
+enum class UpdateCheckStatus { UpToDate, Available, Invalid, Error };
+
+struct UpdateInfo {
+    std::string current_version;
+    std::string latest_version;
+    std::string release_url;
+};
+
+struct UpdateCheckResult {
+    UpdateCheckStatus status = UpdateCheckStatus::Error;
+    UpdateInfo info;
+    std::string error_code;
+    bool ok() const {
+        return status == UpdateCheckStatus::UpToDate || status == UpdateCheckStatus::Available;
+    }
+    bool available() const { return status == UpdateCheckStatus::Available; }
+};
+
+// Latest equal/lower/invalid versions are never reported as available.
+UpdateCheckResult evaluate_update(const std::string &current_version, const std::string &latest_version);
+
+// Fetches through the narrow port and maps failures to clean error results.
+UpdateCheckResult check_for_update(ports::UpdatePort &port, const std::string &current_version);
+
+struct UpdateAutoCheckGate {
+    bool enabled = false;
+    bool preview_build = false;
+    bool already_attempted = false;
+    bool check_in_flight = false;
+    bool home_screen = false;
+    bool home_idle = false;
+    bool modal_or_overlay = false;
+    bool streaming_or_busy = false;
+    bool active_session = false;  // stream, session worker, background stream or PiP is active
+};
+
+// Automatic check runs at most once per app session, after Home is idle with no active
+// streaming/PiP session, never in preview builds and never while a modal, overlay, fullscreen
+// stream or busy screen is active.
+bool should_start_auto_update_check(const UpdateAutoCheckGate &gate);
+
+}  // namespace xs::application

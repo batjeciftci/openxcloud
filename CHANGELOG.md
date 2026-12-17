@@ -8,6 +8,33 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Added
+
+- Settings > Account now has a built-in **Check for updates** action: it compares the installed
+  build against the published Homebrew release manifest and shows an up-to-date, update-available
+  or error status dialog. When a newer release exists, the dialog can open the fixed release page
+  in the TV browser or direct you to update through Homebrew Channel. It never downloads or
+  installs updates itself.
+- Opt-in **Automatic update check** setting (off by default and persisted backwards-compatibly):
+  when enabled, it runs at most once per app session after Home is idle, only when no active
+  streaming/PiP session, busy screen, overlay or dialog is present, and never retries
+  automatically after a failure. Preview builds disable automatic checks entirely.
+- Floating in-app update toast on Home, Library, Consoles and Settings: bottom-center above the
+  footer hints, raised rounded icon-and-text card that wraps full messages, shows at most two
+  toasts, dedupes by key, auto-dismisses after five seconds, pauses expiry while hidden by any
+  modal, overlay, dialog or full-screen screen, avoids the Settings panel and PiP dock, and never
+  steals focus or captures input. The manual check always uses the status dialog; the automatic
+  check never opens a dialog and only shows the floating toast once per available version. All
+  new strings are translated across every supported locale.
+- Update checks send no tokens, account data, device IDs or query secrets, use only the fixed
+  published Homebrew manifest URL, and construct the release page URL solely from the validated
+  version. Remote manifest URLs are never opened.
+
+### Changed
+
+- Account settings now lists Check for updates and Automatic update check ahead of Restore
+  defaults and Sign out; existing settings JSON files load with automatic update checking off.
+
 ## [0.2.1] - 2026-12-17
 
 ### Fixed

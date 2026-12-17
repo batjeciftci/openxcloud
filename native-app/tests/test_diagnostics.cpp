@@ -164,12 +164,25 @@ static void test_protocol() {
     ports::DiagnosticState st;
     st.screen = "home";
     st.actions.push_back({"title:1", "A \"quoted\" game", "title", true, false});
+    st.settings.auto_update_check = 1;
+    st.update.current_version = "0.2.1";
+    st.update.latest_version = "0.2.10";
+    st.update.release_url = "https://github.com/batjeciftci/openxcloud/releases/tag/v0.2.10";
+    st.update.toast_visible = true;
+    st.update.toast_text = "Update 0.2.10 available";
     std::string json = json_state(st);
     CHECK(json.find("\"screen\":\"home\"") != std::string::npos);
     CHECK(json.find("\"id\":\"title:1\"") != std::string::npos);
     CHECK(json.find("A \\\"quoted\\\" game") != std::string::npos);
     CHECK(json.find("\"capabilities\":[") != std::string::npos);
     CHECK(json.find("\"stats\":{") != std::string::npos);
+    CHECK(json.find("\"auto_update_check\":1") != std::string::npos);
+    CHECK(json.find("\"update\":{") != std::string::npos);
+    CHECK(json.find("\"dialog\":\"none\"") != std::string::npos);
+    CHECK(json.find("\"latest_version\":\"0.2.10\"") != std::string::npos);
+    CHECK(json.find("\"release_url\":\"https://github.com/batjeciftci/openxcloud/releases/tag/v0.2.10\"") !=
+          std::string::npos);
+    CHECK(json.find("\"toast_visible\":true") != std::string::npos);
 }
 
 static void test_ring() {

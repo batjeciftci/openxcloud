@@ -10,6 +10,7 @@
 #include "adapters/ui/sdl/i18n.hpp"
 #include "core/application/art_lookahead.hpp"
 #include "core/application/text_wrap.hpp"
+#include "core/application/toast.hpp"
 
 #ifndef XC_APP_VERSION
 #define XC_APP_VERSION "dev"
@@ -28,6 +29,7 @@ bool g_ps_hints = false;
 int g_layout_swaps = 0;
 
 const char *T(const char *english) { return i18n::tr(english); }
+const char *app_version() { return XC_APP_VERSION; }
 
 std::string ellipsize(Ui &ui, std::string text, int size, Weight w, int max_w) {
     const std::string ell = "\xE2\x80\xA6";
@@ -274,23 +276,33 @@ void art_rounded(Ui &ui, SDL_Texture *tex, int x, int y, int w, int h, int r, Co
 // ---------------------------------------------------------------------------------------------
 // Confirmation modal and global shell overlays
 // ---------------------------------------------------------------------------------------------
-void draw_confirm_modal(Ui &ui, const char *title, const std::string &body, const char *action, int focus,
-                        Icon icon, bool danger) {
+struct ModalDialogSpec {
+    std::string title;
+    std::string body;
+    std::string primary;
+    std::string secondary;  // empty = single centered primary button
+    Icon icon = Icon::Info;
+    Color icon_color = kAccent;
+    bool primary_danger = false;
+    bool spinner = false;
+};
+
+void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t) {
     const int W = ui.width(), H = ui.height();
     const int w = kDialogW;
     const int max_text_w = w - 2 * kDialogPadX;
     const int title_gap = scaled(4);
-    const auto title_lines = wrap_lines(ui, std::string(T(title)), kTypeModal, max_text_w, Weight::Bold);
-    const auto body_lines = wrap_lines(ui, std::string(T(body.c_str())), kTypeBody, max_text_w, Weight::Regular);
+    const auto title_lines = wrap_lines(ui, spec.title, kTypeModal, max_text_w, Weight::Bold);
+    const auto body_lines = wrap_lines(ui, spec.body, kTypeBody, max_text_w, Weight::Regular);
     const int title_h = wrap_height(ui, title_lines, kTypeModal, title_gap, Weight::Bold);
-    const int body_h = body.empty() ? 0 : wrap_height(ui, body_lines, kTypeBody, title_gap, Weight::Regular);
+    const int body_h = spec.body.empty() ? 0 : wrap_height(ui, body_lines, kTypeBody, title_gap, Weight::Regular);
     const int icon_size = scaled(42);
     const int top_pad = scaled(36);
     const int section_gap = scaled(12);
     const int before_buttons = scaled(20);
     const int bottom_pad = scaled(28);
     const int content_h = top_pad + icon_size + section_gap + title_h +
-                          (body.empty() ? 0 : section_gap + body_h) + before_buttons + kDialogButtonH +
+                          (spec.body.empty() ? 0 : section_gap + body_h) + before_buttons + kDialogButtonH +
                           bottom_pad;
     int h = content_h;
     if (h & 1) h++;
@@ -299,29 +311,63 @@ void draw_confirm_modal(Ui &ui, const char *title, const std::string &body, cons
     ui.fill(0, 0, W, H, kScrimHeavy);
     soft_shadow(ui, x, y, w, h, 160);
     ui.rounded(x, y, w, h, kRadiusSheet, kSurface);
-    const Color ic = danger ? kDangerText : kAccent;
-    ui.icon(icon, W / 2, y + top_pad + icon_size / 2, icon_size, ic);
+    if (spec.spinner) ui.spinner(W / 2, y + top_pad + icon_size / 2, icon_size / 2, t, spec.icon_color);
+    else ui.icon(spec.icon, W / 2, y + top_pad + icon_size / 2, icon_size, spec.icon_color);
     const int title_y = y + top_pad + icon_size + section_gap;
     draw_text_lines(ui, title_lines, W / 2, title_y, kTypeModal, title_gap, kText, Weight::Bold, Align::Center);
-    if (!body.empty()) {
+    if (!spec.body.empty()) {
         const int body_y = title_y + title_h + section_gap;
         draw_text_lines(ui, body_lines, W / 2, body_y, kTypeBody, title_gap, kTextMuted, Weight::Regular,
                         Align::Center);
     }
     const int bw = kDialogButtonW, bh = kDialogButtonH, by = y + h - bottom_pad - bh;
-    const int bx1 = W / 2 - kDialogButtonGap / 2 - bw, bx2 = W / 2 + kDialogButtonGap / 2;
+    const bool two = !spec.secondary.empty();
+    const int bx1 = two ? W / 2 - kDialogButtonGap / 2 - bw : W / 2 - bw / 2;
+    auto draw_button_label = [&](const std::string &label, int bx, Color color) {
+        const int pad = scaled(20);
+        int fs = kTypeCard;
+        std::vector<std::string> lines;
+        if (ui.measure(label, fs, Weight::Bold) <= bw - 2 * pad) {
+            lines.push_back(label);
+        } else {
+            fs = kTypeSmall;
+            lines = wrap_lines(ui, label, fs, bw - 2 * pad, Weight::Bold);
+            if (lines.size() > 2 || wrap_height(ui, lines, fs, scaled(1), Weight::Bold) > bh - scaled(8)) {
+                fs = kTypeCaption;
+                lines = wrap_lines(ui, label, fs, bw - 2 * pad, Weight::Bold);
+            }
+        }
+        const int gap = scaled(1);
+        const int text_h = wrap_height(ui, lines, fs, gap, Weight::Bold);
+        draw_text_lines(ui, lines, bx + bw / 2, by + (bh - text_h) / 2, fs, gap, color, Weight::Bold,
+                        Align::Center);
+    };
     const bool hov_ok = ui.hover(hit::kDialogConfirm, bx1, by, bw, bh);
-    const bool hov_cancel = ui.hover(hit::kDialogCancel, bx2, by, bw, bh);
-    const bool f_ok = focus == 0;
-    if (f_ok) ui.rounded(bx1, by, bw, bh, kRadiusMd, danger ? kDanger : kAccent);
+    const bool f_ok = !two || focus == 0;
+    if (f_ok) ui.rounded(bx1, by, bw, bh, kRadiusMd, spec.primary_danger ? kDanger : kAccent);
     else ui.rounded(bx1, by, bw, bh, kRadiusMd, hov_ok ? kButtonHover : kButton);
-    fit_text(ui, T(action), bx1 + bw / 2, vcenter(ui, by, bh, kTypeCard, Weight::Bold), kTypeCard, kTypeSmall,
-             bw - scaled(24), f_ok ? (danger ? kDangerInk : kAccentInk) : kText, Weight::Bold, Align::Center);
-    const bool f_cancel = focus == 1;
-    if (f_cancel) ui.rounded(bx2, by, bw, bh, kRadiusMd, kText);
-    else ui.rounded(bx2, by, bw, bh, kRadiusMd, hov_cancel ? kButtonHover : kButton);
-    fit_text(ui, T("Cancel"), bx2 + bw / 2, vcenter(ui, by, bh, kTypeCard, Weight::Bold), kTypeCard, kTypeSmall,
-             bw - scaled(24), f_cancel ? Color{17, 18, 19} : kText, Weight::Bold, Align::Center);
+    draw_button_label(spec.primary, bx1, f_ok ? (spec.primary_danger ? kDangerInk : kAccentInk) : kText);
+    if (two) {
+        const int bx2 = W / 2 + kDialogButtonGap / 2;
+        const bool hov_cancel = ui.hover(hit::kDialogCancel, bx2, by, bw, bh);
+        const bool f_cancel = focus == 1;
+        if (f_cancel) ui.rounded(bx2, by, bw, bh, kRadiusMd, kText);
+        else ui.rounded(bx2, by, bw, bh, kRadiusMd, hov_cancel ? kButtonHover : kButton);
+        draw_button_label(spec.secondary, bx2, f_cancel ? Color{17, 18, 19} : kText);
+    }
+}
+
+void draw_confirm_modal(Ui &ui, const char *title, const std::string &body, const char *action, int focus,
+                        Icon icon, bool danger) {
+    ModalDialogSpec spec;
+    spec.title = T(title);
+    spec.body = body.empty() ? std::string() : std::string(T(body.c_str()));
+    spec.primary = T(action);
+    spec.secondary = T("Cancel");
+    spec.icon = icon;
+    spec.icon_color = danger ? kDangerText : kAccent;
+    spec.primary_danger = danger;
+    draw_modal_dialog(ui, spec, focus, 0.0);
 }
 
 std::string console_type_label(const std::string &type) {
@@ -1352,12 +1398,19 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
     const int W = ui.width(), H = ui.height();
     const int w = kSettingsW, h = kSettingsH;
     int x = (W - w) / 2;
-    const int y = (H - h) / 2;
+    int y = (H - h) / 2;
     // With a live PiP window, center the Settings window in the space left of the dock so
     // neither the panel nor its help copy sits under the floating video.
     if (v.pip) {
         const int clear_left = pip_left(W);
         if (clear_left > w) x = (clear_left - w) / 2;
+    }
+    // When a toast is visible, lift the window clear of the stacked toast above the footer hints.
+    if (v.toast_height > 0) {
+        const int toast_bottom = H - kHintBottom - kHintKeyH - kToastBottomGap;
+        const int toast_top = toast_bottom - v.toast_height;
+        const int limit_y = toast_top - kSpace3 - h;
+        y = std::max(scaled(12), std::min(y, limit_y));
     }
     const int lw = kSettingsLeftW;
     const int pad = kSettingsPad;
@@ -1506,10 +1559,79 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
     }
 }
 
+namespace update_dialog {
+bool two_buttons(int kind) {
+    return kind == kAvailable || kind == kNetworkError || kind == kServerError;
+}
+
+const char *primary_action_label(int kind) {
+    switch (kind) {
+        case kAvailable: return "Open release page";
+        case kNetworkError:
+        case kServerError: return "Try again";
+        default: return "Close";
+    }
+}
+}  // namespace update_dialog
+
+ModalDialogSpec update_dialog_spec(const SettingsState &v) {
+    ModalDialogSpec spec;
+    const std::string version =
+        v.update_latest_version.empty() ? std::string(app_version()) : v.update_latest_version;
+    spec.primary = T(update_dialog::primary_action_label(v.update_dialog));
+    if (update_dialog::two_buttons(v.update_dialog)) spec.secondary = T("Close");
+    switch (v.update_dialog) {
+        case update_dialog::kChecking:
+            spec.title = T("Checking for updates");
+            spec.body = T("Checking the latest published release.");
+            spec.icon = Icon::Info;
+            spec.icon_color = kAccent;
+            spec.spinner = true;
+            break;
+        case update_dialog::kUpToDate:
+            spec.title = T("Up to date");
+            spec.body = i18n::tr_format("You have the latest version, {version}.", version);
+            spec.icon = Icon::Check;
+            spec.icon_color = kAccent;
+            break;
+        case update_dialog::kAvailable:
+            spec.title = T("Update available");
+            spec.body = i18n::tr_format(
+                "Version {version} is available. Open the release page to update through Homebrew Channel.",
+                version);
+            spec.icon = Icon::Info;
+            spec.icon_color = kAccent;
+            break;
+        case update_dialog::kNetworkError:
+            spec.title = T("Couldn’t check for updates");
+            spec.body = T("Check your internet connection and try again.");
+            spec.icon = Icon::Warning;
+            spec.icon_color = kWarning;
+            break;
+        case update_dialog::kServerError:
+            spec.title = T("Couldn’t check for updates");
+            spec.body = T("The update server returned an unexpected response. Try again later.");
+            spec.icon = Icon::Warning;
+            spec.icon_color = kWarning;
+            break;
+        case update_dialog::kBrowserError:
+            spec.title = T("Couldn’t open the browser");
+            spec.body = T("Update through Homebrew Channel on your TV instead.");
+            spec.icon = Icon::Warning;
+            spec.icon_color = kWarning;
+            break;
+        default:
+            break;
+    }
+    return spec;
+}
+
 void settings(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &v, const Home *backdrop,
-              const Shell *backdrop_shell) {
+              const Shell *backdrop_shell, double t) {
     const int W = ui.width(), H = ui.height();
     const bool confirm = v.confirm_action != 0;
+    const bool update_modal = v.update_dialog != update_dialog::kNone;
+    const bool modal = confirm || update_modal;
 
     // Dimmed Home behind the floating window.
     ui.set_hover_enabled(false);
@@ -1524,8 +1646,8 @@ void settings(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &
     }
     ui.fill(0, 0, W, H, Color{6, 7, 9, 150});
 
-    ui.set_hover_enabled(!confirm);
-    settings_window(ui, rows, v, !confirm);
+    ui.set_hover_enabled(!modal);
+    settings_window(ui, rows, v, !modal);
 
     if (confirm) {
         ui.set_hover_enabled(true);
@@ -1537,6 +1659,11 @@ void settings(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &
             draw_confirm_modal(ui, "Restore defaults?",
                                "Reset all settings to their recommended values.", "Reset", v.dialog_focus,
                                Icon::Reset, false);
+    } else if (update_modal) {
+        ui.set_hover_enabled(true);
+        ModalDialogSpec spec = update_dialog_spec(v);
+        const int focus = update_dialog::two_buttons(v.update_dialog) ? (v.update_dialog_focus == 1 ? 1 : 0) : 0;
+        draw_modal_dialog(ui, spec, focus, t);
     }
 
     Hint hints[5];
@@ -1548,6 +1675,15 @@ void settings(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &
         hints[hn++] = {"LEFT / RIGHT", "Choose"};
         hints[hn++] = {ok, "Confirm"};
         hints[hn++] = {back, "Cancel"};
+    } else if (update_modal) {
+        if (update_dialog::two_buttons(v.update_dialog)) {
+            hints[hn++] = {"LEFT / RIGHT", "Choose"};
+            hints[hn++] = {ok, "Confirm"};
+            hints[hn++] = {back, "Close"};
+        } else {
+            hints[hn++] = {ok, "Close"};
+            hints[hn++] = {back, "Back"};
+        }
     } else if (v.category_focus) {
         hints[hn++] = {"UP / DOWN", "Category"};
         hints[hn++] = {ok, "Open"};
@@ -2011,6 +2147,89 @@ void pip_overlay(Ui &ui, const std::string &title, bool live, bool paused) {
 }
 
 PipRect pip_rect(const Ui &ui) { return dock_geom(ui).video; }
+
+// ---------------------------------------------------------------------------------------------
+// Floating toast overlay (shared by Home, Library, Consoles and Settings)
+// ---------------------------------------------------------------------------------------------
+namespace {
+
+struct ToastBox {
+    int x = 0, y = 0, w = 0, h = 0;
+    std::vector<std::string> lines;
+};
+
+int toast_available_right(const Ui &ui, bool pip) {
+    int right = ui.width() - kMargin;
+    if (pip) {
+        const int left_of_pip = pip_left(ui.width()) - kToastPipGap;
+        if (left_of_pip > kMargin + kToastMinW) right = std::min(right, left_of_pip);
+    }
+    return right;
+}
+
+ToastBox measure_toast_box(Ui &ui, const std::string &text, bool pip) {
+    ToastBox box;
+    const int left = kMargin, right = toast_available_right(ui, pip);
+    const int max_w = std::max(kToastMinW, std::min(kToastMaxW, right - left));
+    const int max_text_w = std::max(1, max_w - 2 * kToastPadX - kToastIcon - kToastGap);
+    box.lines = wrap_lines(ui, text, kTypeBody, max_text_w, Weight::Regular);
+    if (box.lines.empty()) box.lines.push_back(std::string());
+    int natural = 0;
+    for (const auto &line : box.lines) natural = std::max(natural, ui.measure_raw(line, kTypeBody, Weight::Regular));
+    const int text_w = std::min(natural, max_text_w);
+    const int min_w = std::min(kToastMinW, max_w);
+    box.w = std::clamp(text_w + 2 * kToastPadX + kToastIcon + kToastGap, min_w, max_w);
+    if (box.w & 1) box.w++;
+    const int lh = ui.line_height(kTypeBody, Weight::Regular);
+    const int text_h =
+        application::wrapped_text_height(static_cast<int>(box.lines.size()), lh, kToastLineGap);
+    const int content_h = std::max(kToastIcon, text_h);
+    box.h = content_h + 2 * kToastPadY;
+    if (box.h & 1) box.h++;
+    box.x = left + (right - left - box.w) / 2;
+    return box;
+}
+
+std::vector<ToastBox> layout_toasts(Ui &ui, const std::vector<std::string> &messages, bool pip) {
+    std::vector<ToastBox> boxes;
+    if (messages.empty()) return boxes;
+    const int n = std::min<int>(static_cast<int>(messages.size()), application::kMaxToasts);
+    const int start = static_cast<int>(messages.size()) - n;
+    int cursor_bottom = ui.height() - kHintBottom - kHintKeyH - kToastBottomGap;
+    // Newest toast sits at the bottom; older toasts stack upward.
+    for (int i = static_cast<int>(messages.size()) - 1; i >= start; i--) {
+        ToastBox box = measure_toast_box(ui, messages[static_cast<size_t>(i)], pip);
+        box.y = cursor_bottom - box.h;
+        cursor_bottom = box.y - kToastStackGap;
+        boxes.push_back(std::move(box));
+    }
+    return boxes;
+}
+
+}  // namespace
+
+int toast_overlay_height(Ui &ui, const std::vector<std::string> &messages, bool pip) {
+    if (messages.empty()) return 0;
+    const auto boxes = layout_toasts(ui, messages, pip);
+    int h = 0;
+    for (size_t i = 0; i < boxes.size(); i++) {
+        if (i) h += kToastStackGap;
+        h += boxes[i].h;
+    }
+    return h;
+}
+
+void toast_overlay(Ui &ui, const std::vector<std::string> &messages, bool pip) {
+    const auto boxes = layout_toasts(ui, messages, pip);
+    for (const auto &box : boxes) {
+        soft_shadow(ui, box.x, box.y, box.w, box.h, 170);
+        ui.rounded(box.x, box.y, box.w, box.h, kRadiusTile, kSurfaceHigh);
+        ui.icon(Icon::Info, box.x + kToastPadX + kToastIcon / 2, box.y + box.h / 2, kToastIcon, kAccent);
+        const int text_h = wrap_height(ui, box.lines, kTypeBody, kToastLineGap, Weight::Regular);
+        draw_text_lines(ui, box.lines, box.x + kToastPadX + kToastIcon + kToastGap,
+                        box.y + (box.h - text_h) / 2, kTypeBody, kToastLineGap, kText, Weight::Regular);
+    }
+}
 
 // ---------------------------------------------------------------------------------------------
 // Sign in

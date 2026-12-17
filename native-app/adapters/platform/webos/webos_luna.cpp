@@ -8,6 +8,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "core/application/update_check.hpp"
+
 namespace xs::webos {
 
 using nlohmann::json;
@@ -105,6 +107,13 @@ bool parse_luna_ok(const std::string &raw, std::string *error) {
         else *error = "The TV's Bluetooth service did not answer.";
     }
     return false;
+}
+
+bool open_browser_url(const std::string &url) {
+    if (!application::is_release_page_url(url)) return false;
+    const std::string body = "{\"id\":\"com.webos.app.browser\",\"params\":{\"target\":\"" + url + "\"}}";
+    const std::string raw = luna_send("luna://com.webos.applicationManager/launch", body, 2000);
+    return parse_luna_ok(raw, nullptr);
 }
 
 

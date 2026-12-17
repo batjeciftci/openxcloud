@@ -115,9 +115,28 @@ is broken, cut the next PATCH (e.g. `1.0.1`).
   - `iconUri` / `sourceUrl` — hosted icon and repo URL;
   - `fullDescriptionUrl`: relative path to the hosted HTML description published beside
     `apps.json`; the single-app manifest stays manifest schema without this repository field.
-- **In-app updates:** none. The app does not self-update; webOS/Homebrew Channel or manual
-  IPK install handles updates. Settings/tokens live in the app's `conf/` and are preserved
-  across IPK upgrades as long as the app id (`io.github.batjeciftci.openxcloud`) stays the same.
+- **In-app update checker:** notify only. The app never self-updates or downloads/installs an
+  IPK; webOS/Homebrew Channel or manual IPK install still performs updates. Settings > Account >
+  Check for updates runs one manual HTTPS GET of the fixed published Homebrew manifest
+  (`https://github.com/batjeciftci/openxcloud/releases/latest/download/apps.json`), selects only
+  the release package id `io.github.batjeciftci.openxcloud` and reads `manifest.version` (the
+  preview package id and remote URLs are ignored). The pure version policy accepts strict
+  numeric versions with an optional leading `v`, compares them component-wise (so `0.2.10` is
+  newer than `0.2.9`), and ignores equal, lower, prerelease or malformed versions. The installed
+  version comes from the build's `XC_APP_VERSION`. Manual Check for updates is user-initiated
+  and shows a status dialog (up to date, update available with latest version and release page
+  action, or error); the dialog can open only the release page URL built from the validated
+  version (`https://github.com/batjeciftci/openxcloud/releases/tag/v<version>`) in the TV
+  browser, or tells the user to update through Homebrew Channel when the browser cannot be
+  launched. The optional Automatic update check setting defaults to off, persists in
+  `settings.json` backward-compatibly, and is disabled in preview builds. When enabled it runs
+  at most once per app session after Home is idle, only when no active streaming/PiP session,
+  busy screen, overlay or dialog is present, and never retries automatically after a failure.
+  Automatic checks never open a dialog; a newer release only shows a floating toast once per
+  available version. The check sends no tokens, account data, device IDs, telemetry or query
+  secrets and never opens a URL supplied by remote JSON. Settings/tokens live in the app's
+  `conf/` and are preserved across IPK upgrades as long as the app id
+  (`io.github.batjeciftci.openxcloud`) stays the same.
 - **Storage compatibility:** token/settings JSON changes must be backward compatible within
   a MAJOR version (new fields read with defaults, unknown fields ignored). A change that
   cannot read old files without migration requires a MAJOR bump and a documented migration.

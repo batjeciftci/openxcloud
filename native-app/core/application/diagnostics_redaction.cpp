@@ -461,6 +461,11 @@ ports::DiagnosticState sanitize_diagnostic_state(ports::DiagnosticState state,
     for (auto &c : state.input.capabilities) r(c);
     r(state.signin_error);
     r(state.search_query);
+    r(state.update.current_version);
+    r(state.update.dialog);
+    r(state.update.latest_version);
+    r(state.update.release_url);
+    r(state.update.toast_text);
     r(state.pair_status);
     r(state.webos_release);
     return state;

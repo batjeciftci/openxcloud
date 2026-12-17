@@ -21,5 +21,7 @@ bool bt_looks_like_gamepad(const std::string &name, int class_of_device);
 std::vector<BluetoothDevice> parse_bt_devices(const std::string &raw, bool want_paired,
                                               const std::vector<std::string> &evdev_names);
 bool parse_luna_ok(const std::string &raw, std::string *error = nullptr);
+// Launches the TV browser for a validated release page URL only.
+bool open_browser_url(const std::string &url);
 
 }  // namespace xs::webos

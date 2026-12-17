@@ -1,0 +1,47 @@
+#include "adapters/protocol/update/homebrew_manifest.hpp"
+
+#include <string>
+
+#include <nlohmann/json.hpp>
+
+namespace xs::update {
+namespace {
+
+using nlohmann::json;
+
+DomainError error(const char *code) { return DomainError{code, code}; }
+
+Result<ports::LatestRelease> parse_error() {
+    return Result<ports::LatestRelease>::failure(error("update.parse"));
+}
+
+Result<ports::LatestRelease> not_found_error() {
+    return Result<ports::LatestRelease>::failure(error("update.not_found"));
+}
+
+}  // namespace
+
+Result<ports::LatestRelease> parse_homebrew_apps_json(const std::string &body) {
+    const json root = json::parse(body, nullptr, false);
+    if (root.is_discarded() || !root.is_object()) return parse_error();
+    const auto packages = root.find("packages");
+    if (packages == root.end() || !packages->is_array()) return parse_error();
+    for (const auto &package : *packages) {
+        if (!package.is_object()) return parse_error();
+        const auto id = package.find("id");
+        if (id == package.end() || !id->is_string()) return parse_error();
+        const std::string package_id = id->get<std::string>();
+        if (package_id == kPreviewPackageId) continue;  // preview app is never the release lookup target
+        if (package_id != kReleasePackageId) continue;
+        const auto manifest = package.find("manifest");
+        if (manifest == package.end() || !manifest->is_object()) return parse_error();
+        const auto version = manifest->find("version");
+        if (version == manifest->end() || !version->is_string()) return parse_error();
+        const std::string text = version->get<std::string>();
+        if (text.empty()) return parse_error();
+        return ports::LatestRelease{text};
+    }
+    return not_found_error();
+}
+
+}  // namespace xs::update

@@ -36,6 +36,7 @@ struct SettingsState {
     int logs = 0;        // on-stream session log overlay
     int codec_profile = 0;  // 0 Auto, 1 Compatibility (baseline), 2 Higher quality (Main profile first)
     int prefer_ipv6 = 0;    // 0 off, 1 prefer IPv6 server candidates
+    int auto_update_check = 0;  // 0 off, 1 opt-in once-per-session update check
     std::string region;     // preferred xCloud region name, empty = Auto
 
     void defaults() { *this = SettingsState{}; }

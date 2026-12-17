@@ -45,6 +45,7 @@
 #include "adapters/protocol/xbox/catalog.hpp"
 #include "adapters/protocol/xbox/http.hpp"
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
+#include "adapters/protocol/update/update_client.hpp"
 #include "adapters/input/evdev/gamepad_discovery.hpp"
 #include "adapters/input/evdev/input_evdev.hpp"
 #include "adapters/input/remote/remote_input.hpp"
@@ -67,7 +68,9 @@
 #include "core/application/shell_focus.hpp"
 #include "core/application/settings.hpp"
 #include "core/application/sign_in_use_case.hpp"
+#include "core/application/toast.hpp"
 #include "core/application/ui_automation.hpp"
+#include "core/application/update_check.hpp"
 #include "core/domain/input.hpp"
 #include "core/ports/artwork_port.hpp"
 #include "core/ports/auth_port.hpp"
@@ -77,15 +80,27 @@
 #include "core/ports/http_port.hpp"
 #include "core/ports/media_ports.hpp"
 #include "core/ports/storage_port.hpp"
+#include "core/ports/update_port.hpp"
 #include "core/ports/window_port.hpp"
 #include "ss4s.h"
 #include "ss4s/module.h"
+
+#ifndef XC_APP_VERSION
+#define XC_APP_VERSION "dev"
+#endif
 
 using namespace xs;
 using namespace xs::webos;
 
 
 namespace {
+
+constexpr bool kPreviewBuild =
+#if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
+    true;
+#else
+    false;
+#endif
 
 // Debug-only log sink: keeps stderr + on-screen ring behavior and mirrors sanitized records
 // into the local diagnostics bridge when it is enabled.
@@ -142,6 +157,8 @@ std::string setting_slug(const std::string &label) {
     if (label == "Controllers") return "controllers";
     if (label == "Controller layout") return "controller_layout";
     if (label == "Controller deadzone") return "controller_deadzone";
+    if (label == "Check for updates") return "check_for_updates";
+    if (label == "Automatic update check") return "automatic_update_check";
     if (label == "Restore defaults") return "restore_defaults";
     if (label == "Sign out") return "sign_out";
     std::string out;
@@ -207,7 +224,8 @@ struct Settings : SettingsState {
         return kResolutions[std::clamp(resolution, 1, 2)];
     }
     std::vector<screens::SettingRow> rows(bool modern, const std::string &current_region = "",
-                                          const std::vector<std::string> &regions = {}) const {
+                                          const std::vector<std::string> &regions = {},
+                                          const std::string &current_version = {}) const {
         std::string b = kBitrates[bitrate] ? std::to_string(kBitrates[bitrate] / 1000) + " Mbit/s"
                                            : std::string(i18n::tr("Auto"));
         std::string region_value = i18n::tr("Auto");
@@ -240,6 +258,12 @@ struct Settings : SettingsState {
             {"Controller layout", kLayouts[layout],
              "Remap A/B or X/Y for streaming; PS4/PS5 controllers show PlayStation prompts automatically.", false, ui::Icon::Layout, screens::kGroupInput, layout, 4},
             {"Controller deadzone", kDeadzones[deadzone], "Ignore small stick movement near the center.", false, ui::Icon::Target, screens::kGroupInput, deadzone, 4}};
+        out.push_back({"Check for updates", current_version.empty() ? std::string("dev") : current_version,
+                       "Checks the latest Homebrew release. OpenXCloud only notifies you and never downloads or installs updates.",
+                       true, ui::Icon::Info, screens::kGroupAccount, -1, 0});
+        out.push_back({"Automatic update check", auto_update_check ? "On" : "Off",
+                       "Checks once per app session after Home is idle and shows a notification when an update is available. Off by default.",
+                       false, ui::Icon::Info, screens::kGroupAccount, -1, 0, true});
         out.push_back({"Restore defaults", "Reset", "Reset all settings to their recommended values.", true, ui::Icon::Reset, screens::kGroupAccount, -1, 0});
         out.push_back({"Sign out", "Sign out", "Remove your Microsoft account from this TV.", true, ui::Icon::SignOut, screens::kGroupAccount, -1, 0});
         return out;
@@ -261,14 +285,15 @@ public:
         application::SignInUseCase &sign_in, application::CatalogUseCase &catalog,
         application::SessionUseCase &session_use_case, StreamSessionAdapter &stream_adapter,
         ports::StoragePort &storage, ports::ClockPort &clock, ports::WindowPort &window, ports::HttpPort &http,
-        ports::ArtworkPort &artwork, ports::MediaSinkPort &sink, ui::Ui &ui,
+        ports::ArtworkPort &artwork, ports::MediaSinkPort &sink, ports::UpdatePort &update_port, ui::Ui &ui,
         diagnostics::LocalDiagnostics *diagnostics, VirtualInputSource *virtual_input,
-        std::string platform_release)
+        std::string platform_release, std::string current_version)
         : auth_(auth), console_control_(console_control), sign_in_(sign_in), catalog_(catalog),
           session_use_case_(session_use_case),
           stream_adapter_(stream_adapter), storage_(storage), clock_(clock), window_(window), http_(http),
-          sink_(sink), ui_(ui), diagnostics_(diagnostics), virtual_input_(virtual_input),
-          platform_release_(std::move(platform_release)),
+          sink_(sink), update_port_(update_port), ui_(ui), diagnostics_(diagnostics),
+          virtual_input_(virtual_input), platform_release_(std::move(platform_release)),
+          current_version_(std::move(current_version)),
           art_(artwork, storage_.cache_path("titles.json"),
                g_modern_tv ? 48u * 1024u * 1024u : 20u * 1024u * 1024u) {
         settings_.load(storage_);
@@ -732,7 +757,19 @@ public:
                 }
             }
         } else if (screen_ == Screen::Settings) {
-            if (settings_confirm_action_ != 0) {
+            if (update_dialog_ != screens::update_dialog::kNone) {
+                st.modal = update_dialog_modal_name(update_dialog_);
+                const bool two = screens::update_dialog::two_buttons(update_dialog_);
+                const int focus = two ? (update_dialog_focus_ == 1 ? 1 : 0) : 0;
+                const std::string primary_label =
+                    i18n::tr(screens::update_dialog::primary_action_label(update_dialog_));
+                add_action("dialog:confirm", primary_label, "dialog", focus == 0, focus == 0);
+                if (two) add_action("dialog:cancel", i18n::tr("Close"), "dialog", focus == 1, focus == 1);
+                st.focus.kind = "dialog";
+                st.focus.id = focus == 0 ? "dialog:confirm" : "dialog:cancel";
+                st.focus.label = focus == 0 ? primary_label : std::string(i18n::tr("Close"));
+                st.focus.path = st.screen + "/dialog/" + st.focus.id;
+            } else if (settings_confirm_action_ != 0) {
                 st.modal = settings_confirm_action_ == 1 ? "settings_sign_out" : "settings_restore_defaults";
                 add_dialog(settings_confirm_action_ == 1 ? "Sign out" : "Reset", settings_dialog_focus_);
             } else if (!settings_rows_.empty()) {
@@ -880,6 +917,7 @@ public:
         sv.logs = settings_.logs;
         sv.codec_profile = settings_.codec_profile;
         sv.prefer_ipv6 = settings_.prefer_ipv6;
+        sv.auto_update_check = settings_.auto_update_check;
         sv.resolution_label = settings_.resolution_label(g_modern_tv);
         sv.fps_label = settings_.fps_label(g_modern_tv);
         int bi = std::clamp(settings_.bitrate, 0, Settings::kBitrateCount - 1);
@@ -891,6 +929,17 @@ public:
         sv.layout_label = Settings::kLayouts[std::clamp(settings_.layout, 0, 3)];
         sv.deadzone_label = Settings::kDeadzones[std::clamp(settings_.deadzone, 0, 3)];
         sv.region = settings_.region;
+
+        auto &upv = st.update;
+        upv.current_version = current_version_;
+        upv.auto_check = settings_.auto_update_check != 0;
+        upv.checking = update_check_running_.load() || update_dialog_ == screens::update_dialog::kChecking;
+        upv.dialog = update_dialog_name(update_dialog_);
+        upv.latest_version = update_latest_version_;
+        upv.release_url = update_dialog_url_;
+        upv.toast_count = toasts_.size();
+        upv.toast_visible = toast_visible_locked() && !toasts_.empty();
+        if (!toasts_.entries().empty()) upv.toast_text = toasts_.entries().back().text;
 
         auto &stv = st.stream;
         stv.active = stream_ != nullptr;
@@ -1011,6 +1060,9 @@ public:
             if (in_stream && current() == Screen::Streaming) maybe_controller_menu();
         }
         if (current() == Screen::Home) maybe_refresh();
+        poll_update_check();
+        if (current() == Screen::Home) maybe_auto_update_check();
+        update_toast_clock();
         if (current() != Screen::Streaming) update_art();
         draw(current(), t);
         if (diagnostics_) {
@@ -1139,7 +1191,8 @@ public:
     }
 
     void refresh_settings_rows() {
-        settings_rows_ = settings_.rows(g_modern_tv, auth_.selected_cloud_region(), auth_.cloud_regions());
+        settings_rows_ =
+            settings_.rows(g_modern_tv, auth_.selected_cloud_region(), auth_.cloud_regions(), current_version_);
         sync_settings_selection_locked();
     }
 
@@ -1283,6 +1336,8 @@ public:
             if (stream_) stream_->cancel();
         }
         finish_worker();
+        update_port_.cancel();
+        if (update_thread_.joinable()) update_thread_.join();
         stop_stream();
         stream_adapter_.set_stream_observer({});
         stop_art_decoder();
@@ -1858,6 +1913,7 @@ private:
             settings_return_screen_ = (screen_ == Screen::Library || screen_ == Screen::Consoles) ? screen_
                                                                                                : Screen::Home;
         }
+        close_update_dialog_locked();
         refresh_settings_rows();
         screen_ = Screen::Settings;
         library_.keyboard_open = false;
@@ -1878,6 +1934,7 @@ private:
                       : Screen::Home;
         settings_confirm_action_ = 0;
         settings_dialog_focus_ = 1;
+        close_update_dialog_locked();
         shell_.confirm = screens::kConfirmNone;
         shell_.overlay = screens::Overlay::None;
         shell_.header_focused = false;
@@ -2523,7 +2580,8 @@ private:
     bool modal_owns_input_locked() const {
         if (screen_ == Screen::Home || screen_ == Screen::Library || screen_ == Screen::Consoles)
             return shell_.overlay != screens::Overlay::None || shell_.confirm != screens::kConfirmNone;
-        if (screen_ == Screen::Settings) return settings_confirm_action_ != 0;
+        if (screen_ == Screen::Settings)
+            return settings_confirm_action_ != 0 || update_dialog_ != screens::update_dialog::kNone;
         if (screen_ == Screen::Pair) return pair_state_.confirm_unpair;
         if (screen_ == Screen::Streaming) return stream_confirm_ != 0;
         return false;
@@ -2754,6 +2812,17 @@ private:
         switch (cur) {
             case Screen::Settings: {
                 std::unique_lock<std::mutex> lock(m_);
+                if (update_dialog_ != screens::update_dialog::kNone) {
+                    if (hit_id == kDialogConfirm) {
+                        update_dialog_focus_ = 0;
+                        settings_key_locked(UiAction::Confirm, lock);
+                    } else if (hit_id == kDialogCancel &&
+                               screens::update_dialog::two_buttons(update_dialog_)) {
+                        update_dialog_focus_ = 1;
+                        settings_key_locked(UiAction::Confirm, lock);
+                    }
+                    return;
+                }
                 if (settings_confirm_action_ != 0) {
                     if (hit_id == kDialogConfirm) {
                         settings_dialog_focus_ = 0;
@@ -3035,6 +3104,8 @@ private:
             LOGI("main", "Cloud region preference: %s", settings_.region.empty() ? "Auto" : settings_.region.c_str());
         } else if (label == "Prefer IPv6") settings_.prefer_ipv6 = (settings_.prefer_ipv6 + dir + 2) % 2;
         else if (label == "Performance HUD") settings_.hud = (settings_.hud + dir + 2) % 2;
+        else if (label == "Automatic update check")
+            settings_.auto_update_check = (settings_.auto_update_check + dir + 2) % 2;
     }
 
     void cycle_controller_setting(int dir) {
@@ -3051,6 +3122,7 @@ private:
             screen_ = Screen::Settings;
             settings_confirm_action_ = 0;
             settings_dialog_focus_ = 1;
+            close_update_dialog_locked();
             shell_.header_focused = false;
             return;
         }
@@ -3127,12 +3199,225 @@ private:
         sync_settings_selection_locked();
     }
 
+    static const char *update_dialog_name(int kind) {
+        switch (kind) {
+            case screens::update_dialog::kChecking: return "checking";
+            case screens::update_dialog::kUpToDate: return "up_to_date";
+            case screens::update_dialog::kAvailable: return "available";
+            case screens::update_dialog::kNetworkError: return "network_error";
+            case screens::update_dialog::kServerError: return "server_error";
+            case screens::update_dialog::kBrowserError: return "browser_error";
+            default: return "none";
+        }
+    }
+
+    static const char *update_dialog_modal_name(int kind) {
+        switch (kind) {
+            case screens::update_dialog::kChecking: return "update_checking";
+            case screens::update_dialog::kUpToDate: return "update_up_to_date";
+            case screens::update_dialog::kAvailable: return "update_available";
+            case screens::update_dialog::kNetworkError:
+            case screens::update_dialog::kServerError: return "update_error";
+            case screens::update_dialog::kBrowserError: return "update_browser_error";
+            default: return "none";
+        }
+    }
+
+    // Caller holds m_: true when the toast overlay may show on the active screen (no modal,
+    // overlay, dialog, keyboard or full-screen busy/streaming surface).
+    bool toast_visible_locked() const {
+        if (shell_.overlay != screens::Overlay::None || shell_.confirm != screens::kConfirmNone) return false;
+        switch (screen_) {
+            case Screen::Home:
+            case Screen::Consoles:
+                return true;
+            case Screen::Library:
+                return !library_.keyboard_open;
+            case Screen::Settings:
+                return settings_confirm_action_ == 0 && update_dialog_ == screens::update_dialog::kNone;
+            default:
+                return false;
+        }
+    }
+
+    void update_toast_clock() {
+        std::lock_guard<std::mutex> lock(m_);
+        toasts_.advance(clock_.monotonic_ms(), toast_visible_locked());
+    }
+
+    void close_update_dialog_locked() {
+        if (update_dialog_ == screens::update_dialog::kChecking) manual_check_pending_ = false;
+        update_dialog_ = screens::update_dialog::kNone;
+        update_dialog_focus_ = 0;
+        update_latest_version_.clear();
+        update_dialog_url_.clear();
+    }
+
+    void apply_update_result_dialog_locked(const application::UpdateCheckResult &result) {
+        if (result.status == application::UpdateCheckStatus::Available) {
+            update_dialog_ = screens::update_dialog::kAvailable;
+            update_latest_version_ = result.info.latest_version;
+            update_dialog_url_ = result.info.release_url;
+        } else if (result.status == application::UpdateCheckStatus::UpToDate) {
+            update_dialog_ = screens::update_dialog::kUpToDate;
+            update_latest_version_ = result.info.current_version;
+            update_dialog_url_.clear();
+        } else {
+            update_dialog_ = (result.error_code == "update.network" || result.error_code == "update.http")
+                                 ? screens::update_dialog::kNetworkError
+                                 : screens::update_dialog::kServerError;
+            update_latest_version_.clear();
+            update_dialog_url_.clear();
+        }
+        // Two-button dialogs default to the safe secondary action (Close).
+        update_dialog_focus_ = screens::update_dialog::two_buttons(update_dialog_) ? 1 : 0;
+    }
+
+    void start_update_check(bool automatic) {
+        bool expected = false;
+        if (!update_check_running_.compare_exchange_strong(expected, true)) return;
+        if (update_thread_.joinable()) update_thread_.join();
+        {
+            std::lock_guard<std::mutex> lock(update_mutex_);
+            update_result_ready_ = false;
+        }
+        LOGI("main", "Update check started (%s)", automatic ? "automatic" : "manual");
+        update_thread_ = std::thread([this, automatic] {
+            application::UpdateCheckResult result;
+            try {
+                result = application::check_for_update(update_port_, current_version_);
+            } catch (const std::exception &e) {
+                result.status = application::UpdateCheckStatus::Error;
+                result.error_code = "update.exception";
+                result.info.current_version = current_version_;
+                LOGW("main", "Update check failed: %s", e.what());
+            } catch (...) {
+                result.status = application::UpdateCheckStatus::Error;
+                result.error_code = "update.exception";
+                result.info.current_version = current_version_;
+            }
+            std::lock_guard<std::mutex> lock(update_mutex_);
+            update_result_ = result;
+            update_result_auto_ = automatic;
+            update_result_ready_ = true;
+        });
+    }
+
+    void start_manual_update_check() {
+        bool running = false;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            manual_check_pending_ = true;
+            update_dialog_ = screens::update_dialog::kChecking;
+            update_dialog_focus_ = 0;
+            update_latest_version_.clear();
+            update_dialog_url_.clear();
+            running = update_check_running_.load();
+        }
+        if (!running) start_update_check(false);
+    }
+
+    void poll_update_check() {
+        application::UpdateCheckResult result;
+        bool auto_origin = false;
+        {
+            std::lock_guard<std::mutex> lock(update_mutex_);
+            if (!update_result_ready_) return;
+            update_result_ready_ = false;
+            result = update_result_;
+            auto_origin = update_result_auto_;
+        }
+        update_check_running_ = false;
+        if (result.ok()) {
+            if (result.available())
+                LOGI("main", "Update available: %s (installed %s)", result.info.latest_version.c_str(),
+                     result.info.current_version.c_str());
+            else
+                LOGI("main", "Update check: up to date (%s)", result.info.current_version.c_str());
+        } else {
+            LOGW("main", "Update check failed: %s", result.error_code.c_str());
+        }
+        std::lock_guard<std::mutex> lock(m_);
+        if (manual_check_pending_) {
+            manual_check_pending_ = false;
+            if (screen_ == Screen::Settings) apply_update_result_dialog_locked(result);
+            return;
+        }
+        if (auto_origin && result.available() && auto_notified_version_ != result.info.latest_version) {
+            auto_notified_version_ = result.info.latest_version;
+            const std::string text = i18n::tr_format("Update {version} available", result.info.latest_version);
+            toasts_.push("update:" + result.info.latest_version, text, clock_.monotonic_ms());
+        }
+    }
+
+    void maybe_auto_update_check() {
+        application::UpdateAutoCheckGate gate;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            gate.enabled = settings_.auto_update_check != 0;
+            gate.preview_build = kPreviewBuild;
+            gate.already_attempted = auto_update_attempted_;
+            gate.check_in_flight = update_check_running_.load();
+            gate.home_screen = screen_ == Screen::Home;
+            gate.home_idle = job_finished_.load() && !after_cancel_;
+            gate.modal_or_overlay =
+                shell_.overlay != screens::Overlay::None || shell_.confirm != screens::kConfirmNone;
+            gate.streaming_or_busy = screen_ == Screen::Streaming || screen_ == Screen::Busy ||
+                                     screen_ == Screen::SignIn || screen_ == Screen::Pair ||
+                                     screen_ == Screen::Error;
+            gate.active_session = stream_ != nullptr || session_overlay_ || pip_live_ || pip_paused_ ||
+                                  session_use_case_.active();
+            if (!application::should_start_auto_update_check(gate)) return;
+            auto_update_attempted_ = true;
+        }
+        start_update_check(true);
+    }
+
+    void activate_update_dialog_locked(std::unique_lock<std::mutex> &lock) {
+        const int kind = update_dialog_;
+        if (!screens::update_dialog::two_buttons(kind) || update_dialog_focus_ == 1) {
+            close_update_dialog_locked();
+            return;
+        }
+        if (kind == screens::update_dialog::kAvailable) {
+            const std::string url = update_dialog_url_;
+            lock.unlock();
+            const bool opened = webos::open_browser_url(url);
+            lock.lock();
+            if (update_dialog_ != screens::update_dialog::kAvailable) return;
+            if (opened) {
+                close_update_dialog_locked();
+            } else {
+                update_dialog_ = screens::update_dialog::kBrowserError;
+                update_dialog_focus_ = 0;
+                update_latest_version_.clear();
+                update_dialog_url_.clear();
+            }
+            return;
+        }
+        if (kind == screens::update_dialog::kNetworkError || kind == screens::update_dialog::kServerError) {
+            lock.unlock();
+            start_manual_update_check();
+            lock.lock();
+        }
+    }
+
     void settings_key(UiAction k) {
         std::unique_lock<std::mutex> lock(m_);
         settings_key_locked(k, lock);
     }
 
     void settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
+        if (update_dialog_ != screens::update_dialog::kNone) {
+            if (k == UiAction::Left || k == UiAction::Right) {
+                if (screens::update_dialog::two_buttons(update_dialog_)) update_dialog_focus_ ^= 1;
+            } else if (k == UiAction::Back || k == UiAction::Exit) {
+                close_update_dialog_locked();
+            } else if (k == UiAction::Confirm) {
+                activate_update_dialog_locked(lock);
+            }
+            return;
+        }
         if (settings_confirm_action_ != 0) {
             if (k == UiAction::Left || k == UiAction::Right) {
                 settings_dialog_focus_ ^= 1;
@@ -3240,6 +3525,11 @@ private:
                 if (label == "Controllers") {
                     lock.unlock();
                     open_controllers();
+                    return;
+                }
+                if (label == "Check for updates") {
+                    lock.unlock();
+                    start_manual_update_check();
                     return;
                 }
                 if (label == "Sign out") {
@@ -3842,6 +4132,7 @@ private:
             settings_category_ = 0;
             settings_category_focus_ = false;
             settings_confirm_action_ = 0;
+            close_update_dialog_locked();
             pair_return_screen_ = Screen::Home;
             for (auto &[k, t] : art_tex_) SDL_DestroyTexture(t);
             art_tex_.clear();
@@ -4533,10 +4824,16 @@ private:
         const bool shell_modal = shell_.overlay != screens::Overlay::None ||
                                  shell_.confirm != screens::kConfirmNone;
         bool pip_modal = pip_active &&
-                         ((screen == Screen::Settings && settings_confirm_action_ != 0) ||
+                         ((screen == Screen::Settings &&
+                           (settings_confirm_action_ != 0 || update_dialog_ != screens::update_dialog::kNone)) ||
                           (screen == Screen::Pair && pair_state_.confirm_unpair) ||
                           ((screen == Screen::Home || screen == Screen::Library ||
                             screen == Screen::Consoles) && shell_modal));
+        std::vector<std::string> toast_messages;
+        if (toast_visible_locked()) {
+            for (const auto &entry : toasts_.entries()) toast_messages.push_back(entry.text);
+        }
+        const int toast_height = screens::toast_overlay_height(ui_, toast_messages, pip_active);
         std::string pip_title = stream_desc_;
         if (avatar_dirty_) {
             if (avatar_) SDL_DestroyTexture(avatar_);
@@ -4586,7 +4883,11 @@ private:
                 sv.dialog_focus = settings_dialog_focus_;
                 sv.pip = pip_active;
                 sv.hint_pad = shell_.hint_pad;
-                screens::settings(ui_, settings_rows_, sv, &home_, &shell_);
+                sv.update_dialog = update_dialog_;
+                sv.update_dialog_focus = update_dialog_focus_;
+                sv.update_latest_version = update_latest_version_;
+                sv.toast_height = toast_height;
+                screens::settings(ui_, settings_rows_, sv, &home_, &shell_, t);
                 break;
             }
             case Screen::Pair: {
@@ -4616,6 +4917,7 @@ private:
             (screen == Screen::Home || screen == Screen::Library || screen == Screen::Consoles ||
              screen == Screen::Settings || screen == Screen::Pair))
             screens::pip_overlay(ui_, pip_title, pip_live, pip_paused);
+        if (!toast_messages.empty()) screens::toast_overlay(ui_, toast_messages, pip_active);
         capture_pending_ui_screenshot(screen);
         SDL_RenderPresent(ui_.renderer());
     }
@@ -4693,12 +4995,28 @@ private:
     ports::WindowPort &window_;
     ports::HttpPort &http_;
     ports::MediaSinkPort &sink_;
+    ports::UpdatePort &update_port_;
     ui::Ui &ui_;
     diagnostics::LocalDiagnostics *diagnostics_ = nullptr;
     VirtualInputSource *virtual_input_ = nullptr;
     std::string platform_release_;
+    std::string current_version_;
     std::thread worker_;
     std::atomic<bool> job_finished_{true};
+    std::thread update_thread_;
+    std::atomic<bool> update_check_running_{false};
+    std::mutex update_mutex_;
+    bool update_result_ready_ = false;
+    application::UpdateCheckResult update_result_;
+    bool update_result_auto_ = false;
+    bool manual_check_pending_ = false;
+    int update_dialog_ = screens::update_dialog::kNone;
+    int update_dialog_focus_ = 0;
+    std::string update_latest_version_;
+    std::string update_dialog_url_;
+    bool auto_update_attempted_ = false;
+    std::string auto_notified_version_;
+    application::ToastState toasts_;
     std::mutex m_;
     Screen screen_ = Screen::Busy;
     screens::SignIn signin_;
@@ -4861,7 +5179,11 @@ int main(int argc, char *argv[]) {
     if (argc > 1) LOGD("main", "Launch parameters present");
 
     http::global_init();
-    if (access("/etc/ssl/certs/ca-certificates.crt", R_OK) == 0) http::set_ca_bundle("/etc/ssl/certs/ca-certificates.crt");
+    std::string ca_bundle;
+    if (access("/etc/ssl/certs/ca-certificates.crt", R_OK) == 0) {
+        ca_bundle = "/etc/ssl/certs/ca-certificates.crt";
+        http::set_ca_bundle(ca_bundle);
+    }
 
     // Capability probe: cloudgame_active window hint only on webOS 8.3+ (not on webOS 4.x).
     std::string release = webos_release();
@@ -4916,6 +5238,7 @@ int main(int argc, char *argv[]) {
         XboxArtworkClient artwork_client(http_client);
         StreamSessionAdapter stream_adapter(auth_client, sink);
         application::SessionUseCase session_use_case(stream_adapter, stream_adapter, stream_adapter);
+        update::HomebrewUpdateClient update_client(ca_bundle);
         PosixClock clock;
 
         ui::Ui ui(window.renderer(), {"/usr/share/fonts", home + "/fonts"});
@@ -4930,8 +5253,8 @@ int main(int argc, char *argv[]) {
         }
         screens::set_logo(logo);
         App app(auth_client, auth_client, sign_in_use_case, catalog_use_case, session_use_case, stream_adapter,
-                storage, clock, window, http_client, artwork_client, sink, ui, diagnostics.get(),
-                virtual_input.get(), release);
+                storage, clock, window, http_client, artwork_client, sink, update_client, ui, diagnostics.get(),
+                virtual_input.get(), release, std::string(XC_APP_VERSION));
         app_ptr = &app;
         if (diagnostics) {
             std::string diag_error;

@@ -13,4 +13,7 @@ std::string language();
 // Returns the translated string, or `english` itself when no translation exists (zero-copy fallback).
 const char *tr(const char *english);
 
+// Translates `english` and replaces every "{version}" placeholder with `version`.
+std::string tr_format(const char *english, const std::string &version);
+
 }  // namespace xs::i18n

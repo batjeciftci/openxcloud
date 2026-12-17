@@ -23,6 +23,8 @@ struct SignIn {
 std::string signin_qr_url(const std::string &uri, const std::string &code);
 void sign_in(ui::Ui &ui, const SignIn &s, double t);
 void set_logo(SDL_Texture *logo);
+// Build-time application version (XC_APP_VERSION, or "dev" when not provided).
+const char *app_version();
 // Button prompts: when a PlayStation controller is the active input, draw Cross/Circle/Square/Triangle
 // glyphs and L1/R1 labels; layout_swaps mirrors the controller_layout remap bits.
 void set_controller_hints(bool playstation, int layout_swaps);
@@ -65,6 +67,21 @@ enum class Overlay { None, Guide, Profile };
 constexpr int kConfirmNone = 0;
 constexpr int kConfirmQuit = 1;
 constexpr int kConfirmSignOut = 2;
+
+namespace update_dialog {
+constexpr int kNone = 0;
+constexpr int kChecking = 1;
+constexpr int kUpToDate = 2;
+constexpr int kAvailable = 3;
+constexpr int kNetworkError = 4;
+constexpr int kServerError = 5;
+constexpr int kBrowserError = 6;
+
+// Shared dialog button policy used by screen drawing, app focus handling and diagnostics.
+bool two_buttons(int kind);
+// English source string for the primary button (pass through xs::i18n::tr).
+const char *primary_action_label(int kind);
+}  // namespace update_dialog
 
 namespace shell_focus {
 constexpr int kGuide = 0;
@@ -175,11 +192,20 @@ struct SettingsState {
     int dialog_focus = 1;
     bool pip = false;
     bool hint_pad = false;
+    int update_dialog = update_dialog::kNone;  // status dialog over the Settings window
+    int update_dialog_focus = 0;               // 0 primary, 1 secondary
+    std::string update_latest_version;
+    int toast_height = 0;  // stacked toast height reserved above the footer hints
 };
 
 const char *setting_group_label(int group);
 void settings(ui::Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &v,
-              const Home *backdrop = nullptr, const Shell *backdrop_shell = nullptr);
+              const Home *backdrop = nullptr, const Shell *backdrop_shell = nullptr, double t = 0.0);
+
+// Shared floating toast overlay drawn after normal screens and PiP. Entries are newest-last;
+// at most two are stacked, wrapping text instead of truncating, with no hit targets or focus.
+int toast_overlay_height(ui::Ui &ui, const std::vector<std::string> &messages, bool pip = false);
+void toast_overlay(ui::Ui &ui, const std::vector<std::string> &messages, bool pip = false);
 
 struct PairDevice {
     std::string name, address;

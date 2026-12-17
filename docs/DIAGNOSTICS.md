@@ -111,7 +111,8 @@ when the platform capture service is available.
 - `screen`: `signin`, `busy`, `home`, `library`, `consoles`, `settings`, `pair`,
   `streaming`, `error`.
 - `modal`: `none`, `home_quit`, `guide`, `profile`, `profile_sign_out`, `settings_sign_out`,
-  `settings_restore_defaults`, `pair_unpair`, `stream_end_session`, `stream_quit_app`,
+  `settings_restore_defaults`, `update_checking`, `update_up_to_date`, `update_available`,
+  `update_error`, `update_browser_error`, `pair_unpair`, `stream_end_session`, `stream_quit_app`,
   `stream_restart_console`.
 - `idle`, `busy`, `loading`, `busy_title`, `busy_detail`, `has_error`, error fields.
 - `focus`: `{path, kind, id, label}` for the focused header entry, Jump back in card, Home lower
@@ -131,14 +132,27 @@ when the platform capture service is available.
 - `actions`: visible semantic actions for the current screen and visible Library scroll viewport, with stable IDs and labels
   (`nav:*` including `nav:consoles`, `search:field`, `search:clear`, `title:<gameId>`,
   `console:<n>`, `featured:<gameId>`, `filter:<slug>` for six multi-select facets, `guide:*`,
-  `profile:*` including `profile:close`, `category:<slug>`, `setting:<slug>`, `key:<KEY>`,
-  `pair:*`, `menu:*`, `dialog:*`, `action:*`), plus selected/focused booleans. Only cards in the
+  `profile:*` including `profile:close`, `category:<slug>`, `setting:<slug>` including
+  `setting:check_for_updates` and `setting:automatic_update_check`, `key:<KEY>`, `pair:*`,
+  `menu:*`, `dialog:*`, `action:*`), plus selected/focused booleans. Only cards in the
   visible Library scroll viewport are listed (absolute title IDs follow the scroll offset),
-  Settings lists the active category's rows, and an open Guide/Profile/confirm dialog replaces
-  the background page's actions. While the inline Library keyboard is open it lists all keyboard
-  keys and reports the focused key.
+  Settings lists the active category's rows, and an open Guide/Profile/confirm/update dialog
+  replaces the background page's actions. Update status dialogs expose `dialog:confirm` (primary:
+  `Close`, `Open release page` or `Try again`) and, for available/error dialogs, `dialog:cancel`
+  (`Close`). The selected dialog action is reported in `focus` (`kind: "dialog"`, `id`
+  `dialog:confirm` or `dialog:cancel`, path `<screen>/dialog/<id>`) and mirrored by each action's
+  `focused` boolean; there is no separate update focus field. `update.dialog` identifies the
+  visible status dialog and `update.checking` reports whether a check is in flight. While the
+  inline Library keyboard is open it lists all keyboard keys and reports the focused key.
 - `settings`: all setting indices and visible values (resolution, fps, bitrate, codec, audio buffer,
-  locale, cloud region, IPv6, HUD, logs, controller layout/deadzone).
+  locale, cloud region, IPv6, HUD, logs, controller layout/deadzone, automatic update check).
+- `update`: `current_version`, `auto_check`, `checking`, `dialog` (`none`, `checking`,
+  `up_to_date`, `available`, `network_error`, `server_error`, `browser_error`),
+  `latest_version`, `release_url` (only the fixed release page URL built from a validated
+  version), `toast_count`, `toast_visible` and `toast_text`. Update state is sanitized and
+  contains no account or device identifiers; the toast overlay is informational and hidden
+  (with paused expiry) whenever a modal, overlay, dialog or full-screen screen is active, so
+  automation drives updates through the Settings rows and dialog actions.
 - `stream`: active/streaming/menu/PiP live/paused/background/cloud/item/region/dimensions/codec/
   cap, and `stats` (video frames/bytes/keyframes/audio packets, decoded/errors, dropped audio,
   RTP packets/lost/recovered/nacks/PLIs). `background` reflects the session background flag that
@@ -240,9 +254,11 @@ Supported steps: `wait_screen`, `wait_state`, `wait_idle`, `act` (plus `value`/`
   log overlay).
 
 Step labels/names are sanitized and path traversal is rejected. Example scenarios live in
-`native-app/tools/diagnostics/scenarios/` (`home-settings.json`, `consoles-browse.json`,
-`guide-profile.json`, `library-search-filters.json`, `streaming-menu.json`). The
-`consoles-browse` scenario expects the Consoles screen (`screen: consoles`) before returning
+`native-app/tools/diagnostics/scenarios/` (`home-settings.json`, `settings-update.json`,
+`consoles-browse.json`, `guide-profile.json`, `library-search-filters.json`,
+`streaming-menu.json`). The `settings-update` scenario opens Settings, pages to Account and
+verifies the Check for updates / Automatic update check rows without triggering a network check.
+The `consoles-browse` scenario expects the Consoles screen (`screen: consoles`) before returning
 Home; `guide-profile` opens the Guide via `menu`, opens Profile through the header avatar pointer
 target, then clicks the Sign out row and expects the `profile_sign_out` confirmation (not a
 dismissed overlay), cancels it with Back, and dismisses Profile by clicking outside the panel.
@@ -261,10 +277,14 @@ images into tracked docs as described in the screenshot policy below.
   removed or masked before publication; no synthetic or fixture-data capture is a final
   reference.
 - **Deterministic host fixture renders** (`native-app/tools/render-ui-preview.sh`,
-  `app/preview/ui_preview.cpp` and the tracked fixtures in
+  `native-app/app/preview/ui_preview.cpp` and the tracked fixtures in
   `native-app/tools/preview/fixtures/`) are for fast development smoke and layout checks
-  only. They use placeholder identity and fixture art/avatar and must not be published as
-  authoritative references.
+  only. They use placeholder identity and fixture art/avatar, perform no network requests and
+  must not be published as authoritative references. Update-related preview states cover the
+  Settings update rows, status dialogs, localized long strings, toasts on Home/Library/Settings,
+  stacked toasts and PiP-safe placement (`settings-update-*`, `home-toast*`, `library-toast`,
+  `settings-toast`, `settings-pip-toast`, `home-pip-toast`). Preview build binaries also disable
+  the opt-in automatic update check network call entirely.
 - Raw captures and inspection artifacts stay under the git-ignored `.local/` directory.
   Only selected, audited, compressed images may be copied into tracked docs/assets. Record
   the source with each published image (TV model, webOS version, build/app id, capture mode

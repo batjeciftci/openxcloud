@@ -410,9 +410,25 @@ std::string json_state(const ports::DiagnosticState &s) {
         st += join_field("codec_profile", std::to_string(s.settings.codec_profile), f);
         st += join_field("codec_label", json_quote(s.settings.codec_label), f);
         st += join_field("prefer_ipv6", std::to_string(s.settings.prefer_ipv6), f);
+        st += join_field("auto_update_check", std::to_string(s.settings.auto_update_check), f);
         st += join_field("region", json_quote(s.settings.region), f);
         st += "}";
         out += join_field("settings", st, first);
+    }
+    {
+        bool f = true;
+        std::string update = "{";
+        update += join_field("current_version", json_quote(s.update.current_version), f);
+        update += join_field("auto_check", json_bool(s.update.auto_check), f);
+        update += join_field("checking", json_bool(s.update.checking), f);
+        update += join_field("dialog", json_quote(s.update.dialog), f);
+        update += join_field("latest_version", json_quote(s.update.latest_version), f);
+        update += join_field("release_url", json_quote(s.update.release_url), f);
+        update += join_field("toast_count", std::to_string(s.update.toast_count), f);
+        update += join_field("toast_visible", json_bool(s.update.toast_visible), f);
+        update += join_field("toast_text", json_quote(s.update.toast_text), f);
+        update += "}";
+        out += join_field("update", update, first);
     }
     {
         bool f = true;

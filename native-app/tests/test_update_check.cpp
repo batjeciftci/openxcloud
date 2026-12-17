@@ -1,0 +1,438 @@
+// Host tests for the pure update checker, toast queue, manifest parser, settings persistence
+// and update UI translations. No network, curl, threads or wall-clock calls.
+#include <cstdio>
+#include <cstring>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "adapters/protocol/update/homebrew_manifest.hpp"
+#include "adapters/storage/file/settings_store.hpp"
+#include "adapters/ui/sdl/i18n.hpp"
+#include "core/application/settings.hpp"
+#include "core/application/toast.hpp"
+#include "core/application/update_check.hpp"
+#include "core/ports/update_port.hpp"
+
+using namespace xs;
+
+static int g_fail = 0, g_checks = 0;
+
+#define CHECK(cond)                                                              \
+    do {                                                                         \
+        g_checks++;                                                              \
+        if (!(cond)) {                                                           \
+            g_fail++;                                                            \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);      \
+        }                                                                        \
+    } while (0)
+
+#define CHECK_EQ(a, b)                                                           \
+    do {                                                                         \
+        g_checks++;                                                              \
+        auto _a = (a);                                                           \
+        auto _b = (b);                                                           \
+        if (!(_a == _b)) {                                                       \
+            g_fail++;                                                            \
+            fprintf(stderr, "FAIL %s:%d: %s == %s\n", __FILE__, __LINE__, #a, #b); \
+        }                                                                        \
+    } while (0)
+
+namespace {
+
+class FakeUpdatePort : public ports::UpdatePort {
+public:
+    std::string version;
+    std::optional<DomainError> error;
+    int calls = 0;
+
+    Result<ports::LatestRelease> fetch_latest_release() override {
+        calls++;
+        if (error) return Result<ports::LatestRelease>::failure(*error);
+        return ports::LatestRelease{version};
+    }
+};
+
+}  // namespace
+
+static void test_version_parsing_and_compare() {
+    using namespace application;
+    CHECK(parse_version("0.2.1").has_value());
+    CHECK(parse_version("v0.2.1").has_value());
+    CHECK(parse_version("  V1.2.3  ").has_value());
+    CHECK(!parse_version("").has_value());
+    CHECK(!parse_version("v").has_value());
+    CHECK(!parse_version("0.2.1-rc.1").has_value());
+    CHECK(!parse_version("0.2.1+build").has_value());
+    CHECK(!parse_version("0.2.").has_value());
+    CHECK(!parse_version(".2.1").has_value());
+    CHECK(!parse_version("0..1").has_value());
+    CHECK(!parse_version("0.2.x").has_value());
+    CHECK(!parse_version("vv0.2.1").has_value());
+    CHECK(!parse_version("0.02.1").has_value());
+    CHECK(!parse_version("0.2000000000.1").has_value());
+    const auto two_part = parse_version("0.2");
+    CHECK(two_part.has_value());
+    if (two_part) CHECK_EQ(two_part->parts.size(), size_t{2});
+
+    CHECK(is_newer_version("0.2.1", "0.2.2"));
+    CHECK(is_newer_version("0.2.9", "0.2.10"));
+    CHECK(is_newer_version("0.2.1", "0.3.0"));
+    CHECK(is_newer_version("0.2.1", "1.0.0"));
+    CHECK(is_newer_version("0.2.1", "v0.2.2"));
+    CHECK(!is_newer_version("0.2.10", "0.2.9"));
+    CHECK(!is_newer_version("0.2.1", "0.2.1"));
+    CHECK(!is_newer_version("0.2.1", "0.2.1.0"));
+    CHECK(!is_newer_version("0.2.1", "0.2.2-rc.1"));
+    CHECK(!is_newer_version("0.2.1", "latest"));
+    CHECK(!is_newer_version("dev", "0.2.2"));
+    CHECK(is_newer_version("0.2", "0.2.0.1"));
+    CHECK(!is_newer_version("0.2", "0.2.0"));
+
+    CHECK_EQ(canonical_version(*parse_version("v0.2.10")), std::string("0.2.10"));
+    CHECK_EQ(std::string(release_page_url("v0.2.10")),
+             std::string("https://github.com/batjeciftci/openxcloud/releases/tag/v0.2.10"));
+    CHECK_EQ(std::string(release_page_url("0.2.2")),
+             std::string("https://github.com/batjeciftci/openxcloud/releases/tag/v0.2.2"));
+    CHECK(release_page_url("0.2.2-rc.1").empty());
+    CHECK(release_page_url("javascript:alert(1)").empty());
+    CHECK(release_page_url("0.2.2/x").empty());
+    CHECK(is_release_page_url("https://github.com/batjeciftci/openxcloud/releases/tag/v0.2.10"));
+    CHECK(!is_release_page_url("https://evil.example/batjeciftci/openxcloud/releases/tag/v0.2.10"));
+    CHECK(!is_release_page_url("http://github.com/batjeciftci/openxcloud/releases/tag/v0.2.10"));
+    CHECK(!is_release_page_url("https://github.com/batjeciftci/openxcloud/releases/tag/v0.2.10?x=1"));
+    CHECK(!is_release_page_url("https://github.com/batjeciftci/openxcloud/releases/tag/v0.2.02"));
+}
+
+static void test_update_decisions_and_port_mapping() {
+    using namespace application;
+    auto newer = evaluate_update("0.2.1", "0.2.10");
+    CHECK(newer.status == UpdateCheckStatus::Available);
+    CHECK(newer.available());
+    CHECK(newer.ok());
+    CHECK_EQ(newer.info.current_version, std::string("0.2.1"));
+    CHECK_EQ(newer.info.latest_version, std::string("0.2.10"));
+    CHECK_EQ(newer.info.release_url,
+             std::string("https://github.com/batjeciftci/openxcloud/releases/tag/v0.2.10"));
+
+    auto same = evaluate_update("0.2.1", "v0.2.1");
+    CHECK(same.status == UpdateCheckStatus::UpToDate);
+    CHECK(same.ok());
+    CHECK(!same.available());
+    CHECK_EQ(same.info.latest_version, std::string("0.2.1"));
+    CHECK(same.info.release_url.empty());
+
+    auto older = evaluate_update("0.2.10", "0.2.9");
+    CHECK(older.status == UpdateCheckStatus::UpToDate);
+
+    auto invalid_latest = evaluate_update("0.2.1", "0.2.2-rc.1");
+    CHECK(invalid_latest.status == UpdateCheckStatus::Invalid);
+    CHECK(!invalid_latest.ok());
+    CHECK_EQ(invalid_latest.error_code, std::string("update.invalid_version"));
+
+    auto invalid_current = evaluate_update("dev", "0.2.2");
+    CHECK(invalid_current.status == UpdateCheckStatus::Invalid);
+    CHECK_EQ(invalid_current.error_code, std::string("update.invalid_current"));
+
+    FakeUpdatePort port;
+    port.version = "0.2.2";
+    auto ok = check_for_update(port, "0.2.1");
+    CHECK(ok.status == UpdateCheckStatus::Available);
+    CHECK_EQ(port.calls, 1);
+
+    FakeUpdatePort network;
+    network.error = DomainError{"update.network", "update.network"};
+    auto failed = check_for_update(network, "0.2.1");
+    CHECK(failed.status == UpdateCheckStatus::Error);
+    CHECK_EQ(failed.error_code, std::string("update.network"));
+    CHECK(!failed.ok());
+
+    FakeUpdatePort skipped;
+    skipped.version = "0.2.2";
+    auto bad_current = check_for_update(skipped, "dev");
+    CHECK(bad_current.status == UpdateCheckStatus::Invalid);
+    CHECK_EQ(skipped.calls, 0);
+}
+
+static void test_auto_check_gate() {
+    using namespace application;
+    UpdateAutoCheckGate gate;
+    gate.enabled = true;
+    gate.home_screen = true;
+    gate.home_idle = true;
+    CHECK(should_start_auto_update_check(gate));
+
+    auto off = gate;
+    off.enabled = false;
+    CHECK(!should_start_auto_update_check(off));
+    auto preview = gate;
+    preview.preview_build = true;
+    CHECK(!should_start_auto_update_check(preview));
+    auto attempted = gate;
+    attempted.already_attempted = true;
+    CHECK(!should_start_auto_update_check(attempted));
+    auto in_flight = gate;
+    in_flight.check_in_flight = true;
+    CHECK(!should_start_auto_update_check(in_flight));
+    auto not_home = gate;
+    not_home.home_screen = false;
+    CHECK(!should_start_auto_update_check(not_home));
+    auto busy = gate;
+    busy.home_idle = false;
+    CHECK(!should_start_auto_update_check(busy));
+    auto modal = gate;
+    modal.modal_or_overlay = true;
+    CHECK(!should_start_auto_update_check(modal));
+    auto streaming = gate;
+    streaming.streaming_or_busy = true;
+    CHECK(!should_start_auto_update_check(streaming));
+    auto active_session = gate;
+    active_session.active_session = true;
+    CHECK(!should_start_auto_update_check(active_session));
+}
+
+static void test_toast_queue() {
+    using namespace application;
+    ToastState state;
+    CHECK(state.empty());
+    CHECK(state.push("update:0.2.2", "Update 0.2.2 available", 1000));
+    CHECK_EQ(state.size(), 1);
+    CHECK(!state.push("update:0.2.2", "Update 0.2.2 available", 1500));  // dedupe
+    CHECK_EQ(state.size(), 1);
+    CHECK_EQ(state.entries()[0].remaining_ms, kToastInfoTtlMs);  // refreshed by duplicate push
+
+    // TTL runs only while visible.
+    state.advance(2000, true);  // elapsed 500 from 1500 -> 4500
+    CHECK_EQ(state.entries()[0].remaining_ms, int64_t(4500));
+    state.advance(4000, false);  // hidden: paused, no expiry
+    CHECK_EQ(state.entries()[0].remaining_ms, int64_t(4500));
+    state.advance(9000, false);  // still hidden
+    CHECK_EQ(state.size(), 1);
+    CHECK_EQ(state.entries()[0].remaining_ms, int64_t(4500));
+    state.advance(9500, true);  // resume: hidden interval not charged
+    CHECK_EQ(state.entries()[0].remaining_ms, int64_t(4500));
+    state.advance(14000, true);  // 4500 elapsed -> expired
+    CHECK(state.empty());
+
+    // Max two entries; oldest is evicted on a third push.
+    CHECK(state.push("a", "A", 20000, 1000));
+    CHECK(state.push("b", "B", 20000, 1000));
+    CHECK(state.push("c", "C", 20000, 1000));
+    CHECK_EQ(state.size(), 2);
+    CHECK_EQ(state.entries()[0].key, std::string("b"));
+    CHECK_EQ(state.entries()[1].key, std::string("c"));
+    CHECK(!state.push("b", "B2", 20000, 500));  // refresh keeps order, single entry
+    CHECK_EQ(state.entries()[0].text, std::string("B2"));
+    CHECK_EQ(state.entries()[0].remaining_ms, int64_t(500));
+    CHECK(state.dismiss("b"));
+    CHECK_EQ(state.size(), 1);
+    CHECK_EQ(state.entries()[0].key, std::string("c"));
+    state.clear();
+    CHECK(state.empty());
+}
+
+static void test_homebrew_manifest_fixtures() {
+    using namespace update;
+    const char *valid = R"({
+      "packages": [
+        {"id": "io.github.batjeciftci.openxcloud.preview",
+         "manifest": {"id": "io.github.batjeciftci.openxcloud.preview", "version": "9.9.9"}},
+        {"id": "com.example.other", "manifest": {"version": "8.8.8"}},
+        {"id": "io.github.batjeciftci.openxcloud",
+         "manifest": {"id": "io.github.batjeciftci.openxcloud", "version": "0.2.10"}}
+      ]
+    })";
+    auto parsed = parse_homebrew_apps_json(valid);
+    CHECK(parsed.ok());
+    CHECK_EQ(parsed->version, std::string("0.2.10"));
+
+    const char *preview_only = R"({
+      "packages": [{"id": "io.github.batjeciftci.openxcloud.preview",
+                    "manifest": {"version": "0.2.2"}}]
+    })";
+    auto preview = parse_homebrew_apps_json(preview_only);
+    CHECK(!preview.ok());
+    CHECK_EQ(preview.error().code, std::string("update.not_found"));
+
+    const char *malformed = "{not json";
+    auto bad_json = parse_homebrew_apps_json(malformed);
+    CHECK(!bad_json.ok());
+    CHECK_EQ(bad_json.error().code, std::string("update.parse"));
+
+    const char *missing_packages = "{\"packages\":{}}";
+    CHECK_EQ(parse_homebrew_apps_json(missing_packages).error().code, std::string("update.parse"));
+
+    const char *non_string_id = R"({
+      "packages": [{"id": 42, "manifest": {"version": "0.2.2"}}]
+    })";
+    CHECK_EQ(parse_homebrew_apps_json(non_string_id).error().code, std::string("update.parse"));
+
+    const char *object_id = R"({
+      "packages": [{"id": {"name": "release"}, "manifest": {"version": "0.2.2"}}]
+    })";
+    CHECK_EQ(parse_homebrew_apps_json(object_id).error().code, std::string("update.parse"));
+
+    const char *null_id = R"({
+      "packages": [{"id": null, "manifest": {"version": "0.2.2"}}]
+    })";
+    CHECK_EQ(parse_homebrew_apps_json(null_id).error().code, std::string("update.parse"));
+
+    const char *missing_id = R"({
+      "packages": [{"manifest": {"version": "0.2.2"}}]
+    })";
+    CHECK_EQ(parse_homebrew_apps_json(missing_id).error().code, std::string("update.parse"));
+
+    const char *non_object_package = R"({
+      "packages": [null]
+    })";
+    CHECK_EQ(parse_homebrew_apps_json(non_object_package).error().code, std::string("update.parse"));
+
+    const char *non_object_manifest = R"({
+      "packages": [{"id": "io.github.batjeciftci.openxcloud", "manifest": "0.2.2"}]
+    })";
+    CHECK_EQ(parse_homebrew_apps_json(non_object_manifest).error().code, std::string("update.parse"));
+
+    const char *missing_version = R"({
+      "packages": [{"id": "io.github.batjeciftci.openxcloud", "manifest": {}}]
+    })";
+    CHECK_EQ(parse_homebrew_apps_json(missing_version).error().code, std::string("update.parse"));
+
+    const char *numeric_version = R"({
+      "packages": [{"id": "io.github.batjeciftci.openxcloud", "manifest": {"version": 2}}]
+    })";
+    CHECK_EQ(parse_homebrew_apps_json(numeric_version).error().code, std::string("update.parse"));
+
+    const char *empty_version = R"({
+      "packages": [{"id": "io.github.batjeciftci.openxcloud", "manifest": {"version": ""}}]
+    })";
+    CHECK_EQ(parse_homebrew_apps_json(empty_version).error().code, std::string("update.parse"));
+
+    // The preview package is skipped before manifest validation; a valid release package still wins.
+    const char *preview_malformed_ignored = R"({
+      "packages": [
+        {"id": "io.github.batjeciftci.openxcloud.preview", "manifest": "not-an-object"},
+        {"id": "io.github.batjeciftci.openxcloud", "manifest": {"version": "0.2.10"}}
+      ]
+    })";
+    auto ignored_preview = parse_homebrew_apps_json(preview_malformed_ignored);
+    CHECK(ignored_preview.ok());
+    if (ignored_preview.ok()) CHECK_EQ(ignored_preview->version, std::string("0.2.10"));
+
+    const char *preview_malformed_only = R"({
+      "packages": [
+        {"id": "io.github.batjeciftci.openxcloud.preview", "manifest": {"version": 9}}
+      ]
+    })";
+    CHECK_EQ(parse_homebrew_apps_json(preview_malformed_only).error().code,
+             std::string("update.not_found"));
+
+    // Prerelease channel versions are parsed raw and rejected by the pure update decision.
+    const char *prerelease = R"({
+      "packages": [{"id": "io.github.batjeciftci.openxcloud", "manifest": {"version": "0.3.0-rc.1"}}]
+    })";
+    auto pre = parse_homebrew_apps_json(prerelease);
+    CHECK(pre.ok());
+    auto decision = application::evaluate_update("0.2.1", pre->version);
+    CHECK(decision.status == application::UpdateCheckStatus::Invalid);
+}
+
+static void test_settings_backward_compat() {
+    SettingsState state;
+    state.auto_update_check = 1;
+    state.prefer_ipv6 = 1;
+    state.logs = 1;
+    const std::string saved = storage::save_settings_text(state);
+    CHECK(saved.find("\"auto_update_check\": true") != std::string::npos);
+
+    SettingsState loaded;
+    storage::load_settings_text(saved, loaded);
+    CHECK_EQ(loaded.auto_update_check, 1);
+    CHECK_EQ(loaded.prefer_ipv6, 1);
+    CHECK_EQ(loaded.logs, 1);
+
+    // Legacy settings JSON without auto_update_check keeps every existing value and defaults off.
+    const char *legacy = R"({
+      "max_kbps": 15000,
+      "audio_buffer_ms": 60,
+      "resolution": "1080p",
+      "fps": "60",
+      "locale": "de-DE",
+      "hud": true,
+      "controller_layout": 2,
+      "controller_deadzone": 3,
+      "logs": true,
+      "video_codec": "compat",
+      "prefer_ipv6": true,
+      "cloud_region": "weu"
+    })";
+    SettingsState old;
+    old.auto_update_check = 1;  // must be overwritten by the missing key default
+    storage::load_settings_text(legacy, old);
+    CHECK_EQ(old.auto_update_check, 0);
+    CHECK_EQ(old.bitrate, 2);
+    CHECK_EQ(old.audio, 2);
+    CHECK_EQ(old.resolution, 2);
+    CHECK_EQ(old.fps_mode, 1);
+    CHECK_EQ(old.locale, 3);
+    CHECK_EQ(old.hud, 1);
+    CHECK_EQ(old.layout, 2);
+    CHECK_EQ(old.deadzone, 3);
+    CHECK_EQ(old.logs, 1);
+    CHECK_EQ(old.codec_profile, 1);
+    CHECK_EQ(old.prefer_ipv6, 1);
+    CHECK_EQ(old.region, std::string("weu"));
+
+    SettingsState defaults;
+    defaults.defaults();
+    CHECK_EQ(defaults.auto_update_check, 0);
+}
+
+static void test_update_translations() {
+    const char *keys[] = {
+        "Check for updates",
+        "Automatic update check",
+        "Checks the latest Homebrew release. OpenXCloud only notifies you and never downloads or installs updates.",
+        "Checks once per app session after Home is idle and shows a notification when an update is available. Off by default.",
+        "Checking for updates",
+        "Checking the latest published release.",
+        "Up to date",
+        "Update available",
+        "Couldn’t check for updates",
+        "Couldn’t open the browser",
+        "You have the latest version, {version}.",
+        "Version {version} is available. Open the release page to update through Homebrew Channel.",
+        "Check your internet connection and try again.",
+        "The update server returned an unexpected response. Try again later.",
+        "Update through Homebrew Channel on your TV instead.",
+        "Open release page",
+        "Update {version} available",
+    };
+    static const char *const codes[] = {"en-US", "nl-NL", "tr-TR", "fr-FR", "de-DE",
+                                        "es-ES", "it-IT", "pt-PT", "pl-PL", "ru-RU"};
+    for (const char *code : codes) {
+        i18n::set_language(code);
+        for (const char *key : keys) {
+            const char *tr = i18n::tr(key);
+            CHECK(tr != nullptr && *tr);
+            if (std::strcmp(code, "en-US") != 0) CHECK(std::strcmp(tr, key) != 0);
+        }
+    }
+    i18n::set_language("en-US");
+    CHECK_EQ(i18n::tr_format("Update {version} available", "0.2.10"), std::string("Update 0.2.10 available"));
+    i18n::set_language("de-DE");
+    CHECK_EQ(i18n::tr_format("Update {version} available", "0.2.10"), std::string("Update 0.2.10 verfügbar"));
+    CHECK(i18n::tr("Try again") != nullptr);
+    i18n::set_language("en-US");
+}
+
+int main() {
+    test_version_parsing_and_compare();
+    test_update_decisions_and_port_mapping();
+    test_auto_check_gate();
+    test_toast_queue();
+    test_homebrew_manifest_fixtures();
+    test_settings_backward_compat();
+    test_update_translations();
+    printf("%d checks, %d failures\n", g_checks, g_fail);
+    return g_fail == 0 ? 0 : 1;
+}

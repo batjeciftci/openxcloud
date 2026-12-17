@@ -256,6 +256,18 @@ constexpr int kDialogButtonGap = scaled_even(20);
 constexpr int kIdleW = scaled_even(900);
 constexpr int kIdleH = scaled_even(132);
 
+// Floating in-app toast: bottom-center above footer hints, safe symmetric margins, raised card.
+constexpr int kToastMaxW = scaled_even(900);
+constexpr int kToastMinW = scaled(280);
+constexpr int kToastPadX = scaled(20);
+constexpr int kToastPadY = scaled(14);
+constexpr int kToastIcon = scaled(24);
+constexpr int kToastGap = scaled(14);
+constexpr int kToastLineGap = scaled(3);
+constexpr int kToastStackGap = scaled(10);
+constexpr int kToastBottomGap = scaled(12);
+constexpr int kToastPipGap = scaled(16);
+
 // Floating PiP dock: shared width/left so Settings can sit clear of it while a session plays.
 constexpr int kPipMinW = scaled(320);
 constexpr int kPipBaseW = scaled(400);
