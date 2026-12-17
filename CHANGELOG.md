@@ -8,6 +8,13 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Fixed
+
+- Gamepad discovery now enumerates `/dev/input/event*` and identifies pads by evdev capabilities
+  instead of a name/VID-PID allowlist. This accepts Xbox 360/XInput receivers such as the Manba
+  One dongle (`045e:028e`, "Microsoft X-Box 360 pad"), custom-named Bluetooth gamepads, and
+  Developer Mode jails where `/sys/class/input` is unavailable; remotes remain excluded by name.
+
 ## [0.3.0] - 2026-12-17
 
 ### Added

@@ -11,7 +11,6 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
-#include <fstream>
 #include <string>
 #include <vector>
 
@@ -55,15 +54,6 @@
 namespace xs {
 namespace {
 
-std::string read_sysfs_line(const std::string &path) {
-    std::ifstream f(path);
-    if (!f) return "";
-    std::string s;
-    std::getline(f, s);
-    while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
-    return s;
-}
-
 struct AxisRange {
     int min = 0, max = 0, value = 0;
     bool valid = false;
@@ -99,17 +89,15 @@ struct DeviceInfo {
     bool legacy_ps_hid = false;  // webOS 4 generic HID mapping for PS4/PS5 pads (BTN_C/BTN_Z present)
 };
 
-bool evdev_has_gamepad_caps(const std::string &path, const std::string &name, bool *legacy_ps_hid = nullptr) {
-    int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) return false;
+bool evdev_gamepad_caps(int fd, const std::string &name, bool *legacy_ps_hid = nullptr) {
     uint8_t keys[(KEY_MAX / 8) + 1] = {};
     uint8_t axes[(ABS_MAX / 8) + 1] = {};
     bool ok_key = ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys) >= 0;
     bool ok_abs = ioctl(fd, EVIOCGBIT(EV_ABS, sizeof axes), axes) >= 0;
-    close(fd);
-    auto bit = [](const uint8_t *map, int n) { return (map[n / 8] >> (n % 8)) & 1; };
     if (!ok_key || !ok_abs) return false;
-    // Rejects companion nodes of a controller (DualSense touchpad / motion sensors) and remotes.
+    auto bit = [](const uint8_t *map, int n) { return (map[n / 8] >> (n % 8)) & 1; };
+    // Capabilities, not names or USB IDs, identify a pad; XInput dongles often expose only
+    // "Microsoft X-Box 360 pad" (045e:028e) and generic Bluetooth pads use arbitrary names.
     bool gamepad = bit(keys, BTN_SOUTH) && (bit(axes, ABS_X) || bit(axes, ABS_Y));
     if (legacy_ps_hid)
         *legacy_ps_hid = gamepad && is_playstation_gamepad(name) && bit(keys, BTN_C);
@@ -118,7 +106,8 @@ bool evdev_has_gamepad_caps(const std::string &path, const std::string &name, bo
 
 std::vector<DeviceInfo> scan_gamepads() {
     std::vector<DeviceInfo> out;
-    DIR *d = opendir("/sys/class/input");
+    // Enumerate /dev/input directly: Developer Mode jails do not always expose /sys/class/input.
+    DIR *d = opendir("/dev/input");
     if (!d) return out;
     std::vector<std::string> events;
     while (dirent *e = readdir(d)) {
@@ -128,14 +117,16 @@ std::vector<DeviceInfo> scan_gamepads() {
     closedir(d);
     std::sort(events.begin(), events.end());
     for (const auto &ev : events) {
-        std::string base = "/sys/class/input/" + ev + "/device/";
-        std::string name = read_sysfs_line(base + "name");
-        std::string vendor = read_sysfs_line(base + "id/vendor");
-        std::string product = read_sysfs_line(base + "id/product");
-        if (!looks_like_gamepad(name, vendor, product)) continue;
         std::string path = "/dev/input/" + ev;
+        int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) continue;
+        char name_buf[256] = {};
+        if (ioctl(fd, EVIOCGNAME(sizeof name_buf - 1), name_buf) < 0) name_buf[0] = '\0';
+        std::string name = name_buf;
         bool legacy_ps = false;
-        if (!evdev_has_gamepad_caps(path, name, &legacy_ps)) continue;
+        bool gamepad = !is_remote_input_name(name) && evdev_gamepad_caps(fd, name, &legacy_ps);
+        close(fd);
+        if (!gamepad) continue;
         out.push_back({path, name, legacy_ps});
     }
     return out;

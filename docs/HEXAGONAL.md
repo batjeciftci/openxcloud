@@ -299,7 +299,7 @@ for development smoke/layout checks; published screenshot policy is in `docs/DIA
   formatting/recovery timing/pause-resume control tests, the production media-sink background
   policy test, and diagnostics redaction/framing/action/lease/socket tests plus the mock-bridge CLI
   wait/scenario test, with no TV toolchain, SDL, curl or libdatachannel; CMake host build compiles
-  `xcloud-native-host`; cross-build compiles the webOS binary and IPK. Current suite: 1648 C++
+  `xcloud-native-host`; cross-build compiles the webOS binary and IPK. Current suite: 1645 C++
   checks across six host binaries plus 29 CLI checks.
 - `tools/check-core-boundaries.sh` (CMake `check-core-boundaries`) rejects forbidden includes,
   OS/time/atomic I/O and wire vocabulary in `core/`, and rejects adapter-to-adapter includes

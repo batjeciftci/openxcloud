@@ -297,19 +297,16 @@ static void test_input_domain() {
     GamepadState dz = apply_deadzone(stick, 8);
     CHECK_EQ(dz.lx, int16_t(0));
     CHECK_EQ(dz.rx, int16_t(3000));
-    CHECK(looks_like_gamepad("DualSense Wireless Controller", "", ""));
-    CHECK(looks_like_gamepad("Sony Interactive Entertainment DualSense", "054c", "0ce6"));
-    CHECK(looks_like_gamepad("Wireless Controller", "054c", "09cc"));
-    CHECK(looks_like_gamepad("Xbox Wireless Controller", "045e", "0b13"));
-    CHECK(looks_like_gamepad("8BitDo Pro 2", "", ""));
     CHECK(is_playstation_gamepad("DualSense Wireless Controller"));
     CHECK(is_playstation_gamepad("Sony Interactive Entertainment DualSense"));
     CHECK(is_playstation_gamepad("Wireless Controller"));
     CHECK(!is_playstation_gamepad("Xbox Wireless Controller"));
     CHECK(!is_playstation_gamepad("8BitDo Pro 2"));
-    CHECK(!looks_like_gamepad("LGE RCU", "043e", "3001"));
-    CHECK(!looks_like_gamepad("Magic Remote", "", ""));
-    CHECK(!looks_like_gamepad("USB Keyboard", "046d", "c31c"));
+    CHECK(is_remote_input_name("LGE RCU"));
+    CHECK(is_remote_input_name("Magic Remote"));
+    CHECK(is_remote_input_name("Smart Remote RCU Input, LGE Network Input"));
+    CHECK(!is_remote_input_name("Microsoft X-Box 360 pad"));
+    CHECK(!is_remote_input_name("MANBA ONE"));
 }
 
 static void test_restart_console_protocol() {
