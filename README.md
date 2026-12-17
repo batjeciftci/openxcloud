@@ -23,6 +23,28 @@ while you browse. The same core is built to grow onto Samsung Tizen and Android 
 the primary cross-build target and end-to-end TV verification is still pending. `1.0.0` is the first
 stable release once that legacy hardware pass completes.
 
+## Screenshots
+
+Real catalog data captured on LG OLED65G45LW (webOS 11.2.0) with the OpenXCloud 0.2.1 preview
+identity placeholders (`Alex Example`, `Player#1234`, `Living Room`); the cartoon avatar is
+non-personal. Click any image to open the full-size 1920x1080 WebP.
+
+| | |
+|:---:|:---:|
+| [![OpenXCloud Home screen with real catalog art, Jump back in cards and linked console](docs/screenshots/home.webp)](docs/screenshots/home.webp) | [![OpenXCloud Library search for HALO showing live results](docs/screenshots/library-search.webp)](docs/screenshots/library-search.webp) |
+| **Home**: catalog hero, Jump back in cards and Your consoles row | **Library search**: inline search with live results |
+| [![OpenXCloud Consoles tab with a linked Living Room Xbox Series S console](docs/screenshots/consoles.webp)](docs/screenshots/consoles.webp) | [![OpenXCloud Settings Audio and video panel with sliders and wrapped help](docs/screenshots/settings-video.webp)](docs/screenshots/settings-video.webp) |
+| **Consoles**: linked Xbox console with Remote play | **Settings**: Audio & video controls with wrapped help |
+| [![OpenXCloud Guide sidebar over Home with Last played card and Play action](docs/screenshots/guide.webp)](docs/screenshots/guide.webp) | [![OpenXCloud Profile menu with preview placeholder identity and menu actions](docs/screenshots/profile.webp)](docs/screenshots/profile.webp) |
+| **Guide**: floating sidebar with Last played game and quick actions | **Profile**: menu for consoles, controllers, settings and sign out |
+
+[See all 10 real-data screenshots and capture notes -> docs/SCREENSHOTS.md](docs/SCREENSHOTS.md).
+
+Game titles and artwork are third-party, shown for UI demonstration only, and belong to their
+owners. OpenXCloud is an independent community project, not affiliated with or endorsed by
+Microsoft/Xbox, LG/webOS or game publishers. These captures were taken on webOS 11.2.0 and are
+not legacy webOS 4 verification.
+
 ## Why OpenXCloud
 
 | | |
