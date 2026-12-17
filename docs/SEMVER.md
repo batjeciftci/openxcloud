@@ -52,10 +52,12 @@ Additional rules:
    triggers the release workflow (`.github/workflows/release.yml`), which cross-builds
    the IPK and starts a **draft** GitHub release. Review and publish.
 6. Build/CI computes `ipkHash.sha256`, `ipkSize`, `installedSize` and the versioned
-   `ipkUrl` from the built IPK and writes the Homebrew manifest (`tools/make-homebrew.sh`);
-   verify `homebrew/apps.json` (and the published copy) against the release assets.
-7. Publish the IPK + `apps.json` (release assets and/or the Homebrew repo). Verify the
-   manifest hash and size against the downloaded asset.
+   `ipkUrl` from the built IPK and writes the Homebrew manifest (`tools/make-homebrew.sh`),
+   including the repository package's `fullDescriptionUrl` for `full_description.html`; verify
+   `homebrew/apps.json` (and the published copy) against the release assets.
+7. Publish the IPK + `apps.json` + `full_description.html` (and the single-app manifest).
+   Verify the manifest hash and size against the downloaded asset and that the relative
+   `fullDescriptionUrl` resolves beside the published `apps.json`.
 8. Announce/update README status if needed.
 
 Never re-upload or replace the asset of a published tag with different bytes. If the build
@@ -101,7 +103,8 @@ is broken, cut the next PATCH (e.g. `1.0.1`).
 
 - **Distribution channel:** the webOS Homebrew app repository (`apps.json`, `type: native`,
   `rootRequired: false`). Homebrew Channel compares `version` against the installed app and
-  downloads `ipkUrl`; it verifies `ipkHash.sha256` and `ipkSize`.
+  downloads `ipkUrl`; it verifies `ipkHash.sha256` and `ipkSize`, and loads the details page
+  from the package-level `fullDescriptionUrl` (`full_description.html` beside `apps.json`).
 - **Manifest fields to update on every release:**
   - `version` — must match `VERSION`/appinfo/IPK name;
   - `ipkUrl` — real HTTPS URL to the release asset (GitHub Releases URL or stable host),
@@ -109,7 +112,9 @@ is broken, cut the next PATCH (e.g. `1.0.1`).
   - `ipkHash.sha256` — SHA-256 of the exact IPK bytes;
   - `ipkSize` — byte size of the IPK;
   - `installedSize` — sum of installed file sizes (from `make-homebrew.sh`);
-  - `iconUri` / `sourceUrl` — hosted icon and repo URL.
+  - `iconUri` / `sourceUrl` — hosted icon and repo URL;
+  - `fullDescriptionUrl`: relative path to the hosted HTML description published beside
+    `apps.json`; the single-app manifest stays manifest schema without this repository field.
 - **In-app updates:** none. The app does not self-update; webOS/Homebrew Channel or manual
   IPK install handles updates. Settings/tokens live in the app's `conf/` and are preserved
   across IPK upgrades as long as the app id (`io.github.batjeciftci.openxcloud`) stays the same.

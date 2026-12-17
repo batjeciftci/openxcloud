@@ -177,12 +177,27 @@ def stage_release_and_check(root, env, td):
     )
     apps = json.loads((homebrew_out / "apps.json").read_text(encoding="utf-8"))
     manifest = json.loads((homebrew_out / f"{RELEASE_ID}.manifest.json").read_text(encoding="utf-8"))
-    assert apps["packages"][0]["id"] == RELEASE_ID
-    assert apps["packages"][0]["manifest"]["id"] == RELEASE_ID
+    package = apps["packages"][0]
+    assert package["id"] == RELEASE_ID
+    assert package["fullDescriptionUrl"] == "full_description.html"
+    assert package["manifest"]["id"] == RELEASE_ID
+    assert "fullDescriptionUrl" not in package["manifest"]
     assert manifest["id"] == RELEASE_ID
     assert manifest["ipkUrl"] == release_ipk.name
+    assert "fullDescriptionUrl" not in manifest
     assert PREVIEW_ID not in json.dumps(apps) + json.dumps(manifest)
     return release_ipk
+
+
+def check_full_description_asset():
+    html_path = NATIVE_APP / "homebrew" / "full_description.html"
+    assert html_path.is_file()
+    html = html_path.read_text(encoding="utf-8").strip()
+    assert html
+    assert "<html" in html.lower()
+    assert "not affiliated with, endorsed by or sponsored by" in html.lower()
+    assert "\u2014" not in html
+    return html_path
 
 
 def check_build_webos_version_args(root, env):
@@ -236,6 +251,9 @@ def main():
         for name in ("stage-app.sh", "make-ipk.sh", "make-homebrew.sh", "build-webos.sh", "tv-install.sh"):
             shutil.copy2(TOOLS / name, root / "tools" / name)
         shutil.copytree(NATIVE_APP / "webos", root / "webos")
+        html_path = check_full_description_asset()
+        (root / "homebrew").mkdir()
+        shutil.copy2(html_path, root / "homebrew" / "full_description.html")
         for name in ("icon.png", "icon_large.png"):
             shutil.copy2(TOOLS / "preview" / name, root / "tools" / "preview" / name)
         (root / "licenses").mkdir()

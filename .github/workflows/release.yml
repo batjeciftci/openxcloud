@@ -58,6 +58,7 @@ jobs:
             native-app/dist/*.ipk
             native-app/dist/apps.json
             native-app/dist/*.manifest.json
+            native-app/dist/full_description.html
             native-app/homebrew/apps.json
             native-app/homebrew/*.manifest.json
       - name: Draft release
@@ -71,5 +72,6 @@ jobs:
           fi
           gh release create "$GITHUB_REF_NAME" \
             native-app/dist/*.ipk native-app/dist/apps.json native-app/dist/*.manifest.json \
+            native-app/dist/full_description.html \
             --draft --title "OpenXCloud $GITHUB_REF_NAME" \
             --notes "Draft release. Verify IPK hash/size and Homebrew manifest before publishing. Release notes to follow."

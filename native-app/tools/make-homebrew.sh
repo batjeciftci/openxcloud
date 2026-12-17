@@ -186,6 +186,7 @@ repository = {
             "id": app_id,
             "title": info["title"],
             "shortDescription": info.get("appDescription", ""),
+            "fullDescriptionUrl": "full_description.html",
             "iconUri": icon,
             "manifest": manifest,
         }

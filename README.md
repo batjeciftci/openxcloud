@@ -51,7 +51,8 @@ stable release once that legacy hardware pass completes.
 3. Launch the app and complete device-code sign-in.
 
 Release manifests are generated from the exact published IPK bytes (see
-[docs/SEMVER.md](docs/SEMVER.md)).
+[docs/SEMVER.md](docs/SEMVER.md)). Release assets also include `full_description.html`, loaded by
+Homebrew Channel through the relative `fullDescriptionUrl` in `apps.json`.
 
 ## What you get
 

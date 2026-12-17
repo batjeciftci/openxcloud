@@ -53,7 +53,7 @@ override with `WEBOS_TOOLCHAIN`). Run from `native-app/`:
 cmake -S . -B build/host -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build/host --target xcloud-native-host
 ./tools/build-webos.sh "$(cat ../VERSION)"
-# -> dist/io.github.batjeciftci.openxcloud_<version>_arm.ipk, dist/apps.json, homebrew/apps.json
+# -> dist/io.github.batjeciftci.openxcloud_<version>_arm.ipk, dist/apps.json, dist/full_description.html, homebrew/apps.json
 ./tools/build-webos.sh --preview 0.1.11
 # -> dist/io.github.batjeciftci.openxcloud.preview_0.1.11_arm.ipk (local preview build)
 ./tools/tv-install.sh dist/io.github.batjeciftci.openxcloud.preview_0.1.11_arm.ipk
@@ -68,12 +68,14 @@ cmake --build build/host --target xcloud-native-host
 - `tools/make-ipk.sh` writes the ar/tar/gzip with Python for BusyBox compatibility, derives
   the package/app directory and IPK basename from the staged `appinfo.json` id, and ships
   `conf/` as `root:5000` mode `1770`. `appinfo.json` `main` is the ELF binary itself.
-- `tools/make-homebrew.sh` writes the webosbrew `HomebrewRepository` schema and derives
+- `tools/make-homebrew.sh` writes the webosbrew `HomebrewRepository` schema, sets the
+  repository package's `fullDescriptionUrl` to the hosted `full_description.html`, and derives
   `ipkUrl` from the release tag unless a URL base is passed; it validates the IPK filename
   plus the app/package ids inside `data.tar.gz` (`appinfo.json`, `packageinfo.json`) and
   `control.tar.gz` (`Package`) against the release id
   `io.github.batjeciftci.openxcloud`, rejecting preview (`.preview`) or mismatched IPKs even
-  if the file is renamed.
+  if the file is renamed. Release builds copy `homebrew/full_description.html` to
+  `dist/full_description.html`; the single-app manifest keeps manifest fields only.
 - Preview builds accept `--preview` in any position (or `PREVIEW_BUILD=1`), for example
   `./tools/build-webos.sh --preview 0.1.11` or `./tools/build-webos.sh 0.1.11 --preview`.
   They install side by side with the release app under app id

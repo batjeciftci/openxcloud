@@ -134,6 +134,11 @@ else
     tools/make-homebrew.sh "$ipk" homebrew/apps.json
     cp homebrew/apps.json dist/apps.json
     cp homebrew/*.manifest.json dist/
+    if [[ ! -f homebrew/full_description.html ]]; then
+        echo "Missing Homebrew full description asset homebrew/full_description.html" >&2
+        exit 1
+    fi
+    cp homebrew/full_description.html dist/full_description.html
 fi
 
 echo "== Done"
