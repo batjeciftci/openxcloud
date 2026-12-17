@@ -59,9 +59,8 @@ appointed representative at an online or offline event.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement privately
-through the contact listed on the project's GitHub organization/profile
-(see also `SECURITY.md` for private reporting channels). All complaints will be
+reported privately to the maintainer at [info@batuhanciftci.nl](mailto:info@batuhanciftci.nl)
+(see also `SECURITY.md` for private security reporting channels). All complaints will be
 reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the

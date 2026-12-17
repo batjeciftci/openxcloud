@@ -182,6 +182,12 @@ documentation, UI polish, protocol work, and new platform adapters.
 - Planned platform work shares the core and welcomes Samsung Tizen, Android TV/Android, and other
   contributors who want to help revive older TVs.
 
+## Contact
+
+General project questions and maintainer contact: [info@batuhanciftci.nl](mailto:info@batuhanciftci.nl).
+Do not report security vulnerabilities in public issues or discussions; use the private channels in
+[SECURITY.md](SECURITY.md).
+
 ## Disclaimer and licence
 
 OpenXCloud is an independent, non-commercial hobby and community project. It is not affiliated with,

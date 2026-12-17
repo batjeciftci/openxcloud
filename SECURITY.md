@@ -7,8 +7,8 @@ discussions.** Report them privately through GitHub's
 **Security → Report a vulnerability** (Security Advisories) on the repository
 `https://github.com/batjeciftci/openxcloud/security/advisories/new` (replace the owner/repo
 with the final published location if the project name changes; see `PROJECT_NAME.md`).
-If GitHub advisories are unavailable, contact the maintainers privately through the
-contact listed on the repository profile/GitHub organization.
+If GitHub advisories are unavailable, contact the maintainer privately at
+[info@batuhanciftci.nl](mailto:info@batuhanciftci.nl).
 
 Please include:
 
