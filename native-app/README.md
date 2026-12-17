@@ -6,7 +6,7 @@ libdatachannel WebRTC, SS4S/NDL hardware decode, Opus to PCM audio, SDL2-webOS U
 - App id: release `io.github.batjeciftci.openxcloud`; local preview
   `io.github.batjeciftci.openxcloud.preview` (title `OpenXCloud Preview`); binary:
   `bin/xcloud-native`
-- Version: `0.2.0` (`1.0.0` is the first stable release; see
+- Version: `0.2.1` (`1.0.0` is the first stable release; see
   [`VERSION`](https://github.com/batjeciftci/openxcloud/blob/main/VERSION))
 - Targets: webOS 4.x ARMv7 (primary, NDL v1, 30 fps cap) and webOS 5+/11.x
   (`ndl-webos5`, up to 1080p60)

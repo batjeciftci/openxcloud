@@ -8,6 +8,14 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-17
+
+### Fixed
+
+- Homebrew Channel now shows the package description from the hosted
+  `full_description.html` asset referenced by `fullDescriptionUrl` in `apps.json`;
+  release assets include the HTML beside `apps.json` and the manifests.
+
 ## [0.2.0] - 2026-12-17
 
 ### Changed
@@ -345,5 +353,6 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/batjeciftci/openxcloud/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/batjeciftci/openxcloud/compare/v0.1.11...v0.2.0
