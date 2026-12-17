@@ -20,6 +20,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <unordered_map>
 #include <utility>
@@ -57,11 +58,13 @@
 #include "adapters/platform/webos/webos_network.hpp"
 #include "adapters/platform/webos/webos_platform.hpp"
 #include "adapters/platform/webos/webos_screenshot.hpp"
+#include "core/application/art_lookahead.hpp"
 #include "core/application/catalog_use_case.hpp"
-#include "core/application/home_navigation.hpp"
 #include "core/application/hud_format.hpp"
 #include "core/application/navigation.hpp"
+#include "core/application/preview_identity.hpp"
 #include "core/application/session_use_case.hpp"
+#include "core/application/shell_focus.hpp"
 #include "core/application/settings.hpp"
 #include "core/application/sign_in_use_case.hpp"
 #include "core/application/ui_automation.hpp"
@@ -97,6 +100,33 @@ public:
 private:
     diagnostics::LocalDiagnostics *diag_;
 };
+
+unsigned library_facet_bit(int facet) {
+    switch (facet) {
+        case 0: return catalog_filter::kRecent;
+        case 2: return catalog_filter::kGamePass;
+        case 3: return catalog_filter::kCloudPlayable;
+        case 4: return catalog_filter::kFreeToPlay;
+        case 5: return catalog_filter::kOwned;
+        default: return catalog_filter::kAll;
+    }
+}
+
+const char *library_facet_slug(int facet) {
+    static const char *const slugs[] = {"recent", "all", "game_pass", "cloud", "free_to_play", "owned"};
+    return slugs[std::clamp(facet, 0, 5)];
+}
+
+const char *library_facet_name(int facet) {
+    static const char *const names[] = {"Recently played", "All games", "Game Pass", "Cloud gaming",
+                                        "Free to play", "Owned"};
+    return names[std::clamp(facet, 0, 5)];
+}
+
+bool library_facet_selected(CatalogFilterMask filters, int facet) {
+    if (facet == 1) return filters == catalog_filter::kAll;
+    return (filters & library_facet_bit(facet)) != 0;
+}
 
 // Stable semantic slug for a Settings row (used by automation IDs).
 std::string setting_slug(const std::string &label) {
@@ -185,33 +215,33 @@ struct Settings : SettingsState {
         else if (!current_region.empty()) region_value += " (" + current_region + ")";
         std::vector<screens::SettingRow> out = {
             {"Video quality", resolution_label(modern),
-             "Auto picks 1080p on newer TVs and 720p on webOS 4. 1080p HQ requests the Tizen profile; some Xbox 360 titles may not support it.", false, ui::Icon::Display},
+             "Auto picks 1080p on newer TVs and 720p on webOS 4. 1080p HQ requests the Tizen profile; some Xbox 360 titles may not support it.", false, ui::Icon::Display, screens::kGroupAudioVideo, resolution, kResolutionCount},
             {"Frame rate", fps_label(modern),
-             "Auto uses this TV's maximum decoder rate: 60 fps on webOS 5+, 30 fps on webOS 4.", false, ui::Icon::Gauge},
+             "Auto uses this TV's maximum decoder rate: 60 fps on webOS 5+, 30 fps on webOS 4.", false, ui::Icon::Gauge, screens::kGroupAudioVideo, fps_mode, 3},
             {"Maximum bitrate", b,
-             "Auto uses up to 20 Mbit/s for capable 1080p60 (Wi-Fi starts at 15 and ramps when clean; Ethernet starts at 20), keeps 15 Mbit/s Ethernet / 12 Mbit/s Wi-Fi on legacy 720p30, and adapts to loss or stalls. Explicit caps win; Ethernet is recommended if Wi-Fi stutters.", false, ui::Icon::Signal},
+             "Auto uses up to 20 Mbit/s for capable 1080p60 (Wi-Fi starts at 15 and ramps when clean; Ethernet starts at 20), keeps 15 Mbit/s Ethernet / 12 Mbit/s Wi-Fi on legacy 720p30, and adapts to loss or stalls. Explicit caps win; Ethernet is recommended if Wi-Fi stutters.", false, ui::Icon::Signal, screens::kGroupAudioVideo, bitrate, kBitrateCount},
             {"Video codec", kCodecLabels[std::clamp(codec_profile, 0, 2)],
-             "Auto offers H.264 Main for 60 fps with Baseline fallback. Compatibility forces Baseline.", false, ui::Icon::Display},
+             "Auto offers H.264 Main for 60 fps with Baseline fallback. Compatibility forces Baseline.", false, ui::Icon::Display, screens::kGroupAudioVideo, codec_profile, 3},
             {"Audio buffer", std::to_string(kAudio[audio]) + " ms",
-             "Raise it if you hear crackles; lower means less audio delay.", false, ui::Icon::Audio},
-            {"Stream language", kLocales[std::clamp(locale, 0, kLocaleCount - 1)], "Language hint sent to the game stream.", false, ui::Icon::Globe},
+             "Raise it if you hear crackles; lower means less audio delay.", false, ui::Icon::Audio, screens::kGroupAudioVideo, audio, kAudioCount},
+            {"Stream language", kLocales[std::clamp(locale, 0, kLocaleCount - 1)], "Language hint sent to the game stream.", false, ui::Icon::Globe, screens::kGroupStreaming, locale, kLocaleCount},
             {"Cloud region", region_value,
              regions.empty() ? "Auto uses the closest Xbox region. Available regions load after sign-in."
                              : "Choose a cloud server region; Auto uses the closest region. Applies after refresh or next launch.",
-             false, ui::Icon::Globe},
+             false, ui::Icon::Globe, screens::kGroupStreaming, -1, 0},
             {"Prefer IPv6", prefer_ipv6 ? "On" : "Off",
-             "Try IPv6 server candidates first; IPv4 candidates stay available as fallback.", false, ui::Icon::Globe},
+             "Try IPv6 server candidates first; IPv4 candidates stay available as fallback.", false, ui::Icon::Globe, screens::kGroupStreaming, -1, 0, true},
             {"Performance HUD", hud ? "On" : "Off",
-             "Shows live fps, bitrate, cap, ping, codec, backend, region, delivery gap, jitter, loss and module-reported video lag while streaming.", false, ui::Icon::PictureInPicture},
+             "Shows live fps, bitrate, cap, ping, codec, backend, region, delivery gap, jitter, loss and module-reported video lag while streaming.", false, ui::Icon::PictureInPicture, screens::kGroupStreaming, -1, 0, true},
             {"Controllers", "Manage",
              modern ? "View connected controllers; pair new ones in the TV's Bluetooth settings."
                     : "Scan and pair Bluetooth controllers directly from this app.",
-             true, ui::Icon::Controller},
+             true, ui::Icon::Controller, screens::kGroupInput, -1, 0},
             {"Controller layout", kLayouts[layout],
-             "Remap A/B or X/Y for streaming; PS4/PS5 controllers show PlayStation prompts automatically.", false, ui::Icon::Layout},
-            {"Controller deadzone", kDeadzones[deadzone], "Ignore small stick movement near the center.", false, ui::Icon::Target}};
-        out.push_back({"Restore defaults", "Reset", "Reset all settings to their recommended values.", true, ui::Icon::Reset});
-        out.push_back({"Sign out", "Sign out", "Remove your Microsoft account from this TV.", true, ui::Icon::SignOut});
+             "Remap A/B or X/Y for streaming; PS4/PS5 controllers show PlayStation prompts automatically.", false, ui::Icon::Layout, screens::kGroupInput, layout, 4},
+            {"Controller deadzone", kDeadzones[deadzone], "Ignore small stick movement near the center.", false, ui::Icon::Target, screens::kGroupInput, deadzone, 4}};
+        out.push_back({"Restore defaults", "Reset", "Reset all settings to their recommended values.", true, ui::Icon::Reset, screens::kGroupAccount, -1, 0});
+        out.push_back({"Sign out", "Sign out", "Remove your Microsoft account from this TV.", true, ui::Icon::SignOut, screens::kGroupAccount, -1, 0});
         return out;
     }
 };
@@ -260,15 +290,16 @@ public:
         art_.stop();
     }
 
-    enum class Screen { SignIn, Busy, Home, Settings, Search, Pair, Streaming, Error };
+    enum class Screen { SignIn, Busy, Home, Library, Consoles, Settings, Pair, Streaming, Error };
 
     static const char *screen_id(Screen s) {
         switch (s) {
             case Screen::SignIn: return "signin";
             case Screen::Busy: return "busy";
             case Screen::Home: return "home";
+            case Screen::Library: return "library";
+            case Screen::Consoles: return "consoles";
             case Screen::Settings: return "settings";
-            case Screen::Search: return "search";
             case Screen::Pair: return "pair";
             case Screen::Streaming: return "streaming";
             case Screen::Error: return "error";
@@ -326,8 +357,8 @@ public:
             error = "sign-in screen contains a device code/QR and is not capturable; use sanitized state/logs";
             return {};
         }
-        if (cur == Screen::Home) {
-            error = "Home shows the account chip; use UI readback (account chip masked) or capture Settings/Search/Streaming";
+        if (cur == Screen::Home || cur == Screen::Library || cur == Screen::Consoles) {
+            error = "This screen shows the account avatar; use UI readback (account chip masked) or capture Streaming";
             return {};
         }
         if (cur == Screen::Pair) {
@@ -357,8 +388,9 @@ public:
                 case Screen::SignIn: return "signin";
                 case Screen::Busy: return "busy";
                 case Screen::Home: return "home";
+                case Screen::Library: return "library";
+                case Screen::Consoles: return "consoles";
                 case Screen::Settings: return "settings";
-                case Screen::Search: return "search";
                 case Screen::Pair: return "pair";
                 case Screen::Streaming: return "streaming";
                 case Screen::Error: return "error";
@@ -378,6 +410,23 @@ public:
             st.error_message = err_msg_;
             st.error_ok_label = err_ok_label_;
         }
+        {
+            const int n = static_cast<int>(library_titles_.size());
+            const int visible_rows = screens::library_visible_rows(ui_.height(), library_.keyboard_open);
+            st.search_query = library_.query;
+            st.search_results = n;
+            st.search_visible_rows = visible_rows;
+            if (n > 0) {
+                const int focus_idx = library_.focus >= 1 ? library_.focus - 1 : -1;
+                const int saved = std::clamp(std::max(1, library_.saved_focus) - 1, 0, n - 1);
+                st.search_scroll_row =
+                    library_.keyboard_open
+                        ? 0
+                        : application::grid_scroll_row_for_focus(
+                              library_.scroll_row, focus_idx >= 0 ? focus_idx : saved, n,
+                              screens::kLibraryColumns, visible_rows);
+            }
+        }
         st.idle = job_finished_.load() && screen_ != Screen::Busy && !after_cancel_;
 
         auto add_action = [&](const std::string &id, const std::string &label, const std::string &kind,
@@ -390,29 +439,6 @@ public:
             a.focused = focused;
             st.actions.push_back(std::move(a));
         };
-        auto tab_label = [](int i) -> std::string {
-            static const char *const names[] = {"Cloud", "Consoles", "Settings"};
-            return i18n::tr(names[std::clamp(i, 0, 2)]);
-        };
-        auto tab_slug = [](int i) -> std::string {
-            static const char *const slugs[] = {"cloud", "consoles", "settings"};
-            return slugs[std::clamp(i, 0, 2)];
-        };
-        auto filter_label = [](int i) -> std::string {
-            static const char *const names[] = {"Recently played", "All games", "Game Pass", "Free to play", "Owned"};
-            return i18n::tr(names[std::clamp(i, 0, 4)]);
-        };
-        auto filter_slug = [](int i) -> std::string {
-            static const char *const slugs[] = {"recent", "all", "game_pass", "free_to_play", "owned"};
-            return slugs[std::clamp(i, 0, 4)];
-        };
-        auto add_tabs = [&]() {
-            for (int i = 0; i < 3; i++) {
-                std::string id = std::string("tab:") + tab_slug(i);
-                bool focused = home_.focus == -2 && home_.tab_cursor == i;
-                add_action(id, tab_label(i), "tab", home_.tab == i, focused);
-            }
-        };
         auto add_dialog = [&](const std::string &confirm_label, int dialog_focus) {
             std::string confirm = i18n::tr(confirm_label.c_str());
             std::string cancel = i18n::tr("Cancel");
@@ -423,105 +449,286 @@ public:
             st.focus.label = dialog_focus == 0 ? confirm : cancel;
             st.focus.path = st.screen + "/dialog/" + st.focus.id;
         };
+        auto header_id = [](int cursor) -> std::string {
+            switch (cursor) {
+                case screens::shell_focus::kGuide: return "nav:guide";
+                case screens::shell_focus::kHome: return "nav:home";
+                case screens::shell_focus::kConsoles: return "nav:consoles";
+                case screens::shell_focus::kLibrary: return "nav:library";
+                case screens::shell_focus::kControllers: return "nav:controllers";
+                default: return "nav:profile";
+            }
+        };
+        auto header_label = [&](int cursor) -> std::string {
+            switch (cursor) {
+                case screens::shell_focus::kGuide: return i18n::tr("Guide");
+                case screens::shell_focus::kHome: return i18n::tr("Home");
+                case screens::shell_focus::kConsoles: return i18n::tr("Consoles");
+                case screens::shell_focus::kLibrary: return i18n::tr("Library");
+                case screens::shell_focus::kControllers: return i18n::tr("Controllers");
+                default: return i18n::tr("Profile");
+            }
+        };
+        auto add_header_actions = [&]() {
+            add_action("nav:guide", i18n::tr("Guide"), "nav", shell_.overlay == screens::Overlay::Guide,
+                       shell_.header_focused && shell_.header_cursor == screens::shell_focus::kGuide);
+            add_action("nav:home", i18n::tr("Home"), "nav", screen_ == Screen::Home,
+                       shell_.header_focused && shell_.header_cursor == screens::shell_focus::kHome);
+            add_action("nav:consoles", i18n::tr("Consoles"), "nav", screen_ == Screen::Consoles,
+                       shell_.header_focused && shell_.header_cursor == screens::shell_focus::kConsoles);
+            add_action("nav:library", i18n::tr("Library"), "nav", screen_ == Screen::Library,
+                       shell_.header_focused && shell_.header_cursor == screens::shell_focus::kLibrary);
+            add_action("nav:controllers", i18n::tr("Controllers"), "nav", false,
+                       shell_.header_focused && shell_.header_cursor == screens::shell_focus::kControllers);
+            add_action("nav:profile", i18n::tr("Profile"), "nav", shell_.overlay == screens::Overlay::Profile,
+                       shell_.header_focused && shell_.header_cursor == screens::shell_focus::kProfile);
+        };
+        auto set_header_focus = [&](const std::string &prefix) {
+            st.focus.kind = "nav";
+            st.focus.id = header_id(shell_.header_cursor);
+            st.focus.label = header_label(shell_.header_cursor);
+            st.focus.path = prefix + "/header/" + st.focus.id;
+        };
+        auto add_shell_modal = [&](const std::string &prefix) -> bool {
+            if (shell_.confirm != screens::kConfirmNone) {
+                st.modal = shell_.confirm == screens::kConfirmQuit ? "home_quit" : "profile_sign_out";
+                add_dialog(shell_.confirm == screens::kConfirmQuit ? "Quit" : "Sign out", shell_.dialog_focus);
+                return true;
+            }
+            if (shell_.overlay == screens::Overlay::Guide) {
+                st.modal = "guide";
+                add_action("guide:profile", shell_.gamertag.empty() ? i18n::tr("Profile") : shell_.gamertag,
+                           "profile", shell_.overlay_focus == screens::guide_focus::kProfile,
+                           shell_.overlay_focus == screens::guide_focus::kProfile);
+                if (shell_.has_last_played)
+                    add_action("guide:play", tile_label(shell_.last_played), "title",
+                               shell_.overlay_focus == screens::guide_focus::kLastPlayed,
+                               shell_.overlay_focus == screens::guide_focus::kLastPlayed);
+                add_action("guide:home", i18n::tr("Home"), "nav", false,
+                           shell_.overlay_focus == screens::guide_focus::kHome);
+                add_action("guide:library", i18n::tr("Library"), "nav", false,
+                           shell_.overlay_focus == screens::guide_focus::kLibrary);
+                add_action("guide:consoles", i18n::tr("My consoles"), "nav", false,
+                           shell_.overlay_focus == screens::guide_focus::kConsoles);
+                add_action("guide:recent", i18n::tr("Recently played"), "nav", false,
+                           shell_.overlay_focus == screens::guide_focus::kRecent);
+                add_action("guide:search", i18n::tr("Search"), "search", false,
+                           shell_.overlay_focus == screens::guide_focus::kSearch);
+                add_action("guide:bottom_consoles", i18n::tr("Consoles"), "nav", false,
+                           shell_.overlay_focus == screens::guide_focus::kBottomConsoles);
+                add_action("guide:controllers", i18n::tr("Controllers"), "nav", false,
+                           shell_.overlay_focus == screens::guide_focus::kControllers);
+                add_action("guide:settings", i18n::tr("Settings"), "nav", false,
+                           shell_.overlay_focus == screens::guide_focus::kSettings);
+                add_action("guide:close", i18n::tr("Close"), "action", false, false);
+                static const char *const ids[screens::guide_focus::kCount] = {
+                    "guide:profile", "guide:play", "guide:home", "guide:library", "guide:consoles",
+                    "guide:recent", "guide:search", "guide:bottom_consoles", "guide:controllers", "guide:settings"};
+                static const char *const labels[screens::guide_focus::kCount] = {
+                    "Profile", "Play", "Home", "Library", "My consoles", "Recently played", "Search",
+                    "Consoles", "Controllers", "Settings"};
+                const int f = std::clamp(shell_.overlay_focus, 0, screens::guide_focus::kCount - 1);
+                st.focus.kind = "guide";
+                st.focus.id = ids[f];
+                st.focus.label = i18n::tr(labels[f]);
+                st.focus.path = prefix + "/guide/" + st.focus.id;
+                return true;
+            }
+            if (shell_.overlay == screens::Overlay::Profile) {
+                st.modal = "profile";
+                static const char *const ids[screens::profile_focus::kCount] = {
+                    "profile:consoles", "profile:controllers", "profile:settings", "profile:search",
+                    "profile:sign_out"};
+                static const char *const labels[screens::profile_focus::kCount] = {"My consoles", "Controllers", "Settings",
+                                                                           "Search", "Sign out"};
+                for (int i = 0; i < screens::profile_focus::kCount; i++) {
+                    const bool f = shell_.overlay_focus == i;
+                    add_action(ids[i], i18n::tr(labels[i]), i == screens::profile_focus::kSignOut ? "action" : "nav", false, f);
+                }
+                add_action("profile:close", i18n::tr("Close"), "action", false, false);
+                const int f = std::clamp(shell_.overlay_focus, 0, screens::profile_focus::kCount - 1);
+                st.focus.kind = "profile";
+                st.focus.id = ids[f];
+                st.focus.label = i18n::tr(labels[f]);
+                st.focus.path = prefix + "/profile/" + st.focus.id;
+                return true;
+            }
+            return false;
+        };
 
         if (screen_ == Screen::Home) {
-            if (home_confirm_ != 0) {
-                st.modal = "home_quit";
-                add_dialog("Quit", home_dialog_focus_);
-            } else {
-                add_tabs();
-                if (home_.tab == 0) {
-                    std::string search_label = home_.search_query.empty()
-                                                   ? std::string(i18n::tr("Search games"))
-                                                   : std::string(i18n::tr("Search")) + ": " + home_.search_query;
-                    add_action("search:open", search_label, "search", false, home_.focus == -5);
-                    for (int i = 0; i < 5; i++)
-                        add_action(std::string("filter:") + filter_slug(i), filter_label(i), "filter",
-                                   home_.filter == i, home_.focus == -3 && home_.filter == i);
-                    int n = static_cast<int>(titles_.size());
-                    int grid_focus = home_.focus >= 1 ? home_.focus : std::max(1, home_.saved_grid_focus);
-                    int focus_idx = (grid_focus >= 1 && grid_focus <= n) ? grid_focus - 1 : -1;
-                    int page = focus_idx >= 0 ? focus_idx / screens::kTitlesPerPage : 0;
-                    int start = page * screens::kTitlesPerPage;
-                    int count = std::max(0, std::min(n - start, screens::kTitlesPerPage));
-                    for (int local = 0; local < count; local++) {
-                        int i = start + local;
-                        const Game &t = titles_[static_cast<size_t>(i)];
-                        std::string label = t.name.empty() ? t.id : t.name;
-                        add_action("title:" + t.id, label, "title", home_.focus == i + 1,
-                                   home_.focus == i + 1);
-                    }
-                    int show_consoles = std::min(static_cast<int>(consoles_.size()), 3);
-                    for (int i = 0; i < show_consoles; i++) {
+            if (!add_shell_modal("home")) {
+                add_header_actions();
+                const int n = static_cast<int>(recent_titles_.size());
+                const int jump_focus = home_.focus >= 1 ? home_.focus - 1 : -1;
+                const int saved = std::clamp(std::max(1, home_.saved_jump_focus) - 1, 0, std::max(0, n - 1));
+                const int page = (jump_focus >= 0 ? jump_focus : saved) / screens::kJumpPerPage;
+                const int start = page * screens::kJumpPerPage;
+                const int end = std::min(n, start + screens::kJumpPerPage);
+                for (int i = start; i < end; i++) {
+                    const Game &t = recent_titles_[static_cast<size_t>(i)];
+                    add_action("title:" + t.id, game_label(t), "title", home_.focus == i + 1,
+                               home_.focus == i + 1);
+                }
+                const bool has_consoles = !consoles_.empty();
+                const int lower_n = has_consoles ? static_cast<int>(consoles_.size())
+                                                 : static_cast<int>(home_.featured.size());
+                const int lower_page = std::max(0, home_.lower_focus) / screens::kLowerPerPage;
+                const int lower_start = lower_page * screens::kLowerPerPage;
+                const int lower_end = std::min(lower_n, lower_start + screens::kLowerPerPage);
+                for (int i = lower_start; i < lower_end; i++) {
+                    if (has_consoles) {
                         const Console &c = consoles_[static_cast<size_t>(i)];
-                        bool focused = home_.focus == -4 && home_.console_card_focus == i;
-                        add_action("console:" + std::to_string(i), c.name.empty() ? "Xbox" : c.name,
-                                   "console_quick", focused, focused);
+                        const bool f = home_.focus == -4 && home_.lower_focus == i;
+                        add_action("console:" + std::to_string(i), console_label(c), "console", f, f);
+                    } else {
+                        const auto &t = home_.featured[static_cast<size_t>(i)];
+                        const bool f = home_.focus == -4 && home_.lower_focus == i;
+                        add_action("featured:" + t.game_id, tile_label(t), "title", f, f);
                     }
-                    st.focus.path = "home/cloud";
-                    if (home_.focus == -2) {
-                        int cursor = std::clamp(home_.tab_cursor, 0, 2);
-                        st.focus.kind = "tab";
-                        st.focus.id = std::string("tab:") + tab_slug(cursor);
-                        st.focus.label = tab_label(cursor);
-                        st.focus.path = "home/tabs/" + st.focus.id;
-                    } else if (home_.focus == -5) {
-                        st.focus.kind = "search";
-                        st.focus.id = "search:open";
-                        st.focus.label = search_label;
-                        st.focus.path = "home/cloud/search";
-                    } else if (home_.focus == -3) {
-                        st.focus.kind = "filter";
-                        st.focus.id = std::string("filter:") + filter_slug(home_.filter);
-                        st.focus.label = filter_label(home_.filter);
-                        st.focus.path = "home/cloud/filters/" + st.focus.id;
-                    } else if (home_.focus == -4) {
-                        int i = std::clamp(home_.console_card_focus, 0, std::max(0, static_cast<int>(consoles_.size()) - 1));
-                        st.focus.kind = "console";
+                }
+                if (shell_.header_focused) {
+                    set_header_focus("home");
+                } else if (home_.focus == -4 && lower_n > 0) {
+                    const int i = std::clamp(home_.lower_focus, 0, lower_n - 1);
+                    st.focus.kind = has_consoles ? "console" : "title";
+                    if (has_consoles) {
                         st.focus.id = "console:" + std::to_string(i);
-                        st.focus.label = i < static_cast<int>(consoles_.size()) && !consoles_[static_cast<size_t>(i)].name.empty()
-                                             ? consoles_[static_cast<size_t>(i)].name
-                                             : "Xbox";
-                        st.focus.path = "home/cloud/consoles/" + st.focus.id;
-                    } else if (home_.focus >= 1 && home_.focus <= n) {
-                        const Game &t = titles_[static_cast<size_t>(home_.focus - 1)];
-                        st.focus.kind = "title";
-                        st.focus.id = "title:" + t.id;
-                        st.focus.label = t.name.empty() ? t.id : t.name;
-                        st.focus.path = "home/cloud/grid/" + st.focus.id;
+                        st.focus.label = console_label(consoles_[static_cast<size_t>(i)]);
                     } else {
-                        st.focus.kind = "none";
-                        st.focus.path = "home/cloud";
+                        const auto &t = home_.featured[static_cast<size_t>(i)];
+                        st.focus.id = "featured:" + t.game_id;
+                        st.focus.label = tile_label(t);
                     }
+                    st.focus.path = "home/lower/" + st.focus.id;
+                } else if (home_.focus >= 1 && home_.focus <= n) {
+                    const Game &t = recent_titles_[static_cast<size_t>(home_.focus - 1)];
+                    st.focus.kind = "title";
+                    st.focus.id = "title:" + t.id;
+                    st.focus.label = game_label(t);
+                    st.focus.path = "home/jump/" + st.focus.id;
                 } else {
-                    int n = static_cast<int>(consoles_.size());
-                    int focus_idx = home_.focus >= 1 ? home_.focus - 1 : -1;
-                    int show = std::min(n, 5);
-                    int start = 0;
-                    if (focus_idx >= show && show > 0)
-                        start = std::clamp(focus_idx - (show - 1) / 2, 0, std::max(0, n - show));
-                    for (int s = 0; s < show; s++) {
-                        int i = start + s;
-                        const Console &c = consoles_[static_cast<size_t>(i)];
-                        add_action("console:" + std::to_string(i), c.name.empty() ? "Xbox" : c.name,
-                                   "console", home_.focus == i + 1, focus_idx == i);
+                    st.focus.kind = "none";
+                    st.focus.path = "home";
+                }
+            }
+        } else if (screen_ == Screen::Library) {
+            if (!add_shell_modal("library")) {
+                add_header_actions();
+                const bool search_focus = !shell_.header_focused && !library_.keyboard_open &&
+                                          library_.focus == screens::kLibraryFocusSearch;
+                add_action("search:field",
+                           library_.query.empty() ? std::string(i18n::tr("Search games")) : library_.query,
+                           "search", library_.keyboard_open || search_focus, search_focus);
+                if (!library_.query.empty())
+                    add_action("search:clear", i18n::tr("Clear"), "action", false, false);
+                for (int i = 0; i < 6; i++) {
+                    const bool sel = library_facet_selected(library_.filters, i);
+                    const bool foc = !shell_.header_focused && library_.focus == screens::kLibraryFocusFilters &&
+                                     library_.filter_cursor == i;
+                    add_action(std::string("filter:") + library_facet_slug(i), i18n::tr(library_facet_name(i)),
+                               "filter", sel, foc);
+                }
+                std::string focused_key_label;
+                if (library_.keyboard_open) {
+                    auto rows = screens::keyboard_rows();
+                    int flat = 0;
+                    for (const auto &row : rows) {
+                        for (const auto &key : row) {
+                            std::string shown = key;
+                            if (key == "SPACE") shown = i18n::tr("Space");
+                            else if (key == "CLEAR") shown = i18n::tr("Clear");
+                            else if (key == "SEARCH") shown = i18n::tr("Search");
+                            else if (key == "DEL") shown = i18n::tr("Del");
+                            const bool focused = library_.key_focus == flat;
+                            add_action("key:" + key, shown, "key", focused, focused);
+                            if (focused) focused_key_label = shown;
+                            flat++;
+                        }
                     }
-                    st.focus.path = "home/consoles";
-                    if (home_.focus == -2) {
-                        int cursor = std::clamp(home_.tab_cursor, 0, 2);
-                        st.focus.kind = "tab";
-                        st.focus.id = std::string("tab:") + tab_slug(cursor);
-                        st.focus.label = tab_label(cursor);
-                        st.focus.path = "home/tabs/" + st.focus.id;
-                    } else if (home_.focus >= 1 && home_.focus <= n) {
-                        const Console &c = consoles_[static_cast<size_t>(home_.focus - 1)];
-                        st.focus.kind = "console";
-                        st.focus.id = "console:" + std::to_string(home_.focus - 1);
-                        st.focus.label = c.name.empty() ? "Xbox" : c.name;
-                        st.focus.path = "home/consoles/grid/" + st.focus.id;
-                    } else {
-                        st.focus.kind = "none";
-                    }
+                }
+                const int n = static_cast<int>(library_titles_.size());
+                const int focus_idx = library_.focus >= 1 ? library_.focus - 1 : -1;
+                const int saved = std::clamp(std::max(1, library_.saved_focus) - 1, 0, std::max(0, n - 1));
+                const int visible_rows = screens::library_visible_rows(ui_.height(), library_.keyboard_open);
+                const int scroll_row =
+                    n > 0 && !library_.keyboard_open
+                        ? application::grid_scroll_row_for_focus(
+                              library_.scroll_row, focus_idx >= 0 ? focus_idx : saved, n,
+                              screens::kLibraryColumns, visible_rows)
+                        : 0;
+                const int start = scroll_row * screens::kLibraryColumns;
+                const int end = std::min(n, start + visible_rows * screens::kLibraryColumns);
+                for (int i = start; i < end; i++) {
+                    const Game &t = library_titles_[static_cast<size_t>(i)];
+                    add_action("title:" + t.id, game_label(t), "title", library_.focus == i + 1,
+                               library_.focus == i + 1);
+                }
+                if (shell_.header_focused) {
+                    set_header_focus("library");
+                } else if (library_.keyboard_open && !focused_key_label.empty()) {
+                    const int kf = std::clamp(library_.key_focus, 0, 30);
+                    auto rows = screens::keyboard_rows();
+                    std::string key_id;
+                    int flat = 0;
+                    for (const auto &row : rows)
+                        for (const auto &key : row) {
+                            if (flat == kf) key_id = key;
+                            flat++;
+                        }
+                    st.focus.kind = "key";
+                    st.focus.id = "key:" + key_id;
+                    st.focus.label = focused_key_label;
+                    st.focus.path = "library/search/keyboard/" + st.focus.id;
+                } else if (library_.focus == screens::kLibraryFocusSearch) {
+                    st.focus.kind = "search";
+                    st.focus.id = "search:field";
+                    st.focus.label =
+                        library_.query.empty() ? std::string(i18n::tr("Search games")) : library_.query;
+                    st.focus.path = "library/search/search:field";
+                } else if (library_.focus == screens::kLibraryFocusFilters) {
+                    const int f = std::clamp(library_.filter_cursor, 0, 5);
+                    st.focus.kind = "filter";
+                    st.focus.id = std::string("filter:") + library_facet_slug(f);
+                    st.focus.label = i18n::tr(library_facet_name(f));
+                    st.focus.path = "library/filters/" + st.focus.id;
+                } else if (library_.focus >= 1 && library_.focus <= n) {
+                    const Game &t = library_titles_[static_cast<size_t>(library_.focus - 1)];
+                    st.focus.kind = "title";
+                    st.focus.id = "title:" + t.id;
+                    st.focus.label = game_label(t);
+                    st.focus.path = "library/grid/" + st.focus.id;
+                } else {
+                    st.focus.kind = "none";
+                    st.focus.path = "library";
+                }
+            }
+        } else if (screen_ == Screen::Consoles) {
+            if (!add_shell_modal("consoles")) {
+                add_header_actions();
+                const int console_n = static_cast<int>(consoles_.size());
+                const int focus_idx = consoles_view_.focus >= 0 ? consoles_view_.focus : -1;
+                const int saved = std::clamp(std::max(0, consoles_view_.saved_focus), 0, std::max(0, console_n - 1));
+                const int page = (focus_idx >= 0 ? focus_idx : saved) / screens::kConsolesPerPage;
+                const int start = page * screens::kConsolesPerPage;
+                const int end = std::min(console_n, start + screens::kConsolesPerPage);
+                for (int i = start; i < end; i++) {
+                    const Console &c = consoles_[static_cast<size_t>(i)];
+                    add_action("console:" + std::to_string(i), console_label(c), "console",
+                               consoles_view_.focus == i, consoles_view_.focus == i);
+                }
+                if (shell_.header_focused) {
+                    set_header_focus("consoles");
+                } else if (consoles_view_.focus >= 0 &&
+                           consoles_view_.focus < static_cast<int>(consoles_.size())) {
+                    const Console &c = consoles_[static_cast<size_t>(consoles_view_.focus)];
+                    st.focus.kind = "console";
+                    st.focus.id = "console:" + std::to_string(consoles_view_.focus);
+                    st.focus.label = console_label(c);
+                    st.focus.path = "consoles/grid/" + st.focus.id;
+                } else {
+                    st.focus.kind = "none";
+                    st.focus.path = "consoles";
                 }
             }
         } else if (screen_ == Screen::Settings) {
@@ -529,75 +736,37 @@ public:
                 st.modal = settings_confirm_action_ == 1 ? "settings_sign_out" : "settings_restore_defaults";
                 add_dialog(settings_confirm_action_ == 1 ? "Sign out" : "Reset", settings_dialog_focus_);
             } else if (!settings_rows_.empty()) {
-                int focus = std::clamp(settings_focus_, 0, static_cast<int>(settings_rows_.size()) - 1);
+                static const char *const cat_ids[] = {"audio_video", "streaming", "input", "account"};
+                const int cat = std::clamp(settings_category_, 0, screens::kSettingCategories - 1);
+                for (int g = 0; g < screens::kSettingCategories; g++) {
+                    const bool sel = cat == g;
+                    const bool foc = settings_category_focus_ && sel;
+                    add_action(std::string("category:") + cat_ids[g], screens::setting_group_label(g), "category",
+                               sel, foc);
+                }
+                const int focus = std::clamp(settings_focus_, 0, static_cast<int>(settings_rows_.size()) - 1);
                 for (int i = 0; i < static_cast<int>(settings_rows_.size()); i++) {
                     const auto &row = settings_rows_[static_cast<size_t>(i)];
+                    if (row.group != cat) continue;
+                    const bool foc = !settings_category_focus_ && i == focus;
                     add_action("setting:" + setting_slug(row.label), i18n::tr(row.label.c_str()),
-                               row.action ? "action" : "setting", i == focus, i == focus);
+                               row.action ? "action" : "setting", i == focus, foc);
                 }
-                const auto &row = settings_rows_[static_cast<size_t>(focus)];
-                st.focus.kind = "setting";
-                st.focus.id = "setting:" + setting_slug(row.label);
-                st.focus.label = i18n::tr(row.label.c_str());
-                st.focus.path = "settings/rows/" + st.focus.id;
+                if (settings_category_focus_) {
+                    st.focus.kind = "category";
+                    st.focus.id = std::string("category:") + cat_ids[cat];
+                    st.focus.label = screens::setting_group_label(cat);
+                    st.focus.path = "settings/categories/" + st.focus.id;
+                } else {
+                    const auto &row = settings_rows_[static_cast<size_t>(focus)];
+                    st.focus.kind = "setting";
+                    st.focus.id = "setting:" + setting_slug(row.label);
+                    st.focus.label = i18n::tr(row.label.c_str());
+                    st.focus.path = "settings/rows/" + st.focus.id;
+                }
             } else {
                 st.focus.kind = "none";
                 st.focus.path = "settings";
-            }
-        } else if (screen_ == Screen::Search) {
-            auto rows = screens::keyboard_rows();
-            int flat = 0;
-            std::string focused_key_label;
-            for (const auto &row : rows) {
-                for (const auto &key : row) {
-                    bool focused = search_.result_focus < 0 && flat == search_.key_focus;
-                    std::string shown = key;
-                    if (key == "SPACE") shown = i18n::tr("Space");
-                    else if (key == "CLEAR") shown = i18n::tr("Clear");
-                    else if (key == "SEARCH") shown = i18n::tr("Search");
-                    else if (key == "DEL") shown = i18n::tr("Del");
-                    add_action("key:" + key, shown, "key", focused, focused);
-                    if (focused) focused_key_label = shown;
-                    flat++;
-                }
-            }
-            int n = static_cast<int>(search_.results.size());
-            int pages = std::max(1, (n + screens::kSearchVisible - 1) / screens::kSearchVisible);
-            int page = search_.result_focus >= 0
-                           ? search_.result_focus / screens::kSearchVisible
-                           : std::clamp(search_.result_page, 0, pages - 1);
-            int start = page * screens::kSearchVisible;
-            int count = std::max(0, std::min(n - start, screens::kSearchVisible));
-            for (int local = 0; local < count; local++) {
-                int i = start + local;
-                const auto &r = search_.results[static_cast<size_t>(i)];
-                add_action("result:" + r.game_id, r.name.empty() ? r.game_id : r.name, "result",
-                           search_.result_focus == i, search_.result_focus == i);
-            }
-            st.search_query = search_.query;
-            st.search_results = n;
-            st.search_result_page = page;
-            if (search_.result_focus >= 0 && search_.result_focus < n) {
-                const auto &r = search_.results[static_cast<size_t>(search_.result_focus)];
-                st.focus.kind = "result";
-                st.focus.id = "result:" + r.game_id;
-                st.focus.label = r.name.empty() ? r.game_id : r.name;
-                st.focus.path = "search/results/" + st.focus.id;
-            } else if (!focused_key_label.empty()) {
-                std::string key_id;
-                flat = 0;
-                for (const auto &row : rows)
-                    for (const auto &key : row) {
-                        if (flat == search_.key_focus) key_id = key;
-                        flat++;
-                    }
-                st.focus.kind = "key";
-                st.focus.id = "key:" + key_id;
-                st.focus.label = focused_key_label;
-                st.focus.path = "search/keyboard/" + st.focus.id;
-            } else {
-                st.focus.kind = "none";
-                st.focus.path = "search";
             }
         } else if (screen_ == Screen::Pair) {
             st.pair_can_pair = pair_state_.can_pair;
@@ -609,22 +778,30 @@ public:
             if (pair_state_.confirm_unpair) {
                 st.modal = "pair_unpair";
                 add_dialog("Unpair", pair_state_.confirm_focus);
-            } else if (pair_state_.can_pair) {
+            } else if (pair_state_.can_pair && !g_modern_tv) {
                 int paired_n = static_cast<int>(pair_state_.paired.size());
                 int disc_n = static_cast<int>(pair_state_.devices.size());
                 int total = 1 + paired_n + disc_n;
                 int focus = std::clamp(pair_state_.focus, 0, std::max(0, total - 1));
-                add_action("pair:scan", i18n::tr(pair_state_.scanning ? "Scanning" : "Scan for controllers"),
-                           "action", focus == 0, focus == 0);
-                for (int i = 0; i < paired_n; i++) {
-                    const auto &d = pair_state_.paired[static_cast<size_t>(i)];
-                    add_action("pair:paired:" + std::to_string(i), d.name, "pair_row", focus == 1 + i,
-                               focus == 1 + i);
-                }
-                for (int i = 0; i < disc_n; i++) {
-                    const auto &d = pair_state_.devices[static_cast<size_t>(i)];
-                    add_action("pair:device:" + std::to_string(i), d.name, "pair_row", focus == 1 + paired_n + i,
-                               focus == 1 + paired_n + i);
+                int connected_n = 0;
+                for (int i = 0; i < 4; i++)
+                    if ((pads_mask_ & (1u << i)) && !pad_names_[i].empty()) connected_n++;
+                const int need_slots = std::max(total, 1 + std::min(4, connected_n) + 1);
+                const int slots = std::clamp(need_slots, 3, 7);
+                const int start = std::clamp(focus - std::max(1, slots - 1) / 2, 0, std::max(0, total - slots));
+                const int end = std::min(total, start + slots);
+                for (int i = start; i < end; i++) {
+                    if (i == 0) {
+                        add_action("pair:scan", i18n::tr(pair_state_.scanning ? "Scanning" : "Scan for controllers"),
+                                   "action", focus == 0, focus == 0);
+                    } else if (i <= paired_n) {
+                        const auto &d = pair_state_.paired[static_cast<size_t>(i - 1)];
+                        add_action("pair:paired:" + std::to_string(i - 1), d.name, "pair_row", focus == i, focus == i);
+                    } else {
+                        const auto &d = pair_state_.devices[static_cast<size_t>(i - 1 - paired_n)];
+                        add_action("pair:device:" + std::to_string(i - 1 - paired_n), d.name, "pair_row", focus == i,
+                                   focus == i);
+                    }
                 }
                 st.focus.kind = "pair_row";
                 st.focus.id = focus == 0 ? "pair:scan"
@@ -932,6 +1109,12 @@ public:
             return;
         }
         if (ev.kind == Kind::SemanticClick) {
+            // Legacy semantic tab/filter actions target logical destinations, not a visible widget.
+            if ((ev.hit_id >= screens::hit::kTabBase && ev.hit_id <= screens::hit::kTabBase + 3) ||
+                (ev.hit_id >= screens::hit::kFilterBase && ev.hit_id < screens::hit::kFilterBase + 6)) {
+                dispatch_pointer(ev.hit_id);
+                return;
+            }
             click_hit_target(ev.hit_id);
             return;
         }
@@ -957,6 +1140,7 @@ public:
 
     void refresh_settings_rows() {
         settings_rows_ = settings_.rows(g_modern_tv, auth_.selected_cloud_region(), auth_.cloud_regions());
+        sync_settings_selection_locked();
     }
 
     // Caller holds m_: keep the physical pad mask stable for the session; only active gameplay
@@ -1069,6 +1253,7 @@ public:
                     if (pressed & GamepadButton::kB) ui_keys.push_back(UiAction::Back);
                     if (pressed & GamepadButton::kLB) ui_keys.push_back(UiAction::PageUp);
                     if (pressed & GamepadButton::kRB) ui_keys.push_back(UiAction::PageDown);
+                    if (pressed & GamepadButton::kGuide) ui_keys.push_back(UiAction::Menu);
                 }
             }
             if (ui_keys.empty()) return;
@@ -1099,6 +1284,7 @@ public:
         }
         finish_worker();
         stop_stream();
+        stream_adapter_.set_stream_observer({});
         stop_art_decoder();
     }
 
@@ -1111,6 +1297,7 @@ private:
     void set_screen(Screen s) {
         std::lock_guard<std::mutex> lock(m_);
         screen_ = s;
+        normalize_shell_focus_locked();
     }
 
     // Starts `job` on the worker thread (after the previous one), showing a busy screen titled
@@ -1166,14 +1353,17 @@ private:
             case Screen::Home:
                 home_key(k);
                 break;
+            case Screen::Library:
+                library_key(k);
+                break;
+            case Screen::Consoles:
+                consoles_key(k);
+                break;
             case Screen::Settings:
                 settings_key(k);
                 break;
-            case Screen::Search:
-                search_key(k);
-                break;
             case Screen::Pair:
-                pair_key(k);
+                pair_key(k == UiAction::Menu ? UiAction::Back : k);
                 break;
             case Screen::Streaming: {  // only reached with the in-stream menu open
                 if (stream_confirm_ != 0) {
@@ -1332,6 +1522,9 @@ private:
                 catalog_error = e.what();
             }
             con.join();
+#if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
+            application::apply_preview_identity(consoles);
+#endif
             if (catalog_error.empty()) {
                 std::lock_guard<std::mutex> lock(m_);
                 if (screen_ == Screen::Home) {
@@ -1351,257 +1544,989 @@ private:
         return it == art_tex_.end() ? nullptr : it->second;
     }
 
+    static bool has_display_name(const Game &t) {
+        return !t.name.empty() && t.name != t.id && t.name != t.product_id;
+    }
+
+    static std::string game_label(const Game &t) {
+        return has_display_name(t) ? t.name : std::string(i18n::tr("Cloud game"));
+    }
+
+    static std::string console_label(const Console &c) {
+        return c.name.empty() || c.name == c.id ? std::string(i18n::tr("Xbox console")) : c.name;
+    }
+
+    static std::string tile_label(const screens::TitleTile &t) {
+        return t.name.empty() || t.name == t.game_id || t.name == t.product_id
+                   ? std::string(i18n::tr("Cloud game"))
+                   : t.name;
+    }
+
     screens::TitleTile make_tile(const Game &t) const {
         screens::TitleTile tile;
         tile.game_id = t.id;
         tile.product_id = t.product_id;
-        tile.name = t.name.empty() ? t.id : t.name;
-        tile.badges = {t.entitlement.game_pass, t.entitlement.free_to_play, t.entitlement.owned, t.entitlement.early_access, t.cloud_playable};
+        tile.name = has_display_name(t) ? t.name : std::string();
+        tile.badges = {t.entitlement.game_pass, t.entitlement.free_to_play, t.entitlement.owned,
+                       t.entitlement.early_access, t.cloud_playable};
+        // Thumbnails are cheap per-card art; hero art is bound only by refresh_art_pointers_locked()
+        // for active hero/featured contexts so Library tiles never retain hero textures.
         tile.art = art_texture(t.product_id, false);
         tile.hero_art = nullptr;
         tile.meta_loaded = t.meta_loaded;
         return tile;
     }
 
-    // With m_ held: rebuild the filtered cloud list, counts and Home tiles.
-    void apply_filter_locked() {
-        std::string focused_id = (home_.focus >= 1 && home_.focus <= static_cast<int>(titles_.size()))
-                                     ? titles_[home_.focus - 1].id
-                                     : "";
-        int counts[5] = {0, 0, 0, 0, 0};
-        for (const auto &t : all_titles_) {
-            counts[1]++;
-            if (t.recent) counts[0]++;
-            if (t.entitlement.game_pass) counts[2]++;
-            if (t.entitlement.free_to_play) counts[3]++;
-            if (t.entitlement.owned) counts[4]++;
-        }
-        for (int i = 0; i < 5; i++) home_.filter_counts[i] = counts[i];
-        titles_.clear();
-        home_.titles.clear();
-        auto filter = static_cast<CatalogFilter>(std::clamp(home_.filter, 0, 4));
-        std::vector<const Game *> selected;
-        selected.reserve(all_titles_.size());
+    const Game *find_game_by_id_locked(const std::string &id) const {
         for (const auto &t : all_titles_)
-            if (application::matches_filter(t, filter)) selected.push_back(&t);
-        if (filter == CatalogFilter::Recent) {
-            std::sort(selected.begin(), selected.end(), [](const Game *a, const Game *b) {
-                return a->recent_rank < b->recent_rank;
-            });
+            if (t.id == id) return &t;
+        return nullptr;
+    }
+
+    int first_row_in_group_locked(int g) const {
+        for (int i = 0; i < static_cast<int>(settings_rows_.size()); i++)
+            if (settings_rows_[static_cast<size_t>(i)].group == g) return i;
+        return -1;
+    }
+
+    int next_setting_group_locked(int from, int dir) const {
+        for (int step = 1; step <= screens::kSettingCategories; step++) {
+            const int g = ((from + dir * step) % screens::kSettingCategories + screens::kSettingCategories) %
+                          screens::kSettingCategories;
+            if (first_row_in_group_locked(g) >= 0) return g;
         }
-        for (const Game *t : selected) {
-            titles_.push_back(*t);
-            home_.titles.push_back(make_tile(*t));
+        return std::clamp(from, 0, screens::kSettingCategories - 1);
+    }
+
+    void sync_settings_selection_locked() {
+        if (settings_rows_.empty()) {
+            settings_category_ = 0;
+            settings_focus_ = 0;
+            return;
         }
-        home_.total_titles = static_cast<int>(titles_.size());
-        int n = static_cast<int>(titles_.size());
-        if (home_.focus >= 1) {
-            if (n == 0) {
-                home_.focus = home_.tab == 0 ? -3 : (consoles_.empty() ? -2 : 1);
-            } else {
-                if (home_.focus > n) home_.focus = n;
-                for (int i = 0; i < n; i++)
-                    if (titles_[i].id == focused_id) home_.focus = i + 1;
-            }
+        settings_category_ = std::clamp(settings_category_, 0, screens::kSettingCategories - 1);
+        int first = first_row_in_group_locked(settings_category_);
+        if (first < 0) {
+            settings_focus_ = std::clamp(settings_focus_, 0, static_cast<int>(settings_rows_.size()) - 1);
+            settings_category_ = std::clamp(settings_rows_[static_cast<size_t>(settings_focus_)].group, 0,
+                                            screens::kSettingCategories - 1);
+            first = first_row_in_group_locked(settings_category_);
+        }
+        if (settings_focus_ < 0 || settings_focus_ >= static_cast<int>(settings_rows_.size()) ||
+            settings_rows_[static_cast<size_t>(settings_focus_)].group != settings_category_) {
+            settings_focus_ = std::max(0, first);
         }
     }
 
-    // With m_ held. Stores the full catalog and rebuilds the active filter.
+    void refresh_shell_locked() {
+        shell_.cloud_count = static_cast<int>(all_titles_.size());
+        shell_.console_count = static_cast<int>(consoles_.size());
+        shell_.has_last_played = !home_.titles.empty();
+        shell_.last_played = home_.titles.empty() ? screens::TitleTile{} : home_.titles[0];
+    }
+
+    // With m_ held: enforce the Home/Consoles D-pad focus invariant after state transitions.
+    void normalize_shell_focus_locked() {
+        application::ShellFocusState f;
+        if (screen_ == Screen::Home) f.screen = application::ShellFocusScreen::Home;
+        else if (screen_ == Screen::Library) f.screen = application::ShellFocusScreen::Library;
+        else if (screen_ == Screen::Consoles) f.screen = application::ShellFocusScreen::Consoles;
+        f.modal_open = shell_.overlay != screens::Overlay::None || shell_.confirm != screens::kConfirmNone;
+        f.header_focused = shell_.header_focused;
+        f.header_cursor = shell_.header_cursor;
+        f.home_header_cursor = screens::shell_focus::kHome;
+        f.consoles_header_cursor = screens::shell_focus::kConsoles;
+        f.home_focus = home_.focus;
+        f.home_saved_focus = home_.saved_jump_focus;
+        f.home_jump_count = static_cast<int>(home_.titles.size());
+        f.home_lower_count = static_cast<int>(home_.consoles.empty() ? home_.featured.size()
+                                                                    : home_.consoles.size());
+        f.home_lower_focus = home_.lower_focus;
+        f.consoles_focus = consoles_view_.focus;
+        f.consoles_saved_focus = consoles_view_.saved_focus;
+        f.consoles_count = static_cast<int>(consoles_.size());
+        application::normalize_shell_focus(f);
+        shell_.header_focused = f.header_focused;
+        shell_.header_cursor = f.header_cursor;
+        home_.focus = f.home_focus;
+        home_.saved_jump_focus = f.home_saved_focus;
+        home_.lower_focus = f.home_lower_focus;
+        consoles_view_.focus = f.consoles_focus;
+        consoles_view_.saved_focus = f.consoles_saved_focus;
+    }
+
+    // With m_ held: rebuild Home recent/featured tiles from playable cloud titles.
+    void rebuild_home_tiles_locked() {
+        recent_titles_.clear();
+        for (const auto &t : all_titles_)
+            if (t.recent && t.cloud_playable) recent_titles_.push_back(t);
+        std::sort(recent_titles_.begin(), recent_titles_.end(),
+                  [](const Game &a, const Game &b) { return a.recent_rank < b.recent_rank; });
+        home_.titles.clear();
+        for (const auto &t : recent_titles_) home_.titles.push_back(make_tile(t));
+        home_.featured.clear();
+        for (const auto &t : all_titles_) {
+            if (t.cloud_playable && !t.recent &&
+                home_.featured.size() < static_cast<size_t>(screens::kLowerPerPage))
+                home_.featured.push_back(make_tile(t));
+        }
+        if (home_.featured.empty()) {
+            for (const auto &t : all_titles_)
+                if (t.cloud_playable && home_.featured.size() < static_cast<size_t>(screens::kLowerPerPage))
+                    home_.featured.push_back(make_tile(t));
+        }
+        const int lower_n = home_.consoles.empty() ? static_cast<int>(home_.featured.size())
+                                                   : static_cast<int>(home_.consoles.size());
+        if (home_.lower_focus < 0) home_.lower_focus = 0;
+        if (lower_n > 0 && home_.lower_focus >= lower_n) home_.lower_focus = lower_n - 1;
+        if (home_.focus >= 1) {
+            if (home_.titles.empty()) {
+                home_.focus = lower_n > 0 ? -4 : -2;
+                home_.saved_jump_focus = 1;
+            } else {
+                home_.focus = std::clamp(home_.focus, 1, static_cast<int>(home_.titles.size()));
+            }
+        }
+        if (home_.focus == -4 && lower_n == 0)
+            home_.focus = home_.titles.empty() ? -2 : 1;
+        if (!home_.titles.empty())
+            home_.saved_jump_focus = std::clamp(home_.saved_jump_focus, 1, static_cast<int>(home_.titles.size()));
+        refresh_shell_locked();
+        normalize_shell_focus_locked();
+    }
+
+    // With m_ held: rebuild Library results from AND-combined filters and the inline query.
+    void apply_filter_locked() {
+        std::string focused_id;
+        if (library_.focus >= 1 && library_.focus <= static_cast<int>(library_titles_.size()))
+            focused_id = library_titles_[static_cast<size_t>(library_.focus - 1)].id;
+        library_.filters &= (catalog_filter::kRecent | catalog_filter::kGamePass |
+                             catalog_filter::kCloudPlayable | catalog_filter::kFreeToPlay |
+                             catalog_filter::kOwned);
+        const auto counts = application::filter_facet_counts(all_titles_, library_.query);
+        library_.facet_counts[0] = counts.recent;
+        library_.facet_counts[1] = counts.all;
+        library_.facet_counts[2] = counts.game_pass;
+        library_.facet_counts[3] = counts.cloud_playable;
+        library_.facet_counts[4] = counts.free_to_play;
+        library_.facet_counts[5] = counts.owned;
+        library_titles_.clear();
+        library_.titles.clear();
+        CatalogQuery query;
+        query.text = library_.query;
+        query.filters = library_.filters;
+        library_titles_ = application::filter_games(all_titles_, query);
+        library_.titles.reserve(library_titles_.size());
+        for (const auto &t : library_titles_) library_.titles.push_back(make_tile(t));
+        const int n = static_cast<int>(library_titles_.size());
+        if (library_.saved_focus <= 0) library_.saved_focus = 1;
+        if (n > 0) library_.saved_focus = std::clamp(library_.saved_focus, 1, n);
+        else library_.saved_focus = 1;
+        if (library_.focus >= 1) {
+            if (n == 0) {
+                library_.focus = screens::kLibraryFocusFilters;
+            } else {
+                library_.focus = std::min(library_.focus, n);
+                for (int i = 0; i < n; i++)
+                    if (library_titles_[static_cast<size_t>(i)].id == focused_id) {
+                        library_.focus = i + 1;
+                        break;
+                    }
+                library_.saved_focus = library_.focus;
+            }
+        }
+        if (n == 0 || library_.focus < 1 || library_.keyboard_open) {
+            library_.scroll_row = 0;
+        } else {
+            const int visible_rows = screens::library_visible_rows(ui_.height(), false);
+            library_.scroll_row = application::grid_scroll_row_for_focus(
+                library_.scroll_row, library_.focus - 1, n, screens::kLibraryColumns, visible_rows);
+        }
+    }
+
+    // With m_ held: stores the full catalog and rebuilds Home and Library views.
     void set_titles(const std::vector<Game> &titles) {
         all_titles_ = titles;
+        // Warm metadata cache entries are never re-fetched, so apply their names before first paint.
+        for (auto &t : all_titles_) {
+            if (has_display_name(t) || t.product_id.empty()) continue;
+            TitleMeta cached = art_.meta(t.product_id);
+            if (!cached.name.empty()) {
+                t.name = cached.name;
+                t.meta_loaded = true;
+            }
+        }
+        rebuild_home_tiles_locked();
         apply_filter_locked();
-        search_dirty_ = true;
-        if (screen_ == Screen::Search && !search_.query.empty()) rebuild_search_locked();
+        refresh_art_pointers_locked();
     }
 
     // With m_ held.
     void set_consoles(const std::vector<Console> &consoles) {
         consoles_ = consoles;
         home_.consoles.clear();
-        for (const auto &c : consoles) home_.consoles.push_back({c.name, c.type, c.status});
-        if (home_.tab == 1 && home_.focus >= 1 && consoles_.empty()) home_.focus = -2;
-        if (home_.tab == 1 && home_.focus > static_cast<int>(consoles_.size()) && !consoles_.empty())
-            home_.focus = static_cast<int>(consoles_.size());
-    }
-
-    void switch_tab_locked(int tab) {
-        static const char *names[] = {"Cloud", "Consoles", "Settings"};
-        tab = std::clamp(tab, 0, 1);
-        LOGI("main", "Tab %d (%s)", tab, names[tab]);
-        home_.tab = tab;
-        home_.tab_cursor = tab;
-        if (home_.focus >= 1) home_.focus = 1;
-        else if (home_.focus == -5 || home_.focus == -4) home_.focus = -2;
-    }
-
-    void cycle_filter_locked(int dir) {
-        home_.filter = (home_.filter + dir + 5) % 5;
-        apply_filter_locked();
-        LOGI("main", "Filter %d: %zu titles", home_.filter, titles_.size());
-    }
-
-    void open_search() {
-        std::unique_lock<std::mutex> lock(m_);
-        search_return_tab_ = 0;
-        if (!search_.query.empty() && (search_dirty_ || search_.results.empty())) rebuild_search_locked();
-        search_.result_focus = -1;  // editing the field starts on the keyboard
-        screen_ = Screen::Search;
-    }
-
-    // Home: shared for remote D-pad and pointer clicks. Entering Settings switches screens
-    // directly (no promo gate); Back on Cloud/Consoles asks before closing the app.
-    void home_key(UiAction k) {
-        std::unique_lock<std::mutex> lock(m_);
-        auto &h = home_;
-        if (home_confirm_ != 0) {
-            if (k == UiAction::Left || k == UiAction::Right) home_dialog_focus_ ^= 1;
-            else if (k == UiAction::Back || k == UiAction::Exit) {
-                home_confirm_ = 0;
-                home_dialog_focus_ = 1;
-            } else if (k == UiAction::Confirm) {
-                bool do_quit = home_dialog_focus_ == 0;
-                home_confirm_ = 0;
-                home_dialog_focus_ = 1;
-                if (do_quit) {
-                    lock.unlock();
-                    quit_ = true;
-                }
-            }
-            return;
+        consoles_view_.consoles.clear();
+        for (const auto &c : consoles) {
+            screens::ConsoleTile tile{c.name, c.type, c.status};
+            home_.consoles.push_back(tile);
+            consoles_view_.consoles.push_back(tile);
         }
-        int n = static_cast<int>(h.tab == 0 ? h.titles.size() : h.consoles.size());
-        constexpr int cols = screens::kTitleColumns, per_page = screens::kTitlesPerPage;
-        auto row_of = [&](int f) { return (f - 1) / cols; };
-        switch (k) {
-            case UiAction::Left:
-                if (h.focus == -2) {
-                    application::HomeTabs tabs{h.tab, h.tab_cursor};
-                    auto action = application::home_tab_move(tabs, -1);
-                    if (action == application::HomeTabAction::SwitchContent) switch_tab_locked(tabs.content_tab);
-                    else if (action == application::HomeTabAction::None) h.tab_cursor = tabs.cursor;
-                } else if (h.focus == -5) {
-                    h.focus = -3;
-                } else if (h.focus == -3) {
-                    cycle_filter_locked(-1);
-                } else if (h.focus == -4) {
-                    h.console_card_focus = std::max(0, h.console_card_focus - 1);
-                } else if (h.focus >= 1) {
-                    int idx = h.focus - 1;
-                    if (idx % cols > 0) h.focus--;
-                    else if (h.tab == 0) h.focus = -3;
-                }
+        const int n = static_cast<int>(consoles_.size());
+        if (n == 0) {
+            consoles_view_.focus = 0;
+            consoles_view_.saved_focus = 0;
+        } else {
+            consoles_view_.focus = std::clamp(consoles_view_.focus, 0, n - 1);
+            consoles_view_.saved_focus = std::clamp(consoles_view_.saved_focus, 0, n - 1);
+        }
+        const int lower_n = home_.consoles.empty() ? static_cast<int>(home_.featured.size()) : n;
+        if (home_.lower_focus >= lower_n) home_.lower_focus = std::max(0, lower_n - 1);
+        if (home_.focus == -4 && lower_n == 0) {
+            home_.focus = home_.titles.empty() ? -2 : std::clamp(home_.saved_jump_focus, 1,
+                                                                 static_cast<int>(home_.titles.size()));
+        }
+        shell_.console_count = n;
+        refresh_art_pointers_locked();
+        normalize_shell_focus_locked();
+    }
+
+    void open_guide_overlay_locked() {
+        shell_.overlay = screens::Overlay::Guide;
+        shell_.overlay_focus = shell_.has_last_played ? screens::guide_focus::kLastPlayed
+                                                     : screens::guide_focus::kHome;
+        shell_.header_focused = false;
+    }
+
+    void open_profile_overlay_locked() {
+        shell_.overlay = screens::Overlay::Profile;
+        shell_.overlay_focus = screens::profile_focus::kConsoles;
+        shell_.header_focused = false;
+    }
+
+    void open_home_locked() {
+        screen_ = Screen::Home;
+        library_.keyboard_open = false;
+        shell_.overlay = screens::Overlay::None;
+        shell_.confirm = screens::kConfirmNone;
+        shell_.header_focused = false;
+        shell_.header_cursor = screens::shell_focus::kHome;
+        normalize_shell_focus_locked();
+    }
+
+    void open_library_locked(bool search_ready = false) {
+        screen_ = Screen::Library;
+        shell_.overlay = screens::Overlay::None;
+        shell_.confirm = screens::kConfirmNone;
+        shell_.header_focused = false;
+        shell_.header_cursor = screens::shell_focus::kLibrary;
+        const int n = static_cast<int>(library_titles_.size());
+        if (search_ready) {
+            library_.focus = screens::kLibraryFocusSearch;
+            library_.keyboard_open = true;
+            library_.key_focus = std::clamp(library_.key_focus, 0, 30);
+            library_.scroll_row = 0;
+        } else {
+            library_.keyboard_open = false;
+            library_.focus = n > 0 ? std::clamp(std::max(1, library_.saved_focus), 1, n)
+                                   : screens::kLibraryFocusFilters;
+            if (n > 0) {
+                const int visible_rows = screens::library_visible_rows(ui_.height(), false);
+                library_.scroll_row = application::grid_scroll_row_for_focus(
+                    library_.scroll_row, library_.focus - 1, n, screens::kLibraryColumns, visible_rows);
+            } else {
+                library_.scroll_row = 0;
+            }
+        }
+    }
+
+    void open_library_search_locked() { open_library_locked(true); }
+
+    void open_consoles_locked() {
+        screen_ = Screen::Consoles;
+        library_.keyboard_open = false;
+        shell_.overlay = screens::Overlay::None;
+        shell_.confirm = screens::kConfirmNone;
+        shell_.header_focused = false;
+        shell_.header_cursor = screens::shell_focus::kConsoles;
+        const int n = static_cast<int>(consoles_.size());
+        consoles_view_.focus = n > 0 ? std::clamp(consoles_view_.saved_focus, 0, n - 1) : 0;
+        normalize_shell_focus_locked();
+    }
+
+    void open_settings_locked() {
+        if (screen_ != Screen::Settings) {
+            settings_return_screen_ = (screen_ == Screen::Library || screen_ == Screen::Consoles) ? screen_
+                                                                                               : Screen::Home;
+        }
+        refresh_settings_rows();
+        screen_ = Screen::Settings;
+        library_.keyboard_open = false;
+        settings_focus_ = 0;
+        settings_category_ = settings_rows_.empty() ? 0 : settings_rows_[0].group;
+        settings_category_focus_ = false;
+        settings_confirm_action_ = 0;
+        settings_dialog_focus_ = 1;
+        shell_.header_focused = false;
+        shell_.overlay = screens::Overlay::None;
+        shell_.confirm = screens::kConfirmNone;
+        sync_settings_selection_locked();
+    }
+
+    void close_settings_locked() {
+        screen_ = (settings_return_screen_ == Screen::Library || settings_return_screen_ == Screen::Consoles)
+                      ? settings_return_screen_
+                      : Screen::Home;
+        settings_confirm_action_ = 0;
+        settings_dialog_focus_ = 1;
+        shell_.confirm = screens::kConfirmNone;
+        shell_.overlay = screens::Overlay::None;
+        shell_.header_focused = false;
+        shell_.header_cursor = screen_ == Screen::Library   ? screens::shell_focus::kLibrary
+                                 : screen_ == Screen::Consoles ? screens::shell_focus::kConsoles
+                                                               : screens::shell_focus::kHome;
+        normalize_shell_focus_locked();
+    }
+
+    void toggle_library_facet_locked(int facet) {
+        facet = std::clamp(facet, 0, 5);
+        if (facet == 1) {
+            library_.filters = catalog_filter::kAll;
+        } else {
+            library_.filters ^= library_facet_bit(facet);
+        }
+        library_.filter_cursor = facet;
+        apply_filter_locked();
+        LOGI("main", "Library filters 0x%x: %zu titles", static_cast<unsigned>(library_.filters),
+             library_titles_.size());
+    }
+
+    void clear_library_query_locked() {
+        library_.query.clear();
+        library_.saved_focus = 1;
+        library_.focus = screens::kLibraryFocusSearch;
+        library_.scroll_row = 0;
+        apply_filter_locked();
+    }
+
+    bool guide_focus_ok_locked(int f) const {
+        return !(f == screens::guide_focus::kLastPlayed && !shell_.has_last_played);
+    }
+
+    void activate_header_locked(int cursor, std::unique_lock<std::mutex> &lock) {
+        switch (cursor) {
+            case screens::shell_focus::kGuide:
+                shell_.header_focused = false;
+                open_guide_overlay_locked();
                 break;
-            case UiAction::Right:
-                if (h.focus == -2) {
-                    application::HomeTabs tabs{h.tab, h.tab_cursor};
-                    auto action = application::home_tab_move(tabs, 1);
-                    if (action == application::HomeTabAction::SwitchContent) switch_tab_locked(tabs.content_tab);
-                    else if (action == application::HomeTabAction::None) h.tab_cursor = tabs.cursor;
-                } else if (h.focus == -3) {
-                    cycle_filter_locked(1);
-                } else if (h.focus == -4) {
-                    int show = std::min(n, 3);
-                    h.console_card_focus = std::min(std::max(0, show - 1), h.console_card_focus + 1);
-                } else if (h.focus >= 1 && h.focus <= n) {
-                    int idx = h.focus - 1;
-                    if (idx % cols < cols - 1 && h.focus < n) h.focus++;
-                }
+            case screens::shell_focus::kHome:
+                open_home_locked();
                 break;
-            case UiAction::Up:
-                if (h.focus == -5) {
-                    h.focus = -2;
-                    h.tab_cursor = h.tab;
-                } else if (h.focus == -3) {
-                    if (h.tab == 0) {
-                        h.focus = -5;
-                    } else {
-                        h.focus = -2;
-                        h.tab_cursor = h.tab;
-                    }
-                } else if (h.focus == -4) {
-                    h.focus = h.titles.empty() ? -3 : std::clamp(h.saved_grid_focus, 1, static_cast<int>(h.titles.size()));
-                } else if (h.focus >= 1) {
-                    if (row_of(h.focus) == 0) h.focus = h.tab == 0 ? -3 : -2;
-                    else h.focus -= cols;
-                }
+            case screens::shell_focus::kConsoles:
+                open_consoles_locked();
                 break;
-            case UiAction::Down:
-                if (h.focus == -2) {
-                    if (h.tab_cursor == 0) h.focus = -5;
-                    else if (h.tab_cursor == 1) h.focus = n > 0 ? 1 : -2;
-                } else if (h.focus == -5) {
-                    h.focus = -3;
-                } else if (h.focus == -3) {
-                    h.focus = n > 0 ? 1 : -2;
-                } else if (h.focus >= 1) {
-                    if (h.focus + cols <= n) {
-                        h.focus += cols;
-                    } else if (h.tab == 0 && !h.consoles.empty()) {
-                        h.saved_grid_focus = h.focus;
-                        h.focus = -4;
-                        h.console_card_focus = 0;
-                    }
-                }
+            case screens::shell_focus::kLibrary:
+                open_library_locked();
                 break;
-            case UiAction::PageDown:
-                if (h.tab == 0 && h.focus >= 1 && h.focus + per_page <= n) h.focus += per_page;
+            case screens::shell_focus::kControllers:
+                shell_.header_focused = false;
+                lock.unlock();
+                open_controllers();
                 break;
-            case UiAction::PageUp:
-                if (h.tab == 0 && h.focus >= 1 && h.focus - per_page >= 1) h.focus -= per_page;
-                break;
-            case UiAction::Confirm:
-                if (h.focus == -2) {
-                    application::HomeTabs tabs{h.tab, h.tab_cursor};
-                    if (application::home_tab_confirm(tabs) == application::HomeTabAction::OpenSettings) {
-                        lock.unlock();
-                        open_settings();
-                        return;
-                    }
-                    switch_tab_locked(tabs.content_tab);
-                    if (h.tab == 0) h.focus = h.titles.empty() ? -3 : 1;
-                    else h.focus = h.consoles.empty() ? -2 : 1;
-                } else if (h.focus == -5) {
-                    lock.unlock();
-                    open_search();
-                    return;
-                } else if (h.focus == -3) {
-                    cycle_filter_locked(1);
-                } else if (h.focus == -4) {
-                    if (h.console_card_focus >= 0 && h.console_card_focus < static_cast<int>(consoles_.size())) {
-                        Console c = consoles_[h.console_card_focus];
-                        lock.unlock();
-                        connect_console(c);
-                    }
-                } else if (h.focus >= 1 && h.focus <= n) {
-                    if (h.tab == 0) {
-                        Game t = titles_[h.focus - 1];
-                        lock.unlock();
-                        connect_cloud(t);
-                    } else if (h.tab == 1) {
-                        Console c = consoles_[h.focus - 1];
-                        lock.unlock();
-                        connect_console(c);
-                    }
-                }
-                break;
-            case UiAction::Back:
-                if (session_overlay_ && stream_) {
-                    lock.unlock();
-                    resume_session();
-                } else {
-                    home_confirm_ = 1;
-                    home_confirm_session_ = false;
-                    home_dialog_focus_ = 1;
-                }
-                break;
-            case UiAction::Exit:
-                home_confirm_ = 1;
-                home_confirm_session_ = session_overlay_ && stream_ != nullptr;
-                home_dialog_focus_ = 1;
+            case screens::shell_focus::kProfile:
+                shell_.header_focused = false;
+                open_profile_overlay_locked();
                 break;
             default:
                 break;
         }
+    }
+
+    void activate_guide_locked(int f, std::unique_lock<std::mutex> &lock) {
+        switch (f) {
+            case screens::guide_focus::kProfile:
+                shell_.overlay = screens::Overlay::Profile;
+                shell_.overlay_focus = screens::profile_focus::kConsoles;
+                break;
+            case screens::guide_focus::kLastPlayed:
+                if (!recent_titles_.empty()) {
+                    Game t = recent_titles_[0];
+                    shell_.overlay = screens::Overlay::None;
+                    lock.unlock();
+                    connect_cloud(t);
+                }
+                break;
+            case screens::guide_focus::kHome:
+                shell_.overlay = screens::Overlay::None;
+                open_home_locked();
+                break;
+            case screens::guide_focus::kLibrary:
+                shell_.overlay = screens::Overlay::None;
+                open_library_locked();
+                break;
+            case screens::guide_focus::kConsoles:
+            case screens::guide_focus::kBottomConsoles:
+                shell_.overlay = screens::Overlay::None;
+                open_consoles_locked();
+                break;
+            case screens::guide_focus::kRecent:
+                shell_.overlay = screens::Overlay::None;
+                library_.filters = catalog_filter::kRecent;
+                library_.saved_focus = 1;
+                apply_filter_locked();
+                open_library_locked();
+                if (!library_titles_.empty()) {
+                    library_.focus = 1;
+                    library_.saved_focus = 1;
+                }
+                break;
+            case screens::guide_focus::kSearch:
+                shell_.overlay = screens::Overlay::None;
+                open_library_search_locked();
+                break;
+            case screens::guide_focus::kControllers:
+                shell_.overlay = screens::Overlay::None;
+                lock.unlock();
+                open_controllers();
+                break;
+            case screens::guide_focus::kSettings:
+                shell_.overlay = screens::Overlay::None;
+                open_settings_locked();
+                break;
+            default:
+                break;
+        }
+    }
+
+    void activate_profile_locked(int row, std::unique_lock<std::mutex> &lock) {
+        switch (row) {
+            case screens::profile_focus::kConsoles:
+                shell_.overlay = screens::Overlay::None;
+                open_consoles_locked();
+                break;
+            case screens::profile_focus::kControllers:
+                shell_.overlay = screens::Overlay::None;
+                lock.unlock();
+                open_controllers();
+                break;
+            case screens::profile_focus::kSettings:
+                shell_.overlay = screens::Overlay::None;
+                open_settings_locked();
+                break;
+            case screens::profile_focus::kSearch:
+                shell_.overlay = screens::Overlay::None;
+                open_library_search_locked();
+                break;
+            case screens::profile_focus::kSignOut:
+                shell_.confirm = screens::kConfirmSignOut;
+                shell_.confirm_session = false;
+                shell_.dialog_focus = 1;
+                break;
+            default:
+                break;
+        }
+    }
+
+    // Guide/Profile/quit/sign-out modals own input on all shell screens.
+    bool shell_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
+        if (shell_.confirm != screens::kConfirmNone) {
+            if (k == UiAction::Left || k == UiAction::Right) {
+                shell_.dialog_focus ^= 1;
+            } else if (k == UiAction::Back || k == UiAction::Exit) {
+                shell_.confirm = screens::kConfirmNone;
+                shell_.dialog_focus = 1;
+                normalize_shell_focus_locked();
+            } else if (k == UiAction::Confirm) {
+                const int c = shell_.confirm;
+                const int f = shell_.dialog_focus;
+                shell_.confirm = screens::kConfirmNone;
+                shell_.dialog_focus = 1;
+                if (f == 0) {
+                    if (c == screens::kConfirmQuit) {
+                        quit_ = true;
+                    } else if (c == screens::kConfirmSignOut) {
+                        lock.unlock();
+                        sign_out();
+                    }
+                } else {
+                    normalize_shell_focus_locked();
+                }
+            }
+            return true;
+        }
+        if (k == UiAction::Menu) {
+            if (shell_.overlay == screens::Overlay::Guide) {
+                shell_.overlay = screens::Overlay::None;
+                normalize_shell_focus_locked();
+            } else {
+                open_guide_overlay_locked();
+            }
+            return true;
+        }
+        if (shell_.overlay == screens::Overlay::Guide) {
+            if (k == UiAction::Back || k == UiAction::Exit) {
+                shell_.overlay = screens::Overlay::None;
+                normalize_shell_focus_locked();
+                return true;
+            }
+            if (k == UiAction::Up || k == UiAction::Down || k == UiAction::Left || k == UiAction::Right ||
+                k == UiAction::PageUp || k == UiAction::PageDown) {
+                const int dir = (k == UiAction::Up || k == UiAction::Left || k == UiAction::PageUp) ? -1 : 1;
+                int f = shell_.overlay_focus;
+                for (int step = 0; step < screens::guide_focus::kCount; step++) {
+                    f = (f + dir + screens::guide_focus::kCount) % screens::guide_focus::kCount;
+                    if (guide_focus_ok_locked(f)) break;
+                }
+                shell_.overlay_focus = f;
+                return true;
+            }
+            if (k == UiAction::Confirm) {
+                activate_guide_locked(shell_.overlay_focus, lock);
+                return true;
+            }
+            return true;
+        }
+        if (shell_.overlay == screens::Overlay::Profile) {
+            if (k == UiAction::Back || k == UiAction::Exit) {
+                shell_.overlay = screens::Overlay::None;
+                normalize_shell_focus_locked();
+                return true;
+            }
+            if (k == UiAction::Up || k == UiAction::Down || k == UiAction::PageUp || k == UiAction::PageDown) {
+                const int dir = (k == UiAction::Up || k == UiAction::PageUp) ? -1 : 1;
+                shell_.overlay_focus = (shell_.overlay_focus + dir + screens::profile_focus::kCount) %
+                                       screens::profile_focus::kCount;
+                return true;
+            }
+            if (k == UiAction::Confirm) {
+                activate_profile_locked(shell_.overlay_focus, lock);
+                return true;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    bool shell_header_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
+        if (!shell_.header_focused) return false;
+        if (k == UiAction::Left || k == UiAction::Right || k == UiAction::PageUp || k == UiAction::PageDown) {
+            const int dir = (k == UiAction::Left || k == UiAction::PageUp) ? -1 : 1;
+            shell_.header_cursor = (shell_.header_cursor + dir + screens::shell_focus::kCount) %
+                                   screens::shell_focus::kCount;
+            return true;
+        }
+        if (k == UiAction::Confirm) {
+            activate_header_locked(shell_.header_cursor, lock);
+            return true;
+        }
+        if (k == UiAction::Up) return true;
+        return false;
+    }
+
+    void focus_header_from_content_locked(int dir, int from_cursor) {
+        if (!shell_.header_focused) {
+            shell_.header_focused = true;
+            shell_.header_cursor = from_cursor;
+        }
+        shell_.header_cursor = (shell_.header_cursor + dir + screens::shell_focus::kCount) %
+                               screens::shell_focus::kCount;
+    }
+
+    // Home: shared for remote D-pad and pointer clicks.
+    void home_key(UiAction k) {
+        std::unique_lock<std::mutex> lock(m_);
+        if (shell_modal_key_locked(k, lock)) return;
+        normalize_shell_focus_locked();
+        if (shell_header_key_locked(k, lock)) return;
+        auto &h = home_;
+        const int jump_n = static_cast<int>(h.titles.size());
+        const int lower_n = h.consoles.empty() ? static_cast<int>(h.featured.size())
+                                               : static_cast<int>(h.consoles.size());
+        const bool has_lower = lower_n > 0;
+        if (shell_.header_focused && k == UiAction::Down) {
+            shell_.header_focused = false;
+            if (jump_n > 0) {
+                h.focus = std::clamp(h.saved_jump_focus, 1, jump_n);
+            } else if (has_lower) {
+                h.focus = -4;
+                h.lower_focus = std::clamp(h.lower_focus, 0, lower_n - 1);
+            } else {
+                shell_.header_focused = true;
+            }
+            return;
+        }
+        if (k == UiAction::PageUp || k == UiAction::PageDown) {
+            focus_header_from_content_locked(k == UiAction::PageUp ? -1 : 1, screens::shell_focus::kHome);
+            return;
+        }
+        switch (k) {
+            case UiAction::Left:
+                if (h.focus == -4) {
+                    if (h.lower_focus > 0) h.lower_focus--;
+                } else if (h.focus >= 1 && h.focus > 1) {
+                    h.focus--;
+                    h.saved_jump_focus = h.focus;
+                }
+                break;
+            case UiAction::Right:
+                if (h.focus == -4) {
+                    if (h.lower_focus + 1 < lower_n) h.lower_focus++;
+                } else if (h.focus >= 1 && h.focus < jump_n) {
+                    h.focus++;
+                    h.saved_jump_focus = h.focus;
+                }
+                break;
+            case UiAction::Up:
+                if (h.focus == -4) {
+                    if (jump_n > 0) {
+                        h.focus = std::clamp(h.saved_jump_focus, 1, jump_n);
+                    } else {
+                        shell_.header_focused = true;
+                        shell_.header_cursor = screens::shell_focus::kHome;
+                    }
+                } else if (h.focus >= 1) {
+                    shell_.header_focused = true;
+                    shell_.header_cursor = screens::shell_focus::kHome;
+                }
+                break;
+            case UiAction::Down:
+                if (h.focus >= 1 && has_lower) h.focus = -4;
+                break;
+            case UiAction::Confirm:
+                if (h.focus >= 1 && h.focus <= jump_n) {
+                    Game t = recent_titles_[static_cast<size_t>(h.focus - 1)];
+                    lock.unlock();
+                    connect_cloud(t);
+                } else if (h.focus == -4) {
+                    if (!home_.consoles.empty()) {
+                        if (h.lower_focus >= 0 && h.lower_focus < static_cast<int>(consoles_.size())) {
+                            Console c = consoles_[static_cast<size_t>(h.lower_focus)];
+                            lock.unlock();
+                            connect_console(c);
+                        }
+                    } else if (h.lower_focus >= 0 &&
+                               h.lower_focus < static_cast<int>(home_.featured.size())) {
+                        const Game *g = find_game_by_id_locked(
+                            home_.featured[static_cast<size_t>(h.lower_focus)].game_id);
+                        if (g) {
+                            Game t = *g;
+                            lock.unlock();
+                            connect_cloud(t);
+                        }
+                    }
+                }
+                break;
+            case UiAction::Back:
+                shell_.header_focused = false;
+                if (session_overlay_ && stream_) {
+                    lock.unlock();
+                    resume_session();
+                } else {
+                    shell_.confirm = screens::kConfirmQuit;
+                    shell_.confirm_session = false;
+                    shell_.dialog_focus = 1;
+                }
+                break;
+            case UiAction::Exit:
+                shell_.header_focused = false;
+                shell_.confirm = screens::kConfirmQuit;
+                shell_.confirm_session = session_overlay_ && stream_ != nullptr;
+                shell_.dialog_focus = 1;
+                break;
+            default:
+                break;
+        }
+    }
+
+    void library_key(UiAction k) {
+        std::unique_lock<std::mutex> lock(m_);
+        if (shell_modal_key_locked(k, lock)) return;
+        if (shell_header_key_locked(k, lock)) return;
+        auto &l = library_;
+        const int n = static_cast<int>(library_titles_.size());
+        if (shell_.header_focused && k == UiAction::Down) {
+            shell_.header_focused = false;
+            l.keyboard_open = false;
+            l.focus = screens::kLibraryFocusSearch;
+            return;
+        }
+        if (l.keyboard_open) {
+            if (k == UiAction::Back || k == UiAction::Exit) {
+                l.keyboard_open = false;
+                l.focus = screens::kLibraryFocusSearch;
+                return;
+            }
+            auto rows = screens::keyboard_rows();
+            int total = 0;
+            for (const auto &r : rows) total += static_cast<int>(r.size());
+            l.key_focus = std::clamp(l.key_focus, 0, std::max(0, total - 1));
+            auto locate = [&](int flat, int &row, int &col) {
+                row = 0;
+                col = 0;
+                int base = 0;
+                for (size_t r = 0; r < rows.size(); r++) {
+                    int sz = static_cast<int>(rows[r].size());
+                    if (flat < base + sz) {
+                        row = static_cast<int>(r);
+                        col = flat - base;
+                        return;
+                    }
+                    base += sz;
+                }
+                row = static_cast<int>(rows.size()) - 1;
+                col = static_cast<int>(rows[row].size()) - 1;
+            };
+            auto row_start = [&](int r) {
+                int base = 0;
+                for (int i = 0; i < r; i++) base += static_cast<int>(rows[i].size());
+                return base;
+            };
+            int row = 0, col = 0;
+            locate(l.key_focus, row, col);
+            switch (k) {
+                case UiAction::Left:
+                    if (col > 0) l.key_focus--;
+                    break;
+                case UiAction::Right:
+                    if (col + 1 < static_cast<int>(rows[row].size())) l.key_focus++;
+                    break;
+                case UiAction::Up:
+                    if (row > 0) {
+                        const int nr = row - 1;
+                        const int nc = std::min(col, static_cast<int>(rows[nr].size()) - 1);
+                        l.key_focus = row_start(nr) + nc;
+                    }
+                    break;
+                case UiAction::Down:
+                    if (row + 1 < static_cast<int>(rows.size())) {
+                        const int nr = row + 1;
+                        const int nc = std::min(col, static_cast<int>(rows[nr].size()) - 1);
+                        l.key_focus = row_start(nr) + nc;
+                    }
+                    break;
+                case UiAction::Confirm: {
+                    const std::string &key = rows[row][col];
+                    if (key == "DEL") {
+                        if (!l.query.empty()) l.query.pop_back();
+                    } else if (key == "CLEAR") {
+                        l.query.clear();
+                    } else if (key == "SPACE") {
+                        l.query.push_back(' ');
+                    } else if (key == "SEARCH") {
+                        l.keyboard_open = false;
+                        l.scroll_row = 0;
+                        if (n > 0) {
+                            l.focus = 1;
+                            l.saved_focus = 1;
+                        } else {
+                            l.focus = screens::kLibraryFocusFilters;
+                        }
+                        return;
+                    } else if (key.size() == 1) {
+                        l.query.push_back(key[0]);
+                    }
+                    l.focus = screens::kLibraryFocusSearch;
+                    l.saved_focus = 1;
+                    apply_filter_locked();
+                    LOGI("library", "query '%s' -> %zu results", l.query.c_str(), library_titles_.size());
+                    break;
+                }
+                default:
+                    break;
+            }
+            return;
+        }
+        if (k == UiAction::Back || k == UiAction::Exit) {
+            if (l.focus == screens::kLibraryFocusSearch && !l.query.empty() && k == UiAction::Back) {
+                clear_library_query_locked();
+                return;
+            }
+            shell_.header_focused = false;
+            if (k == UiAction::Exit) {
+                shell_.confirm = screens::kConfirmQuit;
+                shell_.confirm_session = session_overlay_ && stream_ != nullptr;
+                shell_.dialog_focus = 1;
+            } else {
+                open_home_locked();
+            }
+            return;
+        }
+        if (l.focus == screens::kLibraryFocusSearch) {
+            if (k == UiAction::PageUp || k == UiAction::PageDown) {
+                focus_header_from_content_locked(k == UiAction::PageUp ? -1 : 1,
+                                                 screens::shell_focus::kLibrary);
+            } else if (k == UiAction::Confirm) {
+                l.keyboard_open = true;
+                l.key_focus = std::clamp(l.key_focus, 0, 30);
+            } else if (k == UiAction::Down) {
+                l.focus = screens::kLibraryFocusFilters;
+            } else if (k == UiAction::Up) {
+                shell_.header_focused = true;
+                shell_.header_cursor = screens::shell_focus::kLibrary;
+            }
+            return;
+        }
+        if (l.focus == screens::kLibraryFocusFilters) {
+            if (k == UiAction::PageUp || k == UiAction::PageDown) {
+                focus_header_from_content_locked(k == UiAction::PageUp ? -1 : 1,
+                                                 screens::shell_focus::kLibrary);
+            } else if (k == UiAction::Left) {
+                if (l.filter_cursor > 0) l.filter_cursor--;
+            } else if (k == UiAction::Right) {
+                if (l.filter_cursor < 5) l.filter_cursor++;
+            } else if (k == UiAction::Up) {
+                l.focus = screens::kLibraryFocusSearch;
+            } else if (k == UiAction::Confirm) {
+                toggle_library_facet_locked(l.filter_cursor);
+            } else if (k == UiAction::Down) {
+                if (n > 0) {
+                    l.focus = std::clamp(std::max(1, l.saved_focus), 1, n);
+                    l.saved_focus = l.focus;
+                    const int visible_rows = screens::library_visible_rows(ui_.height(), false);
+                    l.scroll_row = application::grid_scroll_row_for_focus(
+                        l.scroll_row, l.focus - 1, n, screens::kLibraryColumns, visible_rows);
+                }
+            }
+            return;
+        }
+        if (l.focus >= 1 && l.focus <= n) {
+            const int idx = l.focus - 1;
+            const int cols = screens::kLibraryColumns;
+            const int visible_rows = screens::library_visible_rows(ui_.height(), false);
+            auto sync_scroll = [&] {
+                l.scroll_row = application::grid_scroll_row_for_focus(
+                    l.scroll_row, l.focus - 1, n, cols, visible_rows);
+            };
+            if (k == UiAction::PageUp || k == UiAction::PageDown) {
+                const auto step = application::grid_page_step(
+                    idx, n, cols, visible_rows, l.scroll_row, k == UiAction::PageDown ? 1 : -1);
+                l.focus = step.focus_index + 1;
+                l.saved_focus = l.focus;
+                l.scroll_row = step.scroll_row;
+                return;
+            }
+            switch (k) {
+                case UiAction::Left:
+                    if (l.focus > 1) {
+                        l.focus--;
+                        l.saved_focus = l.focus;
+                        sync_scroll();
+                    }
+                    break;
+                case UiAction::Right:
+                    if (l.focus < n) {
+                        l.focus++;
+                        l.saved_focus = l.focus;
+                        sync_scroll();
+                    }
+                    break;
+                case UiAction::Up: {
+                    const int target = application::grid_vertical_focus(idx, n, cols, -1);
+                    if (target >= 0) {
+                        l.focus = target + 1;
+                        l.saved_focus = l.focus;
+                        sync_scroll();
+                    } else {
+                        l.focus = screens::kLibraryFocusFilters;
+                        l.scroll_row = 0;
+                    }
+                    break;
+                }
+                case UiAction::Down: {
+                    const int target = application::grid_vertical_focus(idx, n, cols, 1);
+                    if (target >= 0 && target != idx) {
+                        l.focus = target + 1;
+                        l.saved_focus = l.focus;
+                        sync_scroll();
+                    }
+                    break;
+                }
+                case UiAction::Confirm:
+                    if (l.focus >= 1 && l.focus <= static_cast<int>(library_titles_.size())) {
+                        Game t = library_titles_[static_cast<size_t>(l.focus - 1)];
+                        lock.unlock();
+                        connect_cloud(t);
+                    }
+                    break;
+                default:
+                    break;
+            }
+        } else if (n == 0 && k == UiAction::Up) {
+            l.focus = screens::kLibraryFocusFilters;
+        }
+    }
+
+    void consoles_key(UiAction k) {
+        std::unique_lock<std::mutex> lock(m_);
+        if (shell_modal_key_locked(k, lock)) return;
+        normalize_shell_focus_locked();
+        if (shell_header_key_locked(k, lock)) return;
+        auto &c = consoles_view_;
+        const int n = static_cast<int>(consoles_.size());
+        if (shell_.header_focused && k == UiAction::Down) {
+            if (n > 0) {
+                shell_.header_focused = false;
+                c.focus = std::clamp(c.saved_focus, 0, n - 1);
+            }
+            return;
+        }
+        if (k == UiAction::PageUp || k == UiAction::PageDown) {
+            focus_header_from_content_locked(k == UiAction::PageUp ? -1 : 1, screens::shell_focus::kConsoles);
+            return;
+        }
+        if (k == UiAction::Back || k == UiAction::Exit) {
+            shell_.header_focused = false;
+            if (k == UiAction::Exit) {
+                shell_.confirm = screens::kConfirmQuit;
+                shell_.confirm_session = session_overlay_ && stream_ != nullptr;
+                shell_.dialog_focus = 1;
+            } else {
+                open_home_locked();
+            }
+            return;
+        }
+        if (n == 0) {
+            shell_.header_focused = true;
+            shell_.header_cursor = screens::shell_focus::kConsoles;
+            return;
+        }
+        c.focus = std::clamp(c.focus, 0, n - 1);
+        switch (k) {
+            case UiAction::Left:
+                if (c.focus > 0) {
+                    c.focus--;
+                    c.saved_focus = c.focus;
+                }
+                break;
+            case UiAction::Right:
+                if (c.focus + 1 < n) {
+                    c.focus++;
+                    c.saved_focus = c.focus;
+                }
+                break;
+            case UiAction::Up:
+                shell_.header_focused = true;
+                shell_.header_cursor = screens::shell_focus::kConsoles;
+                break;
+            case UiAction::Confirm:
+                if (c.focus >= 0 && c.focus < static_cast<int>(consoles_.size())) {
+                    Console con = consoles_[static_cast<size_t>(c.focus)];
+                    lock.unlock();
+                    connect_console(con);
+                }
+                break;
+            default:
+                break;
+        }
+    }
+
+    // With m_ held: true when a modal overlay owns input on the current screen.
+    bool modal_owns_input_locked() const {
+        if (screen_ == Screen::Home || screen_ == Screen::Library || screen_ == Screen::Consoles)
+            return shell_.overlay != screens::Overlay::None || shell_.confirm != screens::kConfirmNone;
+        if (screen_ == Screen::Settings) return settings_confirm_action_ != 0;
+        if (screen_ == Screen::Pair) return pair_state_.confirm_unpair;
+        if (screen_ == Screen::Streaming) return stream_confirm_ != 0;
+        return false;
     }
 
     // Pointer (Magic Remote / mouse) clicks map the hit region under the cursor to the same
@@ -1612,82 +2537,227 @@ private:
             resume_session();
             return;
         }
-        Screen cur = current();
-        switch (cur) {
-            case Screen::Home: {
+        // Legacy semantic tab targets stay wired to the matching destinations.
+        if (hit_id >= kTabBase && hit_id <= kTabBase + 3) {
+            std::unique_lock<std::mutex> lock(m_);
+            if (modal_owns_input_locked()) return;
+            const int t = hit_id - kTabBase;
+            if (t == 0) {
+                open_home_locked();
+            } else if (t == 1) {
+                open_consoles_locked();
+            } else if (t == 2) {
+                open_settings_locked();
+            } else {
+                open_library_locked();
+            }
+            return;
+        }
+        if (hit_id >= kFilterBase && hit_id < kFilterBase + 6) {
+            std::unique_lock<std::mutex> lock(m_);
+            if (modal_owns_input_locked()) return;
+            open_library_locked();
+            library_.focus = screens::kLibraryFocusFilters;
+            library_.keyboard_open = false;
+            toggle_library_facet_locked(hit_id - kFilterBase);
+            return;
+        }
+        if (hit_id >= kHeaderGuide && hit_id <= kHeaderProfile) {
+            if (hit_id == kHeaderGuide) {
                 std::unique_lock<std::mutex> lock(m_);
-                if (home_confirm_ != 0) {
-                    if (hit_id == kDialogConfirm) {
-                        home_confirm_ = 0;
-                        home_dialog_focus_ = 1;
-                        lock.unlock();
-                        quit_ = true;
-                    } else if (hit_id == kDialogCancel) {
-                        home_confirm_ = 0;
-                        home_dialog_focus_ = 1;
+                const Screen cur = screen_;
+                if (cur == Screen::Home || cur == Screen::Library || cur == Screen::Consoles) {
+                    if (shell_.overlay == screens::Overlay::Guide) {
+                        shell_.overlay = screens::Overlay::None;
+                        normalize_shell_focus_locked();
+                    } else {
+                        open_guide_overlay_locked();
                     }
-                    return;
-                }
-                if (hit_id >= kTabBase && hit_id <= kTabBase + 2) {
-                    int t = hit_id - kTabBase;
-                    if (t == 2) {
-                        lock.unlock();
-                        open_settings();
-                        return;
-                    }
-                    home_.focus = -2;
-                    switch_tab_locked(t);
-                    return;
-                }
-                if (hit_id >= kFilterBase && hit_id < kFilterBase + 5) {
-                    home_.filter = hit_id - kFilterBase;
-                    home_.focus = -3;
-                    apply_filter_locked();
-                    return;
-                }
-                if (hit_id == kSearchBox) {
-                    lock.unlock();
-                    open_search();
-                    return;
-                }
-                if (hit_id >= kConsoleQuickBase && hit_id < kConsoleCardBase) {
-                    int i = hit_id - kConsoleQuickBase;
-                    if (i >= 0 && i < static_cast<int>(consoles_.size())) {
-                        home_.focus = -4;
-                        home_.console_card_focus = i;
-                        Console c = consoles_[static_cast<size_t>(i)];
-                        lock.unlock();
-                        connect_console(c);
-                    }
-                    return;
-                }
-                if (hit_id >= kConsoleCardBase && hit_id < kDialogConfirm) {
-                    int i = hit_id - kConsoleCardBase;
-                    if (i >= 0 && i < static_cast<int>(consoles_.size())) {
-                        home_.focus = i + 1;
-                        Console c = consoles_[static_cast<size_t>(i)];
-                        lock.unlock();
-                        connect_console(c);
-                    }
-                    return;
-                }
-                if (hit_id >= kTitleBase && hit_id < kSearchResultBase) {
-                    int i = hit_id - kTitleBase;
-                    if (i >= 0 && i < static_cast<int>(titles_.size())) {
-                        home_.focus = i + 1;
-                        home_.saved_grid_focus = i + 1;
-                        Game t = titles_[static_cast<size_t>(i)];
-                        lock.unlock();
-                        connect_cloud(t);
-                    }
-                    return;
                 }
                 return;
             }
+            if (hit_id == kHeaderHome) {
+                std::unique_lock<std::mutex> lock(m_);
+                open_home_locked();
+                return;
+            }
+            if (hit_id == kHeaderConsoles) {
+                std::unique_lock<std::mutex> lock(m_);
+                open_consoles_locked();
+                return;
+            }
+            if (hit_id == kHeaderLibrary) {
+                std::unique_lock<std::mutex> lock(m_);
+                open_library_locked();
+                return;
+            }
+            if (hit_id == kHeaderControllers) {
+                open_controllers();
+                return;
+            }
+            if (hit_id == kHeaderProfile) {
+                std::unique_lock<std::mutex> lock(m_);
+                const Screen cur = screen_;
+                if (cur == Screen::Home || cur == Screen::Library || cur == Screen::Consoles) {
+                    if (shell_.overlay == screens::Overlay::Profile) {
+                        shell_.overlay = screens::Overlay::None;
+                        normalize_shell_focus_locked();
+                    } else {
+                        open_profile_overlay_locked();
+                    }
+                }
+                return;
+            }
+        }
+
+        const Screen cur = current();
+        if (cur == Screen::Home || cur == Screen::Library || cur == Screen::Consoles) {
+            std::unique_lock<std::mutex> lock(m_);
+            if (shell_.confirm != screens::kConfirmNone) {
+                if (hit_id == kDialogConfirm) {
+                    const int c = shell_.confirm;
+                    shell_.confirm = screens::kConfirmNone;
+                    shell_.dialog_focus = 1;
+                    if (c == screens::kConfirmQuit) quit_ = true;
+                    else if (c == screens::kConfirmSignOut) {
+                        lock.unlock();
+                        sign_out();
+                    }
+                } else if (hit_id == kDialogCancel) {
+                    shell_.confirm = screens::kConfirmNone;
+                    shell_.dialog_focus = 1;
+                    normalize_shell_focus_locked();
+                }
+                return;
+            }
+            if (shell_.overlay == screens::Overlay::Guide) {
+                if (hit_id == kGuideClose) {
+                    shell_.overlay = screens::Overlay::None;
+                    normalize_shell_focus_locked();
+                } else if (hit_id == kGuideProfile) {
+                    shell_.overlay = screens::Overlay::Profile;
+                    shell_.overlay_focus = screens::profile_focus::kConsoles;
+                } else if (hit_id == kGuidePlay) {
+                    activate_guide_locked(screens::guide_focus::kLastPlayed, lock);
+                } else if (hit_id >= kGuideRowBase && hit_id < kGuideRowBase + 5) {
+                    static const int map[5] = {screens::guide_focus::kHome, screens::guide_focus::kLibrary,
+                                               screens::guide_focus::kConsoles, screens::guide_focus::kRecent,
+                                               screens::guide_focus::kSearch};
+                    activate_guide_locked(map[hit_id - kGuideRowBase], lock);
+                } else if (hit_id == kGuideConsolesBottom) {
+                    activate_guide_locked(screens::guide_focus::kBottomConsoles, lock);
+                } else if (hit_id == kGuideControllers) {
+                    activate_guide_locked(screens::guide_focus::kControllers, lock);
+                } else if (hit_id == kGuideSettings) {
+                    activate_guide_locked(screens::guide_focus::kSettings, lock);
+                }
+                return;
+            }
+            if (shell_.overlay == screens::Overlay::Profile) {
+                if (hit_id >= kProfileRowBase && hit_id < kProfileRowBase + screens::profile_focus::kCount) {
+                    activate_profile_locked(hit_id - kProfileRowBase, lock);
+                } else if (hit_id == kProfileDismiss || hit_id == kProfileClose) {
+                    shell_.overlay = screens::Overlay::None;
+                    normalize_shell_focus_locked();
+                }
+                return;
+            }
+            if (cur == Screen::Home) {
+                if (hit_id >= kTitleBase && hit_id < kTitleBase + screens::hit::kTitleCapacity) {
+                    const int i = hit_id - kTitleBase;
+                    if (i >= 0 && i < static_cast<int>(recent_titles_.size())) {
+                        home_.focus = i + 1;
+                        home_.saved_jump_focus = i + 1;
+                        Game t = recent_titles_[static_cast<size_t>(i)];
+                        lock.unlock();
+                        connect_cloud(t);
+                    }
+                } else if (hit_id >= kConsoleCardBase &&
+                           hit_id < kConsoleCardBase + screens::hit::kConsoleCardCapacity) {
+                    const int i = hit_id - kConsoleCardBase;
+                    if (!home_.consoles.empty()) {
+                        if (i >= 0 && i < static_cast<int>(consoles_.size())) {
+                            home_.focus = -4;
+                            home_.lower_focus = i;
+                            Console c = consoles_[static_cast<size_t>(i)];
+                            lock.unlock();
+                            connect_console(c);
+                        }
+                    } else if (i >= 0 && i < static_cast<int>(home_.featured.size())) {
+                        home_.focus = -4;
+                        home_.lower_focus = i;
+                        const Game *g = find_game_by_id_locked(
+                            home_.featured[static_cast<size_t>(i)].game_id);
+                        if (g) {
+                            Game t = *g;
+                            lock.unlock();
+                            connect_cloud(t);
+                        }
+                    }
+                }
+                return;
+            }
+            if (cur == Screen::Library) {
+                if (hit_id == kSearchField) {
+                    shell_.header_focused = false;
+                    library_.focus = screens::kLibraryFocusSearch;
+                    library_.keyboard_open = true;
+                    library_.key_focus = std::clamp(library_.key_focus, 0, 30);
+                    return;
+                }
+                if (hit_id == kSearchClear) {
+                    clear_library_query_locked();
+                    return;
+                }
+                if (hit_id >= kKeyboardBase && hit_id < kKeyboardBase + 40) {
+                    shell_.header_focused = false;
+                    library_.focus = screens::kLibraryFocusSearch;
+                    library_.keyboard_open = true;
+                    library_.key_focus = hit_id - kKeyboardBase;
+                    lock.unlock();
+                    on_key(UiAction::Confirm);
+                    return;
+                }
+                if (hit_id >= kTitleBase && hit_id < kTitleBase + screens::hit::kTitleCapacity) {
+                    const int i = hit_id - kTitleBase;
+                    if (i >= 0 && i < static_cast<int>(library_titles_.size())) {
+                        library_.focus = i + 1;
+                        library_.saved_focus = i + 1;
+                        library_.keyboard_open = false;
+                        const int visible_rows = screens::library_visible_rows(ui_.height(), false);
+                        library_.scroll_row = application::grid_scroll_row_for_focus(
+                            library_.scroll_row, i, static_cast<int>(library_titles_.size()),
+                            screens::kLibraryColumns, visible_rows);
+                        Game t = library_titles_[static_cast<size_t>(i)];
+                        lock.unlock();
+                        connect_cloud(t);
+                    }
+                }
+                return;
+            }
+            if (cur == Screen::Consoles) {
+                if (hit_id >= kConsoleCardBase &&
+                    hit_id < kConsoleCardBase + screens::hit::kConsoleCardCapacity) {
+                    const int i = hit_id - kConsoleCardBase;
+                    if (i >= 0 && i < static_cast<int>(consoles_.size())) {
+                        consoles_view_.focus = i;
+                        consoles_view_.saved_focus = i;
+                        Console c = consoles_[static_cast<size_t>(i)];
+                        lock.unlock();
+                        connect_console(c);
+                    }
+                }
+                return;
+            }
+        }
+
+        switch (cur) {
             case Screen::Settings: {
+                std::unique_lock<std::mutex> lock(m_);
                 if (settings_confirm_action_ != 0) {
                     if (hit_id == kDialogConfirm) {
                         settings_dialog_focus_ = 0;
+                        lock.unlock();
                         on_key(UiAction::Confirm);
                     } else if (hit_id == kDialogCancel) {
                         settings_confirm_action_ = 0;
@@ -1695,31 +2765,33 @@ private:
                     }
                     return;
                 }
-                if (hit_id >= kSettingRowBase && hit_id < kPairRowBase) {
-                    int i = hit_id - kSettingRowBase;
+                if (hit_id == kSettingClose) {
+                    settings_.save(storage_);
+                    close_settings_locked();
+                    return;
+                }
+                if (hit_id >= kSettingCategoryBase && hit_id < kSettingCategoryBase + screens::kSettingCategories) {
+                    settings_category_ = hit_id - kSettingCategoryBase;
+                    settings_category_focus_ = false;
+                    const int first = first_row_in_group_locked(settings_category_);
+                    if (first >= 0) settings_focus_ = first;
+                    return;
+                }
+                if (hit_id >= kSettingRowBase && hit_id < kSettingRowBase + 32) {
+                    const int i = hit_id - kSettingRowBase;
                     if (i >= 0 && i < static_cast<int>(settings_rows_.size())) {
+                        settings_category_ = std::clamp(settings_rows_[static_cast<size_t>(i)].group, 0,
+                                                        screens::kSettingCategories - 1);
                         settings_focus_ = i;
-                        on_key(UiAction::Confirm);
+                        settings_category_focus_ = false;
+                        settings_key_locked(UiAction::Confirm, lock);
                     }
                 }
                 return;
             }
-            case Screen::Search: {
-                if (hit_id >= kKeyboardBase && hit_id < kStreamItemBase) {
-                    std::lock_guard<std::mutex> lock(m_);
-                    search_.result_focus = -1;
-                    search_.key_focus = hit_id - kKeyboardBase;
-                } else if (hit_id >= kSearchResultBase) {
-                    std::lock_guard<std::mutex> lock(m_);
-                    search_.result_focus = hit_id - kSearchResultBase;
-                } else {
-                    return;
-                }
-                on_key(UiAction::Confirm);
-                return;
-            }
             case Screen::Pair: {
                 std::unique_lock<std::mutex> lock(m_);
+                if (g_modern_tv || !pair_state_.can_pair) return;
                 if (pair_state_.confirm_unpair) {
                     if (hit_id == kDialogConfirm) {
                         pair_state_.confirm_focus = 0;
@@ -1791,10 +2863,13 @@ private:
         session_overlay_ = true;
         pip_live_ = true;
         pip_paused_ = false;
-        home_.tab = 0;
-        home_.tab_cursor = 0;
-        home_.focus = -2;
+        home_.focus = home_.titles.empty() ? (home_.consoles.empty() && home_.featured.empty() ? -2 : -4) : 1;
+        shell_.overlay = screens::Overlay::None;
+        shell_.confirm = screens::kConfirmNone;
+        shell_.header_focused = true;
+        shell_.header_cursor = screens::shell_focus::kHome;
         screen_ = Screen::Home;
+        normalize_shell_focus_locked();
         sync_stream_gamepads_locked(false);
         session_use_case_.set_picture_in_picture(true);
         session_use_case_.set_background(false);
@@ -1846,18 +2921,61 @@ private:
         }
     }
 
+    // Same-target requests resume the live session without a Busy screen, worker or new backend
+    // session. A dead handle is torn down so the caller can start a fresh session instead.
+    bool try_resume_target(const application::SessionTarget &requested) {
+        const std::optional<application::SessionTarget> active =
+            session_use_case_.active() ? session_use_case_.target() : std::nullopt;
+        if (application::resolve_session_intent(active, requested) !=
+            application::SessionAction::ResumeExisting)
+            return false;
+        bool running = false;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            running = stream_ && stream_->running();
+        }
+        if (!running) {
+            LOGI("main", "Active %s session handle ended; starting a fresh session",
+                 requested.source == PlaySource::Console ? "Remote Play" : "cloud");
+            stop_stream();
+            return false;
+        }
+        if (current() == Screen::Streaming) {
+            LOGI("main", "Already streaming the requested %s session; ignoring duplicate start",
+                 requested.source == PlaySource::Console ? "Remote Play" : "cloud");
+            return true;
+        }
+        LOGI("main", "Resuming existing %s session", requested.source == PlaySource::Console ? "Remote Play" : "cloud");
+        resume_session();
+        return true;
+    }
+
     void connect_cloud(const Game &t) {
         if (t.id.empty()) return;
+        if (try_resume_target({PlaySource::Cloud, t.id})) return;
+        if (!t.cloud_playable) {
+            const Screen back = current();
+            show_error("Can't play on Cloud", "This title isn't available to stream on Xbox Cloud Gaming.", "Back");
+            on_error_ok_ = [this, back] { set_screen(back); };
+            on_error_back_ = [this, back] { set_screen(back); };
+            return;
+        }
+        if (session_use_case_.active())
+            LOGI("main", "Stopping active session before starting requested cloud session");
         set_failure_title("Couldn\xE2\x80\x99t start cloud session");
-        run([this, t] { job_connect_cloud(t); }, std::string(i18n::tr("Starting")) + " " + t.name);
+        run([this, t] { job_connect_cloud(t); }, std::string(i18n::tr("Starting")) + " " + game_label(t));
         on_error_ok_ = [this, t] { connect_cloud(t); };
         on_error_back_ = [this] { set_screen(Screen::Home); };
     }
 
     void connect_console(const Console &c) {
         if (c.id.empty()) return;
+        if (try_resume_target({PlaySource::Console, c.id})) return;
+        if (session_use_case_.active())
+            LOGI("main", "Stopping active session before starting requested Remote Play session");
         set_failure_title("Couldn\xE2\x80\x99t start Remote Play");
-        run([this, c] { job_connect_console(c); }, std::string(i18n::tr("Connecting to")) + " " + c.name, true, true);
+        run([this, c] { job_connect_console(c); }, std::string(i18n::tr("Connecting to")) + " " + console_label(c),
+            true, true);
         on_error_ok_ = [this, c] { connect_console(c); };
         on_error_back_ = [this] { set_screen(Screen::Home); };
     }
@@ -1929,19 +3047,38 @@ private:
 
     void return_to_settings() {
         std::lock_guard<std::mutex> lock(m_);
-        screen_ = Screen::Settings;
-        settings_confirm_action_ = 0;
+        if (pair_return_screen_ == Screen::Settings) {
+            screen_ = Screen::Settings;
+            settings_confirm_action_ = 0;
+            settings_dialog_focus_ = 1;
+            shell_.header_focused = false;
+            return;
+        }
+        screen_ = (pair_return_screen_ == Screen::Library || pair_return_screen_ == Screen::Consoles)
+                      ? pair_return_screen_
+                      : Screen::Home;
+        shell_.header_focused = false;
+        shell_.header_cursor = screen_ == Screen::Library   ? screens::shell_focus::kLibrary
+                                 : screen_ == Screen::Consoles ? screens::shell_focus::kConsoles
+                                                               : screens::shell_focus::kHome;
+        shell_.overlay = screens::Overlay::None;
+        shell_.confirm = screens::kConfirmNone;
+        normalize_shell_focus_locked();
     }
 
     void open_controllers() {
         if (!g_modern_tv) {
             {
                 std::lock_guard<std::mutex> lock(m_);
+                pair_return_screen_ = screen_ == Screen::Settings ? Screen::Settings
+                                     : (screen_ == Screen::Library ? Screen::Library
+                                     : (screen_ == Screen::Consoles ? Screen::Consoles : Screen::Home));
                 pair_state_ = {};
                 pair_state_.can_pair = true;
                 pair_state_.focus = 0;
                 pair_state_.status = "Loading paired controllers\xE2\x80\xA6";
                 screen_ = Screen::Pair;
+                shell_.header_focused = false;
             }
             set_failure_title("Couldn\xE2\x80\x99t read paired controllers");
             run([this] { job_refresh_bt(); }, "", false);
@@ -1950,20 +3087,19 @@ private:
             return;
         }
         std::lock_guard<std::mutex> lock(m_);
+        pair_return_screen_ = screen_ == Screen::Settings ? Screen::Settings
+                             : (screen_ == Screen::Library ? Screen::Library
+                             : (screen_ == Screen::Consoles ? Screen::Consoles : Screen::Home));
         pair_state_ = {};
         pair_state_.can_pair = false;
         pair_state_.status.clear();
         screen_ = Screen::Pair;
+        shell_.header_focused = false;
     }
 
     void open_settings() {
-        std::lock_guard<std::mutex> lock(m_);
-        settings_return_tab_ = home_.tab == 1 ? 1 : 0;
-        refresh_settings_rows();
-        screen_ = Screen::Settings;
-        settings_focus_ = 0;  // always start on the first row; never resume on a dangerous action
-        settings_confirm_action_ = 0;
-        settings_dialog_focus_ = 1;
+        std::unique_lock<std::mutex> lock(m_);
+        open_settings_locked();
     }
 
     void restore_defaults() {
@@ -1973,48 +3109,136 @@ private:
         settings_.save(storage_);
         sync_controller_settings();
         apply_language();
-        refresh_settings_rows();
+        settings_category_ = screens::kGroupAudioVideo;
         settings_focus_ = 0;
+        settings_category_focus_ = false;
+        refresh_settings_rows();
+        sync_settings_selection_locked();
         LOGI("main", "Settings restored to defaults");
     }
 
+    void apply_cycle_settings_locked(int dir) {
+        if (settings_focus_ < 0 || settings_focus_ >= static_cast<int>(settings_rows_.size())) return;
+        cycle_setting(dir);
+        cycle_controller_setting(dir);
+        apply_language();
+        settings_.save(storage_);
+        refresh_settings_rows();
+        sync_settings_selection_locked();
+    }
+
     void settings_key(UiAction k) {
+        std::unique_lock<std::mutex> lock(m_);
+        settings_key_locked(k, lock);
+    }
+
+    void settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
         if (settings_confirm_action_ != 0) {
-            if (k == UiAction::Left || k == UiAction::Right) settings_dialog_focus_ ^= 1;
-            else if (k == UiAction::Back || k == UiAction::Exit) settings_confirm_action_ = 0;
-            else if (k == UiAction::Confirm) {
-                int action = settings_confirm_action_;
+            if (k == UiAction::Left || k == UiAction::Right) {
+                settings_dialog_focus_ ^= 1;
+            } else if (k == UiAction::Back || k == UiAction::Exit) {
                 settings_confirm_action_ = 0;
-                if (settings_dialog_focus_ == 0) {
-                    if (action == 1) sign_out();
-                    else if (action == 2) restore_defaults();
+                settings_dialog_focus_ = 1;
+            } else if (k == UiAction::Confirm) {
+                const int action = settings_confirm_action_;
+                const bool do_it = settings_dialog_focus_ == 0;
+                settings_confirm_action_ = 0;
+                settings_dialog_focus_ = 1;
+                if (do_it) {
+                    if (action == 1) {
+                        lock.unlock();
+                        sign_out();
+                    } else if (action == 2) {
+                        restore_defaults();
+                    }
                 }
             }
             return;
         }
-        if ((k == UiAction::Back || k == UiAction::Exit) && session_overlay_ && stream_) {
+        if (k == UiAction::Back || k == UiAction::Exit || k == UiAction::Menu) {
             settings_.save(storage_);
-            resume_session();
+            LOGI("main", "Settings saved: max %u kbit/s, audio %d ms, %s, fps %s, locale %s, hud %d, codec %s, ipv6 %d, region %s",
+                 Settings::kBitrates[std::clamp(settings_.bitrate, 0, Settings::kBitrateCount - 1)],
+                 Settings::kAudio[std::clamp(settings_.audio, 0, Settings::kAudioCount - 1)],
+                 Settings::kResolutions[std::clamp(settings_.resolution, 0, 3)],
+                 settings_.fps_label(g_modern_tv).c_str(),
+                 Settings::kLocales[std::clamp(settings_.locale, 0, Settings::kLocaleCount - 1)], settings_.hud,
+                 Settings::kCodecCodes[std::clamp(settings_.codec_profile, 0, 2)], settings_.prefer_ipv6,
+                 settings_.region.empty() ? "auto" : settings_.region.c_str());
+            if (session_overlay_ && stream_ && (k == UiAction::Back || k == UiAction::Exit)) {
+                lock.unlock();
+                resume_session();
+                return;
+            }
+            close_settings_locked();
             return;
         }
-        auto &rows = settings_rows_;
-        int last = static_cast<int>(rows.size()) - 1;
-        settings_focus_ = std::clamp(settings_focus_, 0, last);
-        bool is_action = rows[settings_focus_].action;
-        if (k == UiAction::Up || k == UiAction::Down) {
-            settings_focus_ = application::navigate_focus(settings_focus_, last + 1, k, 1);
-        } else if (k == UiAction::Left || k == UiAction::Right) {
-            if (!is_action) {
-                cycle_setting(k == UiAction::Right ? 1 : -1);
-                cycle_controller_setting(k == UiAction::Right ? 1 : -1);
-                apply_language();
-                settings_.save(storage_);
-                refresh_settings_rows();
+        if (settings_rows_.empty()) return;
+        sync_settings_selection_locked();
+        const auto &rows = settings_rows_;
+
+        if (k == UiAction::PageUp || k == UiAction::PageDown) {
+            settings_category_ = next_setting_group_locked(settings_category_, k == UiAction::PageDown ? 1 : -1);
+            settings_category_focus_ = false;
+            const int first = first_row_in_group_locked(settings_category_);
+            if (first >= 0) settings_focus_ = first;
+            return;
+        }
+        if (settings_category_focus_) {
+            if (k == UiAction::Up || k == UiAction::Down) {
+                settings_category_ = next_setting_group_locked(settings_category_, k == UiAction::Down ? 1 : -1);
+                const int first = first_row_in_group_locked(settings_category_);
+                if (first >= 0) settings_focus_ = first;
+            } else if (k == UiAction::Confirm || k == UiAction::Right) {
+                settings_category_focus_ = false;
+                const int first = first_row_in_group_locked(settings_category_);
+                if (first >= 0) settings_focus_ = first;
             }
-        } else if (k == UiAction::Confirm) {
+            return;
+        }
+        const int first = first_row_in_group_locked(settings_category_);
+        int last_in_group = first;
+        for (int i = 0; i < static_cast<int>(rows.size()); i++)
+            if (rows[static_cast<size_t>(i)].group == settings_category_) last_in_group = i;
+        settings_focus_ = std::clamp(settings_focus_, std::max(0, first), std::max(0, last_in_group));
+        const bool is_action = rows[static_cast<size_t>(settings_focus_)].action;
+        if (k == UiAction::Up) {
+            if (settings_focus_ <= first) {
+                settings_category_focus_ = true;
+            } else {
+                settings_focus_--;
+                while (settings_focus_ > first && rows[static_cast<size_t>(settings_focus_)].group != settings_category_)
+                    settings_focus_--;
+            }
+            return;
+        }
+        if (k == UiAction::Down) {
+            if (settings_focus_ < last_in_group) {
+                settings_focus_++;
+                while (settings_focus_ < last_in_group &&
+                       rows[static_cast<size_t>(settings_focus_)].group != settings_category_)
+                    settings_focus_++;
+            }
+            return;
+        }
+        if (k == UiAction::Left || k == UiAction::Right) {
             if (is_action) {
-                const std::string label = rows[settings_focus_].label;
+                if (k == UiAction::Left) {
+                    settings_category_focus_ = true;
+                } else {
+                    // Right on an action row activates it (same as Confirm).
+                    k = UiAction::Confirm;
+                }
+            } else {
+                apply_cycle_settings_locked(k == UiAction::Right ? 1 : -1);
+                return;
+            }
+        }
+        if (k == UiAction::Confirm) {
+            if (is_action) {
+                const std::string label = rows[static_cast<size_t>(settings_focus_)].label;
                 if (label == "Controllers") {
+                    lock.unlock();
                     open_controllers();
                     return;
                 }
@@ -2026,28 +3250,7 @@ private:
                 settings_confirm_action_ = 2;
                 settings_dialog_focus_ = 1;
             } else {
-                cycle_setting(1);
-                cycle_controller_setting(1);
-                apply_language();
-                settings_.save(storage_);
-                refresh_settings_rows();
-            }
-        } else if (k == UiAction::Back || k == UiAction::Exit) {
-            settings_.save(storage_);
-            LOGI("main", "Settings saved: max %u kbit/s, audio %d ms, %s, fps %s, locale %s, hud %d, codec %s, ipv6 %d, region %s",
-                 Settings::kBitrates[std::clamp(settings_.bitrate, 0, Settings::kBitrateCount - 1)],
-                 Settings::kAudio[std::clamp(settings_.audio, 0, Settings::kAudioCount - 1)],
-                 Settings::kResolutions[std::clamp(settings_.resolution, 0, 3)],
-                 settings_.fps_label(g_modern_tv).c_str(),
-                 Settings::kLocales[std::clamp(settings_.locale, 0, Settings::kLocaleCount - 1)], settings_.hud,
-                 Settings::kCodecCodes[std::clamp(settings_.codec_profile, 0, 2)], settings_.prefer_ipv6,
-                 settings_.region.empty() ? "auto" : settings_.region.c_str());
-            {
-                std::lock_guard<std::mutex> lock(m_);
-                screen_ = Screen::Home;
-                home_.tab = std::clamp(settings_return_tab_, 0, 1);
-                home_.tab_cursor = home_.tab;
-                home_.focus = -2;
+                apply_cycle_settings_locked(1);
             }
         }
     }
@@ -2076,9 +3279,10 @@ private:
     }
 
     void start_bt_scan() {
+        if (g_modern_tv) return;
         {
             std::lock_guard<std::mutex> lock(m_);
-            if (pair_state_.scanning) return;
+            if (!pair_state_.can_pair || pair_state_.scanning) return;
             pair_state_.scanning = true;
             pair_state_.devices.clear();
             pair_state_.focus = 0;
@@ -2137,6 +3341,13 @@ private:
 
     void pair_key(UiAction k) {
         std::unique_lock<std::mutex> lock(m_);
+        if (g_modern_tv || !pair_state_.can_pair) {
+            if (k == UiAction::Back || k == UiAction::Exit || k == UiAction::Menu) {
+                lock.unlock();
+                return_to_settings();
+            }
+            return;
+        }
         if (pair_state_.confirm_unpair) {
             if (k == UiAction::Left || k == UiAction::Right) pair_state_.confirm_focus ^= 1;
             else if (k == UiAction::Back || k == UiAction::Exit) pair_state_.confirm_unpair = false;
@@ -2296,200 +3507,163 @@ private:
         screen_ = Screen::Pair;
     }
 
-    // With m_ held: recompute search results for the current query and keep selection stable.
-    void rebuild_search_locked() {
-        int prev = search_.result_focus;
-        std::string prev_id = (prev >= 0 && prev < static_cast<int>(search_.results.size()))
-                                  ? search_.results[prev].game_id
-                                  : "";
-        search_.results.clear();
-        if (!search_.query.empty()) {
-            for (const auto &t : all_titles_) {
-                if (!application::matches_query(t, t.name, search_.query)) continue;
-                search_.results.push_back(make_tile(t));
-            }
+    std::string home_hero_product_id_locked() const {
+        if (home_.focus == -4 && home_.consoles.empty() && !home_.featured.empty()) {
+            const int idx = std::clamp(home_.lower_focus, 0, static_cast<int>(home_.featured.size()) - 1);
+            return home_.featured[static_cast<size_t>(idx)].product_id;
         }
-        int n = static_cast<int>(search_.results.size());
-        if (n == 0) {
-            search_.result_focus = -1;
-            search_.result_page = 0;
-        } else if (prev >= 0) {
-            search_.result_focus = std::min(prev, n - 1);
-            for (int i = 0; i < n; i++)
-                if (search_.results[i].game_id == prev_id) {
-                    search_.result_focus = i;
-                    break;
-                }
-            search_.result_page = search_.result_focus / screens::kSearchVisible;
+        if (!home_.titles.empty()) {
+            const int n = static_cast<int>(home_.titles.size());
+            const int idx = (home_.focus >= 1 && home_.focus <= n)
+                                ? home_.focus - 1
+                                : std::clamp(std::max(1, home_.saved_jump_focus) - 1, 0, n - 1);
+            return home_.titles[static_cast<size_t>(idx)].product_id;
         }
-        search_dirty_ = false;
+        return "";
     }
 
-    void open_home_from_search() {
-        std::lock_guard<std::mutex> lock(m_);
-        screen_ = Screen::Home;
-        home_.tab = search_return_tab_ == 1 ? 1 : 0;
-        home_.tab_cursor = home_.tab;
-        home_.focus = home_.tab == 0 ? -5 : -2;
-    }
+    struct ArtNeed {
+        std::string product_id;
+        bool hero = false;
+    };
 
-    void search_key(UiAction k) {
-        std::unique_lock<std::mutex> lock(m_);
-        auto &s = search_;
-        auto rows = screens::keyboard_rows();
-        int total = 0;
-        for (const auto &r : rows) total += static_cast<int>(r.size());
-        s.key_focus = std::clamp(s.key_focus, 0, std::max(0, total - 1));
-        auto locate = [&](int flat, int &row, int &col) {
-            row = 0;
-            col = 0;
-            int base = 0;
-            for (size_t r = 0; r < rows.size(); r++) {
-                int sz = static_cast<int>(rows[r].size());
-                if (flat < base + sz) {
-                    row = static_cast<int>(r);
-                    col = flat - base;
-                    return;
-                }
-                base += sz;
-            }
-            row = static_cast<int>(rows.size()) - 1;
-            col = static_cast<int>(rows[row].size()) - 1;
+    std::vector<ArtNeed> collect_art_needs_locked() const {
+        std::vector<ArtNeed> needs;
+        const size_t max_textures = g_modern_tv ? 36 : 22;
+        auto has = [&](const std::string &pid, bool hero) {
+            for (const auto &n : needs)
+                if (n.product_id == pid && n.hero == hero) return true;
+            return false;
         };
-        int row = 0, col = 0;
-        locate(s.key_focus, row, col);
-        auto row_start = [&](int r) {
-            int base = 0;
-            for (int i = 0; i < r; i++) base += static_cast<int>(rows[i].size());
-            return base;
+        auto add = [&](const std::string &pid, bool hero) {
+            if (pid.empty() || needs.size() >= max_textures || has(pid, hero)) return;
+            needs.push_back({pid, hero});
         };
-        if (s.result_focus >= 0) {
-            int n = static_cast<int>(s.results.size());
-            if (k == UiAction::Confirm && n > 0) {
-                std::string want = s.results[std::clamp(s.result_focus, 0, n - 1)].game_id;
-                Game found;
-                bool ok = false;
-                for (const auto &t : all_titles_)
-                    if (t.id == want) {
-                        found = t;
-                        ok = true;
-                        break;
-                    }
-                lock.unlock();
-                if (ok) connect_cloud(found);
-                return;
-            }
-            if (k == UiAction::Back || k == UiAction::Exit) {
-                s.result_focus = -1;
-                return;
-            }
-            if (k == UiAction::Up) {
-                if (s.result_focus % screens::kSearchVisible == 0) s.result_focus = -1;
-                else s.result_focus--;
-            } else if (k == UiAction::Down) {
-                if (s.result_focus + 1 < n) s.result_focus++;
-            } else if (k == UiAction::PageDown) {
-                s.result_focus = std::min(n - 1, s.result_focus + screens::kSearchVisible);
-            } else if (k == UiAction::PageUp) {
-                s.result_focus = std::max(0, s.result_focus - screens::kSearchVisible);
-            }
-            s.result_page = std::max(0, s.result_focus) / screens::kSearchVisible;
-            return;
+        const bool want_home = screen_ == Screen::Home || screen_ == Screen::Settings;
+        // The Guide card is the only shell surface that draws last-played artwork.
+        if (shell_.overlay == screens::Overlay::Guide && shell_.has_last_played)
+            add(shell_.last_played.product_id, false);
+        if (want_home && !home_.titles.empty()) {
+            const int n = static_cast<int>(home_.titles.size());
+            const int focus_idx = (home_.focus >= 1 && home_.focus <= n)
+                                      ? home_.focus - 1
+                                      : std::clamp(std::max(1, home_.saved_jump_focus) - 1, 0, n - 1);
+            const int page = focus_idx / screens::kJumpPerPage;
+            for (int i = page * screens::kJumpPerPage;
+                 i < n && i < (page + 1) * screens::kJumpPerPage; i++)
+                add(home_.titles[static_cast<size_t>(i)].product_id, false);
         }
-        switch (k) {
-            case UiAction::Left:
-                if (col > 0) s.key_focus--;
-                break;
-            case UiAction::Right:
-                if (col + 1 < static_cast<int>(rows[row].size())) s.key_focus++;
-                break;
-            case UiAction::Up:
-                if (row > 0) {
-                    int nr = row - 1;
-                    int nc = std::min(col, static_cast<int>(rows[nr].size()) - 1);
-                    s.key_focus = row_start(nr) + nc;
-                }
-                break;
-            case UiAction::Down:
-                if (row + 1 < static_cast<int>(rows.size())) {
-                    int nr = row + 1;
-                    int nc = std::min(col, static_cast<int>(rows[nr].size()) - 1);
-                    s.key_focus = row_start(nr) + nc;
-                } else if (!s.results.empty()) {
-                    s.result_focus = 0;
-                    s.result_page = 0;
-                }
-                break;
-            case UiAction::PageDown:
-                if (!s.results.empty()) {
-                    s.result_focus = 0;
-                    s.result_page = 0;
-                }
-                break;
-            case UiAction::Confirm: {
-                const std::string &key = rows[row][col];
-                if (key == "DEL") {
-                    if (!s.query.empty()) s.query.pop_back();
-                } else if (key == "CLEAR") {
-                    s.query.clear();
-                } else if (key == "SPACE") {
-                    s.query.push_back(' ');
-                } else if (key == "SEARCH") {
-                    if (!s.query.empty()) {
-                        rebuild_search_locked();
-                        if (!s.results.empty()) {
-                            s.result_focus = 0;
-                            s.result_page = 0;
-                        }
-                    }
-                    break;
-                } else if (key.size() == 1) {
-                    s.query.push_back(key[0]);
-                }
-                rebuild_search_locked();
-                LOGI("search", "query '%s' -> %zu results", s.query.c_str(), s.results.size());
-                break;
+        if (want_home && home_.consoles.empty() && !home_.featured.empty()) {
+            const int n = static_cast<int>(home_.featured.size());
+            const int page = std::clamp(home_.lower_focus, 0, n - 1) / screens::kLowerPerPage;
+            for (int i = page * screens::kLowerPerPage;
+                 i < n && i < (page + 1) * screens::kLowerPerPage; i++) {
+                const std::string &pid = home_.featured[static_cast<size_t>(i)].product_id;
+                add(pid, false);
+                add(pid, true);
             }
-            case UiAction::Back:
-            case UiAction::Exit:
-                lock.unlock();
-                open_home_from_search();
-                break;
-            default:
-                break;
         }
+        if (want_home) add(home_hero_product_id_locked(), true);
+        if (screen_ == Screen::Library && !library_.titles.empty()) {
+            const int n = static_cast<int>(library_.titles.size());
+            const int cols = screens::kLibraryColumns;
+            const int visible_rows = screens::library_visible_rows(ui_.height(), library_.keyboard_open);
+            const int focus_idx = (library_.focus >= 1 && library_.focus <= n) ? library_.focus - 1 : -1;
+            const int saved = std::clamp(std::max(1, library_.saved_focus) - 1, 0, n - 1);
+            const int scroll_row =
+                library_.keyboard_open
+                    ? 0
+                    : application::grid_scroll_row_for_focus(
+                          library_.scroll_row, focus_idx >= 0 ? focus_idx : saved, n, cols, visible_rows);
+            const int start = scroll_row * cols;
+            const int end = std::min(n, start + visible_rows * cols);
+            for (int i = start; i < end; i++)
+                add(library_.titles[static_cast<size_t>(i)].product_id, false);
+        }
+        auto add_lookahead = [&](const std::string &pid, bool hero) {
+            if (needs.size() >= max_textures) return;
+            add(pid, hero);
+        };
+        // Home Jump back in: prefetch next page thumbnails and the next card hero near the row end.
+        if (want_home && home_.focus >= 1 && home_.focus <= static_cast<int>(home_.titles.size())) {
+            const int focus = home_.focus - 1;
+            const int n = static_cast<int>(home_.titles.size());
+            const auto win = application::lookahead_window(focus, n, screens::kJumpPerPage, 2, 4);
+            if (win.prefetch_next) {
+                for (int i = win.next_start; i < win.next_start + win.next_count; i++)
+                    add_lookahead(home_.titles[static_cast<size_t>(i)].product_id, false);
+                add_lookahead(home_.titles[static_cast<size_t>(win.next_start)].product_id, true);
+            }
+        }
+        // Home featured lower row: prefetch next page tile + hero pairs near the row end.
+        if (want_home && home_.focus == -4 && home_.consoles.empty() && !home_.featured.empty()) {
+            const int n = static_cast<int>(home_.featured.size());
+            const int focus = std::clamp(home_.lower_focus, 0, n - 1);
+            const auto win = application::lookahead_window(focus, n, screens::kLowerPerPage, 2, 2);
+            if (win.prefetch_next) {
+                for (int i = win.next_start; i < win.next_start + win.next_count; i++) {
+                    const std::string &pid = home_.featured[static_cast<size_t>(i)].product_id;
+                    add_lookahead(pid, false);
+                    add_lookahead(pid, true);
+                }
+            }
+        }
+        // Library vertical grid: next-row thumbnails when focus nears the bottom visible row.
+        if (screen_ == Screen::Library && !library_.keyboard_open && !library_.titles.empty()) {
+            const int n = static_cast<int>(library_.titles.size());
+            const int cols = screens::kLibraryColumns;
+            const int visible_rows = screens::library_visible_rows(ui_.height(), false);
+            const int focus_idx =
+                (library_.focus >= 1 && library_.focus <= n) ? library_.focus - 1 : -1;
+            const auto win = application::grid_window(
+                focus_idx, n, cols, visible_rows, library_.scroll_row, 1, 1);
+            if (win.prefetch_next) {
+                for (int i = win.next_row_start; i < win.next_row_start + win.next_row_count; i++)
+                    add_lookahead(library_.titles[static_cast<size_t>(i)].product_id, false);
+            }
+        }
+        return needs;
     }
 
     std::set<std::string> visible_art_keys_locked() const {
         std::set<std::string> keep;
-        if (screen_ == Screen::Home && home_.tab == 0 && !home_.titles.empty()) {
-            int n = static_cast<int>(home_.titles.size());
-            int grid_focus = home_.focus >= 1 ? home_.focus : std::max(1, home_.saved_grid_focus);
-            int focus_idx = std::clamp(grid_focus - 1, 0, n - 1);
-            int page = focus_idx / screens::kTitlesPerPage;
-            for (int i = page * screens::kTitlesPerPage; i < n && i < (page + 1) * screens::kTitlesPerPage; i++)
-                if (!home_.titles[i].product_id.empty()) keep.insert(home_.titles[i].product_id + "|t");
-        } else if (screen_ == Screen::Search && !search_.results.empty()) {
-            int n = static_cast<int>(search_.results.size());
-            int focus_idx = search_.result_focus >= 0 ? search_.result_focus
-                                                       : search_.result_page * screens::kSearchVisible;
-            focus_idx = std::clamp(focus_idx, 0, n - 1);
-            int page = focus_idx / screens::kSearchVisible;
-            for (int i = page * screens::kSearchVisible; i < n && i < (page + 1) * screens::kSearchVisible; i++)
-                if (!search_.results[i].product_id.empty()) keep.insert(search_.results[i].product_id + "|t");
-        }
+        for (const auto &need : collect_art_needs_locked())
+            keep.insert(need.product_id + (need.hero ? "|h" : "|t"));
         return keep;
     }
 
     void refresh_art_pointers_locked() {
-        for (auto &t : home_.titles) {
-            t.art = art_texture(t.product_id, false);
-            t.hero_art = nullptr;
+        auto bind_thumbs = [&](std::vector<screens::TitleTile> &tiles) {
+            for (auto &t : tiles) {
+                t.art = art_texture(t.product_id, false);
+                t.hero_art = nullptr;
+            }
+        };
+        bind_thumbs(home_.titles);
+        bind_thumbs(home_.featured);
+        bind_thumbs(library_.titles);
+        const bool want_home = screen_ == Screen::Home || screen_ == Screen::Settings;
+        if (want_home) {
+            const bool lower_hero = home_.focus == -4 && home_.consoles.empty() && !home_.featured.empty();
+            if (!lower_hero && !home_.titles.empty()) {
+                const int n = static_cast<int>(home_.titles.size());
+                const int idx = (home_.focus >= 1 && home_.focus <= n)
+                                    ? home_.focus - 1
+                                    : std::clamp(std::max(1, home_.saved_jump_focus) - 1, 0, n - 1);
+                home_.titles[static_cast<size_t>(idx)].hero_art =
+                    art_texture(home_.titles[static_cast<size_t>(idx)].product_id, true);
+            }
+            if (home_.consoles.empty() && !home_.featured.empty()) {
+                const int n = static_cast<int>(home_.featured.size());
+                const int page = std::clamp(home_.lower_focus, 0, n - 1) / screens::kLowerPerPage;
+                for (int i = page * screens::kLowerPerPage;
+                     i < n && i < (page + 1) * screens::kLowerPerPage; i++) {
+                    auto &tile = home_.featured[static_cast<size_t>(i)];
+                    tile.hero_art = art_texture(tile.product_id, true);
+                }
+            }
         }
-        for (auto &t : search_.results) {
-            t.art = art_texture(t.product_id, false);
-            t.hero_art = nullptr;
-        }
+        refresh_shell_locked();
     }
 
     void evict_art_locked() {
@@ -2517,6 +3691,13 @@ private:
     }
 
     void request_visible_art_locked(bool force = false) {
+        auto wants = collect_art_needs_locked();
+        std::vector<std::string> product_ids;
+        product_ids.reserve(wants.size());
+        for (const auto &w : wants) {
+            if (std::find(product_ids.begin(), product_ids.end(), w.product_id) == product_ids.end())
+                product_ids.push_back(w.product_id);
+        }
         uint64_t sig = 1469598103934665603ULL;
         auto mix = [&](uint64_t v) {
             sig ^= v;
@@ -2531,53 +3712,20 @@ private:
             sig *= 1099511628211ULL;
         };
         mix(static_cast<int>(screen_));
-        if (screen_ == Screen::Home) {
-            mix(home_.tab);
-            mix(home_.focus);
-            mix(home_.filter);
-        } else if (screen_ == Screen::Search) {
-            mixs(search_.query);
-            mix(search_.result_focus);
-            mix(search_.result_page);
+        for (const auto &w : wants) {
+            mixs(w.product_id);
+            mix(w.hero ? 1 : 0);
         }
-        std::vector<std::string> product_ids;
-        struct Want {
-            std::string product_id;
-            bool hero;
-        };
-        std::vector<Want> wants;
-        if (screen_ == Screen::Home && home_.tab == 0 && !home_.titles.empty()) {
-            int n = static_cast<int>(home_.titles.size());
-            int grid_focus = home_.focus >= 1 ? home_.focus : std::max(1, home_.saved_grid_focus);
-            int focus_idx = (grid_focus >= 1 && grid_focus <= n) ? grid_focus - 1 : 0;
-            int page = focus_idx / screens::kTitlesPerPage;
-            for (int i = page * screens::kTitlesPerPage; i < n && i < (page + 1) * screens::kTitlesPerPage; i++) {
-                product_ids.push_back(home_.titles[i].product_id);
-                wants.push_back({home_.titles[i].product_id, false});
-            }
-        } else if (screen_ == Screen::Search && !search_.results.empty()) {
-            int n = static_cast<int>(search_.results.size());
-            int focus_idx = search_.result_focus >= 0 ? search_.result_focus
-                                                       : search_.result_page * screens::kSearchVisible;
-            focus_idx = std::clamp(focus_idx, 0, n - 1);
-            int page = focus_idx / screens::kSearchVisible;
-            for (int i = page * screens::kSearchVisible; i < n && i < (page + 1) * screens::kSearchVisible; i++) {
-                product_ids.push_back(search_.results[i].product_id);
-                wants.push_back({search_.results[i].product_id, false});
-            }
-        }
-        for (const auto &pid : product_ids) mixs(pid);
         if (art_req_dirty_.exchange(false)) force = true;
         if (!force && art_hash_valid_ && sig == art_visible_hash_) return;
         art_visible_hash_ = sig;
         art_hash_valid_ = true;
+        refresh_art_pointers_locked();
         if (product_ids.empty()) return;
         art_.request_meta(product_ids);
         for (const auto &w : wants) {
-            if (w.product_id.empty()) continue;
-            std::string key = w.product_id + (w.hero ? "|h" : "|t");
+            const std::string key = w.product_id + (w.hero ? "|h" : "|t");
             if (art_tex_.count(key)) {
-                // Move recently visible textures to the front of the LRU.
                 art_order_.remove(key);
                 art_order_.push_front(key);
                 continue;
@@ -2646,22 +3794,27 @@ private:
             }
         }
         if (meta_changed) {
-            for (auto &t : titles_) {
-                auto it = names.find(t.product_id);
-                if (it != names.end()) t.name = it->second;
-                if (loaded_ids.count(t.product_id)) t.meta_loaded = true;
-            }
-            for (auto &t : home_.titles) {
-                auto it = names.find(t.product_id);
-                if (it != names.end()) t.name = it->second;
-                if (loaded_ids.count(t.product_id)) t.meta_loaded = true;
-            }
-            if (screen_ == Screen::Search && !search_.query.empty())
-                rebuild_search_locked();
-            else {
-                search_dirty_ = !search_.query.empty();
-                refresh_art_pointers_locked();
-            }
+            auto apply_games = [&](std::vector<Game> &vec) {
+                for (auto &t : vec) {
+                    auto it = names.find(t.product_id);
+                    if (it != names.end()) t.name = it->second;
+                    if (loaded_ids.count(t.product_id)) t.meta_loaded = true;
+                }
+            };
+            apply_games(recent_titles_);
+            auto apply_tiles = [&](std::vector<screens::TitleTile> &tiles) {
+                for (auto &t : tiles) {
+                    auto it = names.find(t.product_id);
+                    if (it != names.end()) t.name = it->second;
+                    if (loaded_ids.count(t.product_id)) t.meta_loaded = true;
+                }
+            };
+            apply_tiles(home_.titles);
+            apply_tiles(home_.featured);
+            // Names arriving after first paint can add/remove matches for the active Library
+            // query and change facet counts; rebuild the filtered results while keeping focus.
+            apply_filter_locked();
+            refresh_art_pointers_locked();
         }
         if (decoded) {
             evict_art_locked();
@@ -2673,16 +3826,23 @@ private:
     void sign_out() {
         LOGI("main", "Signing out");
         finish_worker();
+        stop_stream();
         sign_in_.sign_out();
         {
             std::lock_guard<std::mutex> lock(m_);
             home_ = {};
-            titles_.clear();
+            library_ = {};
+            consoles_view_ = {};
+            shell_ = {};
+            recent_titles_.clear();
+            library_titles_.clear();
             all_titles_.clear();
             consoles_.clear();
-            search_ = {};
-            search_.result_focus = -1;
-            search_dirty_ = true;
+            settings_focus_ = 0;
+            settings_category_ = 0;
+            settings_category_focus_ = false;
+            settings_confirm_action_ = 0;
+            pair_return_screen_ = Screen::Home;
             for (auto &[k, t] : art_tex_) SDL_DestroyTexture(t);
             art_tex_.clear();
             art_order_.clear();
@@ -2795,6 +3955,9 @@ private:
             }
             p = *restored;
         }
+#if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
+        application::apply_preview_identity(p);
+#endif
         std::string pic;
         if (!p.picture_url.empty()) {
             ports::HttpRequest request;
@@ -2828,23 +3991,32 @@ private:
             catalog_error = e.what();
         }
         con_thread.join();
+#if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
+        application::apply_preview_identity(consoles);
+#endif
         size_t recent_count = 0;
         for (const auto &t : titles) if (t.recent) recent_count++;
         if (catalog_error.empty() && !titles.empty()) {
-            // Prefetch Store display metadata for the first visible page so the first paint already
-            // shows real game titles (not titleIds).
-            int initial_filter = recent_count == 0 ? 1 : 0;
-            auto filter = static_cast<CatalogFilter>(initial_filter);
-            std::vector<const Game *> sel;
-            for (const auto &t : titles)
-                if (application::matches_filter(t, filter)) sel.push_back(&t);
-            if (filter == CatalogFilter::Recent)
-                std::sort(sel.begin(), sel.end(), [](const Game *a, const Game *b) {
-                    return a->recent_rank < b->recent_rank;
-                });
+            // Prefetch Store display metadata for the first visible Home/Library tiles so the first
+            // paint already shows real game titles (not opaque IDs).
             std::vector<std::string> ids;
-            for (size_t i = 0; i < sel.size() && i < screens::kTitlesPerPage; i++)
-                if (!sel[i]->product_id.empty()) ids.push_back(sel[i]->product_id);
+            auto push_pid = [&](const std::string &pid) {
+                if (pid.empty() || ids.size() >= 18) return;
+                if (std::find(ids.begin(), ids.end(), pid) == ids.end()) ids.push_back(pid);
+            };
+            std::vector<const Game *> recent;
+            for (const auto &t : titles)
+                if (t.recent) recent.push_back(&t);
+            std::sort(recent.begin(), recent.end(),
+                      [](const Game *a, const Game *b) { return a->recent_rank < b->recent_rank; });
+            for (size_t i = 0; i < recent.size() && i < static_cast<size_t>(screens::kJumpPerPage); i++)
+                push_pid(recent[i]->product_id);
+            size_t library_prefetch = 0;
+            for (const auto &t : titles) {
+                if (library_prefetch >= 10) break;
+                push_pid(t.product_id);
+                library_prefetch++;
+            }
             auto pre = art_.prefetch_meta(ids);
             if (!pre.empty()) {
                 std::unordered_map<std::string, std::string> names;
@@ -2866,30 +4038,96 @@ private:
             LOGD("main", "Title: %s (%s)", titles[i].name.c_str(), titles[i].id.c_str());
         LOGI("main", "Cloud catalog: %zu titles, %zu recent, %zu consoles", titles.size(), recent_count,
              consoles.size());
+#if !defined(XC_PREVIEW_BUILD) || !XC_PREVIEW_BUILD
         if (diagnostics_)
             diagnostics_->add_private_terms({p.gamertag, p.display_name, p.real_name});
+#endif
         std::lock_guard<std::mutex> lock(m_);
         if (cancel_) throw Stream::Cancelled();
-        home_.gamertag = p.gamertag;
-        home_.display_name = p.display_name;
-        home_.real_name = p.real_name;
-        home_.tab = 0;
-        home_.tab_cursor = 0;
-        home_.filter = recent_count == 0 ? 1 : 0;
-        home_.focus = titles.empty() ? -3 : 1;
-        home_.console_card_focus = 0;
-        home_.saved_grid_focus = 1;
+        shell_ = [&] {
+            screens::Shell sh;
+            sh.gamertag = p.gamertag;
+            sh.display_name = p.display_name;
+            sh.real_name = p.real_name;
+            return sh;
+        }();
+        shell_.header_cursor = screens::shell_focus::kHome;
+        home_ = {};
+        library_ = {};
+        consoles_view_ = {};
+        home_.saved_jump_focus = 1;
+        home_.lower_focus = 0;
+        library_.filters = catalog_filter::kAll;
+        library_.filter_cursor = 0;
+        library_.query.clear();
+        library_.keyboard_open = false;
+        library_.key_focus = 0;
+        library_.saved_focus = 1;
+        library_.scroll_row = 0;
         set_titles(titles);
         set_consoles(consoles);
-        home_.confirm_exit = false;
-        home_confirm_ = 0;
-        home_dialog_focus_ = 1;
-        search_dirty_ = true;
+        if (home_.titles.empty())
+            home_.focus = (!home_.consoles.empty() || !home_.featured.empty()) ? -4 : -2;
+        else
+            home_.focus = 1;
+        library_.focus = library_titles_.empty() ? screens::kLibraryFocusFilters : 1;
+        consoles_view_.focus = 0;
+        consoles_view_.saved_focus = 0;
+        shell_.overlay = screens::Overlay::None;
+        shell_.confirm = screens::kConfirmNone;
+        shell_.dialog_focus = 1;
+        settings_focus_ = 0;
+        settings_category_ = 0;
+        settings_category_focus_ = false;
         refresh_settings_rows();
+        sync_settings_selection_locked();
         last_refresh_ms_ = clock_.monotonic_ms();
         avatar_bytes_ = pic;
         avatar_dirty_ = true;
         screen_ = Screen::Home;
+        normalize_shell_focus_locked();
+    }
+
+    // Worker-side cleanup after a start that succeeded but cannot be published (cancel/error).
+    void abort_started_session() {
+        session_use_case_.stop();
+        sink_.close();
+    }
+
+    // Worker: publish a freshly started session to the app state, or tear it down on cancel.
+    void finish_stream_start(bool cloud, const ConsoleId &console_id, const std::string &desc) {
+        if (!stream_adapter_.stream()) {
+            abort_started_session();
+            throw std::runtime_error("The stream ended before it started.");
+        }
+        last_stats_ = std::chrono::steady_clock::now();
+        stream_started_ = std::chrono::steady_clock::now();
+        drew_stream_hint_ = false;
+        drew_stall_hint_ = false;
+        stall_hint_pending_ = false;
+        stall_hint_shown_ = false;
+        stall_hint_until_ = {};
+        hud_lines_.clear();
+        drawn_hud_lines_.clear();
+        last_hud_ = {};
+        bool cancelled = false;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            cancelled = cancel_.load();
+            if (!cancelled) {
+                stream_kind_cloud_ = cloud;
+                stream_console_id_ = cloud ? ConsoleId{} : console_id;
+                stream_desc_ = desc;
+                session_overlay_ = false;
+                pip_live_ = false;
+                pip_paused_ = false;
+                screen_ = Screen::Streaming;
+            }
+        }
+        if (cancelled) {
+            abort_started_session();
+            throw Stream::Cancelled();
+        }
     }
 
     // Worker: start a cloud session for title `t` -> Streaming.
@@ -2918,29 +4156,11 @@ private:
         config.max_kbps = opts.max_kbps;
         auto started = session_use_case_.start_cloud(t.id, config);
         if (!started) {
+            abort_started_session();
             if (started.error().code == "cancelled") throw Stream::Cancelled();
             throw std::runtime_error(started.error().message_key);
         }
-        if (!stream_adapter_.stream()) throw std::runtime_error("The stream ended before it started.");
-        last_stats_ = std::chrono::steady_clock::now();
-        stream_started_ = std::chrono::steady_clock::now();
-        drew_stream_hint_ = false;
-        drew_stall_hint_ = false;
-        stall_hint_pending_ = false;
-        stall_hint_shown_ = false;
-        stall_hint_until_ = {};
-        hud_lines_.clear();
-        drawn_hud_lines_.clear();
-        last_hud_ = {};
-        std::lock_guard<std::mutex> lock(m_);
-        if (cancel_) throw Stream::Cancelled();
-        stream_kind_cloud_ = true;
-        stream_console_id_.clear();
-        stream_desc_ = t.name;
-        session_overlay_ = false;
-        pip_live_ = false;
-        pip_paused_ = false;
-        screen_ = Screen::Streaming;
+        finish_stream_start(true, ConsoleId{}, game_label(t));
     }
 
     // Worker: ask Xbox SmartGlass to restart the linked console after the stream stopped.
@@ -2975,29 +4195,11 @@ private:
         config.max_kbps = opts.max_kbps;
         auto started = session_use_case_.start_console(c.id, config);
         if (!started) {
+            abort_started_session();
             if (started.error().code == "cancelled") throw Stream::Cancelled();
             throw std::runtime_error(started.error().message_key);
         }
-        if (!stream_adapter_.stream()) throw std::runtime_error("The stream ended before it started.");
-        last_stats_ = std::chrono::steady_clock::now();
-        stream_started_ = std::chrono::steady_clock::now();
-        drew_stream_hint_ = false;
-        drew_stall_hint_ = false;
-        stall_hint_pending_ = false;
-        stall_hint_shown_ = false;
-        stall_hint_until_ = {};
-        hud_lines_.clear();
-        drawn_hud_lines_.clear();
-        last_hud_ = {};
-        std::lock_guard<std::mutex> lock(m_);
-        if (cancel_) throw Stream::Cancelled();
-        stream_kind_cloud_ = false;
-        stream_console_id_ = c.id;
-        stream_desc_ = c.name;
-        session_overlay_ = false;
-        pip_live_ = false;
-        pip_paused_ = false;
-        screen_ = Screen::Streaming;
+        finish_stream_start(false, c.id, console_label(c));
     }
 
     void watch_stream() {
@@ -3146,11 +4348,26 @@ private:
             return;
         }
         std::string note = "SDL UI readback (NDL video plane not included; transparent PiP hole is intentional)";
-        if (screen == Screen::Home) {
-            int margin = std::max(48, ui_.width() * 64 / 1920);
-            int right = ui_.width() - margin;
-            mask_pixel_rect(pixels, w, h, right - 300, 16, 316, 68);
+        const bool shell_screen = screen == Screen::Home || screen == Screen::Library ||
+                                  screen == Screen::Consoles;
+        if (shell_screen || screen == Screen::Settings) {
+#if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
+            note += "; preview placeholder text identity unmasked (avatar retained)";
+#else
+            const int right = ui_.width() - ui::tok::kMargin;
+            mask_pixel_rect(pixels, w, h, right - ui::tok::scaled(300), ui::tok::scaled(16),
+                            ui::tok::scaled(316), ui::tok::scaled(68));
+            if (shell_screen && shell_.overlay == screens::Overlay::Guide) {
+                mask_pixel_rect(pixels, w, h, ui::tok::kGuideX, ui::tok::kGuideY, ui::tok::kGuideW,
+                                ui::tok::kGuideMaskH);
+            }
+            if (shell_screen && shell_.overlay == screens::Overlay::Profile) {
+                const int px = ui_.width() - ui::tok::kProfileRight - ui::tok::kProfileW;
+                mask_pixel_rect(pixels, w, h, px, ui::tok::kProfileTop, ui::tok::kProfileW,
+                                ui::tok::kProfileMaskH);
+            }
             note += "; account chip masked";
+#endif
         }
         std::vector<uint8_t> bmp = diagnostics::encode_bmp_rgba(pixels.data(), w, h);
         if (bmp.empty()) {
@@ -3180,11 +4397,12 @@ private:
             finish_worker();
             stop_stream();
             std::lock_guard<std::mutex> lock(m_);
-            if (home_.gamertag.empty()) {
+            if (shell_.gamertag.empty()) {
                 quit_ = true;  // cancelled before the start screen ever loaded
                 return;
             }
             screen_ = screen = Screen::Home;
+            normalize_shell_focus_locked();
         }
 
         if (screen == Screen::Streaming && menu_open_) {
@@ -3312,16 +4530,24 @@ private:
         bool pip_active = session_overlay_ && stream_ != nullptr;
         bool pip_live = pip_live_;
         bool pip_paused = pip_paused_;
+        const bool shell_modal = shell_.overlay != screens::Overlay::None ||
+                                 shell_.confirm != screens::kConfirmNone;
         bool pip_modal = pip_active &&
                          ((screen == Screen::Settings && settings_confirm_action_ != 0) ||
                           (screen == Screen::Pair && pair_state_.confirm_unpair) ||
-                          (screen == Screen::Home && home_confirm_ != 0));
+                          ((screen == Screen::Home || screen == Screen::Library ||
+                            screen == Screen::Consoles) && shell_modal));
         std::string pip_title = stream_desc_;
         if (avatar_dirty_) {
             if (avatar_) SDL_DestroyTexture(avatar_);
             avatar_ = avatar_bytes_.empty() ? nullptr : ui_.load_image(avatar_bytes_, true);
             avatar_dirty_ = false;
         }
+        shell_.avatar = avatar_;
+        shell_.pad_present = pad_present_;
+        shell_.pad_name = pad_name_;
+        shell_.hint_pad = last_input_pad_.load() && pad_present_;
+        shell_.session_active = session_overlay_;
         switch (screen) {
             case Screen::SignIn: {
                 screens::SignIn s = signin_;
@@ -3340,32 +4566,27 @@ private:
             }
             case Screen::Home: {
                 // Draw directly from home_ under the lock: copying thousands of titles each frame is costly.
-                home_.avatar = avatar_;
-                home_.pad_present = pad_present_;
-                home_.pad_name = pad_name_;
-                home_.hint_pad = last_input_pad_.load() && pad_present_;
-                home_.session_active = session_overlay_;
-                home_.search_query = search_.query;
-                home_.confirm_exit = home_confirm_ != 0;
-                home_.confirm_exit_session = home_confirm_session_;
-                home_.dialog_focus = home_dialog_focus_;
-                screens::home(ui_, home_, pip_active);
+                screens::home(ui_, home_, shell_, pip_active);
+                break;
+            }
+            case Screen::Library: {
+                screens::library(ui_, library_, shell_, pip_active);
+                break;
+            }
+            case Screen::Consoles: {
+                screens::consoles(ui_, consoles_view_, shell_, pip_active);
                 break;
             }
             case Screen::Settings: {
-                auto &rows = settings_rows_;
-                int confirm_action = settings_confirm_action_;
-                int dialog = settings_dialog_focus_;
-                lock.unlock();
-                screens::settings(ui_, rows, settings_focus_, confirm_action, dialog, pip_active);
-                break;
-            }
-            case Screen::Search: {
-                // Draw directly under the lock; copying thousands of results every frame is costly.
-                search_.pad_present = pad_present_;
-                search_.pad_name = pad_name_;
-                search_.hint_pad = last_input_pad_.load() && pad_present_;
-                screens::search(ui_, search_, pip_active);
+                screens::SettingsState sv;
+                sv.focus = settings_focus_;
+                sv.category = settings_category_;
+                sv.category_focus = settings_category_focus_;
+                sv.confirm_action = settings_confirm_action_;
+                sv.dialog_focus = settings_dialog_focus_;
+                sv.pip = pip_active;
+                sv.hint_pad = shell_.hint_pad;
+                screens::settings(ui_, settings_rows_, sv, &home_, &shell_);
                 break;
             }
             case Screen::Pair: {
@@ -3392,7 +4613,8 @@ private:
                 break;
         }
         if (pip_active && !pip_modal &&
-            (screen == Screen::Home || screen == Screen::Settings || screen == Screen::Search || screen == Screen::Pair))
+            (screen == Screen::Home || screen == Screen::Library || screen == Screen::Consoles ||
+             screen == Screen::Settings || screen == Screen::Pair))
             screens::pip_overlay(ui_, pip_title, pip_live, pip_paused);
         capture_pending_ui_screenshot(screen);
         SDL_RenderPresent(ui_.renderer());
@@ -3428,24 +4650,27 @@ private:
 
     // Main thread only, with the worker finished or not touching the stream.
     void stop_stream() {
-        Stream *s = nullptr;
         {
             std::lock_guard<std::mutex> lock(m_);
-            s = stream_;
             stream_ = nullptr;
         }
-        if (!s) return;
         pad_buttons_ = pending_release_ = 0;
         menu_open_ = false;
         stream_confirm_ = 0;
         stream_dialog_focus_ = 1;
+        stream_kind_cloud_ = true;
         stream_console_id_.clear();
+        stream_desc_.clear();
+        stream_started_ = {};
         hud_lines_.clear();
         drawn_hud_lines_.clear();
+        drawn_log_lines_.clear();
         drew_hud_ = false;
+        drew_log_ = false;
         drew_transparent_ = false;
         drew_stream_hint_ = false;
         drew_stall_hint_ = false;
+        drew_idle_ = 0;
         stall_hint_pending_ = false;
         stall_hint_shown_ = false;
         stall_hint_until_ = {};
@@ -3477,21 +4702,22 @@ private:
     std::mutex m_;
     Screen screen_ = Screen::Busy;
     screens::SignIn signin_;
+    screens::Shell shell_;
     screens::Home home_;
-    std::vector<Game> titles_;
+    screens::LibraryState library_;
+    screens::ConsolesState consoles_view_;
+    std::vector<Game> recent_titles_;
+    std::vector<Game> library_titles_;
     std::vector<Game> all_titles_;
     std::vector<Console> consoles_;
-    screens::SearchState search_;
     screens::PairState pair_state_;
-    int search_return_tab_ = 0;
-    int settings_return_tab_ = 0;
+    Screen settings_return_screen_ = Screen::Home;
+    Screen pair_return_screen_ = Screen::Home;
+    int settings_category_ = 0;
+    bool settings_category_focus_ = false;
     int settings_confirm_action_ = 0;  // 0 none, 1 sign out, 2 restore defaults
     int settings_dialog_focus_ = 1;
     std::vector<screens::SettingRow> settings_rows_;
-    bool search_dirty_ = true;
-    int home_confirm_ = 0;           // 0 none, 1 quit confirmation (Home Back/Exit)
-    bool home_confirm_session_ = false;
-    int home_dialog_focus_ = 1;
     int stream_confirm_ = 0;         // 0 none, 1 end session, 2 quit app, 3 restart console
     int stream_dialog_focus_ = 1;
     int pointer_x_ = 0, pointer_y_ = 0;
@@ -3700,7 +4926,7 @@ int main(int argc, char *argv[]) {
             size_t n;
             while ((n = fread(buf, 1, sizeof buf, f)) > 0) bytes.append(buf, n);
             fclose(f);
-            logo = ui.load_image(bytes, false);
+            logo = ui.load_image_white(bytes, false);
         }
         screens::set_logo(logo);
         App app(auth_client, auth_client, sign_in_use_case, catalog_use_case, session_use_case, stream_adapter,

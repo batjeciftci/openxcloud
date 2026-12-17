@@ -8,6 +8,71 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Changed
+
+- Selecting the console or cloud game that is already active, including while browsing in
+  PiP, now resumes the existing session instead of tearing it down and opening another one.
+  Switching between Remote Play, consoles or cloud titles stops the old session first
+  (transport disconnect, threads joined, backend session deleted best-effort, auth unpinned,
+  sink closed) and failed starts roll back any created session instead of leaving a stale handle.
+- Rebuilt the TV UI around an Xbox-style dark shell: white monochrome OpenXCloud logo mark,
+  centered Home / Consoles / Library icon navigation, controller indicator and profile avatar,
+  and a floating Guide sidebar (profile, last played card, navigation rows, real bottom
+  actions).
+- Home now pairs a full-bleed 16:9 focused-title hero backdrop (portrait covers are never
+  upscaled full-bleed) with five larger square art-only "Jump back in" cards, compact
+  bottom-left badge and bottom-right controller icon, and a reference-style lower row with one
+  double-width primary card plus fixed single cards for consoles or featured cloud titles; page
+  counters, under-card labels, subtitles and the Home hint strip are gone.
+- Applied one central 1.15x UI scale across typography, icons, spacing, controls, headers and
+  floating panels, with symmetric outer margins, equal grid gutters, matching panel padding and
+  centered dialogs; Home/Library grids adapt to five columns at 1920x1080 with vertical Library
+  scrolling intact. Settings labels, values, slider tracks/readouts, toggle values and help text
+  now share fixed columns, wrap in full instead of truncating or shrinking, and include localized
+  category labels, with every supported locale rendered by the deterministic host preview.
+- Empty Home and Consoles screens always keep a visible D-pad focus target on the header after
+  Guide/Profile overlays close, Settings/Pairing returns, catalog rebuilds to empty, and
+  confirmation dialogs cancel; empty Consoles Down no longer clears focus, while valid content
+  focus is preserved on non-empty screens.
+- Replaced the standalone Search screen with inline Library search (field, on-screen keyboard
+  overlay, live results and retained query). Library uses the same square art-only Home card
+  geometry in a continuous five-column vertical scrolling grid (pinned search/filter header,
+  auto-scroll focus, scroll-aware hits and next-row artwork lookahead) with multi-select AND
+  facets (Recently played / All games / Game Pass / Cloud gaming / Free to play / Owned) and
+  per-facet counts, plus a dedicated Consoles tab between Home and Library and a floating profile
+  menu backed by real flows (My consoles, Controllers, Settings, Search, Sign out).
+- Added distinct vector console icons (Series X tower, Series S compact, Xbox One family, generic
+  fallback) with localized console type labels under names on Home and Consoles cards; unknown
+  protocol types use the `Xbox console` fallback. Artwork prefetch keeps bounded thumbnail/hero
+  caches with next-row lookahead near Home/Library boundaries, and metadata names rebuild active
+  Library results and facet counts without dropping focus.
+- Cloud catalog parsing now honors explicit `cloud_playable` flags first and otherwise derives
+  availability from cloud-catalog Game Pass program/entitlement, ownership or free-to-play facts;
+  duplicate records merge entitlements/playability/programs instead of discarding later scope
+  facts. Explicit-negative and unconfirmed titles remain unplayable, are excluded from Home
+  shelves, are labelled unavailable in Library, and are blocked from cloud launch with a clear
+  message; Game Pass/status badges follow the same truth.
+- Settings is now a floating rounded window over dimmed Home with grouped category navigation
+  (Audio & video, Streaming, Input, Account), filled selected pills, toggles, sliders, chevrons,
+  help text and confirmations; every setting is preserved.
+- Restyled Library inline search, Controllers pairing, sign-in, busy/error, stream Guide menu,
+  HUD, logs, idle warning and PiP window with the same rounded, borderless component language.
+- Gamepad Guide/remote Guide key toggles the Guide overlay on shell screens, L1/R1 cycles the
+  header/categories, profile closes from outside click, the Close pill or Back, Sign out opens
+  the confirmation from both pointer and keyboard, and missing metadata shows descriptive labels
+  instead of raw title IDs.
+- Preview builds now show deterministic, non-PII placeholder account text (`Player#1234`,
+  `Alex Example`, empty real name, consoles `Living Room`/`Bedroom`/`Studio`) across UI and
+  diagnostics while retaining the allowed real avatar photo; preview UI readback screenshots
+  keep the placeholder identity unmasked and note `preview placeholder text identity unmasked
+  (avatar retained)`. Release builds retain account-chip masking and every screenshot refusal
+  unchanged.
+- Local preview builds now install side by side with release under app id
+  `io.github.batjeciftci.openxcloud.preview` and title `OpenXCloud Preview`, with preview icons
+  and IPK `io.github.batjeciftci.openxcloud.preview_<version>_arm.ipk`; preview data stays in
+  its own `$HOME/conf` (separate sign-in/settings, no automatic release token copy), Homebrew
+  manifests are skipped, and release identity/artifacts stay unchanged.
+
 ## [0.1.11] - 2026-12-16
 
 ### Added

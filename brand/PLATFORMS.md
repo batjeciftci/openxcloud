@@ -44,4 +44,7 @@ this master folder; fix the master first, then regenerate platform assets.
    `OPEN` + Lime `X` + `CLOUD` wordmark treatment.
 5. Platform store descriptions may say "for webOS", "for Tizen", etc.; the logo, splash
    and in-app About/title stay platform-neutral.
-6. Screenshots and store art must not show tokens, account names/emails or private IPs.
+6. Screenshots and store art must not show tokens, account names/emails, account IDs, private
+   IPs, MAC/Bluetooth addresses, serials/session IDs, personal console names or personal avatar
+   photos. Follow `docs/DIAGNOSTICS.md` for the real-data capture, PII and third-party imagery
+   policy; do not use game logos as project branding.

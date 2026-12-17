@@ -3,7 +3,9 @@
 Native C++17 LG webOS client for Xbox Cloud Gaming and Remote Play. No Chromium:
 libdatachannel WebRTC, SS4S/NDL hardware decode, Opus to PCM audio, SDL2-webOS UI.
 
-- App id: `io.github.batjeciftci.openxcloud`; binary: `bin/xcloud-native`
+- App id: release `io.github.batjeciftci.openxcloud`; local preview
+  `io.github.batjeciftci.openxcloud.preview` (title `OpenXCloud Preview`); binary:
+  `bin/xcloud-native`
 - Version: `0.1.11` (`1.0.0` is the first stable release; see
   [`VERSION`](https://github.com/batjeciftci/openxcloud/blob/main/VERSION))
 - Targets: webOS 4.x ARMv7 (primary, NDL v1, 30 fps cap) and webOS 5+/11.x
@@ -22,7 +24,7 @@ Hexagonal ports-and-adapters architecture, enforced by CMake target boundaries a
 |---|---|
 | `core/domain/` | Pure C++17 semantic types: Game, GamePass, Console, Session, PlayerProfile, Gamepad, UiAction, StreamStats snapshot, errors. No OS/JSON/wire names, no atomics. |
 | `core/ports/` | Port interfaces: Auth, SessionAuth, Catalog, Session, Signaling, Transport, media sinks, AudioDecoder, Input, Window, Storage, HTTP, Clock, Log, Artwork, Diagnostics. |
-| `core/application/` | Pure use cases/policy: catalog merge/filter/search/recent, navigation focus, Home tab navigation, link-aware network policy/stream metrics/HUD formatting, paused-background suppression and NDL v2 audio fallback policy, settings policy, diagnostics redaction and semantic action validation/lease/rate limiting. |
+| `core/application/` | Pure use cases/policy: catalog merge/multi-select AND filter facets/per-facet counts/search/recent, vertical grid scroll and lookahead window math, shell focus normalization, navigation focus, link-aware network policy/stream metrics/HUD formatting, paused-background suppression and NDL v2 audio fallback policy, settings policy, diagnostics redaction and semantic action validation/lease/rate limiting. |
 | `adapters/protocol/xbox/` | Xbox anti-corruption layer: Auth (`AuthPort` + `SessionAuthPort`), `XboxCatalogClient`, `XboxArtworkClient`, libcurl `CurlHttpClient`, wire parsers/endpoints/SDP-ICE-control envelopes. |
 | `adapters/transport/webrtc/` | libdatachannel peer/session stream, data channels + input reports, RTP NACK/RTX/PLI recovery with bounded maps, `AudioDecoder` (Opus to PCM), partial `StreamSessionAdapter` bridge. |
 | `adapters/platform/webos/` | SS4S/NDL `Ss4sSink`, `SdlWindow`, capability probe/output module selection, network link + UDP receive-buffer probe, `cloudgame_active`, app paths, Luna/Bluetooth pairing helpers, dev-only `executeOneShot` composite capture helper. |
@@ -35,7 +37,7 @@ Hexagonal ports-and-adapters architecture, enforced by CMake target boundaries a
 | `app/webos/` | webOS composition root (`main_webos.cpp`): probes capabilities, wires ports/use cases/adapters, starts the diagnostics bridge only with the explicit debug opt-in, runs the UI loop. |
 | `app/host/`, `app/preview/` | Desktop host protocol client and BMP UI preview renderer (not shipped). |
 | `webos/app/` | Manifest and release icons staged into the IPK. |
-| `tools/preview/` | Generated preview-build icons with the diagonal PREVIEW badge (built by `tools/render-preview-icon.py`). |
+| `tools/preview/` | Generated preview-build icons plus tracked deterministic host preview fixtures (`fixtures/`) used by `render-ui-preview.sh`. |
 
 ## Build
 
@@ -53,7 +55,9 @@ cmake --build build/host --target xcloud-native-host
 ./tools/build-webos.sh "$(cat ../VERSION)"
 # -> dist/io.github.batjeciftci.openxcloud_<version>_arm.ipk, dist/apps.json, homebrew/apps.json
 ./tools/build-webos.sh --preview 0.1.11
-# -> dist/io.github.batjeciftci.openxcloud_0.1.11-preview_arm.ipk (local preview build)
+# -> dist/io.github.batjeciftci.openxcloud.preview_0.1.11_arm.ipk (local preview build)
+./tools/tv-install.sh dist/io.github.batjeciftci.openxcloud.preview_0.1.11_arm.ipk
+# -> side-by-side preview install; release IPK install command is unchanged
 ```
 
 - Third-party ARM code is built with `-O1`/`-O2`, never `-O3` (GCC 12 hangs in
@@ -61,25 +65,59 @@ cmake --build build/host --target xcloud-native-host
 - `xcloud-native` links `-static-libstdc++ -static-libgcc -Wl,--gc-sections
   -Wl,--disable-new-dtags` with DT_RPATH `$ORIGIN/../lib`; bundled SDL2, curl, OpenSSL and
   SS4S modules resolve from `../lib`.
-- `tools/make-ipk.sh` writes the ar/tar/gzip with Python for BusyBox compatibility and
-  ships `conf/` as `root:5000` mode `1770`. `appinfo.json` `main` is the ELF binary itself.
+- `tools/make-ipk.sh` writes the ar/tar/gzip with Python for BusyBox compatibility, derives
+  the package/app directory and IPK basename from the staged `appinfo.json` id, and ships
+  `conf/` as `root:5000` mode `1770`. `appinfo.json` `main` is the ELF binary itself.
 - `tools/make-homebrew.sh` writes the webosbrew `HomebrewRepository` schema and derives
-  `ipkUrl` from the release tag unless a URL base is passed.
+  `ipkUrl` from the release tag unless a URL base is passed; it validates the IPK filename
+  plus the app/package ids inside `data.tar.gz` (`appinfo.json`, `packageinfo.json`) and
+  `control.tar.gz` (`Package`) against the release id
+  `io.github.batjeciftci.openxcloud`, rejecting preview (`.preview`) or mismatched IPKs even
+  if the file is renamed.
 - Preview builds accept `--preview` in any position (or `PREVIEW_BUILD=1`), for example
   `./tools/build-webos.sh --preview 0.1.11` or `./tools/build-webos.sh 0.1.11 --preview`.
-  They stage the diagonal PREVIEW icon badge from `tools/preview/` and produce
-  `dist/io.github.batjeciftci.openxcloud_<version>-preview_arm.ipk`. `appinfo.json` and
-  package metadata keep the numeric `<version>` because webOS does not register hyphenated
-  prerelease versions such as `0.1.11-preview`; the `-preview` marker is only in the IPK
-  filename. Preview builds skip the Homebrew release manifest update, and release icons in
-  `webos/app/icon*.png` stay untouched. A legacy `0.1.11-preview` positional argument is
-  accepted, stripped to `0.1.11`, and enables preview mode.
+  They install side by side with the release app under app id
+  `io.github.batjeciftci.openxcloud.preview` and title `OpenXCloud Preview`, stage the
+  diagonal PREVIEW icons from `tools/preview/`, and produce
+  `dist/io.github.batjeciftci.openxcloud.preview_<version>_arm.ipk`. Staging patches only the
+  staged `build/stage/appinfo.json`; `webos/app/appinfo.json`, release icons, the release app
+  id/title/package path and `dist/io.github.batjeciftci.openxcloud_<version>_arm.ipk` stay
+  untouched. `appinfo.json` and package metadata keep the numeric `<version>` because webOS
+  does not register hyphenated prerelease versions such as `0.1.11-preview`; the legacy
+  `0.1.11-preview` positional argument is accepted, stripped to `0.1.11`, and enables preview
+  mode. An empty positional version argument is rejected with usage (exit 2) instead of
+  falling back to the repository `VERSION`; omit the argument to use `VERSION`. Preview builds
+  skip Homebrew manifest generation, so preview ids never reach `homebrew/apps.json` or release
+  manifests. `tools/tv-install.sh` derives the app id from the IPK filename prefix, so the same
+  command installs release or preview IPKs. Preview app data lives in its own `$HOME/conf`
+  directory (for example
+  `/media/developer/apps/usr/palm/applications/io.github.batjeciftci.openxcloud.preview/conf`),
+  isolated from release tokens/settings: sign in separately in the preview app or
+  deliberately seed local test credentials, never print secrets, and leave release data
+  untouched. Both IPKs ship `conf/` as `root:5000` mode `1770`. Preview builds also compile
+  the preview flag into `xcloud-native`: profile text identity becomes `Player#1234` /
+  `Alex Example` with an empty real name, while the real avatar photo URL is still retained by
+  the preview app; linked consoles become `Living Room`, `Bedroom`, `Studio`. Real tokens and
+  catalog requests still use the signed-in account so games and sessions work, but no real
+  gamertag, display/real name, or console name reaches the UI, diagnostics labels, or logs.
+  Preview UI readback screenshots leave the placeholder account text unmasked and record
+  `preview placeholder text identity unmasked (avatar retained)` in the screenshot `note`;
+  release builds keep account-chip masking and screenshot refusals unchanged. This preview
+  behavior is not a publication exemption: authoritative verification/reference screenshots
+  follow [`docs/DIAGNOSTICS.md`](https://github.com/batjeciftci/openxcloud/blob/main/docs/DIAGNOSTICS.md)
+  (live TV with real catalog/library/console/game data and PII removed/masked, including
+  personal avatar photos; host fixture renders are development smoke/layout checks only).
 - `tools/render-preview-icon.py` regenerates `tools/preview/icon.png` (80x80) and
   `tools/preview/icon_large.png` (130x130) from the release icons with the diagonal bright
   blue PREVIEW ribbon. It needs Python 3, Pillow and Liberation Sans Bold (override with
   `--font`); generated PNGs are committed so builds need no image tooling. See
   [`brand/README.md`](https://github.com/batjeciftci/openxcloud/blob/main/brand/README.md).
-- `tools/render-ui-preview.sh` renders deterministic 1080p/720p BMP UI previews on the host.
+- `tools/render-ui-preview.sh` renders deterministic 1080p/720p BMP UI previews on the host
+  for fast development smoke/layout checks only; they are not authoritative reference
+  captures. With no extra arguments it uses the tracked fixture set in
+  `tools/preview/fixtures/` (`art0..19.png`, matching `hero0..19.png` and `avatar.png`) plus
+  `webos/app/logo.png`; pass explicit avatar/logo/art paths to override them. See
+  `docs/DIAGNOSTICS.md` for the screenshot and privacy policy.
 - `tools/xc-diag` and `tools/xc-diag-scenario` drive the opt-in local diagnostics bridge over an
   SSH Unix-socket tunnel and save sanitized artifacts under `.local/` only; see
   [`docs/DIAGNOSTICS.md`](https://github.com/batjeciftci/openxcloud/blob/main/docs/DIAGNOSTICS.md).
@@ -121,6 +159,11 @@ into the IPK.
   cancellable. `transferUri` switches session host; `sessionPath` may be relative/absolute.
   `/configuration` supplies keepalive interval (clamped 5 to 120 s); keepalive `POST
   {session}/keepalive`; `DELETE {session}` on stop/exit and failed starts.
+- One active session at a time: the app resolves the requested `PlaySource` plus opaque
+  game/console id against the active target. Re-selecting the same target resumes the live
+  session (including from PiP) without a new backend session; a different target stops the old
+  session first (threads joined, `DELETE` best-effort, auth unpinned, sink closed) before the
+  next start, and failed starts roll back any created port session.
 
 ### WebRTC, media and input
 
@@ -173,9 +216,16 @@ into the IPK.
 
 ### UI, settings and platform rules
 
-- Screens: sign-in QR/code, Home (spotlight hero, 5x2 grid, filters, integrated search),
-  Consoles, Search with QWERTY keyboard, Settings, Controllers/pairing, connecting/queue,
-  error, transparent Session Guide, HUD, log overlay, idle warning and floating PiP.
+- Screens: sign-in QR/code, Home (full-bleed 16:9 selected-title hero, five square art-only
+  "Jump back in" cards, reference-style lower row with one double-width primary card plus
+  fixed singles for consoles or featured cloud titles; console cards show type icons and
+  labels), Library (Home-style five-column square card grid with continuous vertical scrolling,
+  pinned inline search field, on-screen keyboard overlay, multi-select AND facets Recently
+  played / All games / Game Pass / Cloud gaming / Free to play / Owned, and per-facet counts),
+  Consoles (wide Remote Play cards with Series X/S/One/generic icons and type labels), Search
+  folded into Library, floating Guide sidebar, Profile menu, floating Settings window,
+  Controllers/pairing, connecting/queue, error, transparent Session Guide, HUD, log overlay,
+  idle warning and floating PiP.
 - Localization: all visible strings via `xs::i18n::tr("English source")`; languages `en`,
   `nl`, `tr`, `fr`, `de`, `es`, `it`, `pt`, `pl`, `ru`, with English fallback. Settings offers
   System plus all ten supported locales.
@@ -184,13 +234,25 @@ into the IPK.
   quality, cloud region Auto/discovered, prefer IPv6, audio buffer, stream language, HUD,
   session logs, controller layout/deadzone, restore defaults (confirmed), sign out
   (confirmed). Settings opens on row 0 every time.
-- Home tabs are Cloud / Consoles / Settings: Left/Right moves the tab cursor; Confirm on
-  Cloud or Consoles activates that content tab; Confirm on the Settings entry opens Settings.
+- Shell navigation: the top bar has Guide/brand, centered Home / Consoles / Library icons,
+  Controllers and profile avatar. The Guide button opens or toggles the Guide sidebar; LB/RB
+  (remote CH+/CH-) cycle header entries and Settings categories; in the Library grid LB/RB
+  (remote CH+/CH-) jump the visible vertical viewport while D-pad Up/Down moves rows and
+  PageUp/PageDown auto-scroll keeps focus visible; Confirm opens the selected destination; Back
+  closes overlays, dialogs or returns from Library/Consoles. Guide/Profile Search rows open
+  Library with the inline search field focused and keyboard ready; query and filters are
+  retained. Profile opens a rounded menu with outside-click, Close pill and Back dismissal;
+  Settings opens as a floating window over dimmed Home.
 - Platform rules: webOS 4 uses NDL v1/30 fps cap; webOS 5+ up to 60 fps;
   `SDL_HINT_WEBOS_CLOUDGAME_ACTIVE` is set only on webOS >= 8.3 while streaming and never
-  on webOS 4; legacy Bluetooth2 pairing is used only on webOS < 5.
+  on webOS 4; legacy Bluetooth2 pairing and scanning are used only on webOS < 5, while modern
+  TVs show the TV Bluetooth settings guidance and ignore legacy pairing keys.
 - Profile/UI never displays the Microsoft account email; only gamertag, display name,
-  real name and gamerpic are used.
+  real name and gamerpic are used. `Game.cloud_playable` defaults false and honors explicit cloud
+  availability flags first; absent flags fall back to cloud-catalog access facts (Game Pass
+  program/entitlement, ownership or free-to-play) and duplicate Game records merge access facts
+  across scopes. Explicit-negative and unconfirmed titles stay out of Home shelves, are marked
+  unavailable in Library, and cannot launch a cloud session.
 - Logging is local and opt-in: `conf/debug` or `XS_DEBUG=1` enables debug level and writes
   `/tmp/xcloud-native.log`. The same opt-in starts the local-only diagnostics bridge on
   `$HOME/conf/diagnostics.sock` (mode 0600, Unix socket only, never TCP/LAN). It provides
@@ -207,19 +269,23 @@ into the IPK.
 cd native-app && ./tests/run-host-tests.sh
 ```
 
-Current host suite: **785 C++ checks, 0 failures** across five host binaries plus **29 CLI
-checks** (protocol wire parsing + catalog merge/recent/filter/search + sign-in/session/navigation
-use cases + fake ports + input layout/deadzone + gamepad discovery + session URLs/SDP + UUID; pure
-application tests including Home three-way tab navigation, paused-background/audio fallback policy,
-and locale selector/fallback against the real `i18n.cpp`; P0 network policy, stream metrics
-(including cross-window delivery gaps), recovery timing, pause/resume control and HUD
-formatting/redaction tests; production `Ss4sSink` test proving background
-frames do not request keyframes; diagnostics redaction/ring/framing/action/lease and Unix-socket
-request/timeout tests plus mock-bridge CLI wait/scenario tests). `tools/check-core-boundaries.sh`
-verifies core purity and rejects adapter-to-adapter includes except the documented
-`transport/webrtc -> protocol/xbox` edge; CMake target `check-core-boundaries` runs it
-before building `xc_core`. Cross-build with the webOS toolchain produces the IPK under
-`dist/`; device behaviour (NDL, evdev, Bluetooth2, SDL lifecycle) is verified on a TV or
-reported as not device-tested. Legacy webOS 4.10.2 TV end-to-end verification remains the
+Current host suite: **1178 C++ checks, 0 failures** across five host binaries plus **29 CLI
+checks** (protocol wire parsing + catalog merge/recent, multi-select AND filters/facet counts,
+vertical grid scroll and lookahead windows, shell focus normalization, preview identity +
+sign-in/session/navigation use cases + fake ports + input layout/deadzone + gamepad discovery +
+session URLs/SDP + UUID; pure application tests including session intent resolution, single
+active session replace ordering, start rollback and stop clearing,
+paused-background/audio fallback policy, text-wrap truncation edge cases, and locale
+selector/fallback plus Settings category translations against the real
+`i18n.cpp`; P0 network policy, stream metrics (including cross-window delivery gaps), recovery
+timing, pause/resume control and HUD formatting/redaction tests; production `Ss4sSink` test
+proving background frames do not request keyframes; diagnostics redaction/ring/framing/action/
+lease and Unix-socket request/timeout tests plus mock-bridge CLI wait/scenario tests).
+`tools/check-core-boundaries.sh` verifies core purity and rejects adapter-to-adapter includes
+except the documented `transport/webrtc -> protocol/xbox` edge; CMake target
+`check-core-boundaries` runs it before building `xc_core`. Cross-build with the webOS toolchain
+produces the IPK under `dist/`; device behaviour (NDL, evdev, Bluetooth2, SDL lifecycle) is
+verified on a TV or reported as not device-tested.
+Legacy webOS 4.10.2 TV end-to-end verification remains the
 1.0.0 release gate; webOS 11.2.0 on LG OLED65G45LW has been verified for install, sign-in,
 catalog, cloud/Remote Play streams, DualSense input, overlay and background resume.

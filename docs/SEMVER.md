@@ -63,18 +63,39 @@ is broken, cut the next PATCH (e.g. `1.0.1`).
 
 ## 4. Local preview builds
 
+- Local preview builds install side by side with the release app. Release keeps app id
+  `io.github.batjeciftci.openxcloud`, title `OpenXCloud`, IPK filename
+  `io.github.batjeciftci.openxcloud_<version>_arm.ipk`, release icons/splash and its Homebrew
+  manifests. Preview uses app id `io.github.batjeciftci.openxcloud.preview`, title
+  `OpenXCloud Preview`, icons with the diagonal PREVIEW badge from
+  `native-app/tools/preview/`, and IPK filename
+  `io.github.batjeciftci.openxcloud.preview_<version>_arm.ipk`. Only the staged
+  `build/stage/appinfo.json` is patched with the preview id/title; release
+  `native-app/webos/app/appinfo.json` and assets stay unchanged.
 - webOS only registers apps whose `appinfo.json` and package `version` are numeric (for
   example `0.1.11`). A hyphenated value such as `0.1.11-preview` is rejected: the IPK may
-  appear to install, but the app does not register or launch.
-- Local preview builds use `native-app/tools/build-webos.sh --preview 0.1.11` (also accept
-  `0.1.11 --preview`, `PREVIEW_BUILD=1`, or the legacy `0.1.11-preview` argument, which is
-  normalized). The package metadata version stays numeric `0.1.11`, the IPK filename carries
-  the local marker `io.github.batjeciftci.openxcloud_0.1.11-preview_arm.ipk`, and the staged
-  icons carry the diagonal PREVIEW badge from `native-app/tools/preview/`.
-- Preview builds are local-only and do not update `homebrew/apps.json` or release manifests.
-  Do not publish a preview IPK through the Homebrew channel; use the normal release process
-  with numeric versions only. Pre-release git tags (`X.Y.Z-rc.N`) are release-process labels,
-  never the `appinfo.json` version.
+  appear to install, but the app does not register or launch. Preview builds therefore keep
+  the numeric `<version>` in appinfo/package metadata and in the IPK filename. Local preview
+  builds use `native-app/tools/build-webos.sh --preview 0.1.11` (also accept `0.1.11
+  --preview`, `PREVIEW_BUILD=1`, or the legacy `0.1.11-preview` argument, which is
+  normalized). An empty positional version argument is rejected with usage (exit 2) instead
+  of falling back to the repository `VERSION`; omit the argument to use `VERSION`. Preview
+  builds compile with `XC_PREVIEW_BUILD=1` for placeholder profile and console identity,
+  while real tokens/catalog requests still use the signed-in account.
+- Preview builds are local-only and skip Homebrew manifest generation. The preview app id
+  never reaches `homebrew/apps.json` or release manifests; `tools/make-homebrew.sh` validates
+  the IPK filename plus the `appinfo.json`, `packageinfo.json` and control `Package` ids
+  inside the IPK against the release app id `io.github.batjeciftci.openxcloud`, rejecting
+  preview (`.preview`) or mismatched content even when the file is renamed. Do not publish a
+  preview IPK through the Homebrew channel; use the normal release process with numeric
+  versions only. Pre-release git tags (`X.Y.Z-rc.N`) are release-process labels, never the
+  `appinfo.json` version.
+- Preview app data is isolated under its own app directory (`$HOME/conf`): preview uses its
+  own tokens/settings and does not copy release tokens; release data stays untouched. Sign in
+  separately on the preview app or deliberately seed local test credentials into the preview
+  `conf/`; never print secrets. Both release and preview IPKs ship `conf/` as `root:5000`
+  mode `1770`. `native-app/tools/tv-install.sh` derives the app id from the IPK filename
+  prefix, so the same install command handles release and preview packages.
 
 ## 5. Update strategy
 

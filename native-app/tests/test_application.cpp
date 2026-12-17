@@ -1,18 +1,24 @@
 // Host tests for pure application/domain behavior and deterministic fake ports.
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "adapters/fake/fake_ports.hpp"
 #include "adapters/ui/sdl/i18n.hpp"
+#include "core/application/art_lookahead.hpp"
 #include "core/application/catalog_use_case.hpp"
-#include "core/application/home_navigation.hpp"
 #include "core/application/media_policy.hpp"
 #include "core/application/navigation.hpp"
+#include "core/domain/console.hpp"
+#include "core/application/preview_identity.hpp"
 #include "core/application/session_use_case.hpp"
 #include "core/application/settings.hpp"
+#include "core/application/shell_focus.hpp"
 #include "core/application/sign_in_use_case.hpp"
+#include "core/application/text_wrap.hpp"
 #include "core/domain/input.hpp"
 
 using namespace xs;
@@ -46,19 +52,48 @@ static Game game(const char *id, const char *name, bool gp = false, bool owned =
     g.name = name;
     g.entitlement.game_pass = gp;
     g.entitlement.owned = owned;
+    g.cloud_playable = true;
     return g;
 }
 
 static void test_merge_and_recent() {
+    Game first_a = game("A", "Alpha", true);
+    first_a.cloud_playable = false;
+    first_a.product_id.clear();
+    Game second_a = game("B", "B", false, true);
+    second_a.id = "A";
+    second_a.name = "A";  // opaque fallback must not replace the descriptive first name
+    second_a.product_id = "P-A";
+    second_a.entitlement.free_to_play = true;
+    second_a.cloud_playable = true;
+    second_a.programs = {"GPULTIMATE"};
     auto merged = application::merge_games({
-        {game("B", "beta"), game("A", "Alpha", true)},
-        {game("A", "duplicate"), game("C", "charlie", true, true)},
+        {game("B", "beta"), first_a},
+        {second_a, game("C", "charlie", true, true)},
     });
     CHECK_EQ(merged.size(), 3u);
     CHECK_EQ(merged[0].id, std::string("A"));
     CHECK_EQ(merged[0].name, std::string("Alpha"));
+    CHECK_EQ(merged[0].product_id, std::string("P-A"));
+    CHECK(merged[0].entitlement.owned);
+    CHECK(merged[0].entitlement.free_to_play);
+    CHECK(merged[0].entitlement.game_pass);
+    CHECK(merged[0].cloud_playable);
+    CHECK_EQ(merged[0].programs.size(), 1u);
     CHECK_EQ(merged[1].id, std::string("B"));
     CHECK_EQ(merged[2].id, std::string("C"));
+
+    Game opaque = game("DUP", "DUP");
+    opaque.name = "DUP";
+    opaque.cloud_playable = false;
+    Game named = game("DUP", "Descriptive Title", true, true);
+    named.cloud_playable = true;
+    auto named_merge = application::merge_games({{opaque}, {named}});
+    CHECK_EQ(named_merge.size(), 1u);
+    CHECK_EQ(named_merge[0].name, std::string("Descriptive Title"));
+    CHECK(named_merge[0].entitlement.owned);
+    CHECK(named_merge[0].entitlement.game_pass);
+    CHECK(named_merge[0].cloud_playable);
 
     application::mark_recent(merged, {"C", "A", "missing"});
     CHECK(merged[0].recent);
@@ -85,15 +120,147 @@ static void test_catalog_use_case_with_fake() {
         if (g.id == "DUP") CHECK_EQ(g.name, std::string("Duplicate from GP"));
     }
     CatalogQuery q;
-    q.filter = CatalogFilter::Recent;
+    q.filters = catalog_filter::kRecent;
     auto recent = use_case.query(*loaded, q);
     CHECK_EQ(recent.size(), 2u);
     CHECK_EQ(recent[0].id, std::string("G2"));
-    q.filter = CatalogFilter::GamePass;
+    q.filters = catalog_filter::kGamePass;
     q.text = "game one";
     auto found = use_case.query(*loaded, q);
     CHECK_EQ(found.size(), 1u);
     CHECK_EQ(found[0].id, std::string("G1"));
+}
+
+static void test_filter_games_rebuilds_when_names_arrive() {
+    using namespace application;
+    Game g;
+    g.id = "TITLE1";
+    g.product_id = "PROD1";
+    g.name = "TITLE1";
+    std::vector<Game> titles = {g};
+    CatalogQuery q;
+    q.text = "halo";
+    CHECK(filter_games(titles, q).empty());  // only opaque id is searchable before metadata
+    titles[0].name = "Halo Infinite";
+    titles[0].meta_loaded = true;
+    auto found = filter_games(titles, q);
+    CHECK_EQ(found.size(), 1u);
+    CHECK_EQ(found[0].name, std::string("Halo Infinite"));
+    q.filters = catalog_filter::kGamePass;
+    CHECK(filter_games(titles, q).empty());
+    titles[0].entitlement.game_pass = true;
+    titles[0].cloud_playable = true;
+    CHECK_EQ(filter_games(titles, q).size(), 1u);
+    CHECK_EQ(std::string(console_type_display_name("UnknownConsole")), std::string("Xbox console"));
+    CHECK_EQ(std::string(console_type_display_name("")), std::string("Xbox console"));
+    CHECK_EQ(std::string(console_type_display_name("XboxSeriesX")), std::string("Xbox Series X"));
+    CHECK_EQ(std::string(console_type_display_name("XboxOneS")), std::string("Xbox One S"));
+}
+
+static void test_filters_and_counts() {
+    using namespace application;
+    using namespace catalog_filter;
+    std::vector<Game> games = {
+        game("GPCLOUD", "Alpha", true, false),
+        game("GPNOCLOUD", "Beta", true, false),
+        game("FREEOWNED", "Charlie", false, true),
+        game("RECENTGP", "Delta", true, false),
+        game("MISSINGCLOUD", "Echo", false, false),
+    };
+    games[1].cloud_playable = false;
+    games[2].entitlement.free_to_play = true;
+    games[3].recent = true;
+    games[3].recent_rank = 0;
+    games[4].cloud_playable = false;
+    CHECK(matches_filters(games[0], kGamePass | kCloudPlayable));
+    CHECK(!matches_filters(games[1], kGamePass | kCloudPlayable));
+    CHECK(!matches_filters(games[1], kCloudPlayable));
+    CHECK(matches_filters(games[2], kFreeToPlay | kOwned | kCloudPlayable));
+    CHECK(matches_filters(games[3], kRecent | kGamePass | kCloudPlayable));
+    CHECK(matches_filters(games[0], kAll));
+    CHECK(matches_filters(games[1], kAll));
+    CHECK(!matches_filters(games[4], kCloudPlayable));
+    CHECK(!matches_filters(games[4], kRecent));
+
+    auto counts = filter_facet_counts(games);
+    CHECK_EQ(counts.recent, 1);
+    CHECK_EQ(counts.all, 5);
+    CHECK_EQ(counts.game_pass, 3);
+    CHECK_EQ(counts.cloud_playable, 3);
+    CHECK_EQ(counts.free_to_play, 1);
+    CHECK_EQ(counts.owned, 1);
+    auto queried = filter_facet_counts(games, "beta");
+    CHECK_EQ(queried.all, 1);
+    CHECK_EQ(queried.game_pass, 1);
+    CHECK_EQ(queried.cloud_playable, 0);
+}
+
+static void test_lookahead_windows() {
+    auto empty = application::lookahead_window(0, 0, 6);
+    CHECK(!empty.prefetch_next);
+    auto first = application::lookahead_window(0, 14, 6, 2, 4);
+    CHECK_EQ(first.page, 0);
+    CHECK_EQ(first.current_start, 0);
+    CHECK_EQ(first.current_count, 6);
+    CHECK(!first.prefetch_next);
+    auto near = application::lookahead_window(4, 14, 6, 2, 4);
+    CHECK(near.prefetch_next);
+    CHECK_EQ(near.next_start, 6);
+    CHECK_EQ(near.next_count, 4);
+    auto next_page = application::lookahead_window(12, 14, 6, 2, 4);
+    CHECK_EQ(next_page.page, 2);
+    CHECK_EQ(next_page.current_count, 2);
+    CHECK_EQ(next_page.next_count, 0);
+    CHECK(!next_page.prefetch_next);
+    auto grid = application::lookahead_window(6, 26, 12, 6, 4);
+    CHECK(grid.prefetch_next);
+    CHECK_EQ(grid.next_start, 12);
+    CHECK_EQ(grid.next_count, 4);
+    auto grid_early = application::lookahead_window(5, 26, 12, 6, 4);
+    CHECK(!grid_early.prefetch_next);
+    auto tail = application::lookahead_window(24, 26, 12, 6, 4);
+    CHECK_EQ(tail.next_count, 0);
+    CHECK(!tail.prefetch_next);
+}
+
+static void test_vertical_grid_scroll_and_prefetch() {
+    using namespace application;
+    CHECK_EQ(grid_row_count(24, 6), 4);
+    CHECK_EQ(grid_max_scroll_row(24, 6, 2), 2);
+    CHECK_EQ(grid_scroll_row_for_focus(0, 0, 24, 6, 2), 0);
+    CHECK_EQ(grid_scroll_row_for_focus(0, 6, 24, 6, 2), 0);
+    CHECK_EQ(grid_scroll_row_for_focus(0, 12, 24, 6, 2), 1);
+    CHECK_EQ(grid_scroll_row_for_focus(0, 18, 24, 6, 2), 2);
+    CHECK_EQ(grid_scroll_row_for_focus(2, 0, 24, 6, 2), 0);
+    CHECK_EQ(grid_scroll_row_for_focus(2, 23, 24, 6, 2), 2);
+    CHECK_EQ(grid_vertical_focus(0, 24, 6, -1), -1);
+    CHECK_EQ(grid_vertical_focus(2, 24, 6, 1), 8);
+    CHECK_EQ(grid_vertical_focus(22, 26, 6, 1), 25);
+    CHECK_EQ(grid_vertical_focus(23, 24, 6, 1), 23);
+    auto page_down = grid_page_step(2, 24, 6, 2, 0, 1);
+    CHECK_EQ(page_down.focus_index, 14);
+    CHECK_EQ(page_down.scroll_row, 2);
+    auto page_up = grid_page_step(14, 24, 6, 2, 2, -1);
+    CHECK_EQ(page_up.focus_index, 2);
+    CHECK_EQ(page_up.scroll_row, 0);
+    auto top = grid_window(0, 24, 6, 2, 0, 1, 1);
+    CHECK_EQ(top.first_row, 0);
+    CHECK_EQ(top.start_index, 0);
+    CHECK_EQ(top.end_index, 12);
+    CHECK(!top.prefetch_next);
+    auto near_bottom = grid_window(6, 24, 6, 2, 0, 1, 1);
+    CHECK_EQ(near_bottom.first_row, 0);
+    CHECK(near_bottom.prefetch_next);
+    CHECK_EQ(near_bottom.next_row_start, 12);
+    CHECK_EQ(near_bottom.next_row_count, 6);
+    auto deep = grid_window(18, 24, 6, 2, 2, 1, 1);
+    CHECK_EQ(deep.first_row, 2);
+    CHECK_EQ(deep.start_index, 12);
+    CHECK_EQ(deep.end_index, 24);
+    CHECK(!deep.prefetch_next);
+    auto keyboard = grid_window(0, 24, 6, 1, 0, 1, 1);
+    CHECK(keyboard.prefetch_next);
+    CHECK_EQ(keyboard.end_index, 6);
 }
 
 static void test_navigation_and_fakes() {
@@ -205,29 +372,237 @@ static void test_sign_in_and_session_use_cases() {
     CHECK_EQ(*console->console_id, std::string("C1"));
 }
 
-static void test_home_tabs_three_way() {
-    application::HomeTabs tabs{0, 0};
-    CHECK(application::home_tab_move(tabs, 1) == application::HomeTabAction::SwitchContent);
-    CHECK_EQ(tabs.content_tab, 1);
-    CHECK_EQ(tabs.cursor, 1);
-    // Confirm on the Consoles tab must select Consoles, never open Settings.
-    CHECK(application::home_tab_confirm(tabs) == application::HomeTabAction::SwitchContent);
-    CHECK_EQ(tabs.content_tab, 1);
-    CHECK_EQ(tabs.cursor, 1);
-    // Right from Consoles moves the cursor onto the Settings entry tab.
-    CHECK(application::home_tab_move(tabs, 1) == application::HomeTabAction::None);
-    CHECK_EQ(tabs.cursor, 2);
-    CHECK_EQ(tabs.content_tab, 1);
-    CHECK(application::home_tab_confirm(tabs) == application::HomeTabAction::OpenSettings);
-    // Left from Settings returns to Consoles without changing content unexpectedly.
-    CHECK(application::home_tab_move(tabs, -1) == application::HomeTabAction::SwitchContent);
-    CHECK_EQ(tabs.cursor, 1);
-    CHECK_EQ(tabs.content_tab, 1);
-    CHECK(application::home_tab_move(tabs, -1) == application::HomeTabAction::SwitchContent);
-    CHECK_EQ(tabs.cursor, 0);
-    CHECK_EQ(tabs.content_tab, 0);
-    CHECK(application::home_tab_move(tabs, -1) == application::HomeTabAction::None);
-    CHECK_EQ(tabs.cursor, 0);
+namespace {
+
+class RecordingSessionPort : public ports::SessionPort {
+public:
+    explicit RecordingSessionPort(std::vector<std::string> &events) : events_(events) {}
+    std::vector<std::string> stopped_ids;
+    int start_calls = 0;
+    std::optional<DomainError> start_error;
+    std::optional<DomainError> stop_error;
+
+    Result<Session> start_cloud(const GameId &game_id) override {
+        events_.push_back("session.start_cloud:" + game_id);
+        start_calls++;
+        if (start_error) return Result<Session>::failure(*start_error);
+        return Session{"cloud-" + game_id, "fake-host", PlaySource::Cloud, game_id,
+                       std::nullopt, SessionState::Starting, {}};
+    }
+    Result<Session> start_console(const ConsoleId &console_id) override {
+        events_.push_back("session.start_console:" + console_id);
+        start_calls++;
+        if (start_error) return Result<Session>::failure(*start_error);
+        return Session{"console-" + console_id, "fake-host", PlaySource::Console, std::nullopt,
+                       console_id, SessionState::Starting, {}};
+    }
+    Result<Session> poll_state(const SessionId &) override { return Session{}; }
+    Result<void> authorize_transfer(const SessionId &, const AuthToken &) override { return Result<void>{}; }
+    Result<void> keep_alive(const SessionId &) override { return Result<void>{}; }
+    Result<void> stop(const SessionId &id) override {
+        events_.push_back("session.stop:" + id);
+        stopped_ids.push_back(id);
+        if (stop_error) return Result<void>::failure(*stop_error);
+        return Result<void>{};
+    }
+
+private:
+    std::vector<std::string> &events_;
+};
+
+class RecordingTransportPort : public ports::TransportPort {
+public:
+    explicit RecordingTransportPort(std::vector<std::string> &events) : events_(events) {}
+    int connect_calls = 0;
+    bool connected = false;
+    bool background = false;
+    bool picture_in_picture = false;
+    std::optional<DomainError> connect_error;
+
+    Result<void> connect(const ports::TransportConfig &) override {
+        events_.push_back("transport.connect");
+        connect_calls++;
+        if (connect_error) return Result<void>::failure(*connect_error);
+        connected = true;
+        return Result<void>{};
+    }
+    void disconnect() override {
+        events_.push_back("transport.disconnect");
+        connected = false;
+    }
+    bool send_control(const std::string &) override {
+        events_.push_back("transport.send_control");
+        return connected;
+    }
+    bool send_input(const std::vector<std::byte> &) override { return connected; }
+    void request_keyframe() override {}
+    void set_background(bool enabled) override {
+        events_.push_back(enabled ? "transport.background:1" : "transport.background:0");
+        background = enabled;
+    }
+    void set_picture_in_picture(bool enabled) override {
+        events_.push_back(enabled ? "transport.picture_in_picture:1" : "transport.picture_in_picture:0");
+        picture_in_picture = enabled;
+    }
+    StreamStats stats_snapshot() const override { return StreamStats{}; }
+
+private:
+    std::vector<std::string> &events_;
+};
+
+}  // namespace
+
+static void test_session_intent_resolution() {
+    using application::SessionAction;
+    using application::SessionTarget;
+    using application::resolve_session_intent;
+    const SessionTarget cloud_a{PlaySource::Cloud, "A"};
+    const SessionTarget cloud_b{PlaySource::Cloud, "B"};
+    const SessionTarget console_a{PlaySource::Console, "A"};
+    const SessionTarget console_c{PlaySource::Console, "C"};
+    CHECK(resolve_session_intent(std::nullopt, cloud_a) == SessionAction::StartNew);
+    CHECK(resolve_session_intent(std::optional<SessionTarget>{cloud_a}, cloud_a) ==
+          SessionAction::ResumeExisting);
+    CHECK(resolve_session_intent(std::optional<SessionTarget>{cloud_a}, cloud_b) ==
+          SessionAction::ReplaceExisting);
+    // Same opaque id on another source is a different target.
+    CHECK(resolve_session_intent(std::optional<SessionTarget>{cloud_a}, console_a) ==
+          SessionAction::ReplaceExisting);
+    CHECK(resolve_session_intent(std::optional<SessionTarget>{console_a}, console_a) ==
+          SessionAction::ResumeExisting);
+    CHECK(resolve_session_intent(std::optional<SessionTarget>{console_a}, console_c) ==
+          SessionAction::ReplaceExisting);
+    CHECK(resolve_session_intent(std::optional<SessionTarget>{console_a}, cloud_a) ==
+          SessionAction::ReplaceExisting);
+    const SessionTarget invalid{PlaySource::Cloud, ""};
+    CHECK(resolve_session_intent(std::optional<SessionTarget>{cloud_a}, invalid) == SessionAction::StartNew);
+    CHECK(resolve_session_intent(std::optional<SessionTarget>{invalid}, cloud_a) == SessionAction::StartNew);
+}
+
+static void test_session_use_case_lifecycle() {
+    std::vector<std::string> events;
+    RecordingSessionPort sessions(events);
+    fake::SignalingPort signaling;
+    RecordingTransportPort transport(events);
+    application::SessionUseCase use_case(sessions, signaling, transport);
+    ports::TransportConfig config;
+
+    const std::optional<application::SessionTarget> cloud_target =
+        application::SessionTarget{PlaySource::Cloud, "G1"};
+    const std::optional<application::SessionTarget> console_target =
+        application::SessionTarget{PlaySource::Console, "C1"};
+    auto cloud = use_case.start_cloud("G1", config);
+    CHECK(cloud.ok());
+    CHECK(use_case.active());
+    CHECK(use_case.target() == cloud_target);
+    CHECK_EQ(use_case.session().id, std::string("cloud-G1"));
+    CHECK(events == (std::vector<std::string>{"session.start_cloud:G1", "transport.connect",
+                                               "transport.background:0", "transport.picture_in_picture:0"}));
+
+    use_case.set_background(true);
+    use_case.set_picture_in_picture(true);
+    CHECK(transport.background);
+    CHECK(transport.picture_in_picture);
+    events.clear();
+
+    auto console = use_case.start_console("C1", config);
+    CHECK(console.ok());
+    CHECK_EQ(sessions.start_calls, 2);
+    CHECK_EQ(sessions.stopped_ids.size(), 1u);
+    CHECK_EQ(sessions.stopped_ids[0], std::string("cloud-G1"));
+    CHECK(use_case.active());
+    CHECK(use_case.target() == console_target);
+    CHECK_EQ(use_case.session().id, std::string("console-C1"));
+    CHECK(!transport.background);
+    CHECK(!transport.picture_in_picture);
+    // The old session is disconnected and stopped before the replacement starts and connects.
+    CHECK(events == (std::vector<std::string>{
+                        "transport.disconnect", "transport.background:0", "transport.picture_in_picture:0",
+                        "session.stop:cloud-G1", "session.start_console:C1", "transport.connect",
+                        "transport.background:0", "transport.picture_in_picture:0"}));
+
+    use_case.set_background(true);
+    use_case.set_picture_in_picture(true);
+    sessions.stop_error = DomainError{"session.stop", "stop.failed"};
+    auto stop_failed = use_case.stop();
+    CHECK(!stop_failed.ok());
+    CHECK_EQ(stop_failed.error().code, std::string("session.stop"));
+    CHECK(!use_case.active());
+    CHECK(!use_case.target().has_value());
+    CHECK(use_case.session().id.empty());
+    CHECK(!use_case.background());
+    CHECK(!use_case.picture_in_picture());
+    CHECK(!transport.connected);
+    CHECK(!transport.background);
+    CHECK(!transport.picture_in_picture);
+    CHECK_EQ(sessions.stopped_ids.size(), 2u);
+    CHECK_EQ(sessions.stopped_ids[1], std::string("console-C1"));
+    // A repeated stop is a no-op and never reuses the cleared session id.
+    CHECK(use_case.stop().ok());
+    CHECK_EQ(sessions.stopped_ids.size(), 2u);
+
+    sessions.stop_error.reset();
+    CHECK(use_case.start_console("C2", config).ok());
+    events.clear();
+    sessions.stop_error = DomainError{"session.stop", "stop.failed"};
+    int starts_before = sessions.start_calls;
+    auto rejected = use_case.start_cloud("G2", config);
+    CHECK(!rejected.ok());
+    CHECK_EQ(rejected.error().code, std::string("session.stop"));
+    CHECK_EQ(sessions.start_calls, starts_before);
+    CHECK(!use_case.active());
+    CHECK(!use_case.target().has_value());
+    CHECK(use_case.session().id.empty());
+    CHECK(!transport.connected);
+    CHECK_EQ(sessions.stopped_ids.size(), 3u);
+    CHECK_EQ(sessions.stopped_ids.back(), std::string("console-C2"));
+
+    sessions.stop_error.reset();
+    events.clear();
+    transport.connect_error = DomainError{"transport.connect", "transport.failed"};
+    auto rollback = use_case.start_cloud("G3", config);
+    CHECK(!rollback.ok());
+    CHECK_EQ(rollback.error().code, std::string("transport.connect"));
+    CHECK(!use_case.active());
+    CHECK(!use_case.target().has_value());
+    CHECK(use_case.session().id.empty());
+    CHECK(!use_case.background());
+    CHECK(!use_case.picture_in_picture());
+    CHECK(!transport.connected);
+    CHECK(!transport.background);
+    CHECK(!transport.picture_in_picture);
+    CHECK_EQ(sessions.stopped_ids.size(), 4u);
+    CHECK_EQ(sessions.stopped_ids.back(), std::string("cloud-G3"));
+    CHECK(events == (std::vector<std::string>{
+                        "session.start_cloud:G3", "transport.connect", "transport.disconnect",
+                        "transport.background:0", "transport.picture_in_picture:0", "session.stop:cloud-G3"}));
+
+    // A failing rollback still returns the connect error and leaves no active state.
+    events.clear();
+    sessions.stop_error = DomainError{"session.stop", "stop.failed"};
+    auto rollback_failed_stop = use_case.start_console("C3", config);
+    CHECK(!rollback_failed_stop.ok());
+    CHECK_EQ(rollback_failed_stop.error().code, std::string("transport.connect"));
+    CHECK(!use_case.active());
+    CHECK(use_case.session().id.empty());
+    CHECK(!transport.connected);
+    CHECK(!sessions.stopped_ids.empty());
+    CHECK_EQ(sessions.stopped_ids.back(), std::string("console-C3"));
+
+    sessions.stop_error.reset();
+    transport.connect_error.reset();
+    events.clear();
+    size_t stops_before = sessions.stopped_ids.size();
+    sessions.start_error = DomainError{"session.start", "start.failed"};
+    auto start_failed = use_case.start_cloud("G4", config);
+    CHECK(!start_failed.ok());
+    CHECK_EQ(start_failed.error().code, std::string("session.start"));
+    CHECK(!use_case.active());
+    CHECK(!use_case.target().has_value());
+    CHECK(use_case.session().id.empty());
+    CHECK(!transport.connected);
+    CHECK_EQ(sessions.stopped_ids.size(), stops_before);
+    CHECK(events == (std::vector<std::string>{"session.start_cloud:G4"}));
 }
 
 static void test_gamepad_stream_report_policy() {
@@ -268,10 +643,48 @@ static void test_localization_selector_and_fallback() {
         bool english = code.rfind("en", 0) == 0;
         bool translated = std::strcmp(i18n::tr("Settings"), "Settings") != 0;
         CHECK(translated != english);
+        if (!english) {
+            CHECK(std::strcmp(i18n::tr("Library"), "Library") != 0);
+            CHECK(std::strcmp(i18n::tr("My consoles"), "My consoles") != 0);
+            CHECK(std::strcmp(i18n::tr("Scroll"), "Scroll") != 0);
+            CHECK(std::strcmp(i18n::tr("No matches"), "No matches") != 0);
+            CHECK(std::strcmp(i18n::tr("Clear"), "Clear") != 0);
+            CHECK(std::strcmp(i18n::tr("Space"), "Space") != 0);
+            CHECK(std::strcmp(i18n::tr("Del"), "Del") != 0);
+        }
+    }
+    struct CategoryExpectation {
+        const char *code;
+        const char *labels[4];
+    };
+    const CategoryExpectation category_expectations[] = {
+        {"en-US", {"Audio & video", "Streaming", "Input", "Account"}},
+        {"nl-NL", {"Audio en video", "Streamen", "Invoer", "Account"}},
+        {"de-DE", {"Audio & Video", "Streaming", "Eingabe", "Konto"}},
+        {"fr-FR", {"Audio et vidéo", "Diffusion", "Entrée", "Compte"}},
+        {"es-ES", {"Audio y vídeo", "Transmisión", "Entrada", "Cuenta"}},
+        {"it-IT", {"Audio e video", "Streaming", "Ingresso", "Account"}},
+        {"tr-TR", {"Ses ve video", "Yayın", "Giriş", "Hesap"}},
+        {"pt-PT", {"Áudio e vídeo", "Transmissão", "Entrada", "Conta"}},
+        {"pl-PL", {"Audio i wideo", "Transmisja", "Wejście", "Konto"}},
+        {"ru-RU", {"Аудио и видео", "Трансляция", "Ввод", "Аккаунт"}},
+    };
+    CHECK_EQ(sizeof(category_expectations) / sizeof(category_expectations[0]),
+             static_cast<size_t>(SettingsState::kLocaleCount - 1));
+    const char *const category_keys[] = {"Audio & video", "Streaming", "Input", "Account"};
+    for (int i = 1; i < SettingsState::kLocaleCount; i++) {
+        const auto &expected = category_expectations[i - 1];
+        CHECK_EQ(std::string(SettingsState::kLocaleCodes[i]), std::string(expected.code));
+        i18n::set_language(SettingsState::kLocaleCodes[i]);
+        for (size_t j = 0; j < 4; j++) {
+            CHECK_EQ(std::string(i18n::tr(category_keys[j])), std::string(expected.labels[j]));
+        }
     }
     i18n::set_language("es-ES");
     CHECK_EQ(std::string(i18n::tr("Settings")), std::string("Ajustes"));
     CHECK_EQ(std::string(i18n::tr("Consoles")), std::string("Consolas"));
+    i18n::set_language("ru-RU");
+    CHECK_EQ(std::string(i18n::tr("Settings")), std::string("Настройки"));
     i18n::set_language("en-US");
     CHECK_EQ(std::string(i18n::tr("Settings")), std::string("Settings"));
     i18n::set_language("xx-YY");
@@ -279,15 +692,241 @@ static void test_localization_selector_and_fallback() {
     CHECK_EQ(std::string(i18n::tr("No such translation key")), std::string("No such translation key"));
 }
 
+static void test_shell_focus_normalization() {
+    using namespace application;
+    auto base = [] {
+        ShellFocusState s;
+        s.screen = ShellFocusScreen::Home;
+        s.home_header_cursor = 1;
+        s.consoles_header_cursor = 2;
+        return s;
+    };
+    // Empty Home always exposes the header focus target after overlays/settings/pair/rebuild.
+    auto empty_home = base();
+    empty_home.home_focus = -2;
+    empty_home.header_focused = false;
+    normalize_shell_focus(empty_home);
+    CHECK(empty_home.header_focused);
+    CHECK_EQ(empty_home.header_cursor, 1);
+    CHECK_EQ(empty_home.home_focus, -2);
+    // An open Guide/Profile/confirm owns focus; closing it restores Header on empty Home.
+    auto empty_modal = empty_home;
+    empty_modal.header_focused = false;
+    empty_modal.modal_open = true;
+    normalize_shell_focus(empty_modal);
+    CHECK(!empty_modal.header_focused);
+    empty_modal.modal_open = false;
+    normalize_shell_focus(empty_modal);
+    CHECK(empty_modal.header_focused);
+    // Non-empty Home keeps valid content focus and repairs stale lower focus.
+    auto content_home = base();
+    content_home.home_focus = 2;
+    content_home.home_saved_focus = 2;
+    content_home.home_jump_count = 5;
+    normalize_shell_focus(content_home);
+    CHECK_EQ(content_home.home_focus, 2);
+    CHECK(!content_home.header_focused);
+    content_home.home_focus = -4;
+    content_home.home_lower_count = 0;
+    normalize_shell_focus(content_home);
+    CHECK_EQ(content_home.home_focus, 2);
+    content_home.home_focus = -4;
+    content_home.home_lower_count = 3;
+    content_home.home_lower_focus = 9;
+    normalize_shell_focus(content_home);
+    CHECK_EQ(content_home.home_focus, -4);
+    CHECK_EQ(content_home.home_lower_focus, 2);
+    content_home.home_jump_count = 0;
+    content_home.home_lower_count = 0;
+    content_home.header_focused = false;
+    normalize_shell_focus(content_home);
+    CHECK_EQ(content_home.home_focus, -2);
+    CHECK(content_home.header_focused);
+
+    // Empty Consoles opens and closes overlays with a visible header focus target.
+    ShellFocusState empty_consoles;
+    empty_consoles.screen = ShellFocusScreen::Consoles;
+    empty_consoles.consoles_header_cursor = 2;
+    empty_consoles.consoles_focus = 3;
+    empty_consoles.consoles_saved_focus = 3;
+    normalize_shell_focus(empty_consoles);
+    CHECK(empty_consoles.header_focused);
+    CHECK_EQ(empty_consoles.header_cursor, 2);
+    CHECK_EQ(empty_consoles.consoles_focus, 0);
+    CHECK_EQ(empty_consoles.consoles_saved_focus, 0);
+    empty_consoles.modal_open = true;
+    empty_consoles.header_focused = false;
+    normalize_shell_focus(empty_consoles);
+    CHECK(!empty_consoles.header_focused);
+    empty_consoles.modal_open = false;
+    normalize_shell_focus(empty_consoles);
+    CHECK(empty_consoles.header_focused);
+    // Non-empty Consoles clamps card focus and keeps content focus.
+    ShellFocusState consoles;
+    consoles.screen = ShellFocusScreen::Consoles;
+    consoles.consoles_count = 2;
+    consoles.consoles_focus = 5;
+    consoles.consoles_saved_focus = 5;
+    normalize_shell_focus(consoles);
+    CHECK_EQ(consoles.consoles_focus, 1);
+    CHECK_EQ(consoles.consoles_saved_focus, 1);
+    CHECK(!consoles.header_focused);
+    // Library focus model is independent of the empty Home/Consoles header rule.
+    ShellFocusState library = base();
+    library.screen = ShellFocusScreen::Library;
+    library.home_focus = -2;
+    library.header_focused = false;
+    normalize_shell_focus(library);
+    CHECK(!library.header_focused);
+    CHECK_EQ(library.home_focus, -2);
+}
+
+static void test_text_wrap_edge_cases() {
+    using application::wrap_text_lines;
+    using application::wrapped_text_height;
+    const auto measure = [](const std::string &s) {
+        int cps = 0;
+        for (unsigned char c : s)
+            if ((c & 0xC0) != 0x80) ++cps;
+        return cps * 10;
+    };
+    const auto valid_utf8 = [](const std::string &s) {
+        for (size_t i = 0; i < s.size();) {
+            const unsigned char c = static_cast<unsigned char>(s[i]);
+            size_t len = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
+            if (len == 0 || i + len > s.size()) return false;
+            for (size_t k = 1; k < len; k++)
+                if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) return false;
+            i += len;
+        }
+        return true;
+    };
+    const auto join = [](const std::vector<std::string> &lines) {
+        std::string out;
+        for (const auto &line : lines) out += line;
+        return out;
+    };
+    using Lines = std::vector<std::string>;
+
+    CHECK(wrap_text_lines(std::string(), 100, measure).empty());
+    CHECK(wrap_text_lines("hello world", 60, measure) == (Lines{"hello", "world"}));
+    CHECK(wrap_text_lines("  hello   world   ", 200, measure) == (Lines{"hello world"}));
+    CHECK(wrap_text_lines("   ", 60, measure) == (Lines{""}));
+    CHECK(wrap_text_lines("a\n\nb", 100, measure) == (Lines{"a", "", "b"}));
+    CHECK(wrap_text_lines("a\n", 100, measure) == (Lines{"a", ""}));
+    CHECK(wrap_text_lines("\n", 100, measure) == (Lines{"", ""}));
+    CHECK(wrap_text_lines("raw text", 0, measure) == (Lines{"raw text"}));
+
+    auto ascii = wrap_text_lines("abcdefghij", 40, measure);
+    CHECK(ascii == (Lines{"abcd", "efgh", "ij"}));
+    CHECK_EQ(join(ascii), std::string("abcdefghij"));
+
+    auto utf8 = wrap_text_lines("абвгде", 30, measure);
+    CHECK(utf8 == (Lines{"абв", "где"}));
+    CHECK_EQ(join(utf8), std::string("абвгде"));
+    for (const auto &line : utf8) {
+        CHECK(valid_utf8(line));
+        CHECK(measure(line) <= 30);
+    }
+
+    auto emoji = wrap_text_lines("a😀b", 20, measure);
+    CHECK(emoji == (Lines{"a😀", "b"}));
+    for (const auto &line : emoji) CHECK(valid_utf8(line));
+
+    auto wide_cp = wrap_text_lines("😀😀", 5, measure);
+    CHECK(wide_cp == (Lines{"😀", "😀"}));
+    for (const auto &line : wide_cp) CHECK(valid_utf8(line));
+
+    bool truncated = true;
+    auto exact = wrap_text_lines("aa bb cc dd", 60, measure, 2, &truncated);
+    CHECK(exact == (Lines{"aa bb", "cc dd"}));
+    CHECK(!truncated);
+    truncated = false;
+    auto capped = wrap_text_lines("aa bb cc dd", 60, measure, 1, &truncated);
+    CHECK(capped == (Lines{"aa bb"}));
+    CHECK(truncated);
+    truncated = true;
+    auto trailing_newline = wrap_text_lines("aa bb\n", 60, measure, 1, &truncated);
+    CHECK(trailing_newline == (Lines{"aa bb"}));
+    CHECK(!truncated);
+    truncated = true;
+    auto trailing_newline_tail = wrap_text_lines("aa bb\n", 100, measure, 2, &truncated);
+    CHECK(trailing_newline_tail == (Lines{"aa bb", ""}));
+    CHECK(!truncated);
+    truncated = true;
+    auto trailing_newline_fits = wrap_text_lines("aa bb\ncc\n", 60, measure, 2, &truncated);
+    CHECK(trailing_newline_fits == (Lines{"aa bb", "cc"}));
+    CHECK(!truncated);
+    truncated = true;
+    auto blank_line_capped = wrap_text_lines("aa\n\n", 60, measure, 1, &truncated);
+    CHECK(blank_line_capped == (Lines{"aa"}));
+    CHECK(truncated);
+    CHECK_EQ(wrapped_text_height(0, 26, 3), 0);
+    CHECK_EQ(wrapped_text_height(1, 26, 3), 26);
+    CHECK_EQ(wrapped_text_height(3, 26, 3), 84);
+}
+
+static void test_preview_identity() {
+    PlayerProfile profile;
+    profile.gamertag = "RealPlayer";
+    profile.display_name = "Real Name";
+    profile.real_name = "Real Legal Name";
+    profile.picture_url = "https://example.test/avatar.png";
+    application::apply_preview_identity(profile);
+    CHECK_EQ(profile.gamertag, std::string("Player#1234"));
+    CHECK_EQ(profile.display_name, std::string("Alex Example"));
+    CHECK(profile.real_name.empty());
+    CHECK_EQ(profile.picture_url, std::string("https://example.test/avatar.png"));
+    auto fixture = application::preview_identity_profile("https://example.test/avatar.png");
+    CHECK_EQ(fixture.picture_url, std::string("https://example.test/avatar.png"));
+
+    std::vector<Console> consoles = {
+        {"id-1", "Real Console One", "XboxSeriesX", ConsoleStatus::Online},
+        {"id-2", "Real Console Two", "XboxOneS", ConsoleStatus::Standby},
+        {"id-3", "Real Console Three", "XboxSeriesS", ConsoleStatus::Offline},
+        {"id-4", "Real Console Four", "XboxOneX", ConsoleStatus::Unavailable},
+    };
+    application::apply_preview_identity(consoles);
+    CHECK_EQ(consoles.size(), 4u);
+    CHECK_EQ(consoles[0].name, std::string("Living Room"));
+    CHECK_EQ(consoles[1].name, std::string("Bedroom"));
+    CHECK_EQ(consoles[2].name, std::string("Studio"));
+    CHECK_EQ(consoles[3].name, std::string("Living Room"));
+    CHECK_EQ(consoles[0].id, std::string("id-1"));
+    CHECK_EQ(consoles[0].type, std::string("XboxSeriesX"));
+    CHECK(consoles[0].status == ConsoleStatus::Online);
+    CHECK(consoles[1].status == ConsoleStatus::Standby);
+    CHECK(consoles[2].status == ConsoleStatus::Offline);
+    CHECK(consoles[3].status == ConsoleStatus::Unavailable);
+
+    std::vector<Console> none;
+    application::apply_preview_identity(none);
+    CHECK(none.empty());
+    Console single{"id-9", "User Name", "XboxSeriesS", ConsoleStatus::Standby};
+    application::apply_preview_identity(single, 2);
+    CHECK_EQ(single.name, std::string("Studio"));
+    CHECK_EQ(single.id, std::string("id-9"));
+    CHECK_EQ(single.type, std::string("XboxSeriesS"));
+    CHECK(single.status == ConsoleStatus::Standby);
+}
+
 int main() {
-    test_home_tabs_three_way();
     test_gamepad_stream_report_policy();
     test_paused_pip_and_audio_fallback_policy();
     test_localization_selector_and_fallback();
     test_merge_and_recent();
     test_catalog_use_case_with_fake();
+    test_filters_and_counts();
+    test_filter_games_rebuilds_when_names_arrive();
+    test_lookahead_windows();
+    test_vertical_grid_scroll_and_prefetch();
     test_navigation_and_fakes();
+    test_shell_focus_normalization();
     test_sign_in_and_session_use_cases();
+    test_session_intent_resolution();
+    test_session_use_case_lifecycle();
+    test_text_wrap_edge_cases();
+    test_preview_identity();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

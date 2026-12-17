@@ -26,6 +26,8 @@ UiAction classify(const SDL_KeyboardEvent &k) {
             return UiAction::PageUp;
         case SDL_SCANCODE_WEBOS_CH_DOWN:
             return UiAction::PageDown;
+        case SDL_SCANCODE_WEBOS_GUIDE:
+            return UiAction::Menu;
         default:
             return UiAction::None;
     }

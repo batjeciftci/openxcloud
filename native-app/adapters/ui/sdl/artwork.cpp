@@ -80,7 +80,9 @@ void ArtService::load_cache() {
         m.name = it.value().value("n", "");
         m.tile_url = it.value().value("t", "");
         m.hero_url = it.value().value("h", "");
-        if (!m.name.empty() || !m.tile_url.empty()) {
+        const bool stale_art = m.tile_url.find("w=480&h=360") != std::string::npos ||
+                               m.hero_url.find("w=500&h=750") != std::string::npos;
+        if (!stale_art && (!m.name.empty() || !m.tile_url.empty())) {
             cache_[m.product_id] = std::move(m);
             attempted_meta_.insert(it.key());
         }
@@ -148,21 +150,25 @@ std::vector<MetaUpdate> ArtService::prefetch_meta(const std::vector<std::string>
     {
         std::lock_guard<std::mutex> lock(mutex_);
         for (const auto &pid : product_ids) {
-            if (pid.empty() || attempted_meta_.count(pid)) continue;
-            if (cache_.count(pid)) {
+            if (pid.empty()) continue;
+            auto cached = cache_.find(pid);
+            if (cached != cache_.end()) {
                 attempted_meta_.insert(pid);
+                out.push_back({pid, cached->second});
                 continue;
             }
+            if (attempted_meta_.count(pid)) continue;
             attempted_meta_.insert(pid);
             todo.push_back(pid);
         }
     }
     if (!todo.empty()) {
-        out = fetch_meta_for(todo);
+        auto fetched = fetch_meta_for(todo);
         std::lock_guard<std::mutex> lock(mutex_);
-        for (const auto &mu : out) {
+        for (auto &mu : fetched) {
             cache_[mu.product_id] = mu.meta;
             cache_dirty_ = true;
+            out.push_back(std::move(mu));
         }
     }
     return out;
@@ -264,9 +270,9 @@ void ArtService::fetch_meta_batch(const std::vector<std::string> &ids) {
     meta_updates_.insert(meta_updates_.end(), updates.begin(), updates.end());
 }
 
-std::string ArtService::image_path(const std::string &key) const {
+std::string ArtService::image_path(const std::string &key, const std::string &url) const {
     char buf[32];
-    snprintf(buf, sizeof buf, "%016llx.img", static_cast<unsigned long long>(fnv1a(key)));
+    snprintf(buf, sizeof buf, "%016llx.img", static_cast<unsigned long long>(fnv1a(key + "|" + url)));
     return image_dir_ + "/" + buf;
 }
 
@@ -306,7 +312,7 @@ void ArtService::prune_images() {
 void ArtService::fetch_one_image(const std::string &key, const std::string &url) {
     ImageResult out;
     out.key = key;
-    std::string path = image_path(key);
+    std::string path = image_path(key, url);
     std::string body;
     {
         std::ifstream f(path, std::ios::binary);

@@ -12,13 +12,26 @@
 
 namespace xs::application {
 
+struct CatalogFacetCounts {
+    int recent = 0;
+    int all = 0;
+    int game_pass = 0;
+    int cloud_playable = 0;
+    int free_to_play = 0;
+    int owned = 0;
+};
+
 std::string normalize_search(const std::string &s);
-bool matches_filter(const Game &game, CatalogFilter filter);
+bool matches_filters(const Game &game, CatalogFilterMask filters);
+// Counts each facet independently among titles matching the optional query.
+CatalogFacetCounts filter_facet_counts(const std::vector<Game> &games, const std::string &query = {});
 bool matches_query(const Game &game, const std::string &display_name, const std::string &query);
 // Marks games from an ordered recent list; clears previous marks.
 void mark_recent(std::vector<Game> &games, const std::vector<GameId> &ids);
-// Deduplicates by GameId (first scope wins) and sorts case-insensitively by name then id.
+// Merges duplicate GameIds without losing access facts and sorts case-insensitively by name then id.
 std::vector<Game> merge_games(std::vector<std::vector<Game>> scopes);
+// Applies AND-combined facets and the query; recent sorting uses recent_rank.
+std::vector<Game> filter_games(const std::vector<Game> &games, const CatalogQuery &q);
 
 class CatalogUseCase {
 public:

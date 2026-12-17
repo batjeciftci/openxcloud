@@ -2,11 +2,16 @@
 # Build Xbox Cloud Native for webOS 4.x (ARMv7 EABI5 soft-float), package the IPK, write the
 # Homebrew repo manifest (homebrew/apps.json) and copy key deliverables to dist/.
 # Usage: tools/build-webos.sh [--preview] [version]   (default: repository VERSION)
-#   --preview (or PREVIEW_BUILD=1) stages the diagonal PREVIEW icon badge and builds a local
-#   preview IPK named ..._<version>-preview_arm.ipk. appinfo/package versions stay numeric
-#   because webOS rejects hyphenated prerelease versions. Preview builds do not update
-#   Homebrew release manifests. Flags and the version may appear in any order; a legacy
-#   <version>-preview argument is accepted and normalized to the numeric version plus preview mode.
+#   --preview (or PREVIEW_BUILD=1) stages the preview app identity
+#   (io.github.batjeciftci.openxcloud.preview, title "OpenXCloud Preview", diagonal PREVIEW
+#   icons), compiles the app with placeholder profile/console identity for PII-free preview
+#   screenshots, and builds a local preview IPK named
+#   io.github.batjeciftci.openxcloud.preview_<version>_arm.ipk. Preview installs side by side
+#   with the release app and has its own $HOME/conf data directory. appinfo/package versions
+#   stay numeric because webOS rejects hyphenated prerelease versions. Preview builds skip
+#   Homebrew release manifests and leave the release identity/IPK untouched. Flags and the
+#   version may appear in any order; a legacy <version>-preview argument is accepted and
+#   normalized to the numeric version plus preview mode.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -16,10 +21,16 @@ usage() {
     cat <<'EOF'
 Usage: tools/build-webos.sh [--preview] [version]
 
-  version    Numeric webOS appinfo/package version (default: repository VERSION).
-  --preview  Build a local preview IPK with the diagonal PREVIEW icon badge. Also enabled by
+  version    Numeric webOS appinfo/package version (default: repository VERSION when omitted).
+             An empty positional version argument is rejected with usage instead of falling
+             back to the repository default.
+  --preview  Build a local preview IPK that installs side by side with release under app id
+             io.github.batjeciftci.openxcloud.preview, title "OpenXCloud Preview", diagonal
+             PREVIEW icons and placeholder profile/console identity for PII-free preview
+             screenshots; its own $HOME/conf holds separate tokens/settings. Also enabled by
              PREVIEW_BUILD=1 or a legacy <version>-preview argument (suffix is stripped from
-             appinfo/package metadata and kept only in the IPK filename).
+             appinfo/package metadata; versions stay numeric). Preview builds skip Homebrew
+             manifest generation and leave release manifests untouched.
   -h, --help Show this help.
 
 Examples:
@@ -37,6 +48,11 @@ for arg in "$@"; do
         -h|--help) usage; exit 0 ;;
         --*) echo "Unknown option: $arg" >&2; usage >&2; exit 2 ;;
         *)
+            if [[ -z $arg ]]; then
+                echo "Invalid version: empty positional argument; omit version to use the repository VERSION or pass a numeric version like 0.1.11." >&2
+                usage >&2
+                exit 2
+            fi
             if [[ -n $version ]]; then
                 echo "Unexpected extra argument: $arg" >&2
                 usage >&2
@@ -85,7 +101,8 @@ cmake -S . -B "$build" -G Ninja \
     -DCMAKE_BUILD_TYPE=MinSizeRel \
     -DCMAKE_TOOLCHAIN_FILE="$here/cmake/webos-toolchain.cmake" \
     -DWEBOS_TOOLCHAIN="$tc" \
-    -DXC_APP_VERSION="$version"
+    -DXC_APP_VERSION="$version" \
+    -DXC_PREVIEW_BUILD="$preview"
 
 echo "== Building xcloud-native"
 cmake --build "$build" --target xcloud-native
@@ -102,12 +119,12 @@ mkdir -p dist
 if [[ $preview == 1 ]]; then
     package_dir=$(mktemp -d)
     trap 'rm -rf "$package_dir"' EXIT
-    BUILD_DIR="$build" tools/make-ipk.sh build/stage "$package_dir" >/dev/null
-    ipk="dist/io.github.batjeciftci.openxcloud_${version}-preview_arm.ipk"
-    mv -f "$package_dir/io.github.batjeciftci.openxcloud_${version}_arm.ipk" "$ipk"
+    pkg=$(BUILD_DIR="$build" tools/make-ipk.sh build/stage "$package_dir")
+    ipk="dist/$(basename "$pkg")"
+    mv -f "$pkg" "$ipk"
 else
-    BUILD_DIR="$build" tools/make-ipk.sh build/stage dist
-    ipk="dist/io.github.batjeciftci.openxcloud_${version}_arm.ipk"
+    pkg=$(BUILD_DIR="$build" tools/make-ipk.sh build/stage dist)
+    ipk="dist/$(basename "$pkg")"
 fi
 ls -l "$ipk"
 if [[ $preview == 1 ]]; then

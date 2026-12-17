@@ -488,7 +488,8 @@ std::string json_state(const ports::DiagnosticState &s) {
         std::string search = "{";
         search += join_field("query", json_quote(s.search_query), f);
         search += join_field("results", std::to_string(s.search_results), f);
-        search += join_field("result_page", std::to_string(s.search_result_page), f);
+        search += join_field("scroll_row", std::to_string(s.search_scroll_row), f);
+        search += join_field("visible_rows", std::to_string(s.search_visible_rows), f);
         search += "}";
         out += join_field("search", search, first);
     }

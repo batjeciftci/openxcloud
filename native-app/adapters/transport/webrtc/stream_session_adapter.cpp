@@ -9,16 +9,20 @@ namespace xs {
 StreamSessionAdapter::~StreamSessionAdapter() { release_stream(); }
 
 void StreamSessionAdapter::release_stream() {
-    if (!stream_) return;
-    Stream *stream = stream_.get();
-    try {
-        stream->stop();
-    } catch (const std::exception &e) {
-        LOGW("stream", "Session stop failed during cleanup: %s", e.what());
+    if (stream_) {
+        Stream *stream = stream_.get();
+        try {
+            stream->stop();
+        } catch (const std::exception &e) {
+            LOGW("stream", "Session stop failed during cleanup: %s", e.what());
+        }
+        if (observer_) observer_(nullptr);
+        stream_.reset();
     }
-    if (observer_) observer_(nullptr);
-    stream_.reset();
+    session_ = {};
     session_.state = SessionState::Failed;
+    background_ = false;
+    picture_in_picture_ = false;
 }
 
 Result<Session> StreamSessionAdapter::start_session(bool console, const std::string &id) {

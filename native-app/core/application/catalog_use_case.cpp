@@ -22,15 +22,27 @@ std::string normalize_search(const std::string &s) {
     return out;
 }
 
-bool matches_filter(const Game &game, CatalogFilter filter) {
-    switch (filter) {
-        case CatalogFilter::Recent: return game.recent;
-        case CatalogFilter::GamePass: return game.entitlement.game_pass;
-        case CatalogFilter::FreeToPlay: return game.entitlement.free_to_play;
-        case CatalogFilter::Owned: return game.entitlement.owned;
-        case CatalogFilter::All:
-        default: return true;
+bool matches_filters(const Game &game, CatalogFilterMask filters) {
+    if ((filters & catalog_filter::kRecent) && !game.recent) return false;
+    if ((filters & catalog_filter::kGamePass) && !game.entitlement.game_pass) return false;
+    if ((filters & catalog_filter::kCloudPlayable) && !game.cloud_playable) return false;
+    if ((filters & catalog_filter::kFreeToPlay) && !game.entitlement.free_to_play) return false;
+    if ((filters & catalog_filter::kOwned) && !game.entitlement.owned) return false;
+    return true;
+}
+
+CatalogFacetCounts filter_facet_counts(const std::vector<Game> &games, const std::string &query) {
+    CatalogFacetCounts counts;
+    for (const auto &game : games) {
+        if (!matches_query(game, "", query)) continue;
+        counts.all++;
+        if (game.recent) counts.recent++;
+        if (game.entitlement.game_pass) counts.game_pass++;
+        if (game.cloud_playable) counts.cloud_playable++;
+        if (game.entitlement.free_to_play) counts.free_to_play++;
+        if (game.entitlement.owned) counts.owned++;
     }
+    return counts;
 }
 
 bool matches_query(const Game &game, const std::string &display_name, const std::string &query) {
@@ -63,8 +75,9 @@ std::vector<Game> merge_games(std::vector<std::vector<Game>> scopes) {
     for (auto &scope : scopes)
         for (auto &game : scope) {
             bool dup = false;
-            for (const auto &existing : merged)
+            for (auto &existing : merged)
                 if (existing.id == game.id) {
+                    merge_game_record(existing, game);
                     dup = true;
                     break;
                 }
@@ -100,17 +113,21 @@ Result<std::vector<Game>> CatalogUseCase::load_with_recent(CatalogOffering offer
     return loaded;
 }
 
-std::vector<Game> CatalogUseCase::query(const std::vector<Game> &games, const CatalogQuery &q) const {
+std::vector<Game> filter_games(const std::vector<Game> &games, const CatalogQuery &q) {
     std::vector<const Game *> selected;
     for (const auto &g : games)
-        if (matches_filter(g, q.filter) && matches_query(g, "", q.text)) selected.push_back(&g);
-    if (q.filter == CatalogFilter::Recent)
+        if (matches_filters(g, q.filters) && matches_query(g, "", q.text)) selected.push_back(&g);
+    if (q.filters & catalog_filter::kRecent)
         std::sort(selected.begin(), selected.end(),
                   [](const Game *a, const Game *b) { return a->recent_rank < b->recent_rank; });
     std::vector<Game> out;
     out.reserve(selected.size());
     for (const Game *g : selected) out.push_back(*g);
     return out;
+}
+
+std::vector<Game> CatalogUseCase::query(const std::vector<Game> &games, const CatalogQuery &q) const {
+    return filter_games(games, q);
 }
 
 }  // namespace xs::application

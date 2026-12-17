@@ -57,10 +57,10 @@ Release manifests are generated from the exact published IPK bytes (see
 
 | Area | Highlights |
 |---|---|
-| **Cloud gaming** | Microsoft device-code sign-in, merged Game Pass / free-to-play / owned catalog, integrated search, Recently played / All / Game Pass / Free to play / Owned filters, entitlement badges, lazy cover art with a bounded disk cache. |
+| **Cloud gaming** | Microsoft device-code sign-in, merged Game Pass / free-to-play / owned catalog with honest cloud playability parsing, integrated Library search in a continuous five-column vertical card grid plus multi-select AND filters (Recently played / All / Game Pass / Cloud gaming / Free to play / Owned) and counts, entitlement badges, lazy cover art with a bounded disk cache and lookahead prefetch. |
 | **Remote Play** | Linked Xbox consoles from your account stream directly over xHome; verified at 1080p60 on Xbox Series S. |
 | **Stream tuning** | Better xCloud-inspired controls: cloud region from the account's offering regions, stream language hint, H.264 Main/Baseline preference, opt-in 1080p HQ device profile, capability-first adaptive REMB bitrate with manual cap (capable 1080p60 Auto up to 20 Mbit/s, with Wi-Fi starting at 15 and ramping when clean; legacy 720p30 keeps 15 Mbit/s Ethernet/unknown and 12 Mbit/s Wi-Fi; adapting to loss or delivery-gap stalls; explicit caps win), IPv6 candidate preference with IPv4 fallback, RTT/gap-aware NACK/RTX recovery with bounded queues, and a metadata guard against resolution drops. |
-| **TV-first UI** | Neutral ink palette, one green accent, large TV-distance type, visible white focus rings, Cloud / Consoles / Settings tabs, Performance HUD with fps, bitrate, cap, ping, delivery gap, jitter, loss and module-reported video lag, session logs, stall hint, idle warning, confirmations, and a floating PiP with click-to-resume. Paused/background sessions suppress keyframe/PLI, RTCP/REMB, adaptive, RTP recovery and audio work while keepalive continues; resume re-applies the bitrate cap once. |
+| **TV-first UI** | Xbox-style dark neutral palette with Signal Lime reserved for active/Play states, large TV-distance type scaled about 1.15x across typography, icons, spacing and panels, filled rounded pills and surfaces (no focus rings), centered Home / Consoles / Library top-bar navigation, logo-only white branding, floating Guide sidebar and Profile menu, floating Settings window with full wrapped labels/values/help (never truncated), five square art-only Jump back in cards, reference-style double-width console/featured row with distinct Series X/S/One console icons and type labels, Home-style square Library cards in a continuous vertically scrolling five-column grid with pinned inline search, keyboard overlay and multi-select AND filter chips, Performance HUD with fps, bitrate, cap, ping, delivery gap, jitter, loss and module-reported video lag, session logs, stall hint, idle warning, confirmations, and a floating PiP with click-to-resume. Paused/background sessions suppress keyframe/PLI, RTCP/REMB, adaptive, RTP recovery and audio work while keepalive continues. |
 | **Controllers and remote** | Up to 4 raw evdev controllers together (DualSense, DualShock 4, Xbox, Switch, third-party) with hotplug, layout/deadzone settings, D-pad/left-stick navigation, and PlayStation prompt glyphs; all active pads' buttons/axes/triggers are sent in parallel in each 60 Hz input report over one ordered input channel. Remote Play lets controllers paired directly to the Xbox stay independent/local while the app's remote input covers up to 4 slots — up to 4 controllers from the TV in parallel; direct-to-console pads stay independent (console/game limits apply; most co-op games cap at 4). Magic Remote pointer hover and TV remote keys. Legacy webOS 4 Bluetooth pairing is built in; webOS 5+ uses the TV Bluetooth UI. |
 | **Localization** | English, Dutch, Turkish, French, German, Spanish, Italian, Portuguese, Polish, and Russian. Every locale is selectable in Settings, with English fallback for missing strings. |
 | **Architecture** | Pure C++17 hexagonal core (`core/domain`, `core/ports`, `core/application`) with inward-only adapters and documented residual port bridges; see [docs/HEXAGONAL.md](docs/HEXAGONAL.md). |
@@ -116,9 +116,19 @@ cmake -S . -B build/host -G Ninja && cmake --build build/host --target xcloud-na
 ./tools/build-webos.sh "$(cat ../VERSION)"   # cross-build IPK + Homebrew manifest
 ```
 
-Release icons in `native-app/webos/app/` stay untouched. Preview builds use a numeric webOS
-`appinfo.json`/package version (for example `0.1.11`) and put `-preview` only in the local IPK
-filename; see [native-app/README.md](native-app/README.md) and [docs/SEMVER.md](docs/SEMVER.md).
+Release icons and `appinfo.json` in `native-app/webos/app/` stay untouched. Local preview
+builds install side by side with the release app as `io.github.batjeciftci.openxcloud.preview`
+(title `OpenXCloud Preview`), with the diagonal PREVIEW icons, the same numeric webOS version
+(for example `0.1.11`), and a local IPK named
+`io.github.batjeciftci.openxcloud.preview_<version>_arm.ipk`. Preview builds skip Homebrew
+manifests and keep their own tokens/settings under the preview app's `conf/` directory: sign in
+separately on the preview app or deliberately seed local test credentials, never print
+secrets, and leave release data untouched. Preview IPKs are local-only and never published to
+Homebrew; release app id, IPK filename, paths and Homebrew manifests are unchanged.
+Authoritative/reference screenshots use live TV data with real catalog/library/console/game
+content and PII removed or masked; host fixture renders are development smoke only. See
+[native-app/README.md](native-app/README.md), [docs/SEMVER.md](docs/SEMVER.md) and the
+screenshot policy in [docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md#screenshots-and-preview-policy).
 
 Developer reference, protocol notes, and build details live in
 [native-app/README.md](native-app/README.md). Architecture boundaries are documented in

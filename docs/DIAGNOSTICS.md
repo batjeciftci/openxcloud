@@ -64,14 +64,19 @@ OpenSSH's Unix-socket forwarding (`ssh -L local_socket:remote_socket`):
 ```sh
 # Run from the repository/worktree root on the host (OpenSSH >= 6.7).
 mkdir -p .local
+# Release install:
 REMOTE_SOCK=/media/developer/apps/usr/palm/applications/io.github.batjeciftci.openxcloud/conf/diagnostics.sock
+# Preview install side by side (own app directory/conf, separate sign-in and debug marker):
+# REMOTE_SOCK=/media/developer/apps/usr/palm/applications/io.github.batjeciftci.openxcloud.preview/conf/diagnostics.sock
 ssh -N -L "$PWD/.local/tv-diag.sock:$REMOTE_SOCK" tv
 ```
 
 Use the path printed by the debug log for `REMOTE_SOCK` (it depends on the app install location and
-webOS version). Keep this tunnel open in a separate terminal while running the CLI. The CLI defaults
-to `.local/tv-diag.sock`; override it with `--socket PATH` or `XC_DIAG_SOCKET`. No TCP port is
-opened on the TV.
+webOS version). Preview builds install under app id
+`io.github.batjeciftci.openxcloud.preview` with their own `$HOME/conf` (isolated tokens/settings;
+do not auto-copy release tokens). Keep this tunnel open in a separate terminal while running the
+CLI. The CLI defaults to `.local/tv-diag.sock`; override it with `--socket PATH` or
+`XC_DIAG_SOCKET`. No TCP port is opened on the TV.
 
 ## Host CLI
 
@@ -90,7 +95,7 @@ tools/xc-diag state --out .local/diag/state.json
 tools/xc-diag logs --since 0 --limit 100       # sanitized structured logs (query/filter/diff)
 tools/xc-diag logs --level error --tag auth --grep sign
 tools/xc-diag marker checkpoint-1 --detail "home loaded"
-tools/xc-diag screenshot --mode ui --name home # .local/diagnostics/home.png (account chip masked)
+tools/xc-diag screenshot --mode ui --name home # .local/diagnostics/home.png (release masks account chip; audit/mask before sharing, see screenshot policy)
 tools/xc-diag screenshot --mode full --name settings-tv-composite
 tools/xc-diag screenshot --out .local/diag/foo.png
 ```
@@ -103,15 +108,35 @@ when the platform capture service is available.
 
 `state` / `ui state` returns the current sanitized state:
 
-- `screen`: `signin`, `busy`, `home`, `settings`, `search`, `pair`, `streaming`, `error`.
-- `modal`: `none`, `home_quit`, `settings_sign_out`, `settings_restore_defaults`, `pair_unpair`,
-  `stream_end_session`, `stream_quit_app`.
+- `screen`: `signin`, `busy`, `home`, `library`, `consoles`, `settings`, `pair`,
+  `streaming`, `error`.
+- `modal`: `none`, `home_quit`, `guide`, `profile`, `profile_sign_out`, `settings_sign_out`,
+  `settings_restore_defaults`, `pair_unpair`, `stream_end_session`, `stream_quit_app`,
+  `stream_restart_console`.
 - `idle`, `busy`, `loading`, `busy_title`, `busy_detail`, `has_error`, error fields.
-- `focus`: `{path, kind, id, label}` for tabs, search field, filters, title grid, console card or
-  grid, settings row, search key/result, pair row, stream menu, dialog button, etc.
-- `actions`: visible semantic actions with stable IDs and labels (`tab:*`, `filter:*`,
-  `search:open`, `title:<gameId>`, `console:<n>`, `setting:<slug>`, `key:<KEY>`,
-  `result:<gameId>`, `pair:*`, `menu:*`, `dialog:*`, `action:*`), plus selected/focused booleans.
+- `focus`: `{path, kind, id, label}` for the focused header entry, Jump back in card, Home lower
+  console/featured tile, Library search field/keyboard/filter/card, Console card, Guide/Profile
+  row, Settings category or row, Pair row, stream menu or dialog button. Current paths:
+  - header: `<screen>/header/<id>` (for example `home/header/nav:home`; IDs `nav:guide`,
+    `nav:home`, `nav:consoles`, `nav:library`, `nav:controllers`, `nav:profile`); empty Home and
+    Consoles screens keep the header focused so D-pad input is never a dead end;
+  - Home: `home/jump/title:<gameId>`, `home/lower/console:<n>`, `home/lower/featured:<gameId>`;
+  - Library: `library/search/search:field`, `library/search/keyboard/key:<KEY>`,
+    `library/filters/filter:<slug>`, `library/grid/title:<gameId>`;
+  - Consoles: `consoles/grid/console:<n>`;
+  - Guide/Profile overlays: `<screen>/guide/guide:<id>`, `<screen>/profile/profile:<id>`;
+  - Settings: `settings/categories/category:<slug>`, `settings/rows/setting:<slug>`;
+  - Pair: `pair/pair:scan`, `pair/pair:paired:<n>`, `pair/pair:device:<n>`;
+  - Streaming menu: `streaming/menu/menu:<id>`; dialogs: `<screen>/dialog/dialog:confirm|cancel`.
+- `actions`: visible semantic actions for the current screen and visible Library scroll viewport, with stable IDs and labels
+  (`nav:*` including `nav:consoles`, `search:field`, `search:clear`, `title:<gameId>`,
+  `console:<n>`, `featured:<gameId>`, `filter:<slug>` for six multi-select facets, `guide:*`,
+  `profile:*` including `profile:close`, `category:<slug>`, `setting:<slug>`, `key:<KEY>`,
+  `pair:*`, `menu:*`, `dialog:*`, `action:*`), plus selected/focused booleans. Only cards in the
+  visible Library scroll viewport are listed (absolute title IDs follow the scroll offset),
+  Settings lists the active category's rows, and an open Guide/Profile/confirm dialog replaces
+  the background page's actions. While the inline Library keyboard is open it lists all keyboard
+  keys and reports the focused key.
 - `settings`: all setting indices and visible values (resolution, fps, bitrate, codec, audio buffer,
   locale, cloud region, IPv6, HUD, logs, controller layout/deadzone).
 - `stream`: active/streaming/menu/PiP live/paused/background/cloud/item/region/dimensions/codec/
@@ -123,15 +148,17 @@ when the platform capture service is available.
   count.
 - `signin`: waiting/code_ready/seconds_left/error only. The device code, verification URI and QR
   contents are never included.
-- `search`, `pair`, `device` summaries.
+- `search`: inline Library `query`, matching `results` count, first visible grid `scroll_row`
+  and `visible_rows`; present on all screens as the retained Library search state.
+- `pair`, `device` summaries.
 
 `act` / `ui act` accepts only this allow-list:
 
 | Action | Extra fields | Behavior |
 |---|---|---|
-| `up`, `down`, `left`, `right`, `confirm`, `back`, `menu`, `exit`, `page_up`, `page_down` | none | Remote semantic action; in UI screens goes through `on_key`; while streaming with the menu closed goes through the production virtual gamepad path (a minimum-hold tap); `menu`/`exit` opens the stream menu. |
-| `tab` | `value`: `cloud`, `consoles`, `settings` | Clicks the drawn tab hit target through the production pointer path. |
-| `filter` | `value`: `recent`, `all`, `game_pass`, `free_to_play`, `owned` | Clicks the drawn filter hit target through the production pointer path. |
+| `up`, `down`, `left`, `right`, `confirm`, `back`, `menu`, `exit`, `page_up`, `page_down` | none | Remote semantic action; in UI screens goes through `on_key`; while streaming with the menu closed goes through the production virtual gamepad path (a minimum-hold tap); `menu` toggles Guide on shell screens and `menu`/`exit` opens the stream menu while streaming. |
+| `tab` | `value`: `cloud`, `consoles`, `settings`, `library` | Legacy semantic navigation through the production pointer path: `cloud` opens Home, `consoles` opens the Consoles screen, `settings` opens the floating Settings overlay and `library` opens the Library screen. These are destinations, not visible tab widgets. |
+| `filter` | `value`: `recent`, `all`, `game_pass`, `cloud` (`cloud_gaming`/`cloud_playable` aliases), `free_to_play`, `owned` | Toggles that Library facet with AND semantics (All clears all facets); opens Library focused on the filter chip row when needed. |
 | `pointer_move` | `x`, `y` in logical 1920x1080 canvas | Synthetic Magic Remote/mouse hover move through `set_pointer_logical`. |
 | `pointer_click` | `x`, `y` in logical 1920x1080 canvas | Pointer move + `hit_at` + `dispatch_pointer`, the same path as a remote click. |
 
@@ -146,6 +173,7 @@ Waits poll `state` on the host with a hard timeout and do not block the TV:
 
 ```sh
 tools/xc-diag wait-state screen=home modal=none --timeout 10
+tools/xc-diag wait-state screen=consoles modal=none --timeout 10
 tools/xc-diag wait-state stream.pip=true focus.kind=title --timeout 15
 tools/xc-diag wait-screen settings --timeout 10
 tools/xc-diag wait-screen streaming --require-no-modal --timeout 45
@@ -190,6 +218,7 @@ Scenario file:
     {"checkpoint": "01-home"},
     {"act": "tab", "value": "settings"},
     {"wait_screen": "settings"},
+    {"wait_state": {"focus.id": "setting:video_quality"}},
     {"act": "down"},
     {"wait_state": {"focus.id": "setting:frame_rate"}},
     {"screenshot": "02-settings-rows"},
@@ -212,56 +241,130 @@ Supported steps: `wait_screen`, `wait_state`, `wait_idle`, `act` (plus `value`/`
 
 Step labels/names are sanitized and path traversal is rejected. Example scenarios live in
 `native-app/tools/diagnostics/scenarios/` (`home-settings.json`, `consoles-browse.json`,
-`streaming-menu.json`). The repository's `.local/` directory is git-ignored; never move captured
-artifacts into tracked files.
+`guide-profile.json`, `library-search-filters.json`, `streaming-menu.json`). The
+`consoles-browse` scenario expects the Consoles screen (`screen: consoles`) before returning
+Home; `guide-profile` opens the Guide via `menu`, opens Profile through the header avatar pointer
+target, then clicks the Sign out row and expects the `profile_sign_out` confirmation (not a
+dismissed overlay), cancels it with Back, and dismisses Profile by clicking outside the panel.
+`library-search-filters` opens Library through `tab: library`, toggles Game Pass + Cloud gaming
+(focusing the second chip), clears with All, opens the inline keyboard through the search field
+pointer target, and closes it with Back before returning Home. The repository's `.local/`
+directory is git-ignored; keep raw captures and artifacts there and copy only selected, audited
+images into tracked docs as described in the screenshot policy below.
 
 ## Screenshots and preview policy
 
-Two capture paths exist:
+### Authoritative captures versus development renders
 
-1. **UI-only readback (`--mode ui`)** reads the SDL renderer right before `SDL_RenderPresent` as
-   32-bit RGBA/BMP and preserves alpha. The NDL hardware video plane is not part of the SDL
-   renderer, so on webOS the live game video will not appear in this capture. In PiP mode the
-   transparent rounded video hole is intentional and stays alpha 0 in the BMP/PNG; flattening it
-   for a published image shows a dark rectangle where the hardware plane sits.
+- **Authoritative verification, reference and README/marketing captures** come from the
+  live TV with **real catalog, library, console, Remote Play and game data**. PII must be
+  removed or masked before publication; no synthetic or fixture-data capture is a final
+  reference.
+- **Deterministic host fixture renders** (`native-app/tools/render-ui-preview.sh`,
+  `app/preview/ui_preview.cpp` and the tracked fixtures in
+  `native-app/tools/preview/fixtures/`) are for fast development smoke and layout checks
+  only. They use placeholder identity and fixture art/avatar and must not be published as
+  authoritative references.
+- Raw captures and inspection artifacts stay under the git-ignored `.local/` directory.
+  Only selected, audited, compressed images may be copied into tracked docs/assets. Record
+  the source with each published image (TV model, webOS version, build/app id, capture mode
+  and date) and keep a PII audit with the task/report.
+- Review every candidate image and its metadata/logs for PII, notifications, account data
+  and third-party marks before publication. If anything personal or uncertain remains, do
+  not publish it.
+
+### Capture paths
+
+1. **UI-only readback (`--mode ui`)** reads the SDL renderer right before `SDL_RenderPresent`
+   as 32-bit RGBA/BMP and preserves alpha. The NDL hardware video plane is not part of the
+   SDL renderer, so on webOS the live game video will not appear in this capture. In PiP
+   mode the transparent rounded video hole is intentional and stays alpha 0 in the
+   BMP/PNG; flattening it for a published image shows a dark rectangle where the hardware
+   plane sits. Use UI readback for shell/settings/reference UI evidence, not as proof of
+   game video.
 2. **Full TV/NDL composite (`--mode full`)** asks the webOS screenshot service for
    `executeOneShot` with method `SCREEN_WITH_SOURCE_VIDEO` (trying
    `luna://com.webos.service.tv.capture/executeOneShot`, then
-   `luna://com.webos.service.capture/executeOneShot`). Availability depends on TV model/firmware;
-   when unavailable the bridge returns a clear capture error and does not fake a composite. When it
-   succeeds, the service writes a PNG (UI plus source video plane where supported) which the bridge
-   reads and returns over the local socket.
+   `luna://com.webos.service.capture/executeOneShot`). Availability depends on TV
+   model/firmware and HDCP/content protection; test it on the actual TV before relying on
+   it for game video. When it succeeds, the service writes a PNG (UI plus source video
+   plane where supported) which the bridge reads and returns over the local socket. If the
+   service is unavailable, returns an error, or cannot include the NDL source plane, report
+   that limitation exactly and use source-only UI evidence where appropriate; never fake,
+   composite or edit game frames. Source-only captures must be labelled as such and must
+   not be presented as full composite proof.
 
-Privacy rules for screenshots:
+### Privacy, PII and identity rules
 
-- UI readback masks the Home account chip (avatar/gamertag/display name area) before encoding.
-- UI screenshots are refused on the sign-in screen (device code/QR are credentials), on the
-  controller pairing screen (device addresses), and whenever a raw on-screen log panel is visible
-  (use the sanitized `logs` command or disable the log overlay). This is enforced by the app, not
-  just the CLI.
-- Full composite capture is raw TV pixels and is refused on the sign-in screen, Home (account
-  chip), controller pairing and whenever a raw log panel is visible; the CLI `--mode full`
-  example above uses Settings so it is allowed. Use it only on the local dev TV with the
-  test/dev profile, review it, and crop/redact account identifiers before keeping or sharing it.
-  Never commit account screenshots or publish them in issues/PRs.
-- The CLI refuses to write outside `.local/`; `--mode full` output still needs human review before
-  sharing. Never use real personal account data for marketing material.
+Mask or replace all PII in any image or artifact that leaves `.local/`:
 
-### Preview renders versus live hardware verification
+- gamertag, display name, real name, email and Microsoft account IDs;
+- tokens, authorization codes, device codes, session IDs and console serials;
+- private IPv4/IPv6 addresses, MAC addresses and Bluetooth device addresses;
+- personal console names;
+- personal avatar photos.
 
-- **Primary for reproducible preview images:** the deterministic host renderer
-  `native-app/tools/render-ui-preview.sh` and `app/preview/ui_preview.cpp` with seeded/demo data.
-  Do not replace these with live-account screenshots.
-- **Live bridge use:** hardware verification of things fixtures cannot prove (NDL video plane,
-  codec negotiation, PiP overlay/plane resize, real input/focus/dialog transitions, device bug
-  repros), using public game metadata/art with no personal account information and appropriate
-  notices.
+Use the preview placeholder identity text (`Player#1234`, `Alex Example`, empty real
+name; console names `Living Room`, `Bedroom`, `Studio`) and a neutral avatar when masking
+identity. Real catalog art and game titles are allowed in audited captures after review.
+Real avatar retention is allowed only when the photo is non-personal or explicitly
+approved; otherwise replace it with a neutral avatar.
+
+- Release-build UI readback masks the top-right account-chip/header area on Home, Library,
+  Consoles and Settings before encoding, plus the open Guide sidebar or Profile panel on
+  Home, Library and Consoles, and records `account chip masked` in `note`.
+- Preview builds (`tools/build-webos.sh --preview`) compile in `preview_identity.hpp`:
+  profile text becomes `Player#1234` / `Alex Example` with an empty real name and console
+  names become `Living Room`, `Bedroom`, `Studio`, while the real avatar photo URL is still
+  retained (the photo is not cleared or skipped) and real tokens/catalog requests use the
+  signed-in account. Preview UI readback leaves those placeholder account surfaces (and open
+  Guide/Profile overlays) unmasked on Home, Library, Consoles and Settings so preview captures
+  look complete and records `preview placeholder text identity unmasked (avatar retained)` in
+  `note`. This is preview
+  capture behavior, not a publication exemption: a personal avatar photo must still be
+  replaced or masked (or documented as non-personal/approved) before publishing.
+- Preview builds install side by side under app id
+  `io.github.batjeciftci.openxcloud.preview` with their own `$HOME/conf` and tokens. Sign
+  in separately in the preview app or deliberately seed local credentials into the preview
+  `conf/`, never print secrets, and leave release data untouched. Preview IPKs are
+  local-only and never published to Homebrew; release builds keep account-chip masking and
+  all screenshot refusals unchanged.
+- UI screenshots are refused on the sign-in screen (device code/QR are credentials), on
+  the controller pairing screen (device addresses), and whenever a raw on-screen log panel
+  is visible (the Busy/Error log overlay or Streaming with session logs enabled; use the
+  sanitized `logs` command or disable the log overlay). This is enforced by the app in all
+  builds, including preview.
+- Full composite capture is raw TV pixels and is refused on the sign-in screen, on Home,
+  Library and Consoles (account avatar/header), on controller pairing and whenever a raw log
+  panel is visible (show log overlay or Streaming with session logs enabled), also in preview
+  builds. Settings and Streaming without the log panel are allowed; the CLI `--mode full`
+  example above uses Settings so it is allowed. Always review composite captures for PII and
+  crop/redact account identifiers before keeping or sharing them.
+- The CLI refuses to write outside `.local/`; raw captures remain local until a selected,
+  audited image is copied into tracked docs with source metadata.
+
+### Third-party and game imagery
+
+Game titles, game art, console UI screenshots and gameplay captures are shown for
+nominative reference and UI demonstration only. OpenXCloud is an independent hobby project
+and is not affiliated with, endorsed by or sponsored by Microsoft/Xbox, game publishers,
+LG/webOS or Samsung/Tizen. Do not use game logos or third-party artwork as project branding.
+Avoid store or paid-marketing use of third-party game imagery without permission. Include
+attribution and the project disclaimer (see
+[README](../README.md#disclaimer-and-licence)) when publishing game screenshots or art.
+
+A GTA 6 Remote Play capture is allowed only if the linked Xbox has the game installed and
+licensed and a real full-TV composite capture succeeds. If either condition is not met,
+report the limitation; never fabricate, substitute or edit game frames to imply a capture.
 
 ## Worker/QA real-device workflow
 
-1. Use a dedicated test/dev profile on the local dev TV (signed-in test account if real catalog or
-   streams are needed). Never print, persist or publish tokens, emails, gamertags, private IPs or
-   account screenshots.
+1. Use the local dev TV signed in for the real catalog, library, console and Remote Play data
+   being verified. Preview builds install side by side under app id
+   `io.github.batjeciftci.openxcloud.preview` with an isolated `$HOME/conf`; sign in separately
+   on the preview app or deliberately seed local test credentials into the preview `conf/`,
+   never print secrets, leave release app data untouched, and add the preview app's own
+   `conf/debug` marker. Mask PII per the screenshot policy before any artifact leaves `.local/`.
 2. Enable debug (`conf/debug` or `XS_DEBUG=1`) and launch the app; confirm the `[diag]` log line
    reports the socket path.
 3. Open the SSH Unix-socket tunnel from the host (see above) to `.local/tv-diag.sock`.

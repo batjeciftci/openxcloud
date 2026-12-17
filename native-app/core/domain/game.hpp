@@ -30,11 +30,57 @@ struct Game {
     std::string name;              // display name (id until metadata loads)
     std::string artwork;           // cover/hero reference, resolved by the artwork adapter
     Entitlement entitlement;
-    bool cloud_playable = true;
+    // True only when the cloud catalog confirms stream playability for this account.
+    bool cloud_playable = false;
     bool recent = false;
     int recent_rank = 0;           // 0 = most recent
     bool meta_loaded = false;
     std::vector<std::string> programs;
 };
+
+// True when the game has a human-readable name rather than an opaque id fallback.
+inline bool game_has_display_name(const Game &game) {
+    return !game.name.empty() && game.name != game.id && game.name != game.product_id;
+}
+
+// Game Pass/Ultimate program identifiers used by the store/cloud catalog.
+inline bool is_game_pass_program(const std::string &program) {
+    if (program.size() < 2) return false;
+    const auto upper = [](char c) {
+        return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c;
+    };
+    const char a = upper(program[0]);
+    const char b = upper(program[1]);
+    if (a == 'G' && b == 'P') return true;
+    return program.size() >= 3 && a == 'X' && b == 'G' && upper(program[2]) == 'P';
+}
+
+// Combines duplicate catalog rows without losing access facts from any scope.
+inline void merge_game_record(Game &into, const Game &from) {
+    if (into.product_id.empty()) into.product_id = from.product_id;
+    if (!game_has_display_name(into) && game_has_display_name(from)) into.name = from.name;
+    else if (into.name.empty() && !from.name.empty()) into.name = from.name;
+    if (into.artwork.empty()) into.artwork = from.artwork;
+    into.entitlement.owned = into.entitlement.owned || from.entitlement.owned;
+    into.entitlement.game_pass = into.entitlement.game_pass || from.entitlement.game_pass;
+    into.entitlement.free_to_play = into.entitlement.free_to_play || from.entitlement.free_to_play;
+    into.entitlement.early_access = into.entitlement.early_access || from.entitlement.early_access;
+    into.cloud_playable = into.cloud_playable || from.cloud_playable;
+    const bool had_recent = into.recent;
+    if (!had_recent || (from.recent && from.recent_rank < into.recent_rank))
+        into.recent_rank = from.recent_rank;
+    into.recent = into.recent || from.recent;
+    into.meta_loaded = into.meta_loaded || from.meta_loaded;
+    for (const auto &p : from.programs) {
+        if (is_game_pass_program(p)) into.entitlement.game_pass = true;
+        bool exists = false;
+        for (const auto &existing : into.programs)
+            if (existing == p) {
+                exists = true;
+                break;
+            }
+        if (!exists) into.programs.push_back(p);
+    }
+}
 
 }  // namespace xs

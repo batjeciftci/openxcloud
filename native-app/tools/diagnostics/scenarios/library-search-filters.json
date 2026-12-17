@@ -1,0 +1,26 @@
+{
+  "name": "library-search-filters",
+  "timeout": 20,
+  "steps": [
+    {"wait_screen": "home", "timeout": 30},
+    {"wait_idle": true, "timeout": 15},
+    {"act": "tab", "value": "library"},
+    {"wait_screen": "library", "modal": "none"},
+    {"checkpoint": "01-library"},
+    {"act": "filter", "value": "game_pass"},
+    {"wait_state": {"screen": "library", "focus.id": "filter:game_pass"}},
+    {"act": "filter", "value": "cloud"},
+    {"wait_state": {"screen": "library", "focus.id": "filter:cloud"}},
+    {"checkpoint": "02-multifilter"},
+    {"act": "filter", "value": "all"},
+    {"wait_state": {"screen": "library", "focus.id": "filter:all"}},
+    {"act": "pointer_click", "x": 500, "y": 190},
+    {"wait_state": {"screen": "library", "focus.kind": "key"}},
+    {"checkpoint": "03-search-keyboard"},
+    {"act": "back"},
+    {"wait_state": {"screen": "library", "focus.id": "search:field"}},
+    {"checkpoint": "04-search-field"},
+    {"act": "back"},
+    {"wait_screen": "home"}
+  ]
+}

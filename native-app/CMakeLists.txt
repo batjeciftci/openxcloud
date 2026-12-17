@@ -13,6 +13,8 @@ if (NOT XC_APP_VERSION)
     set(XC_APP_VERSION "dev")
 endif ()
 
+option(XC_PREVIEW_BUILD "Preview build with placeholder identity and PII-free screenshot surfaces" OFF)
+
 set(TP ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 
 # Cross builds target the TV; native builds are the desktop protocol-test client.
@@ -178,6 +180,9 @@ target_link_libraries(xcloud-native PRIVATE
     xc_diagnostics_local xc_transport_webrtc xc_protocol_xbox xc_storage_file xc_core
     ss4s SDL2 ${CMAKE_DL_LIBS})
 target_compile_options(xcloud-native PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections)
+if (XC_PREVIEW_BUILD)
+    target_compile_definitions(xcloud-native PRIVATE XC_PREVIEW_BUILD=1)
+endif()
 # Output modules the app ships (tools/stage-app.sh copies the same list); picked at runtime by webOS version.
 # webOS 4+ only: ndl-esplayer targets webOS 2.2-3.5 and is incompatible with every 4+ firmware.
 set(XC_SS4S_MODULES ndl-webos4 ndl-webos5)

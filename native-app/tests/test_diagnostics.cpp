@@ -259,12 +259,28 @@ static void test_actions() {
     CHECK_EQ(missing.error().code, std::string("diag.missing_value"));
 
     in = {};
+    in.action = "tab";
+    in.has_value = true;
+    in.value = "library";
+    auto library_tab = validate_ui_act(in);
+    CHECK(library_tab.ok());
+    CHECK_EQ(library_tab->index, 3);
+
+    in = {};
     in.action = "filter";
     in.has_value = true;
     in.value = "free_to_play";
     auto filter = validate_ui_act(in);
     CHECK(filter.ok());
-    CHECK_EQ(filter->index, 3);
+    CHECK_EQ(filter->index, 4);
+    in.value = "cloud";
+    auto cloud_filter = validate_ui_act(in);
+    CHECK(cloud_filter.ok());
+    CHECK_EQ(cloud_filter->index, 3);
+    in.value = "cloud_gaming";
+    auto cloud_alias = validate_ui_act(in);
+    CHECK(cloud_alias.ok());
+    CHECK_EQ(cloud_alias->index, 3);
 
     in = {};
     in.action = "pointer_move";

@@ -57,6 +57,6 @@ body:
     id: logs
     attributes:
       label: Logs or screenshots
-      description: Redact tokens, gamertags, emails, and IPs. Screenshots must use test/seeded data.
+      description: Redact tokens, gamertags, emails, private IPs, account identifiers and personal avatar photos. Authoritative/reference captures use real catalog/library/console/game data with PII masked; host fixture renders are dev smoke only (see docs/DIAGNOSTICS.md).
     validations:
       required: false

@@ -63,10 +63,10 @@ Result<std::vector<ports::ArtworkMeta>> XboxArtworkClient::fetch_meta(const std:
             if (meta.name.empty()) meta.name = localized.value("ShortTitle", "");
             if (localized.contains("Images")) {
                 meta.tile_url = pick_image(localized["Images"],
-                                           {"BoxArt", "FeaturePromotionalSquareArt", "Poster", "SuperHeroArt"}, 480,
-                                           360);
+                                           {"BoxArt", "Poster", "FeaturePromotionalSquareArt"}, 360, 540);
+                // 16:9 key/hero art only; never reuse a portrait Poster as a full-bleed backdrop.
                 meta.hero_url = pick_image(localized["Images"],
-                                           {"Poster", "BrandedKeyArt", "TitledHeroArt", "SuperHeroArt"}, 500, 750);
+                                           {"SuperHeroArt", "BrandedKeyArt", "TitledHeroArt"}, 1280, 720);
             }
         }
         if (!meta.name.empty() || !meta.tile_url.empty()) out.push_back(std::move(meta));

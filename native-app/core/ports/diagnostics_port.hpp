@@ -118,7 +118,8 @@ struct DiagnosticState {
     std::string signin_error;
     std::string search_query;
     int search_results = 0;
-    int search_result_page = 0;
+    int search_scroll_row = 0;
+    int search_visible_rows = 0;
     bool pair_can_pair = false;
     bool pair_scanning = false;
     bool pair_busy = false;

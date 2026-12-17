@@ -84,7 +84,10 @@ the PR/MR template and report only checks you actually ran.
   issue, testing, visual proof for UI changes, performance impact, risk/rollback and
   checklist. Releases use `.gitlab/merge_request_templates/Release.md` where applicable.
 - Keep each PR/MR focused on one topic. Include before/after screenshots or video for UI
-  changes from seeded/test data only, never from a real account.
+  changes. Authoritative/reference captures use real TV catalog/library/console/game data
+  with PII removed or masked; deterministic host fixture renders are development smoke
+  helpers only. Never include tokens, account identifiers, emails, private IPs or personal
+  avatar photos; see [`docs/DIAGNOSTICS.md`](docs/DIAGNOSTICS.md).
 - Link an issue for bugs/features where possible. Outside contributors: open an issue
   first for non-trivial changes.
 - CI runs host tests and a webOS cross-build; also state what you tested on real hardware

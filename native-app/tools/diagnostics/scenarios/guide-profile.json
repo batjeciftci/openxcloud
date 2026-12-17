@@ -1,0 +1,23 @@
+{
+  "name": "guide-profile",
+  "timeout": 20,
+  "steps": [
+    {"wait_screen": "home"},
+    {"wait_idle": true},
+    {"act": "menu"},
+    {"wait_state": {"screen": "home", "modal": "guide"}},
+    {"checkpoint": "01-guide"},
+    {"act": "back"},
+    {"wait_state": {"modal": "none"}},
+    {"act": "pointer_click", "x": 1809, "y": 55},
+    {"wait_state": {"screen": "home", "modal": "profile"}},
+    {"checkpoint": "02-profile"},
+    {"act": "pointer_click", "x": 1640, "y": 526},
+    {"wait_state": {"screen": "home", "modal": "profile_sign_out"}},
+    {"checkpoint": "03-profile-signout-confirm"},
+    {"act": "back"},
+    {"wait_state": {"modal": "profile"}},
+    {"act": "pointer_click", "x": 100, "y": 500},
+    {"wait_state": {"modal": "none"}}
+  ]
+}

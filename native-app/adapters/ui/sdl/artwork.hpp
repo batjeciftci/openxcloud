@@ -21,8 +21,8 @@ namespace xs {
 struct TitleMeta {
     std::string product_id;
     std::string name;
-    std::string tile_url;  // square cover art
-    std::string hero_url;  // portrait/promo art for the spotlight panel
+    std::string tile_url;  // portrait 2:3 cover art
+    std::string hero_url;  // 16:9 key/hero art for full-bleed backdrops
 };
 
 struct MetaUpdate {
@@ -75,7 +75,7 @@ private:
     void fetch_one_image(const std::string &key, const std::string &url);
     ports::ArtworkPort &artwork_;
 
-    std::string image_path(const std::string &key) const;
+    std::string image_path(const std::string &key, const std::string &url) const;
     void prune_images();
 
     std::string cache_path_;

@@ -16,8 +16,11 @@ Fixes #
 
 ## Visual proof
 
-<!-- Required for UI/interaction changes: BEFORE/AFTER screenshots or video with seeded/test
-data only. Never include real account data, tokens, emails or private IPs. If none: N/A — reason. -->
+<!-- Required for UI/interaction changes: BEFORE/AFTER screenshots or video with real TV
+catalog/library/console/game data and PII removed or masked (host fixture renders are
+development smoke only, not final visual proof). Never include real account data, tokens,
+emails, private IPs or personal avatar photos; see docs/DIAGNOSTICS.md. If none, write
+N/A followed by the reason. -->
 
 N/A — 
 

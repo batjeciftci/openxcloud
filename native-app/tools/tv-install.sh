@@ -5,6 +5,8 @@
 # Notes: scp doesn't work with this TV (no SFTP), so the file goes over a plain ssh pipe;
 # luna-send only works with a TTY, hence ssh -tt. BusyBox timeout syntax differs between
 # webOS releases (webOS 4: `timeout -t N`; webOS 11: `timeout N`), so probe it.
+# The app id is derived from the IPK filename prefix, so release (io.github.batjeciftci.openxcloud)
+# and preview (io.github.batjeciftci.openxcloud.preview) packages install side by side.
 set -euo pipefail
 ipk=${1:?usage: tools/tv-install.sh <file.ipk>}
 host=${TV_HOST:-tv}

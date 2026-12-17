@@ -8,6 +8,7 @@
     {"checkpoint": "01-home"},
     {"act": "tab", "value": "settings"},
     {"wait_screen": "settings"},
+    {"wait_state": {"focus.id": "setting:video_quality"}},
     {"wait_idle": true},
     {"checkpoint": "02-settings"},
     {"act": "back"},

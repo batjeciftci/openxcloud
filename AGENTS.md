@@ -26,9 +26,11 @@ Run from `native-app/` unless noted.
 | Purpose | Command |
 |---|---|
 | Host tests + core boundary check (pure logic; no TV/network) | `./tests/run-host-tests.sh` |
+| Render deterministic UI previews (1080p/720p; host only) | `tools/render-ui-preview.sh` |
 | Fetch third-party sources | `tools/fetch-deps.sh` |
 | Build third-party deps (host / TV / both) | `tools/build-deps.sh host` / `webos` / `all` |
 | Cross-build IPK + Homebrew manifest | `tools/build-webos.sh "$(cat ../VERSION)"` |
+| Preview IPK with placeholder identity | `tools/build-webos.sh --preview "$(cat ../VERSION)"` |
 | Install IPK over SSH (dev TV) | `tools/tv-install.sh dist/<app-id>_<version>_arm.ipk` |
 
 Cross-build requires the webOS buildroot toolchain (`arm-webos-linux-gnueabi_sdk-buildroot`,
@@ -50,6 +52,39 @@ device test unless you actually ran it.
   verified on a real TV or explicitly reported as not device-tested, with TV model and
   webOS version.
 - Report the exact commands you ran and their results; never fabricate verification.
+
+## Feedback loop and expensive checks
+
+- Pure protocol/domain/application logic: run the relevant host test binary (or
+  `./tests/run-host-tests.sh` when shared tests/check scripts changed). Do not build the webOS
+  app for pure logic.
+- UI iteration: build and inspect the host preview for only the affected screen/scene/state
+  where the harness supports it. Do not run the full 1080p+720p `tools/render-ui-preview.sh`
+  set or `tools/build-webos.sh` per tweak.
+- Integration gate: host tests, full deterministic UI previews at 1080p and 720p, then the
+  webOS cross-build once. Use `tools/build-webos.sh --preview <version>` for placeholder
+  identity/preview builds; release builds keep preview behavior off. Host fixture renders and
+  preview builds are development checks only; published verification/reference captures follow
+  `docs/DIAGNOSTICS.md` (live TV real catalog data with PII masked).
+- TV gate: real hardware only for NDL/SS4S video/audio, evdev/remote input, PiP/lifecycle
+  and runtime memory, once per feature/release.
+- Do not rerun previews or cross-builds for docs-only edits, and do not rebuild third-party
+  dependencies unless their sources or toolchain flags changed.
+
+## Slices and parallel work
+
+- One owner at a time for shared files: `native-app/app/webos/main_webos.cpp`,
+  `native-app/adapters/ui/sdl/screens.cpp`, `native-app/adapters/ui/sdl/tokens.hpp`,
+  `native-app/adapters/ui/sdl/i18n.cpp` and preview identity. Never run parallel workers in
+  one checkout.
+- Parallelize only in separate worktrees and disjoint paths. Protocol/core parser, filter or
+  merge slices can run beside UI or preview/tooling slices once contracts (flags, layout
+  constants, labels, scenario schema) are fixed.
+- Keep contract-coupled pieces together: layout geometry with draw/hit/diagnostics, parser
+  playability with launch guard and UI badge, preview identity with preview fixtures. Split
+  `screens.cpp` and `main_webos.cpp` by screen/feature before parallel UI work.
+- Keep unrelated review fixes separate from a new feature unless they share files and contract
+  ownership; shared-file slices stay sequential.
 
 ## Architecture rules
 
@@ -73,6 +108,31 @@ device test unless you actually ran it.
   license entry in `native-app/THIRD_PARTY_NOTICES.md` and `native-app/licenses/`, and a
   size check (< 5 MB compressed IPK target).
 
+## C++ and SOLID/DRY rules
+
+- Stay on C++17; do not introduce another implementation language/runtime or rewrite native
+  code without a measured bottleneck, toolchain proof and owner approval.
+- Keep C++ plain and RAII-first: value semantics by default, const references and
+  `std::string_view` for read-only inputs, explicit ownership. No raw owning `new`/`delete` in
+  UI/adapters, template metaprogramming, custom allocators, macro tricks, exceptions as
+  control flow or iostreams in hot paths. Prefer plain structs and free functions/composition
+  over inheritance hierarchies, especially for screens.
+- Put each rule in its owning layer: protocol/core owns wire/domain decisions, adapters own
+  platform/I/O, screens render and emit intents, composition root wires and owns state. Do
+  not add screen-specific branches to shared protocol, artwork or core helpers; follow
+  `docs/HEXAGONAL.md`.
+- Keep one source of truth for shared knowledge: layout geometry used by draw, hit-testing
+  and diagnostics; console/filter metadata tables; i18n labels; playability decided once in
+  protocol/core/domain and consumed by UI and launch guards. Do not duplicate index-to-rect
+  math, facet logic or badge/launch heuristics in screens or diagnostics.
+- DRY shared invariants, not incidental lookalike code. Do not merge similar screens into a
+  flag-driven generic renderer; reuse proven helpers and keep page-specific behavior local.
+  Keep per-frame allocations, copies and texture retention bounded for webOS 4 (22-texture
+  cap); only request hero/featured art where active context needs it.
+- Keep pure geometry, scroll, hit-range, filter and parser rules small and host-testable
+  where a silent regression is costly. Previews verify representative visual states; tests
+  own logic contracts, not individual controls or pixel details.
+
 ## Platform and UI rules
 
 - webOS 4.10 ARMv7 (NDL v1, 30 fps cap) and webOS 5+/11.2 (`ndl-webos5`, up to 60 fps) both
@@ -94,7 +154,17 @@ device test unless you actually ran it.
 
 - Never commit tokens (`tokens.json`), account names/emails, private IPs, screenshots/logs
   with account data, build outputs (`build/`, `*.ipk`), `third_party/`, `conf/` or `.local/`.
-- Use only test/seeded data in PR screenshots; redact logs and network addresses.
+- Screenshots: authoritative verification, reference and README/marketing captures use live TV
+  real catalog/library/console/game data with PII removed or masked (gamertag, email, real
+  name, Microsoft account IDs, tokens/auth codes, private IPs, MAC/Bluetooth addresses,
+  serials/session IDs, personal console names, personal avatar photos). Deterministic host
+  fixture renders are development smoke/layout checks only, never final references. Real
+  catalog art/titles are allowed after audit; retain a real avatar only when non-personal or
+  approved. Keep screenshot refusals (sign-in, pairing, visible raw log overlay) and release
+  account-chip masking; redact logs and network addresses before sharing. Third-party/game
+  screenshots are nominative reference/UI demonstration only, never project branding or
+  store/paid marketing without permission; include attribution/disclaimer. See
+  `docs/DIAGNOSTICS.md`.
 - Never embed a GitHub token or credentials in the client. Future crash reporting must be
   opt-in and go through a proxy/GitHub App, not a client-side secret.
 - Report vulnerabilities privately per `SECURITY.md`.

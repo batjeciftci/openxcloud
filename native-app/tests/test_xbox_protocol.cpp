@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "adapters/protocol/xbox/artwork_client.hpp"
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "adapters/input/evdev/gamepad_discovery.hpp"
 #include "core/application/catalog_use_case.hpp"
@@ -54,6 +55,25 @@ static void test_parse_titles() {
     CHECK_EQ(titles[1].product_id, std::string("9NKX70BBCDRN"));
     CHECK_EQ(titles[1].name, std::string("Forza Horizon 5"));
     CHECK_EQ(titles[2].name, std::string("NOSUCHNAME"));
+    CHECK(titles[0].cloud_playable);
+    CHECK(!titles[1].cloud_playable);
+    CHECK(!titles[2].cloud_playable);
+    // Explicit cloud availability wins; missing confirmation stays unplayable.
+    json flagged = json::object();
+    flagged["results"] = json::array({
+        json{{"titleId", "CLOUDOFF"}, {"details", {{"name", "Cloud Off"}, {"hasEntitlement", true}, {"cloudPlayable", false}}}},
+        json{{"titleId", "CLOUDON"}, {"details", {{"name", "Cloud On"}, {"hasEntitlement", false}, {"isCloudAvailable", true}}}},
+        json{{"titleId", "STRINGOFF"}, {"details", {{"name", "String Off"}, {"cloudAvailable", "false"}}}},
+        json{{"titleId", "FREE"}, {"details", {{"name", "Free"}, {"hasEntitlement", false}, {"isFreeInStore", true}}}},
+        json{{"titleId", "UNKNOWN"}, {"details", {{"name", "Unknown"}}}},
+    });
+    auto availability = parse_titles(flagged);
+    CHECK_EQ(availability.size(), 5u);
+    CHECK(!availability[0].cloud_playable);
+    CHECK(availability[1].cloud_playable);
+    CHECK(!availability[2].cloud_playable);
+    CHECK(availability[3].cloud_playable);
+    CHECK(!availability[4].cloud_playable);
     // MRU uses the same shape; top-level array and "titles" key are tolerated.
     auto arr = parse_titles(json::array({{{"titleId", "T1"}, {"name", "Top Level"}}}));
     CHECK_EQ(arr.size(), 1u);
@@ -88,16 +108,22 @@ static void test_badges_filter_search() {
     CHECK(titles[0].entitlement.game_pass);
     CHECK(titles[0].entitlement.early_access);
     CHECK(!titles[0].entitlement.owned);
+    CHECK(titles[0].cloud_playable);  // Game Pass program row is streamable even without hasEntitlement
     CHECK(titles[1].entitlement.free_to_play);
     CHECK(!titles[1].entitlement.game_pass);
+    CHECK(titles[1].cloud_playable);
     CHECK(titles[2].entitlement.game_pass);
     CHECK(titles[2].entitlement.owned);
-    CHECK(matches_filter(titles[0], CatalogFilter::GamePass));
-    CHECK(!matches_filter(titles[0], CatalogFilter::FreeToPlay));
-    CHECK(matches_filter(titles[1], CatalogFilter::FreeToPlay));
-    CHECK(!matches_filter(titles[1], CatalogFilter::Owned));
-    CHECK(matches_filter(titles[2], CatalogFilter::Owned));
-    CHECK(matches_filter(titles[0], CatalogFilter::All));
+    CHECK(titles[2].cloud_playable);
+    CHECK(matches_filters(titles[0], catalog_filter::kGamePass));
+    CHECK(matches_filters(titles[0], catalog_filter::kGamePass | catalog_filter::kCloudPlayable));
+    CHECK(!matches_filters(titles[0], catalog_filter::kFreeToPlay));
+    CHECK(matches_filters(titles[1], catalog_filter::kFreeToPlay));
+    CHECK(matches_filters(titles[1], catalog_filter::kCloudPlayable));
+    CHECK(!matches_filters(titles[1], catalog_filter::kOwned));
+    CHECK(matches_filters(titles[2], catalog_filter::kOwned));
+    CHECK(matches_filters(titles[2], catalog_filter::kGamePass | catalog_filter::kCloudPlayable));
+    CHECK(matches_filters(titles[0], catalog_filter::kAll));
     CHECK_EQ(normalize_search("  It Takes Two!  "), std::string("ittakestwo"));
     CHECK(matches_query(titles[0], "Halo Infinite", "halo inf"));
     CHECK(matches_query(titles[0], "", "gamepassg"));
@@ -108,9 +134,57 @@ static void test_badges_filter_search() {
     CHECK(titles[0].recent);
     CHECK_EQ(titles[0].recent_rank, 1);
     CHECK(!titles[1].recent);
-    CHECK(matches_filter(titles[0], CatalogFilter::Recent));
-    CHECK(!matches_filter(titles[1], CatalogFilter::Recent));
-    CHECK(matches_filter(titles[1], CatalogFilter::All));
+    CHECK(matches_filters(titles[0], catalog_filter::kRecent));
+    CHECK(!matches_filters(titles[1], catalog_filter::kRecent));
+    CHECK(matches_filters(titles[1], catalog_filter::kAll));
+    auto counts = filter_facet_counts(titles);
+    CHECK_EQ(counts.all, 3);
+    CHECK_EQ(counts.recent, 2);
+    CHECK_EQ(counts.game_pass, 2);
+    CHECK_EQ(counts.cloud_playable, 3);
+    CHECK_EQ(counts.free_to_play, 1);
+    CHECK_EQ(counts.owned, 1);
+}
+
+static void test_cloud_semantics_and_duplicate_rows() {
+    json body = json::object();
+    body["results"] = json::array({
+        json{{"titleId", "GAMEPASSNOENT"},
+             {"details", {{"name", "Game Pass Program"}, {"hasEntitlement", false}, {"isFreeInStore", false},
+                          {"programs", {"GPULTIMATE"}}}}},
+        json{{"titleId", "EXPLICITOFF"},
+             {"details", {{"name", "Explicit Off"}, {"hasEntitlement", true}, {"programs", {"GPULTIMATE"}},
+                          {"cloudPlayable", false}}}},
+        json{{"titleId", "EXPLICITON"},
+             {"details", {{"name", "Explicit On"}, {"hasEntitlement", false}, {"isStreamable", true}}}},
+        json{{"titleId", "ABSENT"},
+             {"details", {{"name", "Absent Facts"}, {"isFreeInStore", false}}}},
+        json{{"titleId", "DUP"},
+             {"details", {{"productId", "DUP-P"}, {"name", "DUP"}, {"hasEntitlement", false},
+                          {"programs", {"GPESSENTIAL"}}}}},
+        json{{"titleId", "DUP"},
+             {"details", {{"name", "Merged Cloud Title"}, {"productId", "DUP-P"}, {"hasEntitlement", true},
+                          {"isFreeInStore", true}, {"cloudPlayable", true},
+                          {"earlyAccessProductIds", {"E"}}}}},
+    });
+    auto titles = parse_titles(body);
+    CHECK_EQ(titles.size(), 5u);
+    CHECK_EQ(titles[0].id, std::string("GAMEPASSNOENT"));
+    CHECK(titles[0].entitlement.game_pass);
+    CHECK(titles[0].cloud_playable);
+    CHECK(!titles[1].cloud_playable);  // explicit negative wins over entitlement/program
+    CHECK(titles[2].cloud_playable);
+    CHECK(!titles[3].cloud_playable);  // absent/false-only facts stay unconfirmed
+    const auto &dup = titles[4];
+    CHECK_EQ(dup.id, std::string("DUP"));
+    CHECK_EQ(dup.name, std::string("Merged Cloud Title"));
+    CHECK_EQ(dup.product_id, std::string("DUP-P"));
+    CHECK(dup.entitlement.owned);
+    CHECK(dup.entitlement.game_pass);
+    CHECK(dup.entitlement.free_to_play);
+    CHECK(dup.entitlement.early_access);
+    CHECK(dup.cloud_playable);
+    CHECK_EQ(dup.programs.size(), 1u);
 }
 
 static void test_wait_time_and_queue() {
@@ -281,6 +355,49 @@ static void test_restart_console_protocol() {
     CHECK(parse_restart_console_response(204, nullptr).ok);
 }
 
+static void test_artwork_url_selection() {
+    struct FakeHttp : ports::HttpPort {
+        ports::HttpResponse response;
+        Result<ports::HttpResponse> send(const ports::HttpRequest &) override { return response; }
+    };
+    FakeHttp http;
+    http.response.status = 200;
+    auto image = [](const char *purpose, const char *uri) {
+        return json{{"ImagePurpose", purpose}, {"Uri", uri}};
+    };
+    auto product = [&](const char *id, const char *title, json images) {
+        return json{{"ProductId", id},
+                    {"LocalizedProperties",
+                     json::array({json{{"ProductTitle", title}, {"Images", std::move(images)}}})}};
+    };
+    http.response.body =
+        json{{"Products",
+              json::array(
+                  {product("P1", "Halo Infinite",
+                           json::array({image("Poster", "//img.example/poster.jpg"),
+                                        image("BoxArt", "//img.example/box.jpg"),
+                                        image("SuperHeroArt", "//img.example/hero.jpg"),
+                                        image("BrandedKeyArt", "//img.example/branded.jpg")})),
+                   product("P2", "Poster Only", json::array({image("Poster", "//img.example/poster2.jpg")})),
+                   product("P3", "Key Art Only",
+                           json::array({image("BrandedKeyArt", "//img.example/key3.jpg")}))})}}
+            .dump();
+    XboxArtworkClient client(http);
+    auto result = client.fetch_meta({"P1", "P2", "P3"});
+    CHECK(result.ok());
+    if (!result.ok()) return;
+    CHECK_EQ(result->size(), 3u);
+    const auto &p1 = (*result)[0];
+    CHECK_EQ(p1.tile_url, std::string("https://img.example/box.jpg?w=360&h=540&format=jpg&q=85"));
+    CHECK_EQ(p1.hero_url, std::string("https://img.example/hero.jpg?w=1280&h=720&format=jpg&q=85"));
+    const auto &p2 = (*result)[1];
+    CHECK_EQ(p2.tile_url, std::string("https://img.example/poster2.jpg?w=360&h=540&format=jpg&q=85"));
+    CHECK(p2.hero_url.empty());  // portrait Poster is never requested as a full-bleed backdrop
+    const auto &p3 = (*result)[2];
+    CHECK(p3.tile_url.empty());
+    CHECK_EQ(p3.hero_url, std::string("https://img.example/key3.jpg?w=1280&h=720&format=jpg&q=85"));
+}
+
 static void test_sdp_bitrate_patch() {
     const std::string sdp = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\n"
                             "m=video 9 UDP/TLS/RTP/SAVPF 99 101\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\n";
@@ -303,11 +420,13 @@ static void test_sdp_bitrate_patch() {
 int main() {
     test_parse_titles();
     test_badges_filter_search();
+    test_cloud_semantics_and_duplicate_rows();
     test_wait_time_and_queue();
     test_failure();
     test_device_info_and_play_body();
     test_session_urls();
     test_restart_console_protocol();
+    test_artwork_url_selection();
     test_sdp_bitrate_patch();
     test_uuid();
     test_input_domain();

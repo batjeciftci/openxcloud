@@ -11,30 +11,158 @@ base=${3:-}
 here=$(cd "$(dirname "$0")/.." && pwd)
 
 python3 - "$ipk" "$out" "$here/webos/app/appinfo.json" "$base" <<'PY'
-import hashlib, io, json, os, sys, tarfile
+import hashlib, io, json, os, re, sys, tarfile
+
+RELEASE_ID = "io.github.batjeciftci.openxcloud"
+
+def fail(message):
+    raise SystemExit(f"make-homebrew.sh: {message}")
+
+def control_field(text, key):
+    for line in text.splitlines():
+        if line.startswith(key + ":"):
+            return line.split(":", 1)[1].strip()
+    return None
 
 ipk, out, appinfo_path, base = sys.argv[1:5]
-info = json.load(open(appinfo_path))
-name = os.path.basename(ipk)
-app_id, version = name.split("_")[0], name.split("_")[1]
-if not base:
-    base = "https://github.com/batjeciftci/openxcloud/releases/download/v" + version
+try:
+    with open(appinfo_path) as f:
+        info = json.load(f)
+except (OSError, ValueError) as exc:
+    fail(f"cannot read release appinfo {appinfo_path!r}: {exc}")
+if info.get("id") != RELEASE_ID:
+    fail(f"release appinfo id {info.get('id')!r} is not {RELEASE_ID!r}")
 
-data = open(ipk, "rb").read()
+name = os.path.basename(ipk)
+parts = name.split("_")
+if len(parts) != 3 or parts[2] != "arm.ipk" or not parts[0] or not parts[1]:
+    fail(f"IPK filename must be <app-id>_<version>_arm.ipk (got {name!r})")
+filename_id, filename_version = parts[0], parts[1]
+if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", filename_version):
+    fail(f"invalid version {filename_version!r} in IPK filename {name!r}; webOS requires a numeric version")
+
+try:
+    data = open(ipk, "rb").read()
+except OSError as exc:
+    fail(f"cannot read IPK {ipk!r}: {exc}")
+
 # Parse the ar archive ourselves (BSD/GNU ar flags differ across hosts): 60-byte headers after magic.
 members = {}
 pos = 8
-while pos + 60 <= len(data):
-    hdr = data[pos:pos + 60]
-    if hdr[58:60] != b"`\n":
-        break
-    mname = hdr[0:16].decode().strip()
-    msize = int(hdr[48:58].decode().strip())
-    pos += 60
-    members[mname] = data[pos:pos + msize]
-    pos += msize + (msize % 2)
-with tarfile.open(fileobj=io.BytesIO(members["data.tar.gz"])) as t:
-    installed = sum(m.size for m in t.getmembers() if m.isfile())
+try:
+    while pos + 60 <= len(data):
+        hdr = data[pos:pos + 60]
+        if hdr[58:60] != b"`\n":
+            break
+        mname = hdr[0:16].decode().strip()
+        msize = int(hdr[48:58].decode().strip())
+        pos += 60
+        members[mname] = data[pos:pos + msize]
+        pos += msize + (msize % 2)
+except (ValueError, UnicodeDecodeError) as exc:
+    fail(f"malformed ar archive in IPK {name!r}: {exc}")
+if "data.tar.gz" not in members or "control.tar.gz" not in members:
+    fail(f"malformed IPK {name!r}: missing data.tar.gz or control.tar.gz")
+
+try:
+    with tarfile.open(fileobj=io.BytesIO(members["data.tar.gz"])) as t:
+        all_members = t.getmembers()
+        installed = sum(m.size for m in all_members if m.isfile())
+        appinfos = [
+            m for m in all_members
+            if m.isfile() and m.name.startswith("usr/palm/applications/") and m.name.endswith("/appinfo.json")
+        ]
+        packageinfos = [
+            m for m in all_members
+            if m.isfile() and m.name.startswith("usr/palm/packages/") and m.name.endswith("/packageinfo.json")
+        ]
+        if len(appinfos) != 1 or len(packageinfos) != 1:
+            fail(f"malformed IPK {name!r}: expected one appinfo.json and one packageinfo.json in data.tar.gz")
+        appinfo_member, packageinfo_member = appinfos[0], packageinfos[0]
+        appinfo_parts = appinfo_member.name.split("/")
+        packageinfo_parts = packageinfo_member.name.split("/")
+        if len(appinfo_parts) != 5 or len(packageinfo_parts) != 5:
+            fail(f"malformed metadata paths in IPK {name!r}: {appinfo_member.name!r}, {packageinfo_member.name!r}")
+        appinfo_dir_id, packageinfo_dir_id = appinfo_parts[3], packageinfo_parts[3]
+        try:
+            ipk_info = json.loads(t.extractfile(appinfo_member).read().decode("utf-8"))
+            ipk_package = json.loads(t.extractfile(packageinfo_member).read().decode("utf-8"))
+        except (AttributeError, UnicodeDecodeError, ValueError) as exc:
+            fail(f"malformed metadata in IPK {name!r}: {exc}")
+        if not isinstance(ipk_info, dict) or not isinstance(ipk_package, dict):
+            fail(f"malformed metadata in IPK {name!r}: expected JSON objects")
+        app_id = ipk_info.get("id")
+        version = ipk_info.get("version")
+        if app_id != appinfo_dir_id or ipk_package.get("id") != app_id or ipk_package.get("app") != app_id or \
+                ipk_package.get("id") != packageinfo_dir_id:
+            fail(
+                f"inconsistent app id metadata in IPK {name!r}: "
+                f"appinfo dir={appinfo_dir_id!r}, appinfo id={app_id!r}, "
+                f"packageinfo dir={packageinfo_dir_id!r}, packageinfo id={ipk_package.get('id')!r}, "
+                f"packageinfo app={ipk_package.get('app')!r}"
+            )
+        if ipk_package.get("version") != version:
+            fail(
+                f"inconsistent version metadata in IPK {name!r}: "
+                f"appinfo={version!r}, packageinfo={ipk_package.get('version')!r}"
+            )
+except (OSError, EOFError, tarfile.TarError) as exc:
+    fail(f"malformed data.tar.gz in IPK {name!r}: {exc}")
+
+try:
+    with tarfile.open(fileobj=io.BytesIO(members["control.tar.gz"])) as t:
+        control_member = t.extractfile("control")
+        if control_member is None:
+            raise KeyError("control")
+        control_text = control_member.read().decode("utf-8")
+except (KeyError, OSError, EOFError, UnicodeDecodeError, tarfile.TarError) as exc:
+    fail(f"malformed control.tar.gz in IPK {name!r}: {exc}")
+control_id = control_field(control_text, "Package")
+control_version = control_field(control_text, "Version")
+if control_id != app_id or control_version != version:
+    fail(
+        f"control metadata mismatch in IPK {name!r}: Package={control_id!r}, Version={control_version!r}, "
+        f"appinfo id={app_id!r}, version={version!r}"
+    )
+
+ids = {
+    "filename": filename_id,
+    "appinfo": app_id,
+    "packageinfo": packageinfo_dir_id,
+    "control": control_id,
+}
+preview_ids = sorted({v for v in ids.values() if isinstance(v, str) and v.endswith(".preview")})
+if preview_ids:
+    fail(
+        f"refusing preview IPK {name!r}: app id {preview_ids[0]!r} is a local preview identity; "
+        f"preview builds are local-only and never published to Homebrew (release id is {RELEASE_ID!r})"
+    )
+mismatches = {k: v for k, v in ids.items() if v != RELEASE_ID}
+if mismatches:
+    details = ", ".join(f"{k}={v!r}" for k, v in ids.items())
+    fail(f"refusing IPK {name!r}: app id mismatch ({details}); release app id is {RELEASE_ID!r}")
+if not isinstance(version, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", version):
+    fail(f"invalid version {version!r} in IPK {name!r}; webOS requires a numeric version")
+if version != filename_version:
+    fail(f"refusing IPK {name!r}: version mismatch (filename={filename_version!r}, content={version!r})")
+
+allowed_prefixes = (f"usr/palm/applications/{RELEASE_ID}/", f"usr/palm/packages/{RELEASE_ID}/")
+allowed_dirs = {
+    "usr",
+    "usr/palm",
+    "usr/palm/applications",
+    "usr/palm/packages",
+    f"usr/palm/applications/{RELEASE_ID}",
+    f"usr/palm/packages/{RELEASE_ID}",
+}
+for member in all_members:
+    entry = member.name
+    if entry in allowed_dirs or entry.startswith(allowed_prefixes[0]) or entry.startswith(allowed_prefixes[1]):
+        continue
+    fail(f"unexpected path {entry!r} in IPK {name!r}: content is not under release app id {RELEASE_ID!r}")
+
+if not base:
+    base = "https://github.com/batjeciftci/openxcloud/releases/download/v" + version
 
 icon = "https://raw.githubusercontent.com/batjeciftci/openxcloud/main/native-app/webos/app/icon_large.png"
 manifest = {

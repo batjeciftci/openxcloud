@@ -63,6 +63,41 @@ std::string string_field(const json &j, const char *key) {
     return "";
 }
 
+bool bool_field(const json &j, const char *key, bool &out) {
+    if (!j.is_object()) return false;
+    auto it = j.find(key);
+    if (it == j.end()) return false;
+    if (it->is_boolean()) {
+        out = it->get<bool>();
+        return true;
+    }
+    if (it->is_number_integer()) {
+        out = it->get<long long>() != 0;
+        return true;
+    }
+    if (!it->is_string()) return false;
+    std::string s = it->get<std::string>();
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (s == "true" || s == "1" || s == "yes" || s == "available" || s == "playable") {
+        out = true;
+        return true;
+    }
+    if (s == "false" || s == "0" || s == "no" || s == "unavailable" || s == "notavailable" ||
+        s == "unplayable") {
+        out = false;
+        return true;
+    }
+    return false;
+}
+
+bool cloud_availability_field(const json &j, bool &out) {
+    for (const char *key : {"cloudPlayable", "isCloudPlayable", "cloudAvailable", "isCloudAvailable",
+                            "isStreamable", "streamable", "canStream"}) {
+        if (bool_field(j, key, out)) return true;
+    }
+    return false;
+}
+
 }  // namespace
 
 std::string trim_trailing_slashes(std::string s) {
@@ -84,12 +119,32 @@ std::vector<Game> parse_titles(const json &body) {
         }
     }
     if (!list) return out;
+    auto append_strings = [](const json &obj, const char *key, std::vector<std::string> &dest) {
+        auto it = obj.find(key);
+        if (it == obj.end() || !it->is_array()) return;
+        for (const auto &value : *it)
+            if (value.is_string()) dest.push_back(value.get<std::string>());
+    };
     for (const auto &item : *list) {
         if (!item.is_object()) continue;
         Game t;
         t.id = string_field(item, "titleId");
         if (t.id.empty()) t.id = string_field(item, "title_id");
         if (t.id.empty()) continue;
+        bool explicit_cloud = false;
+        bool cloud_value = false;
+        bool entitlement_known = false;
+        bool has_entitlement = false;
+        bool free_known = false;
+        bool free_store = false;
+        if (cloud_availability_field(item, cloud_value)) explicit_cloud = true;
+        append_strings(item, "programs", t.programs);
+        append_strings(item, "userSubscriptions", t.programs);
+        {
+            auto early = item.find("earlyAccessProductIds");
+            if (early != item.end() && early->is_array() && !early->empty())
+                t.entitlement.early_access = true;
+        }
         const json *details = child_object(item, "details");
         if (details) {
             t.product_id = string_field(*details, "productId");
@@ -98,39 +153,52 @@ std::vector<Game> parse_titles(const json &body) {
             if (name.empty()) name = string_field(*details, "titleName");
             if (name.empty()) name = string_field(*details, "shortName");
             if (!name.empty()) t.name = name;
-            auto ent = details->find("hasEntitlement");
-            if (ent != details->end() && ent->is_boolean()) t.entitlement.owned = ent->get<bool>();
-            auto free_store = details->find("isFreeInStore");
-            if (free_store != details->end() && free_store->is_boolean()) t.entitlement.free_to_play = free_store->get<bool>();
-            auto programs = details->find("programs");
-            if (programs != details->end() && programs->is_array()) {
-                for (const auto &p : *programs)
-                    if (p.is_string()) t.programs.push_back(p.get<std::string>());
+            if (cloud_availability_field(*details, cloud_value)) explicit_cloud = true;
+            if (bool_field(*details, "hasEntitlement", has_entitlement)) {
+                entitlement_known = true;
+                t.entitlement.owned = has_entitlement;
             }
-            auto subs = details->find("userSubscriptions");
-            if (subs != details->end() && subs->is_array()) {
-                for (const auto &p : *subs)
-                    if (p.is_string()) t.programs.push_back(p.get<std::string>());
+            if (bool_field(*details, "isFreeInStore", free_store)) {
+                free_known = true;
+                t.entitlement.free_to_play = free_store;
             }
+            append_strings(*details, "programs", t.programs);
+            append_strings(*details, "userSubscriptions", t.programs);
             auto early = details->find("earlyAccessProductIds");
-            if (early != details->end() && early->is_array() && !early->empty()) t.entitlement.early_access = true;
-            for (const auto &p : t.programs) {
-                if (p.rfind("GP", 0) == 0 || p.rfind("XGP", 0) == 0) {
-                    t.entitlement.game_pass = true;
-                    break;
-                }
-            }
+            if (early != details->end() && early->is_array() && !early->empty())
+                t.entitlement.early_access = true;
         }
         if (t.product_id.empty()) t.product_id = string_field(item, "productId");
         if (t.name.empty()) t.name = string_field(item, "name");
         if (t.name.empty()) t.name = t.id;
-        bool dup = false;
-        for (const auto &e : out)
-            if (e.id == t.id) {
-                dup = true;
+        if (!entitlement_known && bool_field(item, "hasEntitlement", has_entitlement)) {
+            entitlement_known = true;
+            t.entitlement.owned = has_entitlement;
+        }
+        if (!free_known && bool_field(item, "isFreeInStore", free_store)) {
+            free_known = true;
+            t.entitlement.free_to_play = free_store;
+        }
+        for (const auto &p : t.programs)
+            if (is_game_pass_program(p)) {
+                t.entitlement.game_pass = true;
                 break;
             }
-        if (!dup) out.push_back(std::move(t));
+        // Explicit cloud availability flags win. Otherwise cloud-catalog access facts
+        // (Game Pass program/entitlement, ownership or free-to-play) confirm availability;
+        // absent or false-only rows stay unconfirmed and cannot launch a cloud stream.
+        t.cloud_playable = explicit_cloud
+                               ? cloud_value
+                               : (t.entitlement.game_pass || t.entitlement.owned ||
+                                  t.entitlement.free_to_play);
+        bool merged = false;
+        for (auto &existing : out)
+            if (existing.id == t.id) {
+                merge_game_record(existing, t);
+                merged = true;
+                break;
+            }
+        if (!merged) out.push_back(std::move(t));
     }
     return out;
 }

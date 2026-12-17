@@ -13,6 +13,7 @@ std::optional<int> tab_index(const std::string &value) {
     if (value == "cloud") return 0;
     if (value == "consoles") return 1;
     if (value == "settings") return 2;
+    if (value == "library") return 3;
     return std::nullopt;
 }
 
@@ -20,8 +21,9 @@ std::optional<int> filter_index(const std::string &value) {
     if (value == "recent") return 0;
     if (value == "all") return 1;
     if (value == "game_pass") return 2;
-    if (value == "free_to_play") return 3;
-    if (value == "owned") return 4;
+    if (value == "cloud" || value == "cloud_gaming" || value == "cloud_playable") return 3;
+    if (value == "free_to_play") return 4;
+    if (value == "owned") return 5;
     return std::nullopt;
 }
 

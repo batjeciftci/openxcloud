@@ -38,7 +38,7 @@ enum class UiActKind {
 struct UiAct {
     UiActKind kind = UiActKind::Back;
     std::string value;  // tab/filter target
-    int index = -1;     // tab 0..2, filter 0..4
+    int index = -1;     // tab 0..3 (cloud/consoles/settings/library), filter 0..5
     int x = 0, y = 0;   // logical canvas coordinates for pointer actions
 };
 

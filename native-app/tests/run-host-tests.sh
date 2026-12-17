@@ -9,6 +9,7 @@ out=${TMPDIR:-/tmp}/xcloud-native-host-tests
 "$CXX" -std=c++17 -Wall -Wextra -O1 -I . -I core \
     tests/test_xbox_protocol.cpp \
     core/application/catalog_use_case.cpp \
+    adapters/protocol/xbox/artwork_client.cpp \
     adapters/protocol/xbox/xbox_protocol.cpp \
     adapters/input/evdev/gamepad_discovery.cpp \
     -I third_party/libdatachannel/deps/json/include -o "${out}-model"
@@ -40,4 +41,5 @@ out=${TMPDIR:-/tmp}/xcloud-native-host-tests
 
 if command -v python3 >/dev/null 2>&1; then
     python3 tests/test_diagnostics_cli.py
+    python3 tests/test_preview_packaging.py
 fi

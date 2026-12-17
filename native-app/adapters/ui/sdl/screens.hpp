@@ -1,10 +1,13 @@
-// Full-screen layouts (1920x1080) drawn with ui::Ui. Pure drawing: no app state lives here.
+// Xbox-style TV screens (1920x1080 logical canvas) drawn with ui::Ui on top of tokens.hpp.
+// Pure drawing plus pointer hit regions: all navigation state stays in the App.
 #pragma once
 
 #include <string>
 #include <vector>
 
+#include "adapters/ui/sdl/tokens.hpp"
 #include "adapters/ui/sdl/ui.hpp"
+#include "core/domain/catalog.hpp"
 #include "core/domain/console.hpp"
 #include "core/domain/game.hpp"
 
@@ -24,23 +27,28 @@ void set_logo(SDL_Texture *logo);
 // glyphs and L1/R1 labels; layout_swaps mirrors the controller_layout remap bits.
 void set_controller_hints(bool playstation, int layout_swaps);
 
-constexpr int kTitleColumns = 5;
-constexpr int kTitleRows = 2;
-constexpr int kTitlesPerPage = kTitleColumns * kTitleRows;
-constexpr int kSearchVisible = 5;
+constexpr int kJumpPerPage = ui::tok::kHomeColumns;          // five full cards per page
+constexpr int kLowerPerPage = ui::tok::kHomeColumns - 1;     // one double-width card plus three singles
+constexpr int kConsolesPerPage = ui::tok::kConsolesColumns;  // 3-column Remote Play grid
+constexpr int kLibraryColumns = ui::tok::kLibraryColumns;    // shared grid; continuous vertical scroll
+constexpr int kSettingCategories = 4;
+
+// Number of complete 5-column card rows that fit between the pinned search/filter header and
+// the footer hints (or the keyboard overlay while it is open).
+int library_visible_rows(int screen_h, bool keyboard_open);
 
 struct Badges {
     bool game_pass = false;
     bool free_to_play = false;
     bool owned = false;
     bool early_access = false;
-    bool cloud_playable = true;
+    bool cloud_playable = false;
 };
 
 struct TitleTile {
     GameId game_id;
     ProductId product_id;
-    std::string name;  // store display name when loaded, else title id
+    std::string name;  // store display name when loaded, else descriptive fallback
     Badges badges;
     SDL_Texture *art = nullptr;       // lazy-loaded cover art (borrowed)
     SDL_Texture *hero_art = nullptr;  // lazy-loaded spotlight art (borrowed)
@@ -52,40 +60,126 @@ struct ConsoleTile {
     ConsoleStatus status = ConsoleStatus::Unavailable;
 };
 
-struct Home {
+enum class Overlay { None, Guide, Profile };
+
+constexpr int kConfirmNone = 0;
+constexpr int kConfirmQuit = 1;
+constexpr int kConfirmSignOut = 2;
+
+namespace shell_focus {
+constexpr int kGuide = 0;
+constexpr int kHome = 1;
+constexpr int kConsoles = 2;
+constexpr int kLibrary = 3;
+constexpr int kControllers = 4;
+constexpr int kProfile = 5;
+constexpr int kCount = 6;
+}  // namespace shell_focus
+
+namespace guide_focus {
+constexpr int kProfile = 0;
+constexpr int kLastPlayed = 1;
+constexpr int kHome = 2;
+constexpr int kLibrary = 3;
+constexpr int kConsoles = 4;
+constexpr int kRecent = 5;
+constexpr int kSearch = 6;
+constexpr int kBottomConsoles = 7;
+constexpr int kControllers = 8;
+constexpr int kSettings = 9;
+constexpr int kCount = 10;
+}  // namespace guide_focus
+
+namespace profile_focus {
+constexpr int kConsoles = 0;
+constexpr int kControllers = 1;
+constexpr int kSettings = 2;
+constexpr int kSearch = 3;
+constexpr int kSignOut = 4;
+constexpr int kCount = 5;
+}  // namespace profile_focus
+
+// Global shell state: header/profile, Guide/Profile overlays and modal confirmations.
+struct Shell {
     std::string gamertag, display_name, real_name;
     SDL_Texture *avatar = nullptr;
-    int tab = 0;         // active content tab: 0 = Cloud library, 1 = Consoles (Settings opens directly when selected)
-    int tab_cursor = 0;  // focused tab when focus == -2 (0 Cloud, 1 Consoles, 2 Settings)
-    std::vector<TitleTile> titles;      // filtered cloud titles for the active filter
-    std::vector<ConsoleTile> consoles;  // Remote Play consoles
-    int filter = 0;                     // 0 Recently played, 1 All, 2 Game Pass, 3 Free to play, 4 Owned
-    int filter_counts[5] = {0, 0, 0, 0, 0};
-    int total_titles = 0;
-    std::string search_query;  // remembered Search query shown in the integrated Cloud search field
-    int focus = 1;  // -5 search field, -4 console cards, -3 filters, -2 tabs, >=1 item
-    int console_card_focus = 0;
-    int saved_grid_focus = 1;
-    bool confirm_exit = false;
-    bool confirm_exit_session = false;
-    int dialog_focus = 1;
+    bool header_focused = false;
+    int header_cursor = shell_focus::kHome;
     bool pad_present = false;
     std::string pad_name;
     bool hint_pad = false;
     bool session_active = false;
+    Overlay overlay = Overlay::None;
+    int overlay_focus = guide_focus::kHome;
+    TitleTile last_played;
+    bool has_last_played = false;
+    int cloud_count = 0;
+    int console_count = 0;
+    int confirm = kConfirmNone;
+    bool confirm_session = false;
+    int dialog_focus = 1;  // 0 = confirm action, 1 = cancel
 };
 
-void home(ui::Ui &ui, const Home &h, bool pip = false);
+struct Home {
+    std::vector<TitleTile> titles;       // "Jump back in" (recent titles first)
+    std::vector<ConsoleTile> consoles;   // lower row: "Your consoles"
+    std::vector<TitleTile> featured;     // lower row fallback when no consoles
+    int focus = 1;                       // -2 header, -4 lower row, >=1 jump title (1-based)
+    int saved_jump_focus = 1;
+    int lower_focus = 0;                 // console or featured index
+};
+void home(ui::Ui &ui, const Home &h, const Shell &sh, bool pip = false);
+
+constexpr int kLibraryFocusFilters = -3;
+constexpr int kLibraryFocusSearch = -4;
+
+struct LibraryState {
+    std::vector<TitleTile> titles;  // cloud titles matching current query and filter facets
+    CatalogFilterMask filters = catalog_filter::kAll;
+    int facet_counts[6] = {0, 0, 0, 0, 0, 0};  // clamp 0..5: UI chip order
+    int filter_cursor = 0;                     // focused chip when focus == kLibraryFocusFilters
+    std::string query;                         // retained across Library exit/re-entry
+    bool keyboard_open = false;                // inline keyboard panel over the grid
+    int key_focus = 0;                         // flattened keyboard key index while open
+    int focus = 1;                             // -4 search, -3 filters, >=1 card (1-based)
+    int saved_focus = 1;
+    int scroll_row = 0;                        // first visible grid row
+};
+void library(ui::Ui &ui, const LibraryState &l, const Shell &sh, bool pip = false);
+
+struct ConsolesState {
+    std::vector<ConsoleTile> consoles;
+    int focus = 0;       // -2 header, >=0 console index
+    int saved_focus = 0;
+};
+void consoles(ui::Ui &ui, const ConsolesState &c, const Shell &sh, bool pip = false);
+
+// Settings categories: 0 Audio & video, 1 Streaming, 2 Input, 3 Account.
+enum SettingGroup : int { kGroupAudioVideo = 0, kGroupStreaming = 1, kGroupInput = 2, kGroupAccount = 3 };
 
 struct SettingRow {
     std::string label, value, help;
     bool action = false;  // OK triggers the action instead of cycling Left/Right
     ui::Icon icon = ui::Icon::Settings;
+    int group = kGroupAudioVideo;
+    int value_index = -1;  // >=0 renders a slider for continuous ranges
+    int value_count = 0;
+    bool toggle = false;   // boolean On/Off switch; other rows keep slider/choice rendering
 };
 
-// confirm_action: 0 = none, 1 = sign out confirmation, 2 = restore defaults confirmation.
-void settings(ui::Ui &ui, const std::vector<SettingRow> &rows, int focus, int confirm_action = 0,
-              int dialog_focus = 1, bool pip = false);
+struct SettingsState {
+    int focus = 0;           // global row index
+    int category = kGroupAudioVideo;
+    bool category_focus = false;
+    int confirm_action = 0;  // 0 none, 1 sign out, 2 restore defaults
+    int dialog_focus = 1;
+    bool pip = false;
+    bool hint_pad = false;
+};
+
+const char *setting_group_label(int group);
+void settings(ui::Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &v,
+              const Home *backdrop = nullptr, const Shell *backdrop_shell = nullptr);
 
 struct PairDevice {
     std::string name, address;
@@ -111,25 +205,10 @@ struct PairState {
     int confirm_focus = 1;            // 0 = Unpair, 1 = Cancel
     std::string confirm_name;
 };
-
-// Legacy webOS 4 only: in-app Bluetooth controller discovery/pairing.
 void pairing(ui::Ui &ui, const PairState &s, bool pip = false);
 
-struct SearchState {
-    std::string query;
-    std::vector<TitleTile> results;  // already filtered by query
-    int key_focus = 0;               // flattened on-screen keyboard index
-    int result_focus = -1;           // -1 = keyboard, >=0 = focused result row
-    int result_page = 0;
-    bool pad_present = false;
-    std::string pad_name;
-    bool hint_pad = false;
-};
-
-// Returns the key label at flattened index; empty string when out of range.
 // Keyboard rows: QWERTYUIOP / ASDFGHJKL / ZXCVBNM + DEL / SPACE + CLEAR + SEARCH.
 std::vector<std::vector<std::string>> keyboard_rows();
-void search(ui::Ui &ui, const SearchState &s, bool pip = false);
 
 void idle_warning(ui::Ui &ui, int seconds);
 // confirm_dialog: 0 = none, 1 = end session, 2 = quit app, 3 = restart Xbox (Remote Play only).
@@ -138,7 +217,7 @@ void stream_menu(ui::Ui &ui, int focus, bool hud_on, bool logs_on, const std::st
 // Transparent on-stream log overlay (caller clears to transparent first).
 void log_overlay(ui::Ui &ui, const std::vector<std::string> &lines);
 void stream_hint(ui::Ui &ui, const std::string &text);
-// Transparent overlay (caller clears to transparent first): hidden performance statistics box.
+// Transparent overlay (caller clears to transparent first): performance statistics box.
 void hud(ui::Ui &ui, const std::vector<std::string> &lines);
 
 // Floating bottom-right video window while browsing with a live session (PiP).
@@ -150,25 +229,80 @@ PipRect pip_rect(const ui::Ui &ui);
 // the fallback card when the hardware plane cannot be resized.
 void pip_overlay(ui::Ui &ui, const std::string &title, bool live, bool paused);
 
-// Pointer hit target ids registered with Ui::hover() while screens draw. Values encode the kind
-// in the range; the owning screen/app maps them back to navigation actions.
+// Pointer hit target ids registered with Ui::hover() while screens draw.
 namespace hit {
 constexpr int kNone = 0;
-constexpr int kTabBase = 100;             // + tab index (0 Cloud, 1 Consoles, 2 Settings)
-constexpr int kFilterBase = 110;          // + filter index
-constexpr int kSearchBox = 120;
-constexpr int kConsoleQuickBase = 130;    // + quick console index
-constexpr int kConsoleCardBase = 140;     // + console index
+constexpr int kTabBase = 100;             // semantic automation: 0 Home, 1 Consoles, 2 Settings
+constexpr int kFilterBase = 110;          // + Library filter chip index 0..5
+// Fixed control ids stay below kTitleBase. Title and console ranges are disjoint and sized so
+// large catalogs/console lists cannot collide with each other or with modal/menu targets.
+constexpr int kTitleBase = 10000;         // + absolute title index (Home/Library/search)
+constexpr int kTitleCapacity = 10000;     // reserved title indices: 10000..19999
+constexpr int kConsoleCardBase = 200000;  // + console/lower tile index
+constexpr int kConsoleCardCapacity = 1024;
 constexpr int kDialogConfirm = 150;
 constexpr int kDialogCancel = 151;
-constexpr int kSettingRowBase = 160;      // + setting row index (max ~15)
-constexpr int kPairRowBase = 200;         // + pairing row index (max ~20)
+constexpr int kSettingRowBase = 160;      // + global setting row index
+constexpr int kPairRowBase = 200;         // + pairing row index
 constexpr int kPairScan = 220;
-constexpr int kKeyboardBase = 230;        // + flattened keyboard key index (max ~30)
-constexpr int kStreamItemBase = 270;      // + stream menu item index (7)
-constexpr int kPip = 290;                 // floating PiP window (resume on click, blocks hit-through)
-constexpr int kTitleBase = 10000;         // + absolute title index in the current filtered list
-constexpr int kSearchResultBase = 1000000;  // + absolute search result index
+constexpr int kKeyboardBase = 230;        // + flattened keyboard key index
+constexpr int kStreamItemBase = 270;      // + stream menu item index
+constexpr int kPip = 290;
+constexpr int kSettingCategoryBase = 300; // + category index
+constexpr int kSettingClose = 310;
+constexpr int kHeaderGuide = 320;
+constexpr int kHeaderHome = 321;
+constexpr int kHeaderConsoles = 322;
+constexpr int kHeaderLibrary = 323;
+constexpr int kHeaderControllers = 324;
+constexpr int kHeaderProfile = 325;
+constexpr int kProfileRowBase = 330;      // + profile row (330..334)
+constexpr int kGuideProfile = 340;
+constexpr int kGuidePlay = 341;
+constexpr int kGuideRowBase = 350;        // + Guide nav row (350..354)
+constexpr int kGuideConsolesBottom = 360;
+constexpr int kGuideControllers = 361;
+constexpr int kGuideSettings = 362;
+constexpr int kGuideClose = 363;
+constexpr int kSearchField = 370;
+constexpr int kSearchClear = 371;
+// Overlay-only targets stay outside row, header and Guide ranges.
+constexpr int kProfileDismiss = 380;      // full-screen outside-click close target
+constexpr int kProfilePanel = 381;        // blank panel area: swallows clicks
+constexpr int kProfileClose = 382;        // profile close pill
+
+static_assert(kProfileDismiss < kProfileRowBase ||
+                  kProfileDismiss >= kProfileRowBase + profile_focus::kCount,
+              "profile dismiss must not alias a profile row hit");
+static_assert(kProfilePanel < kProfileRowBase ||
+                  kProfilePanel >= kProfileRowBase + profile_focus::kCount,
+              "profile panel must not alias a profile row hit");
+static_assert(kProfileClose < kProfileRowBase ||
+                  kProfileClose >= kProfileRowBase + profile_focus::kCount,
+              "profile close must not alias a profile row hit");
+static_assert(kProfileDismiss != kProfilePanel && kProfileDismiss != kProfileClose &&
+                  kProfilePanel != kProfileClose,
+              "profile overlay hit ids must be distinct");
+static_assert(kDialogConfirm != kDialogCancel && kDialogConfirm != kSettingClose &&
+                  kDialogCancel != kSettingClose && kSettingClose != kGuideClose &&
+                  kGuideClose != kProfileDismiss && kGuideClose != kProfilePanel &&
+                  kGuideClose != kProfileClose,
+              "overlay dismiss/close hit ids must be unique");
+static_assert(kTitleBase > kProfileClose, "title hit range must stay above fixed controls");
+static_assert(kConsoleCardBase >= kTitleBase + kTitleCapacity,
+              "console hit range must not alias title hit range");
+static_assert(kConsoleCardBase > kProfileClose, "console hit range must stay above fixed controls");
+static_assert(kDialogConfirm < kTitleBase && kDialogCancel < kTitleBase,
+              "dialog targets must stay outside the title/console ranges");
+static_assert(kSettingClose >= kSettingRowBase + 32,
+              "settings close must stay outside the dispatched setting row range");
+static_assert(kGuideClose < kGuideRowBase || kGuideClose >= kGuideRowBase + 5,
+              "guide close must not alias a Guide row hit");
+static_assert(kSettingClose < kSettingCategoryBase ||
+                  kSettingClose >= kSettingCategoryBase + kSettingCategories,
+              "settings close must not alias a category hit");
+static_assert(kProfileDismiss > kSearchClear && kProfileClose < kTitleBase,
+              "profile overlay ids must not alias earlier screen targets");
 }  // namespace hit
 
 void busy(ui::Ui &ui, const std::string &title, const std::string &detail, double t,

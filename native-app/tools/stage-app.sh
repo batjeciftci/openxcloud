@@ -3,18 +3,23 @@
 # Usage: tools/stage-app.sh [--preview] <version> <program> [extra files to put in media/...]
 #   <program> is the binary in build/tv-webos that appinfo.json's "main" launches directly
 #   (webOS ties Luna bus permissions to that executable, so no wrapper script).
-#   --preview (or PREVIEW_BUILD=1) replaces the staged icons with tools/preview/icon*.png.
+#   --preview (or PREVIEW_BUILD=1) stages the preview identity: app id
+#   io.github.batjeciftci.openxcloud.preview, title "OpenXCloud Preview", and the
+#   tools/preview/icon*.png icons with the diagonal PREVIEW badge. Only the staged
+#   build/stage/appinfo.json is patched; webos/app/appinfo.json stays the release manifest.
 #   <version> must be numeric; a legacy -preview suffix is stripped and enables preview mode.
 # Output: build/stage/ (wiped first). Every copy is its own command so `set -e` stops on any failure.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
 preview=${PREVIEW_BUILD:-0}
+preview_id=io.github.batjeciftci.openxcloud.preview
+preview_title="OpenXCloud Preview"
 args=()
 for arg in "$@"; do
     case "$arg" in
         --preview) preview=1 ;;
-        -h|--help) sed -n '2,6p' "$0"; exit 0 ;;
+        -h|--help) sed -n '2,11p' "$0"; exit 0 ;;
         --*) echo "stage-app.sh: unknown option: $arg" >&2; exit 2 ;;
         *) args+=("$arg") ;;
     esac
@@ -63,12 +68,15 @@ cp "$here"/licenses/* "$stage/licenses/"
 cp "$here/LICENSE" "$stage/licenses/xcloud-native-LICENSE.txt"
 cp "$here/LICENSE" "$stage/licenses/xbStreamTV-LICENSE.txt"
 cp "$here/THIRD_PARTY_NOTICES.md" "$stage/"
-python3 - "$stage/appinfo.json" "$version" "$program" <<'PY'
+python3 - "$stage/appinfo.json" "$version" "$program" "$preview" "$preview_id" "$preview_title" <<'PY'
 import json, sys
-path, version = sys.argv[1], sys.argv[2]
+path, version, program, preview, preview_id, preview_title = sys.argv[1:7]
 info = json.load(open(path))
 info["version"] = version
-info["main"] = "bin/" + sys.argv[3]
+info["main"] = "bin/" + program
+if preview == "1":
+    info["id"] = preview_id
+    info["title"] = preview_title
 json.dump(info, open(path, "w"), indent=4)
 PY
 

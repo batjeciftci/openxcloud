@@ -200,6 +200,7 @@ int Ui::text_px(int logical_size) const {
     else if (out_h_ > 0 && out_h_ < 800) d = 1.03f;
     int ps = std::max(1, static_cast<int>(std::lround(logical_size * d * k())));
     if (out_h_ > 0 && out_h_ < 1080 && logical_size >= 16 && ps < 14) ps = 14;
+    if (out_h_ > 0 && out_h_ < 1080 && logical_size >= 11 && ps < 11) ps = 11;
     return ps;
 }
 
@@ -217,11 +218,10 @@ void Ui::fill_px(int px, int py, int pw, int ph, Color c) {
     SDL_RenderFillRectF(ren_, &r);
 }
 
-// Anti-aliased white coverage mask, in output pixels: a rounded rect pw x ph with corner radius pr
-// or, with pt > 0, a ring pt thick around that rect (texture (pw + 2pt) x (ph + 2pt)).
-SDL_Texture *Ui::shape(int pw, int ph, int pr, int pt) {
+// Anti-aliased white coverage mask, in output pixels: a rounded rect pw x ph with corner radius pr.
+SDL_Texture *Ui::shape(int pw, int ph, int pr) {
     uint64_t key = (uint64_t(pw & 0xFFFF) << 48) | (uint64_t(ph & 0xFFFF) << 32) |
-                   (uint64_t(pr & 0xFFFF) << 16) | uint64_t(pt & 0xFFFF);
+                   (uint64_t(pr & 0xFFFF) << 16);
     if (auto it = shapes_.find(key); it != shapes_.end()) {
         shape_lru_.splice(shape_lru_.begin(), shape_lru_, it->second.lru);
         return it->second.tex;
@@ -234,7 +234,7 @@ SDL_Texture *Ui::shape(int pw, int ph, int pr, int pt) {
         }
         shape_lru_.pop_back();
     }
-    int W = pw + 2 * pt, H = ph + 2 * pt;
+    int W = pw, H = ph;
     // Signed distance to a rounded rect centred at (cx, cy) with half size (hw, hh) and radius r.
     auto sdf = [](double x, double y, double cx, double cy, double hw, double hh, double r) {
         double qx = std::abs(x - cx) - (hw - r), qy = std::abs(y - cy) - (hh - r);
@@ -247,14 +247,7 @@ SDL_Texture *Ui::shape(int pw, int ph, int pr, int pt) {
     for (int y = 0; y < H; y++)
         for (int x = 0; x < W; x++) {
             double fx = x + 0.5, fy = y + 0.5;
-            double cov;
-            if (pt == 0) {
-                cov = std::clamp(0.5 - sdf(fx, fy, cx, cy, pw / 2.0, ph / 2.0, r), 0.0, 1.0);
-            } else {
-                double outer = std::clamp(0.5 - sdf(fx, fy, cx, cy, W / 2.0, H / 2.0, r + pt), 0.0, 1.0);
-                double inner = std::clamp(0.5 - sdf(fx, fy, cx, cy, pw / 2.0, ph / 2.0, r), 0.0, 1.0);
-                cov = std::max(0.0, outer - inner);
-            }
+            double cov = std::clamp(0.5 - sdf(fx, fy, cx, cy, pw / 2.0, ph / 2.0, r), 0.0, 1.0);
             px[static_cast<size_t>(y) * W + x] = (uint32_t(std::lround(cov * 255)) << 24) | 0xFFFFFF;
         }
     SDL_Texture *t = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, W, H);
@@ -327,13 +320,6 @@ bool Ui::hit_center(int id, int &x, int &y) const {
     return false;
 }
 
-void Ui::outline(int x, int y, int w, int h, int t, Color c) {
-    fill(x, y, w, t, c);
-    fill(x, y + h - t, w, t, c);
-    fill(x, y + t, t, h - 2 * t, c);
-    fill(x + w - t, y + t, t, h - 2 * t, c);
-}
-
 void Ui::glyph(Glyph g, int cx, int cy, int size, Color c) {
     int kind = static_cast<int>(g);
     SDL_Texture *t = nullptr;
@@ -395,7 +381,7 @@ void Ui::rounded(int x, int y, int w, int h, int r, Color c) {
     float sc = k();
     int pw = static_cast<int>(std::lround(d.w * sc)), ph = static_cast<int>(std::lround(d.h * sc));
     if (pw <= 0 || ph <= 0) return;
-    draw_shape(shape(pw, ph, static_cast<int>(std::lround(r * sc)), 0), d, c);
+    draw_shape(shape(pw, ph, static_cast<int>(std::lround(r * sc))), d, c);
 }
 
 DecodedImage decode_image(const std::string &bytes) {
@@ -427,11 +413,19 @@ SDL_Texture *Ui::load_image_rgba(const uint8_t *rgba, int w, int h) {
     return tex;
 }
 
-SDL_Texture *Ui::load_image(const std::string &bytes, bool circle, int corner_radius) {
+namespace {
+SDL_Texture *load_image_common(Ui &ui, const std::string &bytes, bool circle, int corner_radius, bool white) {
     DecodedImage im = decode_image(bytes);
     if (im.rgba.empty()) {
         LOGW("ui", "Image decode failed");
         return nullptr;
+    }
+    if (white) {
+        for (size_t i = 0; i + 3 < im.rgba.size(); i += 4) {
+            im.rgba[i] = 255;
+            im.rgba[i + 1] = 255;
+            im.rgba[i + 2] = 255;
+        }
     }
     if (circle) {
         // Centre-crop to a square first so the circle stays circular and the image is not distorted.
@@ -469,7 +463,16 @@ SDL_Texture *Ui::load_image(const std::string &bytes, bool circle, int corner_ra
             }
         }
     }
-    return load_image_rgba(im.rgba.data(), im.width, im.height);
+    return ui.load_image_rgba(im.rgba.data(), im.width, im.height);
+}
+}  // namespace
+
+SDL_Texture *Ui::load_image(const std::string &bytes, bool circle, int corner_radius) {
+    return load_image_common(*this, bytes, circle, corner_radius, false);
+}
+
+SDL_Texture *Ui::load_image_white(const std::string &bytes, bool circle, int corner_radius) {
+    return load_image_common(*this, bytes, circle, corner_radius, true);
 }
 
 void Ui::image(SDL_Texture *tex, int x, int y, int w, int h) {
@@ -655,16 +658,44 @@ inline float sdf_tri(float u, float v, float ax, float ay, float bx, float by, f
 }
 float icon_sdf(Icon ic, float u, float v) {
     switch (ic) {
+        case Icon::Home: {
+            float roof = sdf_tri(u, v, 0.0f, -0.66f, -0.72f, 0.02f, 0.72f, 0.02f);
+            float body = sdf_box(u, v, 0.0f, 0.26f, 0.48f, 0.42f, 0.08f);
+            float door = sdf_box(u, v, 0.0f, 0.48f, 0.14f, 0.24f, 0.04f);
+            return std::max(std::min(roof, body), -door);
+        }
         case Icon::Cloud: {
             float d = std::min({sdf_circle(u, v, -0.38f, 0.14f, 0.32f), sdf_circle(u, v, 0.04f, -0.12f, 0.44f),
                                 sdf_circle(u, v, 0.42f, 0.14f, 0.30f), sdf_box(u, v, 0.0f, 0.30f, 0.66f, 0.26f, 0.25f)});
             return d;
         }
         case Icon::Console: {
-            float d = sdf_box(u, v, 0.0f, 0.0f, 0.52f, 0.62f, 0.20f);
-            float slot = sdf_box(u, v, -0.10f, -0.02f, 0.28f, 0.055f, 0.05f);
-            float led = sdf_circle(u, v, 0.30f, -0.02f, 0.075f);
-            return std::max(d, -std::min(slot, led));
+            // Generic console silhouette: rounded body with front slot and status LED.
+            float body = sdf_box(u, v, 0.0f, 0.02f, 0.64f, 0.40f, 0.15f);
+            float slot = sdf_box(u, v, -0.12f, -0.05f, 0.28f, 0.06f, 0.04f);
+            float led = sdf_circle(u, v, 0.34f, -0.05f, 0.065f);
+            return std::max(body, -std::min(slot, led));
+        }
+        case Icon::XboxSeriesX: {
+            // Tall tower with a circular top vent and front port.
+            float body = sdf_box(u, v, 0.0f, 0.0f, 0.34f, 0.68f, 0.09f);
+            float vent = std::abs(sdf_circle(u, v, 0.0f, -0.30f, 0.16f)) - 0.045f;
+            float slot = sdf_box(u, v, 0.0f, 0.46f, 0.18f, 0.045f, 0.03f);
+            return std::max(body, -std::min(vent, slot));
+        }
+        case Icon::XboxSeriesS: {
+            // Compact box with a large circular vent.
+            float body = sdf_box(u, v, 0.0f, 0.0f, 0.56f, 0.34f, 0.10f);
+            float vent = std::abs(sdf_circle(u, v, -0.10f, 0.0f, 0.15f)) - 0.045f;
+            float dot = sdf_circle(u, v, 0.34f, 0.0f, 0.055f);
+            return std::max(body, -std::min(vent, dot));
+        }
+        case Icon::XboxOne: {
+            // Wide horizontal console with a split front seam.
+            float body = sdf_box(u, v, 0.0f, 0.0f, 0.78f, 0.20f, 0.05f);
+            float seam = sdf_box(u, v, 0.0f, 0.01f, 0.58f, 0.025f, 0.01f);
+            float dot = sdf_circle(u, v, 0.58f, 0.01f, 0.035f);
+            return std::max(body, -std::min(seam, dot));
         }
         case Icon::Search:
             return std::min(std::abs(sdf_circle(u, v, -0.18f, -0.18f, 0.44f)) - 0.105f,
@@ -855,6 +886,24 @@ float icon_sdf(Icon ic, float u, float v) {
             float dn2 = sdf_seg(u, v, 0.42f, 0.28f, -0.38f, -0.26f) - 0.065f;
             return std::min({stem, up1, up2, dn1, dn2});
         }
+        case Icon::Library: {
+            float d = sdf_box(u, v, -0.46f, 0.0f, 0.115f, 0.66f, 0.06f);
+            d = std::min(d, sdf_box(u, v, -0.14f, 0.0f, 0.115f, 0.50f, 0.06f));
+            d = std::min(d, sdf_box(u, v, 0.18f, 0.0f, 0.115f, 0.62f, 0.06f));
+            d = std::min(d, sdf_box(u, v, 0.48f, 0.0f, 0.115f, 0.72f, 0.06f));
+            return d;
+        }
+        case Icon::Clock: {
+            float ring = std::abs(sdf_circle(u, v, 0.0f, 0.0f, 0.58f)) - 0.085f;
+            float h1 = sdf_seg(u, v, 0.0f, 0.0f, 0.0f, -0.34f) - 0.075f;
+            float h2 = sdf_seg(u, v, 0.0f, 0.0f, 0.28f, 0.12f) - 0.075f;
+            return std::min({ring, h1, h2});
+        }
+        case Icon::Close: {
+            float a = sdf_seg(u, v, -0.52f, -0.52f, 0.52f, 0.52f) - 0.105f;
+            float b = sdf_seg(u, v, -0.52f, 0.52f, 0.52f, -0.52f) - 0.105f;
+            return std::min(a, b);
+        }
     }
     return 1.0f;
 }
@@ -891,15 +940,6 @@ void Ui::icon(Icon ic, int cx, int cy, int size, Color c) {
     draw_shape(t, dst, c);
 }
 
-void Ui::focus_ring(int x, int y, int w, int h, int radius, int t, Color c) {
-    // Ring around the box (x, y, w, h): its inner edge is the box's own rounded outline.
-    SDL_FRect box = snap(x, y, w, h);
-    float sc = k();
-    int pw = static_cast<int>(std::lround(box.w * sc)), ph = static_cast<int>(std::lround(box.h * sc));
-    int pt = std::max(1, static_cast<int>(std::lround(t * sc)));
-    SDL_FRect d{box.x - pt / sc, box.y - pt / sc, box.w + 2 * pt / sc, box.h + 2 * pt / sc};
-    draw_shape(shape(pw, ph, static_cast<int>(std::lround(radius * sc)), pt), d, c);
-}
 
 SDL_Texture *Ui::spinner_texture() {
     if (spinner_tex_) return spinner_tex_;
@@ -996,19 +1036,18 @@ int Ui::line_height(int size, Weight w) {
 }
 
 int Ui::measure(const std::string &s, int size, Weight w, int tracking) {
+    const char *tr = i18n::tr(s.c_str());
+    if (tr != s.c_str()) return measure_raw(std::string(tr), size, w, tracking);
+    return measure_raw(s, size, w, tracking);
+}
+
+int Ui::measure_raw(const std::string &s, int size, Weight w, int tracking) {
     float sc = k();
     int ps = text_px(size);
     int tracking_px = static_cast<int>(std::lround(tracking * sc));
-    const char *tr = i18n::tr(s.c_str());
-    std::string tmp;
-    const std::string *use = &s;
-    if (tr != s.c_str()) {
-        tmp = tr;
-        use = &tmp;
-    }
-    std::string key = text_key(ps, w, tracking_px, *use);
+    std::string key = text_key(ps, w, tracking_px, s);
     if (auto it = measure_cache_.find(key); it != measure_cache_.end()) return it->second;
-    int width = static_cast<int>(std::lround(font(w).layout(*use, ps, true, tracking_px).w / sc));
+    int width = static_cast<int>(std::lround(font(w).layout(s, ps, true, tracking_px).w / sc));
     if (measure_cache_.size() > 8192) measure_cache_.clear();
     measure_cache_.emplace(std::move(key), width);
     return width;
@@ -1017,14 +1056,14 @@ int Ui::measure(const std::string &s, int size, Weight w, int tracking) {
 int Ui::text(const std::string &s, int x, int y, int size, Color c, Weight w, Align align, int tracking) {
     if (s.empty()) return 0;
     const char *tr = i18n::tr(s.c_str());
-    std::string tmp;
-    const std::string *use = &s;
-    if (tr != s.c_str()) {
-        tmp = tr;
-        use = &tmp;
-    }
+    if (tr != s.c_str()) return text_raw(std::string(tr), x, y, size, c, w, align, tracking);
+    return text_raw(s, x, y, size, c, w, align, tracking);
+}
+
+int Ui::text_raw(const std::string &s, int x, int y, int size, Color c, Weight w, Align align, int tracking) {
+    if (s.empty()) return 0;
     float sc = k();
-    Cached &t = render(*use, size, w, static_cast<int>(std::lround(tracking * sc)));
+    Cached &t = render(s, size, w, static_cast<int>(std::lround(tracking * sc)));
     if (!t.tex || t.w <= 0 || t.h <= 0) return 0;
     float lw = t.w / sc;  // texture is in output pixels
     float lx = x;
@@ -1044,7 +1083,7 @@ bool Ui::qr(const std::string &data, int x, int y, int size) {
         return false;
     int n = qrcodegen_getSize(code.data());
     int quiet = 3;
-    rounded(x, y, size, size, 16, colors::kWhite);
+    rounded(x, y, size, size, 16, Color{255, 255, 255});
     // Whole output pixels per module keeps it crisp at any scale.
     float sc = k();
     int psize = static_cast<int>(size * sc);
@@ -1055,7 +1094,7 @@ bool Ui::qr(const std::string &data, int x, int y, int size) {
     for (int r = 0; r < n; r++)
         for (int c = 0; c < n; c++)
             if (qrcodegen_getModule(code.data(), c, r))
-                fill_px(ox + (quiet + c) * module, oy + (quiet + r) * module, module, module, colors::kBlack);
+                fill_px(ox + (quiet + c) * module, oy + (quiet + r) * module, module, module, Color{0, 0, 0});
     return true;
 }
 
