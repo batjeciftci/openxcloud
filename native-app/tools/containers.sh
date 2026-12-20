@@ -55,7 +55,10 @@ tv_up() {
     drop "$tv_name"
     build_image tv.Containerfile "$tv_image"
     mkdir -p "$here/dist" "$tv_state"
-    local args=(-d --name "$tv_name" -v "$tv_state:/root/.local/share/beanjar" -v "$here/dist:/ipk:ro")
+    # bwrap cannot mount /proc in this rootless container, so the media helper needs --no-sandbox
+    # for NDL video to reach Beanjar's software decoder and capture.
+    local args=(-d --name "$tv_name" -e "MEDIA_SANDBOX=${XC_MEDIA_SANDBOX:-off}"
+        -v "$tv_state:/root/.local/share/beanjar" -v "$here/dist:/ipk:ro")
     [[ -d /dev/dri ]] && args+=(--device /dev/dri)
     local link=${XC_TV_LINK:-nat}
     if [[ $link == nat && -e /dev/net/tun ]]; then
