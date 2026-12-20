@@ -114,6 +114,34 @@ AxisLayout resolve_axis_layout(const AxisRoleSpecs &axes, AxisLayout fallback) {
     return fallback;
 }
 
+bool axis_layout_rest_evidence(const AxisRoleSpecs &axes, AxisLayout &layout) {
+    if (!axes.rx.present || !axes.ry.present || !axes.z.present || !axes.rz.present) return false;
+    auto centered = [](const AxisSpec &axis) {
+        if (axis.maximum <= axis.minimum) return false;
+        const int center = axis.minimum + (axis.maximum - axis.minimum + 1) / 2;
+        const int tolerance = std::max(1, (axis.maximum - axis.minimum) / 8);
+        return std::abs(axis.value - center) <= tolerance;
+    };
+    auto at_low_rest = [](const AxisSpec &axis) {
+        if (axis.maximum <= axis.minimum) return false;
+        const int tolerance = std::max(1, (axis.maximum - axis.minimum) / 8);
+        return std::abs(axis.value - axis.minimum) <= tolerance;
+    };
+    const bool rx_centered = centered(axes.rx) && centered(axes.ry);
+    const bool ry_centered = centered(axes.z) && centered(axes.rz);
+    const bool rx_low = at_low_rest(axes.rx) && at_low_rest(axes.ry);
+    const bool ry_low = at_low_rest(axes.z) && at_low_rest(axes.rz);
+    if (rx_centered && ry_low) {
+        layout = AxisLayout::Standard;
+        return true;
+    }
+    if (ry_centered && rx_low) {
+        layout = AxisLayout::Swapped;
+        return true;
+    }
+    return false;
+}
+
 AnalogState map_analog_axes(const AxisRoleSpecs &axes, AxisLayout layout, bool lt_digital, bool rt_digital) {
     AnalogState out;
     out.lx = normalize_stick(axes.x, axes.x.value);
@@ -156,9 +184,9 @@ bool apply_runtime_axis_range(AxisSpec &axis, int minimum, int maximum, int curr
     return axis.present;
 }
 
-uint16_t map_buttons(const ButtonBits &in, bool legacy_ps_hid) {
+uint16_t map_buttons(const ButtonBits &in, ButtonLayout layout) {
     uint16_t buttons = 0;
-    if (legacy_ps_hid) {
+    if (layout == ButtonLayout::LegacyPlayStation) {
         if (in.south) buttons |= GamepadButton::kX;
         if (in.east) buttons |= GamepadButton::kA;
         if (in.c) buttons |= GamepadButton::kB;
@@ -173,8 +201,8 @@ uint16_t map_buttons(const ButtonBits &in, bool legacy_ps_hid) {
     } else {
         if (in.south) buttons |= GamepadButton::kA;
         if (in.east) buttons |= GamepadButton::kB;
-        if (in.north) buttons |= GamepadButton::kY;
-        if (in.west) buttons |= GamepadButton::kX;
+        if (in.north) buttons |= layout == ButtonLayout::GenericHid ? GamepadButton::kX : GamepadButton::kY;
+        if (in.west) buttons |= layout == ButtonLayout::GenericHid ? GamepadButton::kY : GamepadButton::kX;
         if (in.tl) buttons |= GamepadButton::kLB;
         if (in.tr) buttons |= GamepadButton::kRB;
         if (in.select) buttons |= GamepadButton::kView;

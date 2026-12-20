@@ -67,14 +67,14 @@ namespace {
 
 struct DeviceInfo {
     std::string path, name;
-    bool legacy_ps_hid = false;
+    evdev::ButtonLayout buttons = evdev::ButtonLayout::Standard;
 };
 
 struct Slot {
     int index = 0;
     int fd = -1;
     std::string path, name;
-    bool legacy_ps_hid = false;
+    evdev::ButtonLayout buttons = evdev::ButtonLayout::Standard;
     evdev::AxisSpec axes[ABS_MAX + 1];
     bool axis_range_rejected[ABS_MAX + 1] = {};
     bool keys[KEY_MAX + 1] = {};
@@ -87,7 +87,7 @@ struct Slot {
     std::chrono::steady_clock::time_point last_spike_log{};
 };
 
-bool evdev_gamepad_caps(int fd, const std::string &name, bool *legacy_ps_hid = nullptr) {
+bool evdev_gamepad_caps(int fd, const std::string &name, evdev::ButtonLayout *layout = nullptr) {
     uint8_t keys[(KEY_MAX / 8) + 1] = {};
     uint8_t axes[(ABS_MAX / 8) + 1] = {};
     bool ok_key = ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys) >= 0;
@@ -97,8 +97,15 @@ bool evdev_gamepad_caps(int fd, const std::string &name, bool *legacy_ps_hid = n
     // Capabilities, not names or USB IDs, identify a pad; XInput dongles often expose only
     // "Microsoft X-Box 360 pad" (045e:028e) and generic Bluetooth pads use arbitrary names.
     bool gamepad = bit(keys, BTN_SOUTH) && (bit(axes, ABS_X) || bit(axes, ABS_Y));
-    if (legacy_ps_hid)
-        *legacy_ps_hid = gamepad && is_playstation_gamepad(name) && bit(keys, BTN_C);
+    // hid-generic maps HID gamepad buttons sequentially onto BTN_SOUTH..BTN_C..; positional
+    // drivers (xpad, hid-playstation, hid-nintendo) do not expose BTN_C.
+    if (layout) {
+        if (gamepad && bit(keys, BTN_C))
+            *layout = is_playstation_gamepad(name) ? evdev::ButtonLayout::LegacyPlayStation
+                                                   : evdev::ButtonLayout::GenericHid;
+        else
+            *layout = evdev::ButtonLayout::Standard;
+    }
     return gamepad;
 }
 
@@ -121,11 +128,11 @@ std::vector<DeviceInfo> scan_gamepads() {
         char name_buf[256] = {};
         if (ioctl(fd, EVIOCGNAME(sizeof name_buf - 1), name_buf) < 0) name_buf[0] = '\0';
         std::string name = name_buf;
-        bool legacy_ps = false;
-        bool gamepad = !is_remote_input_name(name) && evdev_gamepad_caps(fd, name, &legacy_ps);
+        evdev::ButtonLayout buttons = evdev::ButtonLayout::Standard;
+        bool gamepad = !is_remote_input_name(name) && evdev_gamepad_caps(fd, name, &buttons);
         close(fd);
         if (!gamepad) continue;
-        out.push_back({path, name, legacy_ps});
+        out.push_back({path, name, buttons});
     }
     return out;
 }
@@ -189,7 +196,7 @@ bool resync_slot(Slot &s) {
     return true;
 }
 
-void update_axis_layout(Slot &s, bool log_change) {
+void update_axis_layout(Slot &s, bool log_change, bool allow_rest) {
     if (s.layout_resolved) return;
     evdev::AxisRoleSpecs specs;
     specs.x = s.axes[ABS_X];
@@ -201,8 +208,11 @@ void update_axis_layout(Slot &s, bool log_change) {
     specs.gas = s.axes[ABS_GAS];
     specs.brake = s.axes[ABS_BRAKE];
     evdev::AxisLayout chosen = s.layout;
-    if (!evdev::axis_layout_evidence(specs, chosen)) {
-        s.layout = evdev::axis_layout_hint(s.legacy_ps_hid);
+    bool resolved = evdev::axis_layout_evidence(specs, chosen);
+    if (!resolved && allow_rest && s.buttons == evdev::ButtonLayout::GenericHid)
+        resolved = evdev::axis_layout_rest_evidence(specs, chosen);
+    if (!resolved) {
+        s.layout = evdev::axis_layout_hint(s.buttons);
         return;
     }
     const bool changed = chosen != s.layout;
@@ -214,7 +224,7 @@ void update_axis_layout(Slot &s, bool log_change) {
 }
 
 GamepadState rebuild(Slot &s) {
-    update_axis_layout(s, true);
+    update_axis_layout(s, true, false);
     auto keybit = [&](int code) { return code >= 0 && code <= KEY_MAX && s.keys[code]; };
     auto has_axis = [&](int code) { return code >= 0 && code <= ABS_MAX && s.axes[code].present; };
     GamepadState p;
@@ -240,7 +250,7 @@ GamepadState rebuild(Slot &s) {
     bits.dpad_right = keybit(BTN_DPAD_RIGHT);
     bits.hat_x = has_axis(ABS_HAT0X) ? s.axes[ABS_HAT0X].value : 0;
     bits.hat_y = has_axis(ABS_HAT0Y) ? s.axes[ABS_HAT0Y].value : 0;
-    p.buttons = evdev::map_buttons(bits, s.legacy_ps_hid);
+    p.buttons = evdev::map_buttons(bits, s.buttons);
 
     evdev::AxisRoleSpecs axes;
     axes.x = s.axes[ABS_X];
@@ -251,8 +261,9 @@ GamepadState rebuild(Slot &s) {
     axes.rz = s.axes[ABS_RZ];
     axes.gas = s.axes[ABS_GAS];
     axes.brake = s.axes[ABS_BRAKE];
-    const int lt_btn = s.legacy_ps_hid ? BTN_TL : BTN_TL2;
-    const int rt_btn = s.legacy_ps_hid ? BTN_TR : BTN_TR2;
+    const bool legacy_ps = s.buttons == evdev::ButtonLayout::LegacyPlayStation;
+    const int lt_btn = legacy_ps ? BTN_TL : BTN_TL2;
+    const int rt_btn = legacy_ps ? BTN_TR : BTN_TR2;
     const evdev::AnalogState analog =
         evdev::map_analog_axes(axes, s.layout, keybit(lt_btn), keybit(rt_btn));
     p.lx = analog.lx;
@@ -272,9 +283,9 @@ bool init_slot(Slot &s) {
     memset(s.keys, 0, sizeof s.keys);
     if (!read_axes(s.fd, s.axes)) return false;
     if (!read_keys(s.fd, s.keys)) return false;
-    s.layout = evdev::axis_layout_hint(s.legacy_ps_hid);
+    s.layout = evdev::axis_layout_hint(s.buttons);
     s.layout_resolved = false;
-    update_axis_layout(s, false);
+    update_axis_layout(s, false, true);
     return true;
 }
 
@@ -328,16 +339,18 @@ void EvdevGamepad::loop() {
             slot.fd = fd;
             slot.path = d.path;
             slot.name = d.name;
-            slot.legacy_ps_hid = d.legacy_ps_hid;
+            slot.buttons = d.buttons;
             if (!init_slot(slot)) {
                 close(fd);
                 continue;
             }
             slot.last = rebuild(slot);
             slot.have_last = true;
+            const char *remap = slot.buttons == evdev::ButtonLayout::LegacyPlayStation ? ", legacy PS HID remap"
+                                : slot.buttons == evdev::ButtonLayout::GenericHid ? ", generic HID remap"
+                                                                                  : "";
             LOGI("input", "Gamepad %d opened: %s (%s%s, layout=%s)", slot.index, slot.path.c_str(),
-                 slot.name.c_str(), slot.legacy_ps_hid ? ", legacy PS HID remap" : "",
-                 evdev::axis_layout_name(slot.layout));
+                 slot.name.c_str(), remap, evdev::axis_layout_name(slot.layout));
             if (cb_) cb_(slot.index, slot.last, true, slot.name);
             slots.push_back(std::move(slot));
         }

@@ -84,6 +84,43 @@ static void test_evdev_axis_mapping() {
     CHECK(evdev::resolve_axis_layout(legacy, evdev::AxisLayout::Swapped) == evdev::AxisLayout::Swapped);
     CHECK(evdev::resolve_axis_layout(legacy, evdev::AxisLayout::Standard) == evdev::AxisLayout::Standard);
 
+    // Neutral-rest calibration distinguishes unipolar generic HID layouts at device open.
+    // Runtime must call this only for the initial kernel snapshot, never during gameplay.
+    evdev::AxisLayout rest_layout = evdev::AxisLayout::Swapped;
+    CHECK(evdev::axis_layout_rest_evidence(standard, rest_layout));
+    CHECK_EQ(rest_layout, evdev::AxisLayout::Standard);
+    evdev::AxisRoleSpecs swapped_rest = standard;
+    swapped_rest.rx.value = 0;
+    swapped_rest.ry.value = 0;
+    swapped_rest.z.value = 128;
+    swapped_rest.rz.value = 128;
+    rest_layout = evdev::AxisLayout::Standard;
+    CHECK(evdev::axis_layout_rest_evidence(swapped_rest, rest_layout));
+    CHECK_EQ(rest_layout, evdev::AxisLayout::Swapped);
+    evdev::AxisRoleSpecs drifted_rest = swapped_rest;
+    drifted_rest.rx.value = 8;
+    drifted_rest.ry.value = 12;
+    drifted_rest.z.value = 142;
+    drifted_rest.rz.value = 117;
+    rest_layout = evdev::AxisLayout::Standard;
+    CHECK(evdev::axis_layout_rest_evidence(drifted_rest, rest_layout));
+    CHECK_EQ(rest_layout, evdev::AxisLayout::Swapped);
+    evdev::AxisRoleSpecs ambiguous_rest = standard;
+    ambiguous_rest.z.value = 128;
+    ambiguous_rest.rz.value = 128;
+    rest_layout = evdev::AxisLayout::Swapped;
+    CHECK(!evdev::axis_layout_rest_evidence(ambiguous_rest, rest_layout));
+    CHECK_EQ(rest_layout, evdev::AxisLayout::Swapped);
+    evdev::AxisRoleSpecs all_low = standard;
+    all_low.rx.value = all_low.ry.value = 0;
+    CHECK(!evdev::axis_layout_rest_evidence(all_low, rest_layout));
+    evdev::AxisRoleSpecs missing_pair = standard;
+    missing_pair.rz = {};
+    CHECK(!evdev::axis_layout_rest_evidence(missing_pair, rest_layout));
+    CHECK_EQ(evdev::axis_layout_hint(evdev::ButtonLayout::Standard), evdev::AxisLayout::Standard);
+    CHECK_EQ(evdev::axis_layout_hint(evdev::ButtonLayout::GenericHid), evdev::AxisLayout::Standard);
+    CHECK_EQ(evdev::axis_layout_hint(evdev::ButtonLayout::LegacyPlayStation), evdev::AxisLayout::Swapped);
+
     // Uninitialized kernel axes (all zero) keep the fallback unchanged.
     evdev::AxisRoleSpecs blank;
     blank.rx = evdev::make_axis_spec(0, 255, 0);
@@ -252,23 +289,41 @@ static void test_evdev_axis_mapping() {
     modern_buttons.select = modern_buttons.start = modern_buttons.mode = true;
     modern_buttons.thumbl = modern_buttons.thumbr = true;
     modern_buttons.dpad_up = modern_buttons.dpad_down = modern_buttons.dpad_left = modern_buttons.dpad_right = true;
-    CHECK_EQ(evdev::map_buttons(modern_buttons, false),
+    CHECK_EQ(evdev::map_buttons(modern_buttons, evdev::ButtonLayout::Standard),
              uint16_t(GamepadButton::kA | GamepadButton::kB | GamepadButton::kX | GamepadButton::kY |
                       GamepadButton::kLB | GamepadButton::kRB | GamepadButton::kView | GamepadButton::kMenu |
                       GamepadButton::kGuide | GamepadButton::kLS | GamepadButton::kRS | GamepadButton::kUp |
                       GamepadButton::kDown | GamepadButton::kLeft | GamepadButton::kRight));
+    // hid-generic sequential buttons 4/5 are Linux BTN_X/BTN_Y (north/west); unlike positional
+    // drivers they map to X/Y, fixing X/Y on generic Bluetooth/Android gamepads.
+    evdev::ButtonBits generic_buttons;
+    generic_buttons.south = generic_buttons.east = generic_buttons.north = generic_buttons.west = true;
+    generic_buttons.tl = generic_buttons.tr = true;
+    generic_buttons.select = generic_buttons.start = generic_buttons.mode = true;
+    generic_buttons.thumbl = generic_buttons.thumbr = true;
+    CHECK_EQ(evdev::map_buttons(generic_buttons, evdev::ButtonLayout::GenericHid),
+             uint16_t(GamepadButton::kA | GamepadButton::kB | GamepadButton::kX | GamepadButton::kY |
+                      GamepadButton::kLB | GamepadButton::kRB | GamepadButton::kView | GamepadButton::kMenu |
+                      GamepadButton::kGuide | GamepadButton::kLS | GamepadButton::kRS));
+    evdev::ButtonBits north_west;
+    north_west.north = north_west.west = true;
+    CHECK_EQ(evdev::map_buttons(north_west, evdev::ButtonLayout::Standard),
+             uint16_t(GamepadButton::kY | GamepadButton::kX));
+    CHECK_EQ(evdev::map_buttons(north_west, evdev::ButtonLayout::GenericHid),
+             uint16_t(GamepadButton::kX | GamepadButton::kY));
     evdev::ButtonBits legacy_buttons;
     legacy_buttons.south = legacy_buttons.east = legacy_buttons.c = legacy_buttons.north = true;
     legacy_buttons.west = legacy_buttons.z = legacy_buttons.tl2 = legacy_buttons.tr2 = true;
     legacy_buttons.select = legacy_buttons.start = legacy_buttons.mode = true;
-    CHECK_EQ(evdev::map_buttons(legacy_buttons, true),
+    CHECK_EQ(evdev::map_buttons(legacy_buttons, evdev::ButtonLayout::LegacyPlayStation),
              uint16_t(GamepadButton::kX | GamepadButton::kA | GamepadButton::kB | GamepadButton::kY |
                       GamepadButton::kLB | GamepadButton::kRB | GamepadButton::kView | GamepadButton::kMenu |
                       GamepadButton::kLS | GamepadButton::kRS | GamepadButton::kGuide));
     evdev::ButtonBits hat;
     hat.hat_x = -1;
     hat.hat_y = 1;
-    CHECK_EQ(evdev::map_buttons(hat, false), uint16_t(GamepadButton::kLeft | GamepadButton::kDown));
+    CHECK_EQ(evdev::map_buttons(hat, evdev::ButtonLayout::Standard),
+             uint16_t(GamepadButton::kLeft | GamepadButton::kDown));
 
     // Analog axis wins over duplicate digital trigger bits; digital is only a no-axis fallback.
     CHECK_EQ(evdev::resolve_trigger(uint16_t(20000), true, true), uint16_t(20000));

@@ -33,6 +33,12 @@ enum class AxisLayout {
     AndroidBluetooth,  // right stick ABS_Z/ABS_RZ, triggers ABS_BRAKE/ABS_GAS (Bluetooth Xbox/Android)
 };
 
+enum class ButtonLayout {
+    Standard,           // positional Linux gamepad codes (xpad, hid-playstation, hid-nintendo)
+    GenericHid,         // hid-generic sequential HID buttons (A, B, X, Y order)
+    LegacyPlayStation,  // webOS 4 uhid sequential PlayStation button order
+};
+
 const char *axis_layout_name(AxisLayout layout);
 
 struct AxisRoleSpecs {
@@ -44,8 +50,8 @@ struct AnalogState {
     uint16_t lt = 0, rt = 0;
 };
 
-inline AxisLayout axis_layout_hint(bool legacy_ps_hid) {
-    return legacy_ps_hid ? AxisLayout::Swapped : AxisLayout::Standard;
+inline AxisLayout axis_layout_hint(ButtonLayout buttons) {
+    return buttons == ButtonLayout::LegacyPlayStation ? AxisLayout::Swapped : AxisLayout::Standard;
 }
 
 // True when static capability/range evidence identifies one layout (Bluetooth/Android
@@ -55,6 +61,12 @@ bool axis_layout_evidence(const AxisRoleSpecs &axes, AxisLayout &layout);
 // Applies static evidence over `fallback`; all-unipolar controllers keep the device hint
 // instead of letting a controller held at open latch a wrong layout.
 AxisLayout resolve_axis_layout(const AxisRoleSpecs &axes, AxisLayout fallback);
+
+// One-time neutral-rest calibration for generic hid-input pads whose all-unipolar ranges
+// cannot distinguish sticks from triggers. Only initial kernel snapshots may use this;
+// callers must never re-evaluate it during gameplay. Returns false unless one axis pair is
+// clearly centred and the other clearly at its low rest position.
+bool axis_layout_rest_evidence(const AxisRoleSpecs &axes, AxisLayout &layout);
 
 // Maps left stick, right stick and triggers for the resolved layout, including digital trigger
 // fallback when no analog trigger axis is present.
@@ -76,9 +88,9 @@ struct ButtonBits {
     int hat_x = 0, hat_y = 0;
 };
 
-// Maps Linux evdev button/d-pad states to Xbox wire button bits, including the webOS 4 generic
-// PS HID sequential-button remap and standard hid-playstation/xpad layout.
-uint16_t map_buttons(const ButtonBits &in, bool legacy_ps_hid);
+// Maps Linux evdev button/d-pad states to Xbox wire button bits for positional drivers,
+// hid-generic sequential gamepads and the webOS 4 generic PlayStation HID remap.
+uint16_t map_buttons(const ButtonBits &in, ButtonLayout layout);
 
 // errno values that mean the evdev node is gone/broken and must be surfaced as a disconnect.
 bool is_fatal_evdev_errno(int err);

@@ -79,6 +79,13 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Fixed
 
+- Generic hid-input gamepads now use Linux's sequential button order (`BTN_NORTH`/`BTN_WEST`
+  as X/Y) instead of positional Xbox codes, and ambiguous all-unipolar axis layouts are
+  resolved from the initial neutral snapshot at open (right stick on `ABS_Z`/`ABS_RZ`, triggers
+  on `ABS_RX`/`ABS_RY` when centred/low respectively). This fixes swapped X/Y and stuck
+  right-stick/phantom-trigger input on generic Bluetooth/Android gamepads without
+  controller-specific name rules; positional drivers and legacy PlayStation HID keep their
+  existing mappings.
 - Bluetooth Xbox Wireless and Elite controllers now use their Android-style evdev layout
   (right stick `ABS_Z`/`ABS_RZ`, triggers `ABS_BRAKE`/`ABS_GAS`, no `ABS_RX`/`ABS_RY`) instead
   of sending the centered right-stick axes as half-pressed LT/RT, fixing Xbox Home jumping and
