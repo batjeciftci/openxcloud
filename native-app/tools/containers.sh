@@ -70,6 +70,8 @@ tv_up() {
         [[ -d $fw ]] && create+=(--import)
         podman exec "$tv_name" "${create[@]}"
     fi
+    # A NAT VM needs LAN access for console discovery and Remote Play ICE.
+    podman exec "$tv_name" beanjar config set tv1 lan_access=on >/dev/null
     podman exec "$tv_name" beanjar start tv1
     local slept=0 limit=${XC_TV_BOOT_TIMEOUT:-600}
     while ! podman exec "$tv_name" beanjar ares-shell -d tv1 -r true >/dev/null 2>&1; do
