@@ -1,11 +1,10 @@
-# CI: host tests + webOS ARMv7 cross-build.
-# Toolchain URL/SHA and commands match native-app/tools/; verify in a real run before
-# enabling branch protection.
+# CI: host tests + webOS ARMv7 cross-build on both long-lived branches and pull requests.
+# Toolchain URL/SHA and commands match native-app/tools/.
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, preview]
   pull_request:
   workflow_dispatch:
 

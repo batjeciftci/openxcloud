@@ -8,6 +8,112 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Added
+
+- Automated Preview channel with a Git Flow-lite branch model: feature and fix PRs target
+  the `preview` branch, which publishes the side-by-side `OpenXCloud Preview` app with a
+  CI-only numeric version and a rolling GitHub prerelease containing the IPK, preview
+  description and preview-only Homebrew manifest. `main` stays stable; promotion is
+  `preview` -> `main`, and releases remain `vX.Y.Z` tags on `main`. Repository `VERSION`,
+  release `appinfo.json` and release Homebrew manifests are never changed by preview builds.
+  Testers add
+  `https://github.com/batjeciftci/openxcloud/releases/download/preview/apps.json` as a second
+  Homebrew custom repo and receive updates through Homebrew.
+- Preview builds now apply the diagonal PREVIEW ribbon to the in-app logo and webOS launch
+  splash in addition to both app icons, and the preview channel manifest and description use
+  the ribbon icon. The in-app brand mark stays monochrome white so the ribbon is its only
+  colour; release branding assets and manifests stay unchanged.
+
+### Changed
+
+- Documentation, READMEs, PR/MR templates and repository guides were condensed to plain
+  reference material. Microsoft/Xbox account authentication is described only as a required
+  service flow, not as a feature or selling point.
+- Automatic update checks are now always enabled in release builds and cannot be disabled: the
+  Automatic update check setting row was removed and legacy `auto_update_check` settings are
+  ignored. The check still runs at most once per app session after Home is idle with no active
+  streaming/PiP session, busy screen, overlay or dialog, stays notify-only with a toast once per
+  available version, and remains disabled in preview builds. Manual Check for updates is
+  unchanged.
+- Adaptive bitrate now evaluates every second instead of every three seconds, cuts 35% on loss
+  or delivery stalls, lowers the Auto floor from 2.5 to 1 Mbit/s, and bounds reductions by the
+  measured delivered throughput. Recovered or reordered RTP gaps no longer count as loss;
+  only unrecovered packets trigger the loss cut, while delivery stalls remain covered by the
+  gap guard. Settings adds manual 3, 2 and 1 Mbit/s caps.
+- Auto streaming now follows the observed Xbox web profile ceilings instead of a 40 Mbit/s
+  client target: 1080p60 allows up to 21 Mbit/s (Wi-Fi starts at 12 Mbit/s) and the opt-in 1440p
+  profile allows up to 30 Mbit/s (Wi-Fi starts at 20 Mbit/s), both ramping in 25% clean-link
+  steps below 75% of the ceiling. The service still decides the actual bitrate.
+- Input now negotiates Xbox's V2 transport (`unreliableinput` + `reliableinput` 2.0) when
+  offered, sending transition-counted frames on an unordered, zero-retransmit channel with
+  server frame acknowledgements (8 ms change / 16 ms retry). This avoids ordered SCTP
+  head-of-line stalls and stale input queuing under packet loss; legacy v1 reports remain
+  change-driven on the ordered channel as a fallback with a low-rate 500 ms state refresh.
+- Controller input now flows through one normalized router into the transport: evdev
+  calibration selects stick/trigger roles from static kernel axis capabilities/range signs and
+  the device layout hint (including Bluetooth Xbox/Android, webOS 4 generic HID and
+  hid-playstation layouts), applies trigger release deadzone and user deadzone/layout once,
+  recovers cached state after `SYN_DROPPED` or quiet input stalls, surfaces broken device
+  handles as disconnects, emits per-frame edges for fast press/release, bounds and coalesces
+  queued input, and avoids periodic rescan/resync stalls on the active input path. Menus, PiP
+  and paused states forward neutral snapshots while retaining live controller state, which
+  resumes immediately on return to gameplay; held buttons no longer wait for another
+  controller event to take effect.
+- The video feeder reopens the hardware decoder at the next keyframe when reported queue lag stays
+  at or above 250 ms across two consecutive checks.
+- Preview builds show a fixed bottom-left `PREVIEW <label>` watermark on every screen, including
+  streaming overlays, and default to the next patch after repository `VERSION` (`0.3.1` ->
+  `0.3.2`) instead of incrementing patch numbers on every local build. The IPK filename and
+  watermark append a UTC `-preview-YYYYMMDD-HHMMSS` suffix for uniqueness while numeric
+  appinfo/package metadata keeps the target version; release builds are unchanged.
+- RTP recovery waits at most 180 ms for missing packets instead of 300 ms on high-latency or
+  lossy links.
+- Settings adds an opt-in 1440p video quality on modern webOS that uses the modern Microsoft web
+  profile and resolution-update handshake, falls back to 1080p when the decoder or service
+  rejects it, and reports requested versus delivered resolution in the Performance HUD.
+- Connection robustness: API response bodies are capped at 4 MiB, RTP loss recovery retries
+  NACKs and requests a keyframe even when media goes silent, late local ICE candidates are
+  reposted within a bounded retry window, and queued controller snapshots preserve button edges
+  under backlog.
+
+### Fixed
+
+- Bluetooth Xbox Wireless and Elite controllers now use their Android-style evdev layout
+  (right stick `ABS_Z`/`ABS_RZ`, triggers `ABS_BRAKE`/`ABS_GAS`, no `ABS_RX`/`ABS_RY`) instead
+  of sending the centered right-stick axes as half-pressed LT/RT, fixing Xbox Home jumping and
+  restoring right-stick/trigger control.
+- Streaming teardown and cancellation now abort in-flight curl work promptly, remove the blocking session DELETE from the UI path, deliver the initial and resumed REMB cap as soon as media arrives, report a single keyframe request per loss event, keep the first-send RTT for input acknowledgement metrics, avoid reusing V2 frame IDs across channel reconnects, and resume the app/OS background state without stale video-latency reloads. Device behavior still needs real-TV burst/Wi-Fi validation.
+- The in-stream Guide menu now repaints only when its state changes and wakes the main loop
+  immediately for controller UI actions, removing continuous 4 ms polling and full-overlay
+  redraw work during menu navigation.
+
+- Controller input bootstrap now follows the Xbox web/independent-client order: client
+  metadata is sent when its input channel opens, controller registration and gameplay reports
+  wait until the video sink is actually decoding, the ordered input channel is preferred (it
+  keeps per-controller slots; V2 remains a fallback when the server declines legacy), and data
+  channels are created in xbox.com order so SCTP stream IDs match the web input model. Legacy
+  input now queues every button, trigger, and pad-mask edge so quick menu taps cannot collapse
+  to neutral before the next input wake.
+
+- Cloud playability is now conservative: static Game Pass membership no longer marks a title as
+  streamable on Xbox Cloud Gaming. Titles require an explicit cloud availability flag or account
+  access (entitlement/owned, free-to-play, or recognized account `userPrograms` cloud paths such
+  as CALLISTO/F2P/BYOG/FERDINAND); Game Pass-only console titles such as GTA VI now show
+  Unavailable in Library, stay out of Home playable shelves, and are blocked by the launch guard
+  with "Can't play on Cloud" instead of failing session startup with a NoEntitlement error.
+  Duplicate-scope merges preserve genuine access facts without reintroducing the false positive.
+- Connected controllers from the TV's Bluetooth settings now appear on the Controllers screen on
+  modern TVs, merged with evdev controllers and deduplicated by name; the read-only connected list
+  replaces the TV Settings card whenever a controller is connected.
+
+- The streaming stall hint now requires two consecutive degraded adaptive windows instead of one
+  transient drop and reads "Connection stalls detected. Try a lower bitrate in Settings." rather
+  than claiming Wi-Fi stalls on wired links.
+
+- Remote Play xHome now ends stale sessions when `POST /keepalive` returns 404,
+  `SessionNotActive` or `SessionNotFound`, matching cloud-session expiry handling; healthy
+  keepalive responses are unaffected.
+
 ## [0.3.1] - 2026-12-17
 
 ### Fixed
@@ -363,7 +469,7 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Branding: "Open Stream" mark (an open ring with a play triangle exiting the opening),
   Signal Lime `#7CF25A` on Ink `#0B1115`, new app icons, platform-neutral splash and brand
   master files under `brand/` shared by webOS, Tizen and future platforms, with
-  cross-platform application rules in `brand/PLATFORMS.md`. Identity is explicitly an
+  asset and preview rules in `brand/README.md`. Identity is explicitly an
   independent hobby/community project (not part of or affiliated with Xbox/Microsoft,
   LG/webOS or Samsung/Tizen), focused on native performance on all TVs/devices and
   keeping older hardware usable.

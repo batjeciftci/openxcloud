@@ -20,4 +20,4 @@
 - **Contributions:** by submitting a pull request you agree your contribution is licensed
   under the repository's MIT license.
 - **Trademarks:** the MIT license does not grant rights to the Microsoft Xbox/xCloud or LG
-  webOS names or logos; see [`PROJECT_NAME.md`](PROJECT_NAME.md) for naming guidance.
+  webOS names or logos; see [`brand/README.md`](brand/README.md) for naming and asset rules.
