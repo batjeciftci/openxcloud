@@ -118,6 +118,7 @@ static void test_evdev_axis_mapping() {
     missing_pair.rz = {};
     CHECK(!evdev::axis_layout_rest_evidence(missing_pair, rest_layout));
     CHECK_EQ(evdev::axis_layout_hint(evdev::ButtonLayout::Standard), evdev::AxisLayout::Standard);
+    CHECK_EQ(evdev::axis_layout_hint(evdev::ButtonLayout::XInput), evdev::AxisLayout::Standard);
     CHECK_EQ(evdev::axis_layout_hint(evdev::ButtonLayout::GenericHid), evdev::AxisLayout::Standard);
     CHECK_EQ(evdev::axis_layout_hint(evdev::ButtonLayout::LegacyPlayStation), evdev::AxisLayout::Swapped);
 
@@ -311,6 +312,21 @@ static void test_evdev_axis_mapping() {
              uint16_t(GamepadButton::kY | GamepadButton::kX));
     CHECK_EQ(evdev::map_buttons(north_west, evdev::ButtonLayout::GenericHid),
              uint16_t(GamepadButton::kX | GamepadButton::kY));
+    // xpad reports BTN_X/BTN_Y through the aliases BTN_NORTH/BTN_WEST; label order is X/Y, not
+    // the positional north=Y/west=X used by hid-playstation/hid-nintendo.
+    evdev::ButtonBits north;
+    north.north = true;
+    evdev::ButtonBits west;
+    west.west = true;
+    CHECK_EQ(evdev::map_buttons(north, evdev::ButtonLayout::Standard), uint16_t(GamepadButton::kY));
+    CHECK_EQ(evdev::map_buttons(west, evdev::ButtonLayout::Standard), uint16_t(GamepadButton::kX));
+    CHECK_EQ(evdev::map_buttons(north, evdev::ButtonLayout::XInput), uint16_t(GamepadButton::kX));
+    CHECK_EQ(evdev::map_buttons(west, evdev::ButtonLayout::XInput), uint16_t(GamepadButton::kY));
+    CHECK(evdev::classify_button_layout(false, false, false, true) == evdev::ButtonLayout::XInput);
+    CHECK(evdev::classify_button_layout(false, true, true, false) == evdev::ButtonLayout::Standard);
+    CHECK(evdev::classify_button_layout(false, false, true, true) == evdev::ButtonLayout::Standard);
+    CHECK(evdev::classify_button_layout(true, false, false, false) == evdev::ButtonLayout::GenericHid);
+    CHECK(evdev::classify_button_layout(true, true, false, false) == evdev::ButtonLayout::LegacyPlayStation);
     evdev::ButtonBits legacy_buttons;
     legacy_buttons.south = legacy_buttons.east = legacy_buttons.c = legacy_buttons.north = true;
     legacy_buttons.west = legacy_buttons.z = legacy_buttons.tl2 = legacy_buttons.tr2 = true;

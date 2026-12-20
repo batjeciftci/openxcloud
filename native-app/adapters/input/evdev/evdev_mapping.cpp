@@ -184,6 +184,12 @@ bool apply_runtime_axis_range(AxisSpec &axis, int minimum, int maximum, int curr
     return axis.present;
 }
 
+ButtonLayout classify_button_layout(bool has_btn_c, bool playstation, bool has_tl2_tr2, bool signed_sticks) {
+    if (has_btn_c) return playstation ? ButtonLayout::LegacyPlayStation : ButtonLayout::GenericHid;
+    if (!playstation && !has_tl2_tr2 && signed_sticks) return ButtonLayout::XInput;
+    return ButtonLayout::Standard;
+}
+
 uint16_t map_buttons(const ButtonBits &in, ButtonLayout layout) {
     uint16_t buttons = 0;
     if (layout == ButtonLayout::LegacyPlayStation) {
@@ -201,8 +207,8 @@ uint16_t map_buttons(const ButtonBits &in, ButtonLayout layout) {
     } else {
         if (in.south) buttons |= GamepadButton::kA;
         if (in.east) buttons |= GamepadButton::kB;
-        if (in.north) buttons |= layout == ButtonLayout::GenericHid ? GamepadButton::kX : GamepadButton::kY;
-        if (in.west) buttons |= layout == ButtonLayout::GenericHid ? GamepadButton::kY : GamepadButton::kX;
+        if (in.north) buttons |= layout == ButtonLayout::Standard ? GamepadButton::kY : GamepadButton::kX;
+        if (in.west) buttons |= layout == ButtonLayout::Standard ? GamepadButton::kX : GamepadButton::kY;
         if (in.tl) buttons |= GamepadButton::kLB;
         if (in.tr) buttons |= GamepadButton::kRB;
         if (in.select) buttons |= GamepadButton::kView;

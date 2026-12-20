@@ -98,13 +98,21 @@ bool evdev_gamepad_caps(int fd, const std::string &name, evdev::ButtonLayout *la
     // "Microsoft X-Box 360 pad" (045e:028e) and generic Bluetooth pads use arbitrary names.
     bool gamepad = bit(keys, BTN_SOUTH) && (bit(axes, ABS_X) || bit(axes, ABS_Y));
     // hid-generic maps HID gamepad buttons sequentially onto BTN_SOUTH..BTN_C..; positional
-    // drivers (xpad, hid-playstation, hid-nintendo) do not expose BTN_C.
+    // drivers (hid-playstation, hid-nintendo) do not expose BTN_C and use digital TL2/TR2.
+    // xpad has no BTN_C/TL2/TR2 and signed sticks, and reports BTN_NORTH/BTN_WEST for X/Y.
     if (layout) {
-        if (gamepad && bit(keys, BTN_C))
-            *layout = is_playstation_gamepad(name) ? evdev::ButtonLayout::LegacyPlayStation
-                                                   : evdev::ButtonLayout::GenericHid;
-        else
-            *layout = evdev::ButtonLayout::Standard;
+        const bool btn_c = gamepad && bit(keys, BTN_C);
+        const bool playstation = is_playstation_gamepad(name);
+        const bool tl2_tr2 = bit(keys, BTN_TL2) || bit(keys, BTN_TR2);
+        bool signed_sticks = false;
+        if (gamepad && !btn_c && !playstation && !tl2_tr2) {
+            auto signed_axis = [&](int code) {
+                input_absinfo ai{};
+                return ioctl(fd, EVIOCGABS(code), &ai) >= 0 && ai.minimum < 0;
+            };
+            signed_sticks = signed_axis(ABS_X) || signed_axis(ABS_Y);
+        }
+        *layout = evdev::classify_button_layout(btn_c, playstation, tl2_tr2, signed_sticks);
     }
     return gamepad;
 }
@@ -348,7 +356,7 @@ void EvdevGamepad::loop() {
             slot.have_last = true;
             const char *remap = slot.buttons == evdev::ButtonLayout::LegacyPlayStation ? ", legacy PS HID remap"
                                 : slot.buttons == evdev::ButtonLayout::GenericHid ? ", generic HID remap"
-                                                                                  : "";
+                                : slot.buttons == evdev::ButtonLayout::XInput ? ", xinput label remap" : "";
             LOGI("input", "Gamepad %d opened: %s (%s%s, layout=%s)", slot.index, slot.path.c_str(),
                  slot.name.c_str(), remap, evdev::axis_layout_name(slot.layout));
             if (cb_) cb_(slot.index, slot.last, true, slot.name);

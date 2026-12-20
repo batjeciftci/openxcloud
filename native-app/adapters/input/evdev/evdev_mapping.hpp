@@ -34,7 +34,8 @@ enum class AxisLayout {
 };
 
 enum class ButtonLayout {
-    Standard,           // positional Linux gamepad codes (xpad, hid-playstation, hid-nintendo)
+    Standard,           // positional Linux gamepad codes (hid-playstation, hid-nintendo)
+    XInput,             // xpad label-coded BTN_NORTH/BTN_WEST (BTN_X/BTN_Y)
     GenericHid,         // hid-generic sequential HID buttons (A, B, X, Y order)
     LegacyPlayStation,  // webOS 4 uhid sequential PlayStation button order
 };
@@ -88,8 +89,13 @@ struct ButtonBits {
     int hat_x = 0, hat_y = 0;
 };
 
+// Selects the button mapping from driver capabilities rather than names: BTN_C marks
+// hid-generic sequential pads, while xpad-style pads expose signed sticks without BTN_C or
+// digital TL2/TR2 and report label-coded BTN_NORTH/BTN_WEST (BTN_X/BTN_Y) for X/Y.
+ButtonLayout classify_button_layout(bool has_btn_c, bool playstation, bool has_tl2_tr2, bool signed_sticks);
+
 // Maps Linux evdev button/d-pad states to Xbox wire button bits for positional drivers,
-// hid-generic sequential gamepads and the webOS 4 generic PlayStation HID remap.
+// xpad label-coded pads, hid-generic sequential gamepads and the webOS 4 generic PlayStation HID remap.
 uint16_t map_buttons(const ButtonBits &in, ButtonLayout layout);
 
 // errno values that mean the evdev node is gone/broken and must be surfaced as a disconnect.

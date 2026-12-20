@@ -79,6 +79,10 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Fixed
 
+- Xbox 360/XInput receivers handled by xpad now map `BTN_NORTH`/`BTN_WEST`
+  (`BTN_X`/`BTN_Y`) to X/Y instead of the positional PlayStation/Nintendo order; the layout is
+  selected from evdev capabilities and axis ranges, so hid-generic pads and PlayStation
+  controllers keep their existing mappings.
 - Generic hid-input gamepads now use Linux's sequential button order (`BTN_NORTH`/`BTN_WEST`
   as X/Y) instead of positional Xbox codes, and ambiguous all-unipolar axis layouts are
   resolved from the initial neutral snapshot at open (right stick on `ABS_Z`/`ABS_RZ`, triggers
