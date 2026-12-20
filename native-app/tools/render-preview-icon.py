@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Generate the webOS preview-build icons with a diagonal PREVIEW ribbon.
+"""Generate preview-build brand assets with a diagonal PREVIEW ribbon.
 
-Preview icons are derived from the release icons in native-app/webos/app/ and written to
-native-app/tools/preview/ so release builds never carry the badge. Requires Python 3,
-Pillow and Liberation Sans Bold (the brand splash font; pass --font to override).
+Preview assets are derived from the release assets in native-app/webos/app/ and written to
+native-app/tools/preview/ so release builds never carry the badge. Icons are overlaid on the
+release icon tiles; the logo keeps the monochrome in-app mark with only the ribbon carrying
+colour; splash carries the same ribbon as an opaque overlay. Requires
+Python 3, Pillow and Liberation Sans Bold (the brand splash font; pass --font to override).
 
 Usage: native-app/tools/render-preview-icon.py [--source-dir DIR] [--out-dir DIR] [--font FILE]
 """
@@ -63,6 +65,24 @@ def band_polygon(size, width):
     ]
 
 
+def ribbon_text_layer(canvas, font_path, ratio):
+    font = ImageFont.truetype(font_path, round(canvas * ratio))
+    text = "PREVIEW"
+    probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    bbox = probe.textbbox((0, 0), text, font=font)
+    pad = round(canvas * ratio * 0.12)
+    text_image = Image.new(
+        "RGBA",
+        (bbox[2] - bbox[0] + 2 * pad, bbox[3] - bbox[1] + 2 * pad),
+        (0, 0, 0, 0),
+    )
+    ImageDraw.Draw(text_image).text(
+        (pad - bbox[0], pad - bbox[1]), text, font=font, fill=PAPER
+    )
+    angle = math.degrees(math.atan2(0.5, 1.0))
+    return text_image.rotate(angle, resample=Image.BICUBIC, expand=True)
+
+
 def render_icon(source, out, font_path, label):
     base = Image.open(source).convert("RGBA")
     size = base.width
@@ -75,21 +95,7 @@ def render_icon(source, out, font_path, label):
     layer = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
     draw = ImageDraw.Draw(layer)
     draw.polygon(band_polygon(canvas, canvas * BAND_WIDTH), fill=PREVIEW_BLUE)
-
-    font = ImageFont.truetype(font_path, round(canvas * FONT_RATIO))
-    text = "PREVIEW"
-    bbox = draw.textbbox((0, 0), text, font=font)
-    pad = round(canvas * 0.02)
-    text_image = Image.new(
-        "RGBA",
-        (bbox[2] - bbox[0] + 2 * pad, bbox[3] - bbox[1] + 2 * pad),
-        (0, 0, 0, 0),
-    )
-    ImageDraw.Draw(text_image).text(
-        (pad - bbox[0], pad - bbox[1]), text, font=font, fill=PAPER
-    )
-    angle = math.degrees(math.atan2(0.5, 1.0))
-    text_image = text_image.rotate(angle, resample=Image.BICUBIC, expand=True)
+    text_image = ribbon_text_layer(canvas, font_path, FONT_RATIO)
     layer.alpha_composite(
         text_image,
         (round(canvas / 2 - text_image.width / 2), round(canvas * 0.75 - text_image.height / 2)),
@@ -100,6 +106,73 @@ def render_icon(source, out, font_path, label):
     out.parent.mkdir(parents=True, exist_ok=True)
     Image.alpha_composite(base, overlay).save(out, optimize=True)
     print(f"{out} ({size}x{size})")
+
+
+def render_logo(source, out, font_path):
+    base = Image.open(source).convert("RGBA")
+    size = base.width
+    if base.height != size:
+        sys.exit(f"Expected a square logo: {source} is {base.width}x{base.height}")
+
+    # Match the monochrome in-app brand mark: only the PREVIEW ribbon carries colour.
+    monochrome = Image.new("RGBA", base.size, (255, 255, 255, 255))
+    monochrome.putalpha(base.getchannel("A"))
+    base = monochrome
+
+    canvas = size * SUPERSAMPLE
+    layer = Image.new("RGBA", (canvas, canvas), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+    draw.polygon(band_polygon(canvas, canvas * BAND_WIDTH), fill=PREVIEW_BLUE)
+    text_image = ribbon_text_layer(canvas, font_path, FONT_RATIO)
+    layer.alpha_composite(
+        text_image,
+        (round(canvas / 2 - text_image.width / 2), round(canvas * 0.75 - text_image.height / 2)),
+    )
+
+    overlay = layer.resize((size, size), Image.LANCZOS)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    Image.alpha_composite(base, overlay).save(out, optimize=True)
+    print(f"{out} ({size}x{size})")
+
+
+def render_splash(source, out, font_path):
+    original = Image.open(source)
+    output_mode = original.mode
+    base = original.convert("RGBA")
+    width, height = base.size
+
+    scale = 2
+    canvas_w, canvas_h = width * scale, height * scale
+    layer = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+    angle = math.atan2(0.5, 1.0)
+    dx, dy = math.cos(angle), -math.sin(angle)
+    nx, ny = math.sin(angle), math.cos(angle)
+    cx, cy = width * 0.185 * scale, height * 0.17 * scale
+    half_len = width * 0.30 * scale
+    half_thick = height * 0.078 * scale
+    draw.polygon(
+        [
+            (cx - dx * half_len - nx * half_thick, cy - dy * half_len - ny * half_thick),
+            (cx + dx * half_len - nx * half_thick, cy + dy * half_len - ny * half_thick),
+            (cx + dx * half_len + nx * half_thick, cy + dy * half_len + ny * half_thick),
+            (cx - dx * half_len + nx * half_thick, cy - dy * half_len + ny * half_thick),
+        ],
+        fill=PREVIEW_BLUE,
+    )
+    text_image = ribbon_text_layer(canvas_h, font_path, 0.095)
+    layer.alpha_composite(
+        text_image,
+        (round(cx - text_image.width / 2), round(cy - text_image.height / 2)),
+    )
+
+    overlay = layer.resize((width, height), Image.LANCZOS)
+    result = Image.alpha_composite(base, overlay)
+    if output_mode != "RGBA":
+        result = result.convert(output_mode)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    result.save(out, optimize=True)
+    print(f"{out} ({width}x{height})")
 
 
 def main():
@@ -113,6 +186,8 @@ def main():
     font_path = find_font(args.font)
     for filename, size in ICONS:
         render_icon(source_dir / filename, out_dir / filename, font_path, size)
+    render_logo(source_dir / "logo.png", out_dir / "logo.png", font_path)
+    render_splash(source_dir / "splash.png", out_dir / "splash.png", font_path)
 
 
 if __name__ == "__main__":

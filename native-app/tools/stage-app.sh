@@ -5,9 +5,11 @@
 #   (webOS ties Luna bus permissions to that executable, so no wrapper script).
 #   --preview (or PREVIEW_BUILD=1) stages the preview identity: app id
 #   io.github.batjeciftci.openxcloud.preview, title "OpenXCloud Preview", and the
-#   tools/preview/icon*.png icons with the diagonal PREVIEW badge. Only the staged
-#   build/stage/appinfo.json is patched; webos/app/appinfo.json stays the release manifest.
-#   <version> must be numeric; a legacy -preview suffix is stripped and enables preview mode.
+#   tools/preview/ icon, logo and splash assets with the diagonal PREVIEW ribbon. Only the
+#   staged build/stage/appinfo.json is patched; webos/app/appinfo.json stays the release manifest.
+#   <version> is the numeric base version written to appinfo/package metadata; a -preview
+#   suffix is stripped and enables preview mode. Preview IPK filename/watermark suffixes are
+#   added by build-webos.sh after staging.
 # Output: build/stage/ (wiped first). Every copy is its own command so `set -e` stops on any failure.
 set -euo pipefail
 
@@ -32,8 +34,8 @@ case "$preview" in
     0|false|FALSE|no|NO|off|OFF|"") preview=0 ;;
     *) echo "stage-app.sh: PREVIEW_BUILD must be 0 or 1 (got '$preview')" >&2; exit 2 ;;
 esac
-if [[ $version == *-preview ]]; then
-    version=${version%-preview}
+if [[ $version == *-preview* ]]; then
+    version=${version%%-preview*}
     preview=1
 fi
 if [[ ! $version =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
@@ -41,9 +43,9 @@ if [[ ! $version =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
     exit 2
 fi
 if [[ $preview == 1 ]]; then
-    for f in icon.png icon_large.png; do
+    for f in icon.png icon_large.png logo.png splash.png; do
         [[ -f "$here/tools/preview/$f" ]] || {
-            echo "stage-app.sh: missing preview icon tools/preview/$f" >&2
+            echo "stage-app.sh: missing preview asset tools/preview/$f" >&2
             exit 1
         }
     done
@@ -58,8 +60,9 @@ mkdir -p "$stage/bin" "$stage/lib" "$stage/media"
 
 cp "$here"/webos/app/* "$stage/"
 if [[ $preview == 1 ]]; then
-    cp "$here/tools/preview/icon.png" "$stage/icon.png"
-    cp "$here/tools/preview/icon_large.png" "$stage/icon_large.png"
+    for f in icon.png icon_large.png logo.png splash.png; do
+        cp "$here/tools/preview/$f" "$stage/$f"
+    done
 fi
 # Licences of the app and everything bundled with it. This is a fork of TDGalea/xbStreamTV (MIT):
 # keep the original copyright/licence text and the third-party notices alongside the app.

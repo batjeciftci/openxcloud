@@ -1,15 +1,24 @@
 #!/bin/bash
+# ---------------------------------------------------------------------------------------------
 # Deterministic UI preview renderer (host SDL2 only; preview tooling is not shipped).
 # Usage: tools/render-ui-preview.sh [out-dir] [avatar.png] [logo.png] [art-dir]
 # Env:   XS_PREVIEW_FONTS (default /usr/share/fonts/truetype/dejavu)
 #        XC_APP_VERSION   (optional label override; omitted = "dev")
+#        XC_PREVIEW_BUILD=1 and XC_PREVIEW_LABEL (optional) render the preview watermark and,
+#        without an explicit logo argument, default to the ribbon logo in tools/preview/.
 # A tracked fixture set under tools/preview/fixtures is used when no art dir is passed; the
 # avatar defaults to <art-dir>/avatar.png so clean checkouts render real fixture art.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
 out=${1:-$here/build/ui-preview}
 avatar=${2:-}
-logo=${3:-$here/webos/app/logo.png}
+if [[ -n ${3:-} ]]; then
+    logo=$3
+elif [[ ${XC_PREVIEW_BUILD:-0} == 1 ]]; then
+    logo=$here/tools/preview/logo.png
+else
+    logo=$here/webos/app/logo.png
+fi
 art=${4:-$here/tools/preview/fixtures}
 if [[ -z "$avatar" && -n "$art" && -f "$art/avatar.png" ]]; then
     avatar="$art/avatar.png"
@@ -37,10 +46,25 @@ version_define=()
 if [[ -n "${XC_APP_VERSION:-}" ]]; then
     version_define=(-DXC_APP_VERSION="\"$XC_APP_VERSION\"")
 fi
-$cxx -std=c++17 -O2 -Wall -Wextra "${version_define[@]}" \
+preview_define=()
+if [[ "${XC_PREVIEW_BUILD:-0}" == "1" ]]; then
+    preview_define=(-DXC_PREVIEW_BUILD=1)
+fi
+if [[ -n "${XC_PREVIEW_LABEL:-}" ]]; then
+    preview_define+=(-DXC_PREVIEW_LABEL="\"$XC_PREVIEW_LABEL\"")
+fi
+$cxx -std=c++17 -O2 -Wall -Wextra "${version_define[@]}" "${preview_define[@]}" \
     -I "$here" -I "$here/core" -isystem "$here/third_party/stb" -isystem "$here/third_party/qrcodegen/c" \
     "$here/app/preview/ui_preview.cpp" \
     "$here/adapters/ui/sdl/screens.cpp" \
+    "$here/adapters/ui/sdl/screens_shell.cpp" \
+    "$here/adapters/ui/sdl/screens_home.cpp" \
+    "$here/adapters/ui/sdl/screens_library.cpp" \
+    "$here/adapters/ui/sdl/screens_consoles.cpp" \
+    "$here/adapters/ui/sdl/screens_settings.cpp" \
+    "$here/adapters/ui/sdl/screens_pairing.cpp" \
+    "$here/adapters/ui/sdl/screens_overlays.cpp" \
+    "$here/adapters/ui/sdl/screens_signin.cpp" \
     "$here/adapters/ui/sdl/ui.cpp" \
     "$here/adapters/ui/sdl/i18n.cpp" \
     "$qr" $cflags -o "$bin" $libs

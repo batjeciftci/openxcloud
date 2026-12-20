@@ -1,19 +1,34 @@
 #!/bin/bash
 # Write a webosbrew Homebrew repo manifest (apps.json) for a built .ipk.
-# Usage: tools/make-homebrew.sh <ipk> <out.json> [ipk-url-base]
-# ipkUrl defaults to the GitHub release asset URL for the version in the IPK filename;
-# pass a URL base to override it (e.g. https://example.org/releases).
+# Usage: tools/make-homebrew.sh [--preview] <ipk> <out.json> [ipk-url-base]
+# Default mode writes the release manifest for io.github.batjeciftci.openxcloud and refuses
+# preview app ids. --preview writes the separate OpenXCloud Preview channel manifest for
+# io.github.batjeciftci.openxcloud.preview only; it refuses release IPKs. Preview IPK filenames
+# may carry the staged -preview-... suffix while metadata stays the numeric version.
+# ipkUrl defaults to the GitHub release asset URL for the version in the IPK filename (or
+# the rolling preview prerelease for --preview); pass a URL base to override it.
 set -euo pipefail
 
+preview=0
+if [[ ${1:-} == --preview ]]; then
+    preview=1
+    shift
+fi
+if (($# < 2 || $# > 3)); then
+    echo "usage: tools/make-homebrew.sh [--preview] <ipk> <out.json> [ipk-url-base]" >&2
+    exit 2
+fi
 ipk=$1
 out=$2
 base=${3:-}
 here=$(cd "$(dirname "$0")/.." && pwd)
 
-python3 - "$ipk" "$out" "$here/webos/app/appinfo.json" "$base" <<'PY'
+python3 - "$ipk" "$out" "$here/webos/app/appinfo.json" "$base" "$preview" <<'PY'
 import hashlib, io, json, os, re, sys, tarfile
 
 RELEASE_ID = "io.github.batjeciftci.openxcloud"
+PREVIEW_ID = RELEASE_ID + ".preview"
+PREVIEW_TITLE = "OpenXCloud Preview"
 
 def fail(message):
     raise SystemExit(f"make-homebrew.sh: {message}")
@@ -24,7 +39,9 @@ def control_field(text, key):
             return line.split(":", 1)[1].strip()
     return None
 
-ipk, out, appinfo_path, base = sys.argv[1:5]
+ipk, out, appinfo_path, base, preview_arg = sys.argv[1:6]
+preview = preview_arg == "1"
+expected_id = PREVIEW_ID if preview else RELEASE_ID
 try:
     with open(appinfo_path) as f:
         info = json.load(f)
@@ -38,7 +55,13 @@ parts = name.split("_")
 if len(parts) != 3 or parts[2] != "arm.ipk" or not parts[0] or not parts[1]:
     fail(f"IPK filename must be <app-id>_<version>_arm.ipk (got {name!r})")
 filename_id, filename_version = parts[0], parts[1]
-if not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", filename_version):
+if preview:
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)*)(?:-[A-Za-z0-9._-]+)?", filename_version)
+    if not match:
+        fail(f"invalid preview version {filename_version!r} in IPK filename {name!r}; "
+             f"webOS requires a numeric version with an optional -<preview suffix>")
+    filename_version = match.group(1)
+elif not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", filename_version):
     fail(f"invalid version {filename_version!r} in IPK filename {name!r}; webOS requires a numeric version")
 
 try:
@@ -93,6 +116,8 @@ try:
             fail(f"malformed metadata in IPK {name!r}: expected JSON objects")
         app_id = ipk_info.get("id")
         version = ipk_info.get("version")
+        if preview and ipk_info.get("title") != PREVIEW_TITLE:
+            fail(f"preview IPK {name!r} title {ipk_info.get('title')!r} is not {PREVIEW_TITLE!r}")
         if app_id != appinfo_dir_id or ipk_package.get("id") != app_id or ipk_package.get("app") != app_id or \
                 ipk_package.get("id") != packageinfo_dir_id:
             fail(
@@ -131,45 +156,61 @@ ids = {
     "packageinfo": packageinfo_dir_id,
     "control": control_id,
 }
-preview_ids = sorted({v for v in ids.values() if isinstance(v, str) and v.endswith(".preview")})
-if preview_ids:
-    fail(
-        f"refusing preview IPK {name!r}: app id {preview_ids[0]!r} is a local preview identity; "
-        f"preview builds are local-only and never published to Homebrew (release id is {RELEASE_ID!r})"
-    )
-mismatches = {k: v for k, v in ids.items() if v != RELEASE_ID}
-if mismatches:
-    details = ", ".join(f"{k}={v!r}" for k, v in ids.items())
-    fail(f"refusing IPK {name!r}: app id mismatch ({details}); release app id is {RELEASE_ID!r}")
+if preview:
+    mismatches = {k: v for k, v in ids.items() if v != PREVIEW_ID}
+    if mismatches:
+        details = ", ".join(f"{k}={v!r}" for k, v in ids.items())
+        fail(f"refusing preview manifest for {name!r}: expected app id {PREVIEW_ID!r}, got ({details})")
+else:
+    preview_ids = sorted({v for v in ids.values() if isinstance(v, str) and v.endswith(".preview")})
+    if preview_ids:
+        fail(
+            f"refusing preview IPK {name!r}: app id {preview_ids[0]!r} is a preview identity; "
+            f"use --preview for the separate preview channel (release id is {RELEASE_ID!r})"
+        )
+    mismatches = {k: v for k, v in ids.items() if v != RELEASE_ID}
+    if mismatches:
+        details = ", ".join(f"{k}={v!r}" for k, v in ids.items())
+        fail(f"refusing IPK {name!r}: app id mismatch ({details}); release app id is {RELEASE_ID!r}")
 if not isinstance(version, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", version):
     fail(f"invalid version {version!r} in IPK {name!r}; webOS requires a numeric version")
 if version != filename_version:
     fail(f"refusing IPK {name!r}: version mismatch (filename={filename_version!r}, content={version!r})")
 
-allowed_prefixes = (f"usr/palm/applications/{RELEASE_ID}/", f"usr/palm/packages/{RELEASE_ID}/")
+allowed_prefixes = (f"usr/palm/applications/{expected_id}/", f"usr/palm/packages/{expected_id}/")
 allowed_dirs = {
     "usr",
     "usr/palm",
     "usr/palm/applications",
     "usr/palm/packages",
-    f"usr/palm/applications/{RELEASE_ID}",
-    f"usr/palm/packages/{RELEASE_ID}",
+    f"usr/palm/applications/{expected_id}",
+    f"usr/palm/packages/{expected_id}",
 }
 for member in all_members:
     entry = member.name
     if entry in allowed_dirs or entry.startswith(allowed_prefixes[0]) or entry.startswith(allowed_prefixes[1]):
         continue
-    fail(f"unexpected path {entry!r} in IPK {name!r}: content is not under release app id {RELEASE_ID!r}")
+    fail(f"unexpected path {entry!r} in IPK {name!r}: content is not under expected app id {expected_id!r}")
 
 if not base:
-    base = "https://github.com/batjeciftci/openxcloud/releases/download/v" + version
+    if preview:
+        base = "https://github.com/batjeciftci/openxcloud/releases/download/preview"
+    else:
+        base = "https://github.com/batjeciftci/openxcloud/releases/download/v" + version
 
-icon = "https://raw.githubusercontent.com/batjeciftci/openxcloud/main/native-app/webos/app/icon_large.png"
+if preview:
+    icon = "https://raw.githubusercontent.com/batjeciftci/openxcloud/main/native-app/tools/preview/icon_large.png"
+    title = PREVIEW_TITLE
+    description_file = "preview_full_description.html"
+else:
+    icon = "https://raw.githubusercontent.com/batjeciftci/openxcloud/main/native-app/webos/app/icon_large.png"
+    title = info["title"]
+    description_file = "full_description.html"
 manifest = {
     "id": app_id,
     "version": version,
     "type": info.get("type", "native"),
-    "title": info["title"],
+    "title": title,
     "appDescription": info.get("appDescription", ""),
     "iconUri": icon,
     "sourceUrl": "https://github.com/batjeciftci/openxcloud",
@@ -184,9 +225,9 @@ repository = {
     "packages": [
         {
             "id": app_id,
-            "title": info["title"],
+            "title": title,
             "shortDescription": info.get("appDescription", ""),
-            "fullDescriptionUrl": "full_description.html",
+            "fullDescriptionUrl": description_file,
             "iconUri": icon,
             "manifest": manifest,
         }
