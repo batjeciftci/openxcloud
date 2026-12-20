@@ -1,13 +1,16 @@
 // xCloud streaming session: cloud session lifecycle (play -> poll state -> LPT /connect ->
 // configuration -> SDP/ICE exchange -> keepalive -> DELETE) + libdatachannel WebRTC + the
-// data-channel handshake and 60 Hz input reports. Forked from xbStreamTV's xHome stream.
+// data-channel handshake and coalesced input reports with a legacy 33 ms heartbeat fallback.
+// Forked from xbStreamTV's xHome stream.
 // Protocol: PROTOCOL.md §2-§4.
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -19,6 +22,10 @@
 #include <rtc/rtc.hpp>
 
 #include "adapters/protocol/xbox/http.hpp"
+#include "adapters/protocol/xbox/xbox_protocol.hpp"
+#include "adapters/transport/webrtc/input_transport.hpp"
+#include "core/application/control_bootstrap.hpp"
+#include "core/application/input_queue.hpp"
 #include "core/application/media_policy.hpp"
 #include "core/application/network_policy.hpp"
 #include "core/ports/session_auth_port.hpp"
@@ -32,8 +39,13 @@
 namespace xs {
 
 struct StreamOptions {
-    // Web/xbox.com device profile: "windows" = 1080p tier, "android" = 720p tier (PROTOCOL.md §2.1).
+    // Web/xbox.com device profile: "windows" = 1080p tier, "android" = 720p tier, "tizen" =
+    // 1080p HQ; the 1440p path uses the validated modern Microsoft web identity ("macOS").
     std::string os_name = "android";
+    // Non-empty for the modern 1440p profile: userRequestedResolutionUpdate alias sent on
+    // control before authorization (verified "1440" alias).
+    std::string resolution_alias;
+    bool modern_web_profile = false;
     unsigned max_kbps = 0;            // user video bitrate cap sent as REMB; 0 = Auto (policy ceiling)
     int width = 1280, height = 720;   // display size reported to the cloud service
     int max_fps = 30;                 // SDP max-fr hint (webOS 4 NDL API1 policy <= 30 fps); 0 = omit
@@ -49,6 +61,8 @@ struct StreamOptions {
     std::string region;                 // region label only
     std::string backend;                // platform video module name
     uint32_t receive_buffer_kib = 0;    // startup UDP SO_RCVBUF probe result
+    // Invoked on the stream worker if an internal 1440p request falls back to 1080p.
+    std::function<void(int, int)> on_resolution_changed;
     // Session progress text for the UI (called from the worker thread while start() blocks).
     std::function<void(const std::string &)> on_status;
 };
@@ -72,7 +86,10 @@ public:
         Cancelled() : std::runtime_error("Connection cancelled") {}
     };
     void cancel() {
-        cancelled_ = true;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            cancelled_ = true;
+        }
         cv_.notify_all();
     }
 
@@ -95,12 +112,9 @@ public:
     void set_picture_in_picture(bool enabled);
     bool background() const { return pause_control_.paused(); }
 
-    // TV remote virtual gamepad (gamepad 0 unless physical pads are connected).
-    void send_gamepad(uint16_t buttons);
-    // Physical pads 0..3 (local co-op) with an active bitmask; suppresses the remote virtual pad when non-empty.
-    void set_gamepads(const GamepadState pads[4], uint8_t mask);
-    void set_gamepad(const GamepadState &pad);
-    void clear_gamepad();
+    // Single input update path from the controller router to the negotiated input transport.
+    // The router already gates paused/menu/PiP states to neutral and resumes live state directly.
+    void set_input_state(const GamepadState pads[4], uint8_t mask);
 
     StreamStats stats() const;
     const RecoveryStats *recovery_stats() const;
@@ -123,18 +137,25 @@ private:
     void setup_peer();
     void negotiate();
     void on_message_channel(const std::string &msg);
-    void on_input_channel(const rtc::binary &data);
+    void on_input_channel(const uint8_t *data, size_t size, const char *channel);
     void after_handshake();
-    void send_text(const std::shared_ptr<rtc::DataChannel> &dc, const std::string &s);
+    bool send_text(const std::shared_ptr<rtc::DataChannel> &dc, const std::string &s);
     void background_loop();
+    void keepalive_loop();
     void input_loop();
-    void send_input_report();
-    void queue_frame_metadata(uint32_t rtp_ts);
-    void send_bitrate_cap();
-    void send_bitrate_cap_locked();
+    void wake_input();
+    InputSendDisposition send_input_bytes(InputChannel channel, const uint8_t *data, size_t size);
+    void wait_cancelable(std::chrono::milliseconds d);
+    enum class KeyframeRequestResult { Sent, Paused, RateLimited, Deferred };
+    KeyframeRequestResult try_request_keyframe();
+    void arm_cap_send();
+    bool send_bitrate_cap_locked();
     void sample_rtt();
     std::shared_ptr<RtpRecovery> recovery_shared() const;
-    rtc::binary input_header(uint16_t report_type, size_t total);
+    http::RequestOptions http_options(bool abort_on_stop) const;
+    void record_delivered_resolution(uint32_t width, uint32_t height, const char *source);
+    void fallback_to_1080p();
+    void post_late_ice_candidates(int64_t now_ms);
     void end(EndReason why);
     void check_cancel() const {
         if (cancelled_) throw Cancelled();
@@ -144,6 +165,7 @@ private:
     MediaSink &sink_;
     StreamOptions options_;
     bool home_mode_ = false;  // false = xCloud session, true = xHome Remote Play session
+    bool capable_1080p60_ = false;
     std::string base_, session_path_, transfer_uri_;
 
     // Declared before pc_ so media-handler gates referencing it cannot outlive it on teardown.
@@ -151,43 +173,86 @@ private:
     std::shared_ptr<rtc::PeerConnection> pc_;
     std::shared_ptr<rtc::Track> audio_, video_;
     std::shared_ptr<rtc::DataChannel> chat_, control_, input_, message_;
+    std::shared_ptr<rtc::DataChannel> unreliable_input_, reliable_input_;
+    InputTransportConfig input_config_;
+    InputOfferConfig input_offer_;
+    std::unique_ptr<InputTransport> input_transport_;
 
     mutable std::mutex mutex_;
     std::condition_variable cv_;
-    std::mutex input_wake_mutex_;
+    mutable std::mutex input_wake_mutex_;
     std::condition_variable input_wake_cv_;
-    std::atomic<bool> input_dirty_{false};
+    bool input_wake_pending_ = false;
+    using InputSample = application::QueuedInputSample;
+    struct PendingAck {
+        uint32_t frame_id = 0;
+        int64_t received_us = 0;
+    };
+    std::deque<InputSample> pending_input_;
+    std::deque<PendingAck> pending_acks_;
+    application::ControlBootstrapState control_bootstrap_;
+    int64_t control_resolution_retry_us_ = 0;
+    bool control_open_prev_ = false;
+    uint64_t logged_input_metadata_ = 0;
+    uint64_t logged_input_reports_ = 0;
+    uint64_t logged_input_acks_ = 0;
+    uint64_t logged_input_backpressure_ = 0;
+    uint64_t logged_input_sample_spikes_ = 0;
+    uint64_t logged_input_ack_spikes_ = 0;
+    std::atomic<uint64_t> input_feedback_packets_{0};
+    std::atomic<uint64_t> input_ack_packets_{0};
+    std::atomic<uint64_t> input_malformed_ack_packets_{0};
+    uint64_t input_acks_matched_ = 0;
+    bool logged_first_ack_packet_ = false;
+    std::atomic<bool> logged_bad_feedback_{false};
+    std::atomic<bool> logged_unrecognized_feedback_{false};
+    std::atomic<uint64_t> dropped_input_samples_{0};
+    std::atomic<uint64_t> dropped_edge_input_samples_{0};
+    uint64_t logged_dropped_input_samples_ = 0;
+    int64_t last_input_stall_log_us_ = 0;
+    int64_t last_unacked_log_us_ = 0;
     bool gathering_done_ = false;
+    struct LocalIce {
+        std::string candidate;
+        std::string mid;
+    };
+    std::mutex ice_mutex_;
+    std::vector<LocalIce> local_ice_;
+    std::vector<std::string> posted_ice_keys_;
+    std::string ice_ufrag_;
+    bool ice_trickle_enabled_ = false;
+    int ice_late_attempts_ = 0;
+    int64_t ice_retry_after_ms_ = 0;
+    std::atomic<bool> ice_late_pending_{false};
+    std::atomic<bool> recovery_wake_pending_{false};
+    std::atomic<uint64_t> delivered_resolution_{0};  // width << 32 | height, 0 = unknown
     std::atomic<bool> handshake_done_{false}, keyframe_wanted_{false};
+    std::atomic<bool> input_channel_open_{false}, reliable_channel_open_{false};
+    std::atomic<bool> unreliable_channel_open_{false}, control_channel_open_{false};
+    std::atomic<bool> media_ready_{false};  // first decoded video frame reached the sink
     std::mutex pause_mutex_;
     std::atomic<bool> picture_in_picture_{false};
     mutable std::mutex recovery_mutex_;
     std::shared_ptr<RtpRecovery> recovery_;
     std::atomic<bool> running_{false}, ended_{false}, cancelled_{false};
-    std::atomic<uint32_t> input_seq_{1};
     std::atomic<int> keepalive_s_{20};
     std::atomic<unsigned> bitrate_cap_kbps_{0};
     application::NetworkPolicy network_policy_;
     std::atomic<CapReason> cap_reason_{CapReason::Auto};
     std::atomic<int> rtt_ms_{-1};
     std::atomic<int64_t> last_keyframe_ms_{0};
+    std::atomic<int64_t> last_keyframe_request_ms_{0};
+    std::atomic<uint64_t> video_bytes_{0};
     std::atomic<bool> network_trouble_{false};
+    std::atomic<bool> cap_send_wanted_{false};
+    std::atomic<bool> cap_wake_{false};
+    int trouble_windows_ = 0;
     mutable std::mutex codec_mutex_;
     std::string video_codec_info_;
     std::string end_detail_;
     std::atomic<int64_t> idle_kick_at_ms_{0}, idle_warned_at_ms_{0};  // steady-clock ms; 0 = no warning
-    struct FrameMeta {
-        uint32_t rtp_ts, arrival_ms;
-    };
-    std::vector<FrameMeta> frame_meta_;
-    mutable std::mutex meta_mutex_;
-    std::mutex pad_mutex_;
-    GamepadState pads_[4];
-    uint8_t pads_mask_ = 0;
-    std::atomic<uint8_t> pending_add_{0}, pending_remove_{0};
-    uint16_t remote_buttons_ = 0;
     std::atomic<EndReason> end_reason_{EndReason::None};
-    std::thread background_, input_thread_;
+    std::thread background_, keepalive_thread_, input_thread_;
     mutable std::mutex stats_mutex_;
     StreamStats stats_;
     bool auth_pinned_ = false;

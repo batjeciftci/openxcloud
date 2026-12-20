@@ -10,6 +10,8 @@
 #include "adapters/ui/sdl/i18n.hpp"
 #include "core/application/art_lookahead.hpp"
 #include "core/application/catalog_use_case.hpp"
+#include "core/application/connected_controllers.hpp"
+#include "core/application/control_bootstrap.hpp"
 #include "core/application/media_policy.hpp"
 #include "core/application/navigation.hpp"
 #include "core/domain/console.hpp"
@@ -18,6 +20,7 @@
 #include "core/application/settings.hpp"
 #include "core/application/shell_focus.hpp"
 #include "core/application/sign_in_use_case.hpp"
+#include "core/application/stream_profile.hpp"
 #include "core/application/text_wrap.hpp"
 #include "core/domain/input.hpp"
 
@@ -605,21 +608,6 @@ static void test_session_use_case_lifecycle() {
     CHECK(events == (std::vector<std::string>{"session.start_cloud:G4"}));
 }
 
-static void test_gamepad_stream_report_policy() {
-    GamepadState pads[4]{};
-    pads[0] = gamepad_from_buttons(GamepadButton::kA | GamepadButton::kUp);
-    pads[0].lx = 1234;
-    pads[0].rt = 65535;
-    pads[1].ly = -500;
-    GamepadState out[4]{};
-    out[2].buttons = GamepadButton::kB;
-    CHECK_EQ(application::gamepad_stream_report(pads, 0x3, false, out), uint8_t(0x3));
-    for (int i = 0; i < 4; i++)
-        CHECK(!out[i].buttons && !out[i].lx && !out[i].ly && !out[i].rx && !out[i].ry && !out[i].lt && !out[i].rt);
-    CHECK_EQ(application::gamepad_stream_report(pads, 0x3, true, out), uint8_t(0x3));
-    for (int i = 0; i < 4; i++) CHECK(gamepad_equal(out[i], pads[i]));
-}
-
 static void test_paused_pip_and_audio_fallback_policy() {
     CHECK(!application::keyframe_request_allowed(true));
     CHECK(application::keyframe_request_allowed(false));
@@ -866,6 +854,149 @@ static void test_text_wrap_edge_cases() {
     CHECK_EQ(wrapped_text_height(3, 26, 3), 84);
 }
 
+static void test_connected_controllers_merge() {
+    using application::merge_connected_controllers;
+    auto merged = merge_connected_controllers(
+        {"Xbox Wireless Controller"},
+        {"xbox wireless controller", "DualSense Wireless Controller", "DUALSENSE WIRELESS CONTROLLER", ""});
+    CHECK_EQ(merged.size(), 2u);
+    CHECK_EQ(merged[0], std::string("Xbox Wireless Controller"));
+    CHECK_EQ(merged[1], std::string("DualSense Wireless Controller"));
+
+    auto bt_only = merge_connected_controllers({}, {"DualSense Wireless Controller", "DualSense Wireless Controller"});
+    CHECK_EQ(bt_only.size(), 1u);
+    CHECK_EQ(bt_only[0], std::string("DualSense Wireless Controller"));
+
+    auto evdev_only = merge_connected_controllers({"8BitDo Pro 2", "8bitdo pro 2"}, {});
+    CHECK_EQ(evdev_only.size(), 1u);
+    CHECK_EQ(evdev_only[0], std::string("8BitDo Pro 2"));
+
+    auto none = merge_connected_controllers({}, {});
+    CHECK(none.empty());
+}
+
+static void test_settings_resolution_and_stream_profiles() {
+    SettingsState s;
+    CHECK_EQ(SettingsState::kResolutionCount, 5);
+    CHECK_EQ(std::string(SettingsState::kResolutionCodes[4]), std::string("1440p"));
+    CHECK_EQ(s.effective_resolution(true), 0);
+    s.resolution = 4;
+    CHECK_EQ(s.effective_resolution(true), 4);
+    CHECK_EQ(s.effective_resolution(false), 2);
+    CHECK(s.effective_1440p(true));
+    CHECK(!s.effective_1440p(false));
+    CHECK_EQ(std::string(s.resolution_alias()), std::string("1440"));
+
+    // Existing Auto/720p/1080p/1080p HQ profiles stay byte-for-byte equivalent.
+    application::StreamProfile p = application::stream_profile_for(false, false, 0);
+    CHECK_EQ(std::string(p.os_name), std::string("android"));
+    CHECK_EQ(p.width, 1280);
+    CHECK_EQ(p.height, 720);
+    CHECK(!p.modern_web);
+    p = application::stream_profile_for(true, false, 0);
+    CHECK_EQ(std::string(p.os_name), std::string("windows"));
+    CHECK_EQ(p.width, 1920);
+    CHECK_EQ(p.height, 1080);
+    CHECK(!p.modern_web);
+    p = application::stream_profile_for(true, false, 1);
+    CHECK_EQ(std::string(p.os_name), std::string("android"));
+    CHECK_EQ(p.width, 1280);
+    CHECK_EQ(p.height, 720);
+    p = application::stream_profile_for(true, false, 2);
+    CHECK_EQ(std::string(p.os_name), std::string("windows"));
+    CHECK_EQ(p.width, 1920);
+    CHECK_EQ(p.height, 1080);
+    p = application::stream_profile_for(true, false, 3);
+    CHECK_EQ(std::string(p.os_name), std::string("tizen"));
+    CHECK_EQ(p.width, 1920);
+    CHECK_EQ(p.height, 1080);
+    CHECK(!p.modern_web);
+    CHECK_EQ(std::string(p.resolution_alias), std::string(""));
+
+    // Console profiles follow the existing HD suppression rules.
+    p = application::stream_profile_for(false, true, 2);
+    CHECK_EQ(std::string(p.os_name), std::string("android"));
+    CHECK_EQ(p.width, 1280);
+    CHECK_EQ(p.height, 720);
+    p = application::stream_profile_for(true, true, 3);
+    CHECK_EQ(std::string(p.os_name), std::string("tizen"));
+    CHECK_EQ(p.width, 1920);
+    CHECK_EQ(p.height, 1080);
+
+    // 1440p uses the modern web profile only when the platform supports 2560x1440.
+    p = application::stream_profile_for(true, false, 4, true);
+    CHECK_EQ(std::string(p.os_name), std::string("macOS"));
+    CHECK_EQ(p.width, 2560);
+    CHECK_EQ(p.height, 1440);
+    CHECK(p.modern_web);
+    CHECK_EQ(std::string(p.resolution_alias), std::string("1440"));
+    p = application::stream_profile_for(true, true, 4, true);
+    CHECK_EQ(std::string(p.os_name), std::string("macOS"));
+    CHECK_EQ(p.width, 2560);
+    CHECK_EQ(p.height, 1440);
+    CHECK(p.modern_web);
+
+    p = application::stream_profile_for(true, false, 4, false);
+    CHECK_EQ(std::string(p.os_name), std::string("windows"));
+    CHECK_EQ(p.width, 1920);
+    CHECK_EQ(p.height, 1080);
+    CHECK(!p.modern_web);
+    CHECK_EQ(std::string(p.resolution_alias), std::string(""));
+    p = application::stream_profile_for(false, false, 4, true);
+    CHECK_EQ(std::string(p.os_name), std::string("windows"));
+    CHECK_EQ(p.width, 1920);
+    CHECK_EQ(p.height, 1080);
+    CHECK(!p.modern_web);
+    p = application::stream_profile_for(false, true, 4, true);
+    CHECK_EQ(std::string(p.os_name), std::string("android"));
+    CHECK_EQ(p.width, 1280);
+    CHECK_EQ(p.height, 720);
+    CHECK(!p.modern_web);
+
+    // 1440p is a modern-only option; legacy cycle never lands on index 4.
+    s.resolution = 4;
+    CHECK_EQ(s.cycle_resolution(1, true), 0);
+    CHECK_EQ(s.cycle_resolution(-1, true), 3);
+    CHECK_EQ(s.cycle_resolution(1, false), 3);
+    CHECK_EQ(s.cycle_resolution(-1, false), 1);
+    s.resolution = 3;
+    CHECK_EQ(s.cycle_resolution(1, false), 0);
+    CHECK_EQ(s.cycle_resolution(-1, false), 2);
+    s.resolution = 0;
+    CHECK_EQ(s.cycle_resolution(-1, false), 3);
+}
+
+static void test_control_bootstrap_ordering() {
+    application::ControlBootstrapState b;
+    CHECK(!b.should_send_resolution());
+    CHECK(b.should_send_authorization());
+    b.configure(true);
+    CHECK(b.should_send_resolution());
+    CHECK(!b.should_send_authorization());
+    b.mark_authorization_sent();
+    CHECK(!b.should_send_authorization());
+    CHECK(b.should_send_resolution());
+    b.mark_resolution_sent();
+    CHECK(!b.should_send_resolution());
+    CHECK(b.should_send_authorization());
+    b.mark_resolution_sent();
+    b.mark_authorization_sent();
+    CHECK(!b.should_send_resolution());
+    CHECK(!b.should_send_authorization());
+
+    // Reopening the control channel must resend both in the same order.
+    b.channel_closed();
+    CHECK(b.should_send_resolution());
+    CHECK(!b.should_send_authorization());
+    b.configure(false);
+    CHECK(!b.should_send_resolution());
+    CHECK(b.should_send_authorization());
+    b.mark_resolution_sent();
+    CHECK(!b.should_send_resolution());
+    b.mark_authorization_sent();
+    CHECK(!b.should_send_authorization());
+}
+
 static void test_preview_identity() {
     PlayerProfile profile;
     profile.gamertag = "RealPlayer";
@@ -911,7 +1042,6 @@ static void test_preview_identity() {
 }
 
 int main() {
-    test_gamepad_stream_report_policy();
     test_paused_pip_and_audio_fallback_policy();
     test_localization_selector_and_fallback();
     test_merge_and_recent();
@@ -926,6 +1056,9 @@ int main() {
     test_session_intent_resolution();
     test_session_use_case_lifecycle();
     test_text_wrap_edge_cases();
+    test_connected_controllers_merge();
+    test_settings_resolution_and_stream_profiles();
+    test_control_bootstrap_ordering();
     test_preview_identity();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

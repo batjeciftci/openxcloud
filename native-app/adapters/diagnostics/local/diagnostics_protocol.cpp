@@ -410,7 +410,6 @@ std::string json_state(const ports::DiagnosticState &s) {
         st += join_field("codec_profile", std::to_string(s.settings.codec_profile), f);
         st += join_field("codec_label", json_quote(s.settings.codec_label), f);
         st += join_field("prefer_ipv6", std::to_string(s.settings.prefer_ipv6), f);
-        st += join_field("auto_update_check", std::to_string(s.settings.auto_update_check), f);
         st += join_field("region", json_quote(s.settings.region), f);
         st += "}";
         out += join_field("settings", st, first);

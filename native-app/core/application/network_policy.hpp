@@ -20,13 +20,24 @@ struct RecoveryTiming {
     int max_nacks = 3;
 };
 
-// Wait for a missing RTP packet: ~2x SCTP RTT (clamped to 120..300 ms), raised toward an
-// observed delivery gap but still bounded to 300 ms. Unknown RTT (<=0) uses the 120 ms floor.
+// Latches user-visible network trouble only after consecutive degraded adaptive windows, so a
+// single transient drop or startup hiccup does not raise the streaming hint.
+inline bool sustained_trouble_window(int &consecutive, bool troubled, int required = 2) {
+    if (!troubled) {
+        consecutive = 0;
+        return false;
+    }
+    if (consecutive < required) ++consecutive;
+    return consecutive >= required;
+}
+
+// Wait for a missing RTP packet: ~2x SCTP RTT (clamped to 120..180 ms), raised toward an
+// observed delivery gap but still bounded to 180 ms. Unknown RTT (<=0) uses the 120 ms floor.
 inline unsigned recovery_max_wait_ms(int rtt_ms, int observed_gap_ms = 0) {
     long long base = rtt_ms > 0 ? static_cast<long long>(rtt_ms) * 2 : 120;
     if (observed_gap_ms > 0 && observed_gap_ms > base) base = observed_gap_ms;
     if (base < 120) base = 120;
-    if (base > 300) base = 300;
+    if (base > 180) base = 180;
     return static_cast<unsigned>(base);
 }
 
@@ -49,24 +60,37 @@ inline RecoveryTiming recovery_timing(int rtt_ms, int observed_gap_ms, int max_n
 struct NetworkPolicyConfig {
     unsigned auto_ceiling_wired_kbps = 15000;
     unsigned auto_ceiling_wifi_kbps = 12000;
-    unsigned floor_kbps = 2500;
+    unsigned floor_kbps = 1000;
     unsigned max_gap_ms = 120;      // gap guard trigger: max delivery gap above this
     unsigned max_p95_gap_ms = 80;   // gap guard trigger: p95 delivery gap above this
-    unsigned gap_reduction_pct = 20;  // 20-25% cap reduction
-    int ramp_clean_windows = 3;       // clean, gap-free windows before ramping up
+    unsigned gap_reduction_pct = 35;  // faster cut on a delivery stall
+    unsigned loss_reduction_pct = 35; // faster cut on packet loss
+    int ramp_clean_windows = 3;       // clean, gap-free 1 s windows before ramping up
     unsigned ramp_min_step_kbps = 500;
+    unsigned ramp_step_pct = 10;          // clean-link ramp step above the fast-ramp zone
+    unsigned ramp_fast_pct = 0;           // faster ramp step below the ceiling threshold; 0 = off
+    unsigned ramp_fast_below_ceiling_pct = 75;
     unsigned auto_initial_wifi_kbps = 0;  // Wi-Fi Auto starting cap; 0 = start at ceiling
 };
 
 // Capability profile: legacy/default keeps 15 Mbit/s Ethernet/unknown and 12 Mbit/s Wi-Fi Auto
-// ceilings. Capable 1080p60 sessions raise both ceilings to 20 Mbit/s; Wi-Fi starts at 15 Mbit/s
-// and ramps to 20 on clean links, while Ethernet/unknown starts at the 20 Mbit/s ceiling.
-inline NetworkPolicyConfig auto_policy_for_profile(bool capable_1080p60) {
+// ceilings and its existing 10% clean-link ramp. Hardened 1080p60 sessions follow the observed
+// Xbox web ceiling of about 21 Mbit/s (16.6 Mbit/s median), start Wi-Fi Auto at 12 Mbit/s and
+// ramp faster below 75% of the ceiling. The opt-in 1440p profile allows up to 30 Mbit/s, matching
+// the documented 25-29 Mbit/s 1440p result, and starts Wi-Fi Auto at 20 Mbit/s. The service remains
+// free to send less, and adaptive reductions protect slow links.
+inline NetworkPolicyConfig auto_policy_for_profile(bool capable_1080p60, bool high_resolution_1440p = false) {
     NetworkPolicyConfig cfg;
-    if (capable_1080p60) {
-        cfg.auto_ceiling_wired_kbps = 20000;
-        cfg.auto_ceiling_wifi_kbps = 20000;
-        cfg.auto_initial_wifi_kbps = 15000;
+    if (high_resolution_1440p) {
+        cfg.auto_ceiling_wired_kbps = 30000;
+        cfg.auto_ceiling_wifi_kbps = 30000;
+        cfg.auto_initial_wifi_kbps = 20000;
+        cfg.ramp_fast_pct = 25;
+    } else if (capable_1080p60) {
+        cfg.auto_ceiling_wired_kbps = 21000;
+        cfg.auto_ceiling_wifi_kbps = 21000;
+        cfg.auto_initial_wifi_kbps = 12000;
+        cfg.ramp_fast_pct = 25;
     }
     return cfg;
 }
@@ -126,15 +150,19 @@ public:
         d.gap_reduction = false;
         d.ramped = false;
 
-        // Preserved existing lossy condition: at least 4 missing and >=2% of received packets.
-        const bool lossy = m.missing >= 4 && (m.packets == 0 || static_cast<uint64_t>(m.missing) * 100 >=
-                                                                       static_cast<uint64_t>(m.packets) * 2);
+        // Loss means packets the recovery window gave up on, not sequence gaps that arrived late or
+        // were retransmitted within that window. Reordered bursts are handled by gap_guard only
+        // when delivery actually stalls.
+        const bool lossy = m.lost >= 4 && (m.packets == 0 || static_cast<uint64_t>(m.lost) * 100 >=
+                                                                     static_cast<uint64_t>(m.packets) * 2);
         const bool gap_guard = m.max_gap_ms > cfg_.max_gap_ms || m.p95_gap_ms > cfg_.max_p95_gap_ms;
         const bool activity = m.packets > 0 || m.arrival_packets > 0 || m.missing > 0 || m.lost > 0;
 
         if (lossy) {
-            unsigned target = adaptive_kbps_ ? adaptive_kbps_ * 3 / 4
-                                             : (measured_kbps ? measured_kbps * 3 / 4 : 6000u);
+            unsigned target = adaptive_kbps_ ? adaptive_kbps_ - adaptive_kbps_ * cfg_.loss_reduction_pct / 100
+                                             : (measured_kbps ? measured_kbps - measured_kbps * cfg_.loss_reduction_pct / 100
+                                                              : 4000u);
+            if (measured_kbps) target = std::min(target, measured_kbps * 85 / 100);
             target = clamp_target(target);
             if (target < adaptive_kbps_) {
                 adaptive_kbps_ = target;
@@ -143,8 +171,10 @@ public:
             }
             clean_windows_ = 0;
         } else if (gap_guard) {
-            // Delivery stalls hurt decoding even with zero sequence loss: reduce 20-25%, floor 2.5 Mbit/s.
+            // Delivery stalls hurt decoding even with zero sequence loss. Cut hard and
+            // respect actual delivered throughput so a saturated link drains quickly.
             unsigned target = adaptive_kbps_ - adaptive_kbps_ * cfg_.gap_reduction_pct / 100;
+            if (measured_kbps) target = std::min(target, measured_kbps * 85 / 100);
             target = clamp_target(target);
             if (target < adaptive_kbps_) {
                 adaptive_kbps_ = target;
@@ -154,7 +184,11 @@ public:
             clean_windows_ = 0;
         } else if (adaptive_kbps_ < ceiling_kbps_ && activity) {
             if (++clean_windows_ >= cfg_.ramp_clean_windows) {
-                const unsigned step = std::max(cfg_.ramp_min_step_kbps, adaptive_kbps_ / 10);
+                const bool fast = cfg_.ramp_fast_pct > 0 &&
+                                  static_cast<uint64_t>(adaptive_kbps_) * 100 <
+                                      static_cast<uint64_t>(ceiling_kbps_) * cfg_.ramp_fast_below_ceiling_pct;
+                const unsigned pct = fast ? cfg_.ramp_fast_pct : cfg_.ramp_step_pct;
+                const unsigned step = std::max(cfg_.ramp_min_step_kbps, adaptive_kbps_ * pct / 100);
                 const unsigned target = std::min(ceiling_kbps_, adaptive_kbps_ + step);
                 if (target > adaptive_kbps_) {
                     adaptive_kbps_ = target;

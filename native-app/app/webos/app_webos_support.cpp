@@ -1,0 +1,105 @@
+#include "app/webos/app_webos_support.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <string>
+#include <vector>
+
+#include "adapters/platform/webos/ss4s_media_sink.hpp"
+#include "core/ports/log_port.hpp"
+
+namespace xs::webos::app_detail {
+
+unsigned library_facet_bit(int facet) {
+    switch (facet) {
+        case 0: return catalog_filter::kRecent;
+        case 2: return catalog_filter::kGamePass;
+        case 3: return catalog_filter::kCloudPlayable;
+        case 4: return catalog_filter::kFreeToPlay;
+        case 5: return catalog_filter::kOwned;
+        default: return catalog_filter::kAll;
+    }
+}
+
+const char *library_facet_slug(int facet) {
+    static const char *const slugs[] = {"recent", "all", "game_pass", "cloud", "free_to_play", "owned"};
+    return slugs[std::clamp(facet, 0, 5)];
+}
+
+const char *library_facet_name(int facet) {
+    static const char *const names[] = {"Recently played", "All games", "Game Pass", "Cloud gaming",
+                                        "Free to play", "Owned"};
+    return names[std::clamp(facet, 0, 5)];
+}
+
+bool library_facet_selected(CatalogFilterMask filters, int facet) {
+    if (facet == 1) return filters == catalog_filter::kAll;
+    return (filters & library_facet_bit(facet)) != 0;
+}
+
+// Stable semantic slug for a Settings row (used by automation IDs).
+std::string setting_slug(const std::string &label) {
+    if (label == "Video quality") return "video_quality";
+    if (label == "Frame rate") return "frame_rate";
+    if (label == "Maximum bitrate") return "maximum_bitrate";
+    if (label == "Video codec") return "video_codec";
+    if (label == "Audio buffer") return "audio_buffer";
+    if (label == "Stream language") return "stream_language";
+    if (label == "Cloud region") return "cloud_region";
+    if (label == "Prefer IPv6") return "prefer_ipv6";
+    if (label == "Performance HUD") return "performance_hud";
+    if (label == "Controllers") return "controllers";
+    if (label == "Controller layout") return "controller_layout";
+    if (label == "Controller deadzone") return "controller_deadzone";
+    if (label == "Check for updates") return "check_for_updates";
+    if (label == "Restore defaults") return "restore_defaults";
+    if (label == "Sign out") return "sign_out";
+    std::string out;
+    for (unsigned char c : label) {
+        if (std::isalnum(c)) out.push_back(static_cast<char>(std::tolower(c)));
+        else if (!out.empty() && out.back() != '_') out.push_back('_');
+    }
+    while (!out.empty() && out.back() == '_') out.pop_back();
+    return out.empty() ? "row" : out;
+}
+
+
+void log_stats(ports::TransportPort &transport, ports::MediaSinkPort &sink) {
+    auto s = transport.stats_snapshot();
+    LOGD("stats", "received %llu frames (%llu key), decoded-fed %llu, feed errors %llu, audio %llu",
+         (unsigned long long) s.video_frames, (unsigned long long) s.keyframes, (unsigned long long) sink.fed(),
+         (unsigned long long) sink.errors(), (unsigned long long) s.audio_packets);
+    const char *rtt_prefix = s.rtt_valid ? "" : "n/a ";
+    LOGD("stats", "network: rtt %s%u ms, cap %u kbit/s (reason %d), gap max %u / p95 %u ms, jitter %u ms, "
+                  "loss %u permille, rxbuf %u KiB",
+         rtt_prefix, s.rtt_ms, s.effective_cap_kbps, static_cast<int>(s.cap_reason),
+         s.window.max_gap_ms, s.window.p95_gap_ms, s.window.jitter_ms, s.window.loss_permille,
+         s.receive_buffer_kib);
+    LOGD("stats", "audio: %llu samples decoded, %llu concealed, %llu decode errors, %llu feed errors",
+         (unsigned long long) sink.audio_decoded(), (unsigned long long) sink.audio_concealed(),
+         (unsigned long long) sink.audio_decode_errors(), (unsigned long long) sink.audio_feed_errors());
+    unsigned int ndl_remain = 0;
+    int ndl_rc = ndl_audio_buffered(&ndl_remain);
+    auto range = sink.take_buffer_range();
+    LOGD("stats", "audio buffer now %.0f ms (rc=%d), range %.0f-%.0f ms over last 5 s; "
+                  "feed rate %.1f samples/s; dropped %.0f ms in total",
+         ndl_remain / 192.0, ndl_rc, range.first == ~0u ? 0 : range.first / 192.0, range.second / 192.0,
+         sink.audio_feed_rate(), sink.audio_dropped() / 48.0);
+    LOGD("stats", "rtp: %llu packets, %llu missing, %llu recovered (%llu rtx), %llu lost, %llu nacks, "
+                  "%llu keyframe requests; queue %u/%u/%u",
+         (unsigned long long) s.recovery.packets, (unsigned long long) s.recovery.missing,
+         (unsigned long long) s.recovery.recovered, (unsigned long long) s.recovery.rtx,
+         (unsigned long long) s.recovery.lost, (unsigned long long) s.recovery.nacks,
+         (unsigned long long) s.recovery.plis, s.reorder_buffer, s.pending_missing, s.frame_queue);
+}
+
+
+std::vector<screens::PairDevice> to_pair_devices(const std::vector<webos::BluetoothDevice> &in) {
+    std::vector<screens::PairDevice> out;
+    out.reserve(in.size());
+    for (const auto &d : in) out.push_back({d.name, d.address, d.paired, d.connected});
+    return out;
+}
+
+
+}  // namespace xs::webos::app_detail

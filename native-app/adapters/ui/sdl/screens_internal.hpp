@@ -1,0 +1,73 @@
+// Internal drawing helpers shared by the split screen translation units.
+// Not a public API; public screen types and entry points stay in screens.hpp.
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "adapters/ui/sdl/screens.hpp"
+
+namespace xs::screens {
+
+using namespace ui;
+using namespace ui::tok;
+
+struct Hint {
+    const char *key;
+    const char *label;
+};
+
+struct ModalDialogSpec {
+    std::string title;
+    std::string body;
+    std::string primary;
+    std::string secondary;  // empty = single centered primary button
+    Icon icon = Icon::Info;
+    Color icon_color = kAccent;
+    bool primary_danger = false;
+    bool spinner = false;
+};
+
+struct PowerInfo {
+    const char *label;
+    Color color;
+};
+
+const char *T(const char *english);
+std::string ellipsize(Ui &ui, std::string text, int size, Weight w, int max_w);
+int fit_text(Ui &ui, const std::string &s, int x, int y, int size, int min_size, int max_w, Color c, Weight w,
+             Align a = Align::Left);
+int vcenter(Ui &ui, int y, int h, int size, Weight w = Weight::Regular);
+int draw_wrapped(Ui &ui, const std::string &text, int x, int y, int size, int max_w, int line_gap, Color c,
+                 Weight w, Align a = Align::Left, int max_lines = 2);
+std::vector<std::string> wrap_lines(Ui &ui, const std::string &text, int size, int max_w, Weight w);
+int wrap_height(Ui &ui, const std::vector<std::string> &lines, int size, int gap, Weight w);
+void draw_text_lines(Ui &ui, const std::vector<std::string> &lines, int x, int y, int size, int gap, Color c,
+                     Weight w, Align a = Align::Left);
+std::string plain_arrow(std::string s);
+void soft_shadow(Ui &ui, int x, int y, int w, int h, int strength = 120);
+void stage_bg(Ui &ui);
+void brand_mark(Ui &ui, int x, int y, int size);
+void footer_hints(Ui &ui, const Hint *hints, int n, bool scrim = true);
+std::string badge_label(const Badges &b);
+int badge_chip(Ui &ui, const std::string &label, int x, int y, int h = scaled(24));
+int fit_optional(Ui &ui, const std::string &primary, const char *fallback, int x, int y, int size, int min_size,
+                 int max_w, Color c, Weight w, Align a = Align::Left);
+int play_chip(Ui &ui, int x, int y, int h = scaled(34));
+void art_rounded(Ui &ui, SDL_Texture *tex, int x, int y, int w, int h, int r, Color mask_bg, Icon fallback);
+void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t);
+void draw_confirm_modal(Ui &ui, const char *title, const std::string &body, const char *action, int focus,
+                        Icon icon, bool danger);
+std::string console_type_label(const std::string &type);
+Icon console_type_icon(const std::string &type);
+PowerInfo pretty_power(ConsoleStatus status);
+void status_dot(Ui &ui, Color c, int cx, int cy, int r = scaled(4));
+void draw_header(Ui &ui, const Shell &sh, int active_nav);
+void draw_shell_overlay(Ui &ui, const Shell &sh, double t);
+void empty_panel(Ui &ui, Icon icon, const char *title, const char *line, int x, int y, int w, int h);
+void home_jump_card(Ui &ui, const TitleTile &t, int x, int y, int w, int h, bool focused, bool hovered,
+                    Color base_bg);
+void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints);
+void draw_toggle(Ui &ui, int x, int y, bool on);
+
+}  // namespace xs::screens

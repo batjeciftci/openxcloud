@@ -1,7 +1,7 @@
 // webOS network diagnostics: one-time startup UDP receive-buffer probe and optional link hint.
 // The link hint prefers the TV's connectionmanager Luna service; when unavailable it falls back
-// to LinkHint::Unknown (uses the Ethernet Auto ceiling: 20 Mbit/s on capable 1080p60 sessions,
-// 15 Mbit/s on legacy profiles) without affecting streaming.
+// to LinkHint::Unknown (uses the Ethernet Auto ceiling: 21 Mbit/s on 1080p60, 30 Mbit/s on
+// 1440p, 15 Mbit/s on legacy profiles) without affecting streaming.
 #pragma once
 
 #include <string>

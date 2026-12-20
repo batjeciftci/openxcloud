@@ -157,14 +157,10 @@ static void test_update_decisions_and_port_mapping() {
 static void test_auto_check_gate() {
     using namespace application;
     UpdateAutoCheckGate gate;
-    gate.enabled = true;
     gate.home_screen = true;
     gate.home_idle = true;
     CHECK(should_start_auto_update_check(gate));
 
-    auto off = gate;
-    off.enabled = false;
-    CHECK(!should_start_auto_update_check(off));
     auto preview = gate;
     preview.preview_build = true;
     CHECK(!should_start_auto_update_check(preview));
@@ -338,19 +334,18 @@ static void test_homebrew_manifest_fixtures() {
 
 static void test_settings_backward_compat() {
     SettingsState state;
-    state.auto_update_check = 1;
     state.prefer_ipv6 = 1;
     state.logs = 1;
     const std::string saved = storage::save_settings_text(state);
-    CHECK(saved.find("\"auto_update_check\": true") != std::string::npos);
+    CHECK(saved.find("auto_update_check") == std::string::npos);
 
     SettingsState loaded;
     storage::load_settings_text(saved, loaded);
-    CHECK_EQ(loaded.auto_update_check, 1);
     CHECK_EQ(loaded.prefer_ipv6, 1);
     CHECK_EQ(loaded.logs, 1);
 
-    // Legacy settings JSON without auto_update_check keeps every existing value and defaults off.
+    // Legacy settings JSON containing the removed auto_update_check key still loads every
+    // remaining value; the obsolete key is ignored whether it was saved true or false.
     const char *legacy = R"({
       "max_kbps": 15000,
       "audio_buffer_ms": 60,
@@ -363,12 +358,11 @@ static void test_settings_backward_compat() {
       "logs": true,
       "video_codec": "compat",
       "prefer_ipv6": true,
+      "auto_update_check": false,
       "cloud_region": "weu"
     })";
     SettingsState old;
-    old.auto_update_check = 1;  // must be overwritten by the missing key default
     storage::load_settings_text(legacy, old);
-    CHECK_EQ(old.auto_update_check, 0);
     CHECK_EQ(old.bitrate, 2);
     CHECK_EQ(old.audio, 2);
     CHECK_EQ(old.resolution, 2);
@@ -382,17 +376,30 @@ static void test_settings_backward_compat() {
     CHECK_EQ(old.prefer_ipv6, 1);
     CHECK_EQ(old.region, std::string("weu"));
 
+    SettingsState low_bitrate;
+    storage::load_settings_text(R"({"max_kbps": 1000})", low_bitrate);
+    CHECK_EQ(low_bitrate.bitrate, 8);
+    CHECK_EQ(SettingsState::kBitrates[low_bitrate.bitrate], 1000u);
+
     SettingsState defaults;
     defaults.defaults();
-    CHECK_EQ(defaults.auto_update_check, 0);
+    CHECK_EQ(defaults.prefer_ipv6, 0);
+    CHECK_EQ(defaults.logs, 0);
+    CHECK(storage::save_settings_text(defaults).find("auto_update_check") == std::string::npos);
+
+    SettingsState high;
+    high.resolution = 4;
+    const std::string high_saved = storage::save_settings_text(high);
+    CHECK(high_saved.find("\"resolution\": \"1440p\"") != std::string::npos);
+    SettingsState high_loaded;
+    storage::load_settings_text(high_saved, high_loaded);
+    CHECK_EQ(high_loaded.resolution, 4);
 }
 
 static void test_update_translations() {
     const char *keys[] = {
         "Check for updates",
-        "Automatic update check",
         "Checks the latest Homebrew release. OpenXCloud only notifies you and never downloads or installs updates.",
-        "Checks once per app session after Home is idle and shows a notification when an update is available. Off by default.",
         "Checking for updates",
         "Checking the latest published release.",
         "Up to date",

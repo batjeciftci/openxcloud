@@ -1,0 +1,193 @@
+// Negotiated Xbox Cloud input sender: V2 transition-counted frames on the unordered unreliable
+// channel with reliable client metadata and frame acknowledgements, or the legacy ordered input
+// channel fallback. Pure state machine (send callbacks + clock injected) so host tests exercise
+// exact encoding, coalescing, backpressure, registration and acknowledgement behaviour.
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <limits>
+
+#include "adapters/protocol/xbox/xbox_protocol.hpp"
+#include "core/domain/input.hpp"
+
+namespace xs {
+
+struct InputTransportConfig {
+    bool modern = false;
+    int version = 0;           // legacy input version or V2 unreliable/report/metadata version
+    int reliable_version = 0;  // V2 reliable channel version
+};
+
+enum class InputChannel : uint8_t { Input, ReliableInput, UnreliableInput, Control };
+
+enum class InputSendDisposition : uint8_t {
+    Accepted,       // handed to libdatachannel/usrsctp or queued inside its bounded send queue
+    Backpressured,  // local channel queue is above the input cap; retry soon
+    Closed,         // channel missing/closed or send rejected
+};
+
+struct InputTransportChannels {
+    bool input = false;
+    bool reliable_input = false;
+    bool unreliable_input = false;
+    bool control = false;
+};
+
+using InputSendFn = std::function<InputSendDisposition(InputChannel, const uint8_t *, size_t)>;
+
+// rtc::DataChannel::send(binary) returns false when the message was queued behind a full SCTP
+// send buffer (bufferedAmount grew) or dropped because SCTP is not connected; closed channels
+// throw. Callers drain the local queue first, so a nonzero buffered amount after false identifies
+// the accepted/queued case.
+inline bool datachannel_send_accepted(bool send_result, bool channel_open, bool channel_closed,
+                                      size_t buffered_after) {
+    if (send_result) return true;
+    if (channel_closed || !channel_open) return false;
+    return buffered_after > 0;
+}
+
+class InputTransport {
+public:
+    static constexpr int64_t kNoDeadline = std::numeric_limits<int64_t>::max();
+    static constexpr int64_t kMinSendIntervalUs = 8000;      // 8 ms changed-frame cadence
+    static constexpr int64_t kRetransmitIntervalUs = 16000;  // 16 ms V2 retry until acked
+    static constexpr int64_t kMetadataSettleUs = 8000;       // metadata must precede first report
+    static constexpr int64_t kBackpressureRetryUs = 8000;
+    static constexpr int64_t kClosedRetryUs = 50000;
+    static constexpr int64_t kLegacyHeartbeatUs = 500000;  // 2 Hz state refresh
+    static constexpr int64_t kSampleSendSpikeThresholdUs = 50000;  // 50 ms sample->send
+    static constexpr int64_t kAckRttSpikeThresholdUs = 250000;     // 250 ms ack RTT
+
+    struct Stats {
+        uint64_t metadata_sent = 0;
+        uint64_t gamepad_changed_sent = 0;
+        uint64_t reports_sent = 0;
+        uint64_t reports_acked = 0;
+        uint64_t retransmits = 0;
+        uint64_t frames_built = 0;
+        uint64_t legacy_reports_sent = 0;
+        uint64_t backpressure_skips = 0;
+        int64_t last_sample_to_send_us = -1;  // capture -> accepted report, latest sample
+        int64_t max_sample_to_send_us = 0;
+        uint64_t sample_send_spikes = 0;
+        int64_t last_ack_rtt_us = -1;         // latest ack from last accepted send
+        int64_t max_ack_rtt_us = 0;
+        uint64_t ack_rtt_spikes = 0;
+        uint32_t last_ack_frame_id = 0;
+    };
+
+    InputTransport(InputTransportConfig config, InputSendFn send);
+
+    // Called with the latest channel/handshake/transport snapshot on every input-loop wake.
+    // Transitions reset per-channel metadata/state exactly like the reference input worker.
+    // Client metadata is sent as soon as its input channel opens; media_ready gates controller
+    // registration and reports until decoded video is flowing (callers without media keep true).
+    void set_ready(bool handshake_done, const InputTransportChannels &channels, bool media_ready = true);
+    // Effective pads/mask from the controller router. Mask is normalized to include pad 0.
+    // captured_us is when the source snapshot was sampled (0 = unknown, e.g. host tests).
+    void set_input(const GamepadState pads[4], uint8_t mask, int64_t captured_us = 0);
+    // Accepts an ack for any unacknowledged frame (reference semantics); now_us times ack RTT.
+    bool acknowledge(uint32_t frame_id, int64_t now_us = 0);
+    void tick(int64_t now_us);
+    int64_t next_wake_us(int64_t now_us) const;
+
+    const InputTransportConfig &config() const { return config_; }
+    bool modern() const { return config_.modern; }
+    const Stats &stats() const { return stats_; }
+    bool modern_pending_unacked() const { return config_.modern && pending_unacked_; }
+    uint32_t modern_pending_frame_id() const { return latest_frame_.frame_id; }
+    int64_t modern_pending_since_us() const { return pending_since_us_; }
+    uint8_t registered_mask() const { return registered_mask_; }
+    uint8_t desired_mask() const { return input_mask_; }
+    bool metadata_sent() const { return config_.modern ? metadata_sent_ : legacy_metadata_sent_; }
+
+private:
+    static constexpr size_t kMaxPendingFrames = 120;
+    static constexpr size_t kMaxLegacyQueue = 64;
+
+    struct PendingFrame {
+        uint32_t frame_id = 0;
+        int64_t first_sent_us = 0;
+        int64_t last_sent_us = 0;
+    };
+    struct LegacyQueuedState {
+        GamepadState pads[4] = {};
+        uint8_t mask = 1;
+        int64_t captured_us = 0;
+    };
+
+    uint32_t next_token();
+    uint32_t next_frame_id();
+    void reset_modern_state();
+    void reset_legacy_cache();
+    bool input_state_changed(const GamepadState pads[4], uint8_t mask) const;
+    void normalize_input(const GamepadState pads[4], uint8_t mask);
+    void sync_modern_slots();
+    bool modern_trackable() const;
+    bool registration_diff(uint8_t &diff) const;
+    bool flush_registration(int64_t now_us);
+    bool legacy_dirty() const;
+    bool same_legacy_edge_key(const LegacyQueuedState &state, const GamepadState pads[4], uint8_t mask) const;
+    void enqueue_legacy_state(const GamepadState pads[4], uint8_t mask, int64_t captured_us);
+    void record_sample_delay(int64_t delay_us);
+    PendingFrame &pending_at(size_t i);
+    const PendingFrame &pending_at(size_t i) const;
+    void clear_pending_frames();
+    void push_pending_frame(uint32_t frame_id);
+    bool mark_pending_frame_sent(uint32_t frame_id, int64_t now_us);
+
+    InputTransportConfig config_;
+    InputSendFn send_;
+    Stats stats_;
+
+    bool handshake_done_ = false;
+    bool media_ready_ = true;
+    InputTransportChannels channels_;
+
+    // Registration is part of the control-channel bootstrap.
+    uint8_t input_mask_ = 1;
+    uint8_t registered_mask_ = 0;
+    int64_t registration_retry_at_us_ = 0;
+
+    // Shared monotonic token sequence.
+    uint32_t token_ = 0;
+
+    GamepadState pads_[4] = {};
+
+    // Modern V2 state.
+    ModernGamepadSlot slots_[4];
+    uint32_t frame_id_counter_ = 0;
+    ModernInputFrame latest_frame_{};
+    bool has_latest_frame_ = false;
+    bool pending_unacked_ = false;
+    bool modern_dirty_ = false;
+    bool modern_needs_sync_ = true;
+    bool metadata_sent_ = false;
+    int64_t metadata_sent_us_ = 0;
+    bool have_sent_report_ = false;
+    uint32_t last_sent_frame_id_ = 0;
+    int64_t last_sent_us_ = 0;
+    int64_t metadata_retry_at_us_ = 0;
+    int64_t report_retry_at_us_ = 0;
+    int64_t pending_since_us_ = 0;
+    int64_t pending_change_us_ = 0;       // oldest unbuilt source change
+    int64_t latest_frame_change_us_ = 0;  // source change included in the newest built frame
+    std::array<PendingFrame, kMaxPendingFrames> pending_frames_{};
+    size_t pending_head_ = 0;
+    size_t pending_count_ = 0;
+
+    // Legacy v1 state.
+    bool legacy_metadata_sent_ = false;
+    bool legacy_have_sent_ = false;
+    GamepadState legacy_last_sent_[4] = {};
+    uint8_t legacy_last_sent_mask_ = 0;
+    int64_t legacy_last_sent_us_ = 0;
+    int64_t legacy_metadata_retry_at_us_ = 0;
+    std::deque<LegacyQueuedState> legacy_queue_;
+};
+
+}  // namespace xs

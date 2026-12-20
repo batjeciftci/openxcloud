@@ -1,0 +1,138 @@
+#include "app/webos/app_webos.hpp"
+
+namespace xs::webos::app_detail {
+
+// Queued by the local bridge poll; completed in draw() while the frame is rendered.
+void App::request_ui_screenshot(std::function<void(diagnostics::DiagnosticImage, std::string)> done) {
+    if (pending_ui_screenshot_) {
+        done({}, "another UI screenshot is already pending");
+        return;
+    }
+    pending_ui_screenshot_ = std::move(done);
+}
+
+// Full TV/NDL composite capture via webOS executeOneShot when available. Refuses screens
+// that can expose credentials, account chips, device addresses or raw log panels.
+diagnostics::DiagnosticImage App::capture_full_screenshot(std::string &error) {
+    Screen cur = Screen::Busy;
+    bool log_visible = false;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        cur = screen_;
+        log_visible = (cur == Screen::Busy && busy_show_log_) || (cur == Screen::Error && err_show_log_);
+    }
+    if (cur == Screen::SignIn) {
+        error = "sign-in screen contains a device code/QR and is not capturable; use sanitized state/logs";
+        return {};
+    }
+    if (cur == Screen::Home || cur == Screen::Library || cur == Screen::Consoles) {
+        error = "This screen shows the account avatar; use UI readback (account chip masked) or capture Streaming";
+        return {};
+    }
+    if (cur == Screen::Pair) {
+        error = "pairing screen shows controller device addresses; use sanitized state/logs instead";
+        return {};
+    }
+    if (log_visible || (cur == Screen::Streaming && settings_.logs != 0)) {
+        error = "log overlay is visible and raw debug logs may contain private endpoints; disable the log overlay";
+        return {};
+    }
+    diagnostics::DiagnosticImage img;
+    img.mode = "full";
+    img.mime = "image/png";
+    if (!webos::capture_screen_composite(img.bytes, error)) return img;
+    diagnostics::png_dimensions(img.bytes, img.width, img.height);
+    img.note = "webOS capture service composite (SCREEN_WITH_SOURCE_VIDEO); verify NDL plane on the dev TV and "
+               "redact before publishing";
+    return img;
+}
+
+void App::mask_pixel_rect(std::vector<uint8_t> &pixels, int w, int h, int lx, int ly, int lw, int lh) {
+    int logic_w = std::max(1, ui_.width());
+    int logic_h = std::max(1, ui_.height());
+    int x0 = std::clamp(lx * w / logic_w, 0, w);
+    int y0 = std::clamp(ly * h / logic_h, 0, h);
+    int x1 = std::clamp((lx + lw) * w / logic_w, 0, w);
+    int y1 = std::clamp((ly + lh) * h / logic_h, 0, h);
+    for (int y = y0; y < y1; y++) {
+        uint8_t *row = pixels.data() + static_cast<size_t>(y) * static_cast<size_t>(w) * 4;
+        for (int x = x0; x < x1; x++) {
+            row[x * 4 + 0] = 10;
+            row[x * 4 + 1] = 12;
+            row[x * 4 + 2] = 16;
+            row[x * 4 + 3] = 255;
+        }
+    }
+}
+
+// Reads back the rendered frame before SDL_RenderPresent for dev-only UI screenshots.
+// Redacts/refuses screens that can expose credentials, account chips or device addresses.
+void App::capture_pending_ui_screenshot(App::Screen screen) {
+    if (!pending_ui_screenshot_) return;
+    auto done = std::move(pending_ui_screenshot_);
+    pending_ui_screenshot_ = nullptr;
+    auto fail = [&](const std::string &err) { done({}, err); };
+    if (screen == Screen::SignIn) {
+        fail("sign-in screen contains a device code/QR and is not capturable; use sanitized state/logs");
+        return;
+    }
+    if (screen == Screen::Pair) {
+        fail("pairing screen shows controller device addresses; use sanitized state/logs instead");
+        return;
+    }
+    if ((screen == Screen::Busy && busy_show_log_) || (screen == Screen::Error && err_show_log_) ||
+        (screen == Screen::Streaming && settings_.logs != 0)) {
+        fail("log overlay is visible and raw debug logs may contain private endpoints; use the sanitized logs "
+             "command or disable the log overlay");
+        return;
+    }
+    SDL_Renderer *ren = ui_.renderer();
+    int w = 0, h = 0;
+    SDL_GetRendererOutputSize(ren, &w, &h);
+    if (w <= 0 || h <= 0 || w > 4096 || h > 4096) {
+        fail("unsupported renderer output size");
+        return;
+    }
+    std::vector<uint8_t> pixels(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
+    if (SDL_RenderReadPixels(ren, nullptr, SDL_PIXELFORMAT_RGBA32, pixels.data(), w * 4) != 0) {
+        fail(std::string("SDL_RenderReadPixels: ") + SDL_GetError());
+        return;
+    }
+    std::string note = "SDL UI readback (NDL video plane not included; transparent PiP hole is intentional)";
+    const bool shell_screen = screen == Screen::Home || screen == Screen::Library ||
+                              screen == Screen::Consoles;
+    if (shell_screen || screen == Screen::Settings) {
+#if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
+        note += "; preview placeholder text identity unmasked (avatar retained)";
+#else
+        const int right = ui_.width() - ui::tok::kMargin;
+        mask_pixel_rect(pixels, w, h, right - ui::tok::scaled(300), ui::tok::scaled(16),
+                        ui::tok::scaled(316), ui::tok::scaled(68));
+        if (shell_screen && shell_.overlay == screens::Overlay::Guide) {
+            mask_pixel_rect(pixels, w, h, ui::tok::kGuideX, ui::tok::kGuideY, ui::tok::kGuideW,
+                            ui::tok::kGuideMaskH);
+        }
+        if (shell_screen && shell_.overlay == screens::Overlay::Profile) {
+            const int px = ui_.width() - ui::tok::kProfileRight - ui::tok::kProfileW;
+            mask_pixel_rect(pixels, w, h, px, ui::tok::kProfileTop, ui::tok::kProfileW,
+                            ui::tok::kProfileMaskH);
+        }
+        note += "; account chip masked";
+#endif
+    }
+    std::vector<uint8_t> bmp = diagnostics::encode_bmp_rgba(pixels.data(), w, h);
+    if (bmp.empty()) {
+        fail("BMP encoding failed");
+        return;
+    }
+    diagnostics::DiagnosticImage img;
+    img.mode = "ui";
+    img.mime = "image/bmp";
+    img.width = w;
+    img.height = h;
+    img.bytes = std::move(bmp);
+    img.note = std::move(note);
+    done(std::move(img), "");
+}
+
+}  // namespace xs::webos::app_detail

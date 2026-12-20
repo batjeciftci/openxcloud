@@ -153,7 +153,7 @@ static void test_estimator() {
     gap_policy.configure(0, LinkHint::Ethernet);
     CapDecision stall = gap_policy.observe(after);
     CHECK(stall.gap_reduction);
-    CHECK_EQ(stall.effective_kbps, 12000u);
+    CHECK_EQ(stall.effective_kbps, 9750u);
 
     // Normal cadence across a window boundary: the first gap is measured in the new window.
     StreamMetricsEstimator cross;
@@ -199,6 +199,16 @@ static void test_estimator() {
     resumed.on_packet(9000, 0);
     WindowMetrics rw2 = resumed.take_window(10000, {});
     CHECK_EQ(rw2.max_gap_ms, 0u);
+
+    // RTP timestamp wrap (0xFFFFFFFF -> small) must not look like a huge transit jump.
+    StreamMetricsEstimator wrap;
+    wrap.start(0, {});
+    wrap.on_packet(0, 0xFFFFFFFFu);
+    wrap.on_packet(20, 0x00000707u);  // +1800 ticks across the 32-bit wrap
+    wrap.on_packet(40, 0x00000E0Fu);
+    WindowMetrics wrapw = wrap.take_window(100, {});
+    CHECK(wrapw.jitter_ms <= 1u);
+    CHECK_EQ(wrapw.max_gap_ms, 20u);
 }
 
 static void test_stream_pause_control() {
@@ -244,16 +254,16 @@ static void test_recovery_timing() {
     CHECK_EQ(recovery_max_wait_ms(0), 120u);
     CHECK_EQ(recovery_max_wait_ms(20), 120u);
     CHECK_EQ(recovery_max_wait_ms(60), 120u);
-    CHECK_EQ(recovery_max_wait_ms(100), 200u);
-    CHECK_EQ(recovery_max_wait_ms(200), 300u);
-    CHECK_EQ(recovery_max_wait_ms(20, 235), 235u);
-    CHECK_EQ(recovery_max_wait_ms(20, 1000), 300u);
-    CHECK_EQ(recovery_max_wait_ms(100, 235), 235u);
+    CHECK_EQ(recovery_max_wait_ms(100), 180u);
+    CHECK_EQ(recovery_max_wait_ms(200), 180u);
+    CHECK_EQ(recovery_max_wait_ms(20, 235), 180u);
+    CHECK_EQ(recovery_max_wait_ms(20, 1000), 180u);
+    CHECK_EQ(recovery_max_wait_ms(100, 235), 180u);
     CHECK_EQ(recovery_nack_retry_ms(5), 20u);
     CHECK_EQ(recovery_nack_retry_ms(80), 80u);
     CHECK_EQ(recovery_nack_retry_ms(500), 120u);
     RecoveryTiming rt = recovery_timing(100, 235, 4);
-    CHECK_EQ(rt.max_wait_ms, 235u);
+    CHECK_EQ(rt.max_wait_ms, 180u);
     CHECK_EQ(rt.nack_retry_ms, 100u);
     CHECK_EQ(rt.max_nacks, 4);
     CHECK_EQ(recovery_timing(20, 0, 0).max_nacks, 1);
@@ -294,9 +304,9 @@ static void test_network_policy() {
     CapDecision d = g.observe(gap);
     CHECK(d.gap_reduction);
     CHECK(!d.loss_reduction);
-    CHECK_EQ(d.effective_kbps, 12000u);
+    CHECK_EQ(d.effective_kbps, 9750u);
     CHECK(d.reason == CapReason::Gap);
-    CHECK_EQ(g.effective_cap_kbps(), 12000u);
+    CHECK_EQ(g.effective_cap_kbps(), 9750u);
 
     WindowMetrics p95gap = clean_window();
     p95gap.max_gap_ms = 90;
@@ -305,17 +315,27 @@ static void test_network_policy() {
     gp.configure(0, LinkHint::Ethernet);
     CapDecision pd = gp.observe(p95gap);
     CHECK(pd.gap_reduction);
-    CHECK_EQ(pd.effective_kbps, 12000u);
+    CHECK_EQ(pd.effective_kbps, 9750u);
+
+    // Measured throughput bounds a reduction so a slow link drains immediately.
+    NetworkPolicy measured;
+    measured.configure(0, LinkHint::Ethernet);
+    CapDecision md = measured.observe(gap, 2000);
+    CHECK(md.gap_reduction);
+    CHECK_EQ(md.effective_kbps, 1700u);
+    NetworkPolicy measured_floor;
+    measured_floor.configure(0, LinkHint::Ethernet);
+    CHECK_EQ(measured_floor.observe(gap, 500).effective_kbps, 1000u);
 
     // Clean ramp requires 3 clean, gap-free windows with activity; then ~10% step (min 500).
     CapDecision c1 = g.observe(clean_window());
     CHECK(!c1.ramped);
-    CHECK_EQ(c1.effective_kbps, 12000u);
+    CHECK_EQ(c1.effective_kbps, 9750u);
     CapDecision c2 = g.observe(clean_window());
     CHECK(!c2.ramped);
     CapDecision c3 = g.observe(clean_window());
     CHECK(c3.ramped);
-    CHECK_EQ(c3.effective_kbps, 13200u);
+    CHECK_EQ(c3.effective_kbps, 10725u);
     CHECK(!g.observe(clean_window()).ramped);
     CHECK(!g.observe(clean_window()).ramped);
     CHECK(g.observe(clean_window()).ramped);
@@ -326,65 +346,84 @@ static void test_network_policy() {
     NetworkPolicy inactive;
     inactive.configure(0, LinkHint::Wifi);
     CapDecision ig = inactive.observe(gap);
-    CHECK_EQ(ig.effective_kbps, 9600u);
+    CHECK_EQ(ig.effective_kbps, 7800u);
     for (int i = 0; i < 10; i++) {
         CapDecision id = inactive.observe(WindowMetrics{});
         CHECK(!id.ramped);
     }
-    CHECK_EQ(inactive.effective_cap_kbps(), 9600u);
+    CHECK_EQ(inactive.effective_cap_kbps(), 7800u);
 
-    // Floor 2.5 Mbit/s on Auto, never above ceiling for user caps.
+    // Floor 1 Mbit/s on Auto, never above ceiling for user caps.
     NetworkPolicy floorp;
     floorp.configure(0, LinkHint::Ethernet);
     for (int i = 0; i < 100; i++) floorp.observe(gap);
-    CHECK_EQ(floorp.effective_cap_kbps(), 2500u);
+    CHECK_EQ(floorp.effective_cap_kbps(), 1000u);
     CHECK(floorp.reason() == CapReason::Gap);
 
     NetworkPolicy userp;
     userp.configure(5000, LinkHint::Ethernet);
-    CHECK_EQ(userp.observe(gap).effective_kbps, 4000u);
-    CHECK_EQ(userp.observe(gap).effective_kbps, 3200u);
-    CHECK_EQ(userp.observe(gap).effective_kbps, 2560u);
-    CHECK_EQ(userp.observe(gap).effective_kbps, 2500u);
-    CHECK_EQ(userp.observe(gap).effective_kbps, 2500u);
+    CHECK_EQ(userp.observe(gap).effective_kbps, 3250u);
+    CHECK_EQ(userp.observe(gap).effective_kbps, 2113u);
+    CHECK_EQ(userp.observe(gap).effective_kbps, 1374u);
+    CHECK_EQ(userp.observe(gap).effective_kbps, 1000u);
+    CHECK_EQ(userp.observe(gap).effective_kbps, 1000u);
     for (int i = 0; i < 2; i++) CHECK(!userp.observe(clean_window()).ramped);
     CHECK(userp.observe(clean_window()).ramped);
     for (int i = 0; i < 100; i++) userp.observe(clean_window());
     CHECK_EQ(userp.effective_cap_kbps(), 5000u);
     CHECK(userp.reason() == CapReason::User);
 
-    // Preserved existing lossy rule: missing >= 4 and >= 2% of received packets.
+    // Loss means unrecovered packets: >= 4 lost and >= 2% of received packets.
     NetworkPolicy lp;
     lp.configure(0, LinkHint::Ethernet);
     WindowMetrics lossy = clean_window();
-    lossy.missing = 4;  // 4*100=400 < 300*2=600 -> not lossy
+    lossy.lost = 4;  // 4*100=400 < 300*2=600 -> not lossy
     CapDecision ld0 = lp.observe(lossy);
     CHECK(!ld0.loss_reduction);
     CHECK_EQ(ld0.effective_kbps, 15000u);
-    lossy.missing = 6;  // 600 >= 600 -> lossy, 25% reduction
+    lossy.lost = 6;  // 600 >= 600 -> lossy, 35% reduction
     CapDecision ld = lp.observe(lossy);
     CHECK(ld.loss_reduction);
     CHECK(!ld.gap_reduction);
-    CHECK_EQ(ld.effective_kbps, 11250u);
+    CHECK_EQ(ld.effective_kbps, 9750u);
     CHECK(ld.reason == CapReason::Loss);
+
+    // Recovered sequence gaps with zero loss and a short delivery gap must not cut the cap.
+    // Regression from the TV log: 42 missing / 1235 RTP packets, gap max 29 ms, 0 lost.
+    NetworkPolicy recovered_burst;
+    recovered_burst.configure(0, LinkHint::Ethernet);
+    WindowMetrics burst = clean_window();
+    burst.packets = 1235;
+    burst.arrival_packets = 1235;
+    burst.missing = 42;
+    burst.recovered = 42;
+    burst.lost = 0;
+    burst.max_gap_ms = 29;
+    burst.p95_gap_ms = 1;
+    CapDecision burst_decision = recovered_burst.observe(burst, 11860);
+    CHECK(!burst_decision.loss_reduction);
+    CHECK(!burst_decision.gap_reduction);
+    CHECK(!burst_decision.changed);
+    CHECK_EQ(burst_decision.effective_kbps, 15000u);
 
     NetworkPolicy zero_packets;
     zero_packets.configure(0, LinkHint::Ethernet);
     WindowMetrics z;
-    z.missing = 4;
+    z.lost = 4;
     CapDecision zd = zero_packets.observe(z);
     CHECK(zd.loss_reduction);
-    CHECK_EQ(zd.effective_kbps, 11250u);
+    CHECK_EQ(zd.effective_kbps, 9750u);
 
     NetworkPolicy user_loss;
     user_loss.configure(10000, LinkHint::Ethernet);
     CapDecision ul = user_loss.observe(lossy);
     CHECK(ul.loss_reduction);
-    CHECK_EQ(ul.effective_kbps, 7500u);
+    CHECK_EQ(ul.effective_kbps, 6500u);
     CHECK(ul.effective_kbps <= 10000u);
 
-    // Capability profile: legacy/default keeps current ceilings; capable 1080p60 raises both
-    // ceilings to 20 Mbit/s with Wi-Fi starting at 15 and ramping on clean windows.
+    // Capability profile: legacy/default keeps current ceilings; 1080p60 follows the Xbox web
+    // ceiling of 21 Mbit/s (Wi-Fi starts at 12 Mbit/s), and 1440p allows 30 Mbit/s (Wi-Fi starts
+    // at 20 Mbit/s), both with the faster clean ramp below 75% of the ceiling.
     NetworkPolicyConfig legacy_cfg = auto_policy_for_profile(false);
     CHECK_EQ(legacy_cfg.auto_ceiling_wired_kbps, 15000u);
     CHECK_EQ(legacy_cfg.auto_ceiling_wifi_kbps, 12000u);
@@ -395,52 +434,89 @@ static void test_network_policy() {
     CHECK_EQ(legacy_wifi.ceiling_kbps(), 12000u);
 
     NetworkPolicyConfig capable_cfg = auto_policy_for_profile(true);
-    CHECK_EQ(capable_cfg.auto_ceiling_wired_kbps, 20000u);
-    CHECK_EQ(capable_cfg.auto_ceiling_wifi_kbps, 20000u);
-    CHECK_EQ(capable_cfg.auto_initial_wifi_kbps, 15000u);
+    CHECK_EQ(capable_cfg.auto_ceiling_wired_kbps, 21000u);
+    CHECK_EQ(capable_cfg.auto_ceiling_wifi_kbps, 21000u);
+    CHECK_EQ(capable_cfg.auto_initial_wifi_kbps, 12000u);
+    CHECK_EQ(capable_cfg.ramp_fast_pct, 25u);
+    CHECK_EQ(capable_cfg.ramp_fast_below_ceiling_pct, 75u);
 
     NetworkPolicy capable_wired;
     capable_wired.configure(0, LinkHint::Ethernet, capable_cfg);
-    CHECK_EQ(capable_wired.initial_cap_kbps(), 20000u);
-    CHECK_EQ(capable_wired.ceiling_kbps(), 20000u);
+    CHECK_EQ(capable_wired.initial_cap_kbps(), 21000u);
+    CHECK_EQ(capable_wired.ceiling_kbps(), 21000u);
     CHECK(capable_wired.reason() == CapReason::Auto);
     capable_wired.configure(0, LinkHint::Unknown, capable_cfg);
-    CHECK_EQ(capable_wired.initial_cap_kbps(), 20000u);
-    CHECK_EQ(capable_wired.ceiling_kbps(), 20000u);
+    CHECK_EQ(capable_wired.initial_cap_kbps(), 21000u);
+    CHECK_EQ(capable_wired.ceiling_kbps(), 21000u);
 
     NetworkPolicy capable_wifi;
     capable_wifi.configure(0, LinkHint::Wifi, capable_cfg);
-    CHECK_EQ(capable_wifi.initial_cap_kbps(), 15000u);
-    CHECK_EQ(capable_wifi.ceiling_kbps(), 20000u);
+    CHECK_EQ(capable_wifi.initial_cap_kbps(), 12000u);
+    CHECK_EQ(capable_wifi.ceiling_kbps(), 21000u);
     CHECK(capable_wifi.reason() == CapReason::Auto);
-    for (int i = 0; i < 2; i++) CHECK(!capable_wifi.observe(clean_window()).ramped);
-    CapDecision wramp = capable_wifi.observe(clean_window());
-    CHECK(wramp.ramped);
-    CHECK_EQ(wramp.effective_kbps, 16500u);
+    CHECK(!capable_wifi.observe(clean_window()).ramped);
+    CHECK_EQ(capable_wifi.effective_cap_kbps(), 12000u);
+    CHECK(!capable_wifi.observe(clean_window()).ramped);
+    CapDecision fast1 = capable_wifi.observe(clean_window());
+    CHECK(fast1.ramped);
+    CHECK_EQ(fast1.effective_kbps, 15000u);  // +25% while below 75% of 21 Mbit/s
+    CHECK(!capable_wifi.observe(clean_window()).ramped);
+    CHECK(!capable_wifi.observe(clean_window()).ramped);
+    CapDecision fast2 = capable_wifi.observe(clean_window());
+    CHECK(fast2.ramped);
+    CHECK_EQ(fast2.effective_kbps, 18750u);
+    CHECK(!capable_wifi.observe(clean_window()).ramped);
+    CHECK(!capable_wifi.observe(clean_window()).ramped);
+    CapDecision normal = capable_wifi.observe(clean_window());
+    CHECK(normal.ramped);
+    CHECK_EQ(normal.effective_kbps, 20625u);  // back to the standard 10% step above 75%
     for (int i = 0; i < 100; i++) capable_wifi.observe(clean_window());
-    CHECK_EQ(capable_wifi.effective_cap_kbps(), 20000u);
-    CHECK(capable_wifi.reason() == CapReason::Auto);
+    CHECK_EQ(capable_wifi.effective_cap_kbps(), 21000u);
 
-    // Capable profile keeps gap/loss reductions, the 2.5 Mbit/s floor and clean-link recovery.
+    NetworkPolicyConfig high_cfg = auto_policy_for_profile(true, true);
+    CHECK_EQ(high_cfg.auto_ceiling_wired_kbps, 30000u);
+    CHECK_EQ(high_cfg.auto_ceiling_wifi_kbps, 30000u);
+    CHECK_EQ(high_cfg.auto_initial_wifi_kbps, 20000u);
+    // 1440p at 30 fps is still a high-resolution session, not a legacy 15/12 Mbit/s profile.
+    NetworkPolicyConfig high_30fps_cfg = auto_policy_for_profile(false, true);
+    CHECK_EQ(high_30fps_cfg.auto_ceiling_wired_kbps, 30000u);
+    CHECK_EQ(high_30fps_cfg.auto_ceiling_wifi_kbps, 30000u);
+    CHECK_EQ(high_30fps_cfg.auto_initial_wifi_kbps, 20000u);
+    CHECK_EQ(high_30fps_cfg.ramp_fast_pct, 25u);
+
+    // Capable profile keeps gap/loss reductions, the 1 Mbit/s floor and clean-link recovery.
     NetworkPolicy capable_gap;
     capable_gap.configure(0, LinkHint::Ethernet, capable_cfg);
     CapDecision cgd = capable_gap.observe(gap);
     CHECK(cgd.gap_reduction);
-    CHECK_EQ(cgd.effective_kbps, 16000u);
+    CHECK_EQ(cgd.effective_kbps, 13650u);
     for (int i = 0; i < 100; i++) capable_gap.observe(gap);
-    CHECK_EQ(capable_gap.effective_cap_kbps(), 2500u);
+    CHECK_EQ(capable_gap.effective_cap_kbps(), 1000u);
+
+    NetworkPolicy capable_measured;
+    capable_measured.configure(0, LinkHint::Ethernet, capable_cfg);
+    CapDecision cmd = capable_measured.observe(gap, 2000);
+    CHECK(cmd.gap_reduction);
+    CHECK_EQ(cmd.effective_kbps, 1700u);
+    for (int i = 0; i < 100; i++) capable_measured.observe(gap, 500);
+    CHECK_EQ(capable_measured.effective_cap_kbps(), 1000u);
 
     NetworkPolicy capable_wifi_gap;
     capable_wifi_gap.configure(0, LinkHint::Wifi, capable_cfg);
-    CHECK_EQ(capable_wifi_gap.observe(gap).effective_kbps, 12000u);
+    CHECK_EQ(capable_wifi_gap.observe(gap).effective_kbps, 7800u);
     for (int i = 0; i < 100; i++) capable_wifi_gap.observe(clean_window());
-    CHECK_EQ(capable_wifi_gap.effective_cap_kbps(), 20000u);
+    CHECK_EQ(capable_wifi_gap.effective_cap_kbps(), 21000u);
 
     NetworkPolicy capable_loss;
     capable_loss.configure(0, LinkHint::Wifi, capable_cfg);
     CapDecision cld = capable_loss.observe(lossy);
     CHECK(cld.loss_reduction);
-    CHECK_EQ(cld.effective_kbps, 11250u);
+    CHECK_EQ(cld.effective_kbps, 7800u);
+    NetworkPolicy capable_loss_measured;
+    capable_loss_measured.configure(0, LinkHint::Wifi, capable_cfg);
+    CapDecision clm = capable_loss_measured.observe(lossy, 500);
+    CHECK(clm.loss_reduction);
+    CHECK_EQ(clm.effective_kbps, 1000u);
 
     // Explicit user caps win over the capable profile, including the Wi-Fi initial cap.
     NetworkPolicy capable_user;
@@ -452,7 +528,7 @@ static void test_network_policy() {
     CHECK_EQ(capable_user.initial_cap_kbps(), 5000u);
     CHECK_EQ(capable_user.ceiling_kbps(), 5000u);
     CHECK(capable_user.reason() == CapReason::User);
-    CHECK_EQ(capable_user.observe(gap).effective_kbps, 4000u);
+    CHECK_EQ(capable_user.observe(gap).effective_kbps, 3250u);
 }
 
 static void test_hud_format() {
@@ -564,6 +640,38 @@ static void test_hud_format() {
     // Translation callback is used for every visible label.
     std::vector<std::string> trl = format_hud_lines(in, fake_tr);
     CHECK(trl[2].find("PINGFR 24 ms") != std::string::npos);
+
+    // Requested vs delivered resolution: delivered wins and a lower delivery is annotated once.
+    HudInputs delivered = in;
+    delivered.width = 2560;
+    delivered.height = 1440;
+    delivered.delivered_width = 1920;
+    delivered.delivered_height = 1080;
+    std::vector<std::string> dl = format_hud_lines(delivered, identity);
+    CHECK(dl[1].find("Video 1920x1080 (requested 2560x1440)") != std::string::npos);
+    delivered.delivered_width = 2560;
+    delivered.delivered_height = 1440;
+    dl = format_hud_lines(delivered, identity);
+    CHECK(dl[1].find("Video 2560x1440") != std::string::npos);
+    CHECK(dl[1].find("(requested") == std::string::npos);
+    delivered.delivered_width = 0;
+    delivered.delivered_height = 0;
+    dl = format_hud_lines(delivered, identity);
+    CHECK(dl[1].find("Video 2560x1440") != std::string::npos);
+    CHECK(dl[1].find("(requested") == std::string::npos);
+}
+
+static void test_sustained_trouble_window() {
+    int consecutive = 0;
+    CHECK(!sustained_trouble_window(consecutive, true));
+    CHECK(sustained_trouble_window(consecutive, true));
+    CHECK_EQ(consecutive, 2);
+    CHECK(sustained_trouble_window(consecutive, true));
+    CHECK(!sustained_trouble_window(consecutive, false));
+    CHECK_EQ(consecutive, 0);
+    CHECK(!sustained_trouble_window(consecutive, true));
+    int already_degraded = 1;
+    CHECK(sustained_trouble_window(already_degraded, true));
 }
 
 int main() {
@@ -571,6 +679,7 @@ int main() {
     test_stream_pause_control();
     test_recovery_timing();
     test_network_policy();
+    test_sustained_trouble_window();
     test_hud_format();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

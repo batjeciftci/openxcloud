@@ -17,6 +17,8 @@ public:
     virtual void video_frame(const std::byte *data, size_t size, bool keyframe, uint32_t rtp_ts) = 0;
     // One Opus packet (48 kHz).
     virtual void audio_packet(const std::byte *data, size_t size, uint32_t rtp_ts) = 0;
+    // True once the sink is actually consuming decoded video (input bootstrap gate).
+    virtual bool video_flowing() const { return true; }
 };
 
 namespace ports {
@@ -41,6 +43,12 @@ class MediaSinkPort : public MediaSink {
 public:
     ~MediaSinkPort() override = default;
     virtual void set_video_info(int width, int height, int fps) = 0;
+    // Optional platform capability probe; sinks that cannot report caps keep the old profile.
+    virtual bool supports_video_resolution(int width, int height) const {
+        (void)width;
+        (void)height;
+        return true;
+    }
     virtual void set_audio_target_ms(int ms) = 0;
     virtual void set_background(bool bg) = 0;
     virtual void set_display_area(int x, int y, int w, int h) = 0;

@@ -1,0 +1,388 @@
+// WebOS composition-root App interface and supporting state.
+#pragma once
+
+#include <dlfcn.h>
+#include <unistd.h>
+#include <algorithm>
+#include <atomic>
+#include <cctype>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <fstream>
+#include <functional>
+#include <list>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <set>
+#include <unordered_map>
+#include <utility>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <SDL2/SDL.h>
+#include "adapters/diagnostics/local/diagnostics_local.hpp"
+#include "adapters/diagnostics/local/diagnostics_protocol.hpp"
+#include "adapters/input/virtual/virtual_input.hpp"
+#include "adapters/ui/sdl/artwork.hpp"
+#include "adapters/ui/sdl/i18n.hpp"
+#include "adapters/ui/sdl/screens.hpp"
+#include "adapters/ui/sdl/ui.hpp"
+#include "adapters/transport/webrtc/audio_decoder.hpp"
+#include "adapters/transport/webrtc/stream.hpp"
+#include "adapters/transport/webrtc/stream_session_adapter.hpp"
+#include "adapters/protocol/xbox/artwork_client.hpp"
+#include "adapters/protocol/xbox/auth.hpp"
+#include "adapters/protocol/xbox/catalog.hpp"
+#include "adapters/protocol/xbox/http.hpp"
+#include "adapters/protocol/xbox/xbox_protocol.hpp"
+#include "adapters/protocol/update/update_client.hpp"
+#include "adapters/input/controller/controller_input_router.hpp"
+#include "adapters/input/evdev/gamepad_discovery.hpp"
+#include "adapters/input/evdev/input_evdev.hpp"
+#include "adapters/input/remote/remote_input.hpp"
+#include "adapters/storage/file/file_storage.hpp"
+#include "adapters/storage/file/settings_store.hpp"
+#include "adapters/platform/posix/clock.hpp"
+#include "adapters/platform/posix/log.hpp"
+#include "adapters/platform/webos/sdl_window.hpp"
+#include "adapters/platform/webos/ss4s_media_sink.hpp"
+#include "adapters/platform/webos/webos_luna.hpp"
+#include "adapters/platform/webos/webos_network.hpp"
+#include "adapters/platform/webos/webos_platform.hpp"
+#include "adapters/platform/webos/webos_screenshot.hpp"
+#include "core/application/art_lookahead.hpp"
+#include "core/application/catalog_use_case.hpp"
+#include "core/application/connected_controllers.hpp"
+#include "core/application/hud_format.hpp"
+#include "core/application/navigation.hpp"
+#include "core/application/preview_identity.hpp"
+#include "core/application/session_use_case.hpp"
+#include "core/application/shell_focus.hpp"
+#include "core/application/stream_profile.hpp"
+#include "core/application/settings.hpp"
+#include "core/application/sign_in_use_case.hpp"
+#include "core/application/toast.hpp"
+#include "core/application/ui_automation.hpp"
+#include "core/application/update_check.hpp"
+#include "core/domain/input.hpp"
+#include "core/ports/artwork_port.hpp"
+#include "core/ports/auth_port.hpp"
+#include "core/ports/clock_port.hpp"
+#include "core/ports/console_control_port.hpp"
+#include "core/ports/diagnostics_port.hpp"
+#include "core/ports/http_port.hpp"
+#include "core/ports/media_ports.hpp"
+#include "core/ports/storage_port.hpp"
+#include "core/ports/update_port.hpp"
+#include "core/ports/window_port.hpp"
+#include "ss4s.h"
+#include "ss4s/module.h"
+
+#include "app/webos/app_webos_support.hpp"
+
+namespace xs::webos::app_detail {
+
+class App {
+
+public:
+    App(ports::AuthPort &auth, ports::ConsoleControlPort &console_control,
+        application::SignInUseCase &sign_in, application::CatalogUseCase &catalog,
+        application::SessionUseCase &session_use_case, StreamSessionAdapter &stream_adapter,
+        ports::StoragePort &storage, ports::ClockPort &clock, ports::WindowPort &window, ports::HttpPort &http,
+        ports::ArtworkPort &artwork, ports::MediaSinkPort &sink, ports::UpdatePort &update_port, ui::Ui &ui,
+        diagnostics::LocalDiagnostics *diagnostics, VirtualInputSource *virtual_input,
+        std::string platform_release, std::string current_version);
+    ~App();
+    enum class Screen { SignIn, Busy, Home, Library, Consoles, Settings, Pair, Streaming, Error };
+    static const char *screen_id(Screen s);
+    void load_home();
+    void panic();
+    void request_ui_screenshot(std::function<void(diagnostics::DiagnosticImage, std::string)> done);
+    diagnostics::DiagnosticImage capture_full_screenshot(std::string &error);
+    ports::DiagnosticState build_diagnostics_state();
+    bool tick(double t);
+    void set_pointer_logical(int lx, int ly);
+    void set_pointer_from_window(int wx, int wy, Uint32 window_id);
+    void click_pointer_logical(int lx, int ly);
+    void click_hit_target(int hit_id);
+    void virtual_stream_action(UiAction action);
+    void dispatch_virtual_input(const ports::InputEvent &ev);
+    void clear_pointer_hover();
+    void refresh_settings_rows();
+    void refresh_input_live_locked();
+    void set_app_background(bool background);
+    void refresh_input_live();
+    void on_stream_created(Stream *stream);
+    void request_refresh();
+    struct DecodedArt {
+        std::string key;
+        int w = 0, h = 0;
+        std::vector<uint8_t> rgba;
+    };
+    void art_decode_loop();
+    void stop_art_decoder();
+    void start_gamepads();
+    void drain_pad_ui();
+    void shutdown();
+
+private:
+    bool handle_sdl_event(const SDL_Event &e);
+    Screen current();
+    void set_screen(Screen s);
+    void run(std::function<void()> job, const std::string &busy_title, bool stop_session = true,
+             bool show_log = false);
+    void on_key(UiAction k);
+    void stream_key(const SDL_KeyboardEvent &k, bool down);
+    void flush_releases();
+    void set_pad(uint16_t buttons);
+    void set_pad_locked(uint16_t buttons);
+    void release_pad();
+    void release_pad_locked();
+    void maybe_refresh();
+    SDL_Texture *art_texture(const std::string &product_id, bool hero) const;
+    static bool has_display_name(const Game &t);
+    static std::string game_label(const Game &t);
+    static std::string console_label(const Console &c);
+    static std::string tile_label(const screens::TitleTile &t);
+    screens::TitleTile make_tile(const Game &t) const;
+    const Game *find_game_by_id_locked(const std::string &id) const;
+    int first_row_in_group_locked(int g) const;
+    int next_setting_group_locked(int from, int dir) const;
+    void sync_settings_selection_locked();
+    void refresh_shell_locked();
+    void normalize_shell_focus_locked();
+    void rebuild_home_tiles_locked();
+    void apply_filter_locked();
+    void set_titles(const std::vector<Game> &titles);
+    void set_consoles(const std::vector<Console> &consoles);
+    void open_guide_overlay_locked();
+    void open_profile_overlay_locked();
+    void open_home_locked();
+    void open_library_locked(bool search_ready = false);
+    void open_library_search_locked();
+    void open_consoles_locked();
+    void open_settings_locked();
+    void close_settings_locked();
+    void toggle_library_facet_locked(int facet);
+    void clear_library_query_locked();
+    bool guide_focus_ok_locked(int f) const;
+    void activate_header_locked(int cursor, std::unique_lock<std::mutex> &lock);
+    void activate_guide_locked(int f, std::unique_lock<std::mutex> &lock);
+    void activate_profile_locked(int row, std::unique_lock<std::mutex> &lock);
+    bool shell_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock);
+    bool shell_header_key_locked(UiAction k, std::unique_lock<std::mutex> &lock);
+    void focus_header_from_content_locked(int dir, int from_cursor);
+    void home_key(UiAction k);
+    void library_key(UiAction k);
+    void consoles_key(UiAction k);
+    bool modal_owns_input_locked() const;
+    void dispatch_pointer(int hit_id);
+    void set_ndl_display_rect(const screens::PipRect &r);
+    void set_ndl_fullscreen();
+    void enter_pip_browse();
+    void resume_session();
+    bool try_resume_target(const application::SessionTarget &requested);
+    void connect_cloud(const Game &t);
+    void connect_console(const Console &c);
+    void restart_console(ConsoleId console_id);
+    void sync_controller_settings();
+    void apply_language();
+    void cycle_setting(int dir);
+    void cycle_controller_setting(int dir);
+    void return_to_settings();
+    void open_controllers();
+    void open_settings();
+    void restore_defaults();
+    void apply_cycle_settings_locked(int dir);
+    static const char *update_dialog_name(int kind);
+    static const char *update_dialog_modal_name(int kind);
+    bool toast_visible_locked() const;
+    void update_toast_clock();
+    void close_update_dialog_locked();
+    void apply_update_result_dialog_locked(const application::UpdateCheckResult &result);
+    void start_update_check(bool automatic);
+    void start_manual_update_check();
+    void poll_update_check();
+    void maybe_auto_update_check();
+    void activate_update_dialog_locked(std::unique_lock<std::mutex> &lock);
+    void settings_key(UiAction k);
+    void settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock);
+    std::vector<std::string> evdev_names();
+    void job_refresh_bt();
+    void start_bt_scan();
+    void job_scan_bt();
+    void pair_key(UiAction k);
+    void connect_pair(const screens::PairDevice &d);
+    void job_pair_bt(const screens::PairDevice &d);
+    void connect_bt(const screens::PairDevice &d);
+    void job_connect_bt(const screens::PairDevice &d);
+    void disconnect_bt(const screens::PairDevice &d);
+    void job_disconnect_bt(const screens::PairDevice &d);
+    void unpair_bt(const std::string &name, const std::string &address);
+    void job_unpair_bt(const std::string &name, const std::string &address);
+    std::string home_hero_product_id_locked() const;
+    struct ArtNeed {
+        std::string product_id;
+        bool hero = false;
+    };
+    std::vector<ArtNeed> collect_art_needs_locked() const;
+    std::set<std::string> visible_art_keys_locked() const;
+    void refresh_art_pointers_locked();
+    void evict_art_locked();
+    void request_visible_art_locked(bool force = false);
+    void update_art();
+    void sign_out();
+    std::string effective_locale() const;
+    StreamOptions make_stream_options(bool console);
+    void job_home();
+    void abort_started_session();
+    void finish_stream_start(bool cloud, const ConsoleId &console_id, const std::string &desc);
+    void job_connect_cloud(const Game &t);
+    void job_restart_console(const ConsoleId &console_id);
+    void job_connect_console(const Console &c);
+    void watch_stream();
+    void maybe_controller_menu();
+    void update_hud();
+    void mask_pixel_rect(std::vector<uint8_t> &pixels, int w, int h, int lx, int ly, int lw, int lh);
+    void capture_pending_ui_screenshot(Screen screen);
+    void draw(Screen screen, double t);
+    void show_error(const std::string &title, const std::string &msg, const char *ok_label = "Try again");
+    void set_failure_title(const std::string &title);
+    void set_busy(const std::string &title, const std::string &detail);
+    void finish_worker();
+    void stop_stream();
+    ports::AuthPort &auth_;
+    ports::ConsoleControlPort &console_control_;
+    application::SignInUseCase &sign_in_;
+    application::CatalogUseCase &catalog_;
+    application::SessionUseCase &session_use_case_;
+    StreamSessionAdapter &stream_adapter_;
+    ports::StoragePort &storage_;
+    ports::ClockPort &clock_;
+    ports::WindowPort &window_;
+    ports::HttpPort &http_;
+    ports::MediaSinkPort &sink_;
+    ports::UpdatePort &update_port_;
+    ui::Ui &ui_;
+    diagnostics::LocalDiagnostics *diagnostics_ = nullptr;
+    VirtualInputSource *virtual_input_ = nullptr;
+    std::string platform_release_;
+    std::string current_version_;
+    std::thread worker_;
+    std::atomic<bool> job_finished_{true};
+    std::thread update_thread_;
+    std::atomic<bool> update_check_running_{false};
+    std::mutex update_mutex_;
+    bool update_result_ready_ = false;
+    application::UpdateCheckResult update_result_;
+    bool update_result_auto_ = false;
+    bool manual_check_pending_ = false;
+    int update_dialog_ = screens::update_dialog::kNone;
+    int update_dialog_focus_ = 0;
+    std::string update_latest_version_;
+    std::string update_dialog_url_;
+    bool auto_update_attempted_ = false;
+    std::string auto_notified_version_;
+    application::ToastState toasts_;
+    std::mutex m_;
+    Screen screen_ = Screen::Busy;
+    screens::SignIn signin_;
+    screens::Shell shell_;
+    screens::Home home_;
+    screens::LibraryState library_;
+    screens::ConsolesState consoles_view_;
+    std::vector<Game> recent_titles_;
+    std::vector<Game> library_titles_;
+    std::vector<Game> all_titles_;
+    std::vector<Console> consoles_;
+    screens::PairState pair_state_;
+    Screen settings_return_screen_ = Screen::Home;
+    Screen pair_return_screen_ = Screen::Home;
+    int settings_category_ = 0;
+    bool settings_category_focus_ = false;
+    int settings_confirm_action_ = 0;
+    int settings_dialog_focus_ = 1;
+    std::vector<screens::SettingRow> settings_rows_;
+    int stream_confirm_ = 0;
+    int stream_dialog_focus_ = 1;
+    int pointer_x_ = 0, pointer_y_ = 0;
+    bool pointer_active_ = false;
+    bool cursor_shown_ = true;
+    std::chrono::steady_clock::time_point last_pointer_move_{};
+    std::chrono::steady_clock::time_point stream_started_{};
+    bool drew_stream_hint_ = false, drew_stall_hint_ = false;
+    bool stall_hint_pending_ = false, stall_hint_shown_ = false;
+    std::chrono::steady_clock::time_point stall_hint_until_{};
+    std::chrono::steady_clock::time_point nexus_since_[4]{};
+    bool nexus_triggered_[4]{};
+    std::atomic<bool> last_input_pad_{false};
+    std::atomic<bool> last_input_ps_{false};
+    std::vector<std::string> hud_lines_, drawn_hud_lines_, drawn_log_lines_;
+    bool drew_hud_ = false, drew_log_ = false;
+    std::chrono::steady_clock::time_point last_hud_{}, last_logs_{};
+    uint64_t hud_prev_frames_ = 0, hud_prev_bytes_ = 0;
+    bool stream_kind_cloud_ = true;
+    ConsoleId stream_console_id_;
+    std::atomic<int> stream_width_{1280}, stream_height_{720};
+    bool session_overlay_ = false;
+    bool app_backgrounded_ = false;
+    bool app_paused_stream_ = false;
+    std::string stream_desc_;
+    std::string avatar_bytes_;
+    bool avatar_dirty_ = false;
+    SDL_Texture *avatar_ = nullptr;
+    std::chrono::steady_clock::time_point code_deadline_{};
+    std::string busy_title_, busy_detail_, err_title_, err_msg_, err_ok_label_;
+    bool busy_show_log_ = false, err_show_log_ = false;
+    std::string failure_title_ = "Something went wrong";
+    std::function<void()> on_error_ok_, on_error_back_;
+    Stream *stream_ = nullptr;
+    std::atomic<bool> cancel_{false}, quit_{false}, after_cancel_{false}, rejected_{false};
+    bool drew_transparent_ = false;
+    int drew_idle_ = 0;
+    std::chrono::steady_clock::time_point last_stats_{};
+    int64_t last_refresh_ms_ = 0;
+    Settings settings_;
+    ArtService art_;
+    std::unordered_map<std::string, SDL_Texture *> art_tex_;
+    std::list<std::string> art_order_;
+    std::thread art_decode_thread_;
+    std::mutex art_decode_mutex_;
+    std::condition_variable art_decode_cv_;
+    std::deque<ImageResult> art_decode_in_;
+    std::deque<DecodedArt> art_decode_out_;
+    bool art_decode_stop_ = true;
+    std::atomic<bool> art_req_dirty_{false};
+    uint64_t art_visible_hash_ = 0;
+    bool art_hash_valid_ = false;
+    bool pip_live_ = false;
+    bool pip_paused_ = false;
+    int settings_focus_ = 0;
+    static constexpr auto kMinHold = std::chrono::milliseconds(150);
+    uint16_t pad_buttons_ = 0, pending_release_ = 0;
+    std::chrono::steady_clock::time_point pressed_at_[16]{};
+    bool menu_open_ = false;
+    int menu_focus_ = 0;
+    bool drew_stream_menu_ = false;
+    int drawn_menu_focus_ = -1;
+    bool drawn_menu_hud_ = false, drawn_menu_logs_ = false;
+    std::string drawn_menu_title_;
+    bool drawn_menu_cloud_ = true;
+    int drawn_menu_confirm_ = 0, drawn_menu_confirm_focus_ = 0;
+    uint32_t pointer_revision_ = 0;
+    uint32_t drawn_menu_pointer_revision_ = 0;
+    EvdevGamepad evdev_;
+    ControllerInputRouter input_router_;
+    std::atomic<int> layout_atomic_{0};
+    bool cloudgame_on_ = false;
+    std::string last_diag_screen_;
+    std::function<void(diagnostics::DiagnosticImage, std::string)> pending_ui_screenshot_;
+};
+
+}  // namespace xs::webos::app_detail

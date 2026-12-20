@@ -1,0 +1,282 @@
+// Deterministic host tests for RtpRecovery: silence watchdog NACK/PLI expiry, paused gating,
+// reordering/recovery and RFC 4588 RTX unwrapping with injected time and send callbacks.
+#include <arpa/inet.h>
+
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <utility>
+#include <vector>
+
+#include "adapters/transport/webrtc/rtp_recovery.hpp"
+
+using namespace xs;
+
+static int g_fail = 0, g_checks = 0;
+
+#define CHECK(cond)                                                              \
+    do {                                                                         \
+        g_checks++;                                                              \
+        if (!(cond)) {                                                           \
+            g_fail++;                                                            \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);      \
+        }                                                                        \
+    } while (0)
+
+#define CHECK_EQ(a, b)                                                           \
+    do {                                                                         \
+        g_checks++;                                                              \
+        auto _a = (a);                                                           \
+        auto _b = (b);                                                           \
+        if (!(_a == _b)) {                                                       \
+            g_fail++;                                                            \
+            fprintf(stderr, "FAIL %s:%d: %s == %s\n", __FILE__, __LINE__, #a, #b); \
+        }                                                                        \
+    } while (0)
+
+namespace {
+
+constexpr uint32_t kSsrc = 0x11223344u;
+
+rtc::message_ptr make_rtp(uint16_t seq, uint8_t pt, uint32_t ts = 0, const std::vector<uint8_t> &payload = {}) {
+    rtc::binary data(12 + payload.size());
+    auto *p = reinterpret_cast<uint8_t *>(data.data());
+    p[0] = 0x80;
+    p[1] = static_cast<uint8_t>(pt & 0x7f);
+    const uint16_t seq_be = htons(seq);
+    memcpy(p + 2, &seq_be, sizeof seq_be);
+    const uint32_t ts_be = htonl(ts);
+    memcpy(p + 4, &ts_be, sizeof ts_be);
+    const uint32_t ssrc_be = htonl(kSsrc);
+    memcpy(p + 8, &ssrc_be, sizeof ssrc_be);
+    if (!payload.empty()) memcpy(p + 12, payload.data(), payload.size());
+    return rtc::make_message(std::move(data), rtc::Message::Binary);
+}
+
+uint16_t rtp_seq(const rtc::message_ptr &msg) {
+    const auto *p = reinterpret_cast<const uint8_t *>(msg->data());
+    return static_cast<uint16_t>((static_cast<uint16_t>(p[2]) << 8) | p[3]);
+}
+
+int64_t steady_now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+rtc::message_vector feed(RtpRecovery &recovery, const rtc::message_callback &send, rtc::message_ptr msg) {
+    rtc::message_vector messages;
+    messages.push_back(std::move(msg));
+    recovery.incoming(messages, send);
+    return messages;
+}
+
+struct SentCapture {
+    std::vector<rtc::message_ptr> messages;
+
+    rtc::message_callback callback() {
+        return [this](rtc::message_ptr msg) { messages.push_back(std::move(msg)); };
+    }
+
+    size_t count_rtcp(uint8_t pt) const {
+        size_t n = 0;
+        for (const auto &msg : messages) {
+            if (msg->type != rtc::Message::Control || msg->size() < 2) continue;
+            const auto *p = reinterpret_cast<const uint8_t *>(msg->data());
+            if (p[1] == pt) n++;
+        }
+        return n;
+    }
+};
+
+void test_silence_watchdog_retries_and_expires() {
+    RtpRecovery::Config cfg;
+    cfg.max_wait = std::chrono::milliseconds(60);
+    cfg.nack_retry = std::chrono::milliseconds(20);
+    cfg.max_nacks = 2;
+    cfg.max_queue_packets = 8;
+    cfg.max_missing_packets = 16;
+    RtpRecovery recovery(cfg);
+    int wakes = 0, losses = 0;
+    recovery.on_watchdog_needed([&] { wakes++; });
+    recovery.on_loss([&] { losses++; });
+    SentCapture sent;
+    const rtc::message_callback send = sent.callback();
+
+    auto first = feed(recovery, send, make_rtp(10, 99));
+    CHECK_EQ(first.size(), 1u);
+    CHECK_EQ(rtp_seq(first[0]), 10u);
+
+    // A gap appears and then media goes silent: the watchdog must own retries/expiry.
+    auto second = feed(recovery, send, make_rtp(12, 99));
+    CHECK(second.empty());
+    CHECK_EQ(recovery.stats().packets.load(), uint64_t(2));
+    CHECK_EQ(recovery.stats().missing.load(), uint64_t(1));
+    CHECK_EQ(recovery.stats().nacks.load(), uint64_t(1));
+    CHECK_EQ(recovery.stats().plis.load(), uint64_t(0));
+    CHECK_EQ(recovery.stats().lost.load(), uint64_t(0));
+    CHECK_EQ(sent.count_rtcp(205), size_t(1));  // immediate NACK
+    CHECK_EQ(sent.count_rtcp(206), size_t(0));
+    CHECK_EQ(wakes, 1);
+    CHECK_EQ(losses, 0);
+
+    const int64_t now_ms = steady_now_ms();
+    const int64_t deadline = recovery.next_deadline_ms(now_ms);
+    CHECK(deadline >= now_ms);
+    CHECK(deadline <= now_ms + 60);
+
+    // First retry after nack_retry_ms, still silent.
+    recovery.tick(now_ms + 25);
+    CHECK_EQ(recovery.stats().nacks.load(), uint64_t(2));
+    CHECK_EQ(recovery.stats().plis.load(), uint64_t(0));
+    CHECK_EQ(recovery.stats().lost.load(), uint64_t(0));
+    CHECK_EQ(sent.count_rtcp(205), size_t(2));
+    const int64_t next = recovery.next_deadline_ms(now_ms + 25);
+    CHECK(next >= now_ms + 25);
+    CHECK(next <= now_ms + 60);
+
+    // max_nacks reached: no more NACKs; expiry clears ordering state, drops the gap and PLIs.
+    recovery.tick(now_ms + 70);
+    CHECK_EQ(recovery.stats().nacks.load(), uint64_t(2));
+    CHECK_EQ(recovery.stats().plis.load(), uint64_t(1));
+    CHECK_EQ(recovery.stats().lost.load(), uint64_t(1));
+    CHECK_EQ(sent.count_rtcp(206), size_t(1));
+    CHECK_EQ(losses, 1);
+    CHECK_EQ(recovery.next_deadline_ms(now_ms + 70), int64_t(-1));
+    const RecoverySnapshot snap = recovery.snapshot(now_ms + 70);
+    CHECK_EQ(snap.reorder_buffer, uint32_t(0));
+    CHECK_EQ(snap.pending_missing, uint32_t(0));
+
+    // Idle after expiry: tick is a no-op, no duplicate PLI/NACK and no busy deadline.
+    recovery.tick(now_ms + 5000);
+    CHECK_EQ(sent.count_rtcp(205), size_t(2));
+    CHECK_EQ(sent.count_rtcp(206), size_t(1));
+    CHECK_EQ(recovery.stats().plis.load(), uint64_t(1));
+    CHECK_EQ(losses, 1);
+}
+
+void test_watchdog_respects_max_nacks_and_pause() {
+    RtpRecovery::Config cfg;
+    cfg.max_wait = std::chrono::milliseconds(60);
+    cfg.nack_retry = std::chrono::milliseconds(20);
+    cfg.max_nacks = 1;
+    cfg.max_queue_packets = 8;
+    RtpRecovery recovery(cfg);
+    int losses = 0;
+    recovery.on_loss([&] { losses++; });
+    SentCapture sent;
+    const rtc::message_callback send = sent.callback();
+
+    feed(recovery, send, make_rtp(10, 99));
+    auto gap = feed(recovery, send, make_rtp(12, 99));
+    CHECK(gap.empty());
+    const int64_t now_ms = steady_now_ms();
+    recovery.tick(now_ms + 30);  // max_nacks already reached at initial NACK
+    CHECK_EQ(recovery.stats().nacks.load(), uint64_t(1));
+    CHECK_EQ(recovery.stats().plis.load(), uint64_t(0));
+    CHECK_EQ(sent.count_rtcp(205), size_t(1));
+    recovery.tick(now_ms + 70);
+    CHECK_EQ(recovery.stats().nacks.load(), uint64_t(1));
+    CHECK_EQ(recovery.stats().plis.load(), uint64_t(1));
+    CHECK_EQ(losses, 1);
+    CHECK_EQ(sent.count_rtcp(206), size_t(1));
+
+    // Paused/background: incoming packets and watchdog ticks do no recovery work.
+    RtpRecovery paused(cfg);
+    int paused_losses = 0;
+    paused.on_loss([&] { paused_losses++; });
+    SentCapture paused_sent;
+    const rtc::message_callback paused_send = paused_sent.callback();
+    paused.set_paused(true, now_ms);
+    auto dropped = feed(paused, paused_send, make_rtp(10, 99));
+    CHECK(dropped.empty());
+    CHECK_EQ(paused.stats().packets.load(), uint64_t(0));
+    CHECK_EQ(paused.stats().missing.load(), uint64_t(0));
+    paused.tick(now_ms + 5000);
+    CHECK(paused_sent.messages.empty());
+    CHECK_EQ(paused_losses, 0);
+    CHECK_EQ(paused.next_deadline_ms(now_ms + 5000), int64_t(-1));
+
+    paused.set_paused(false, now_ms + 5000);
+    auto resumed = feed(paused, paused_send, make_rtp(10, 99));
+    CHECK_EQ(resumed.size(), 1u);
+    CHECK_EQ(rtp_seq(resumed[0]), 10u);
+}
+
+void test_reordering_rtx_and_wrap() {
+    RtpRecovery::Config cfg;
+    cfg.max_wait = std::chrono::milliseconds(500);
+    cfg.nack_retry = std::chrono::milliseconds(100);
+    cfg.max_nacks = 3;
+    cfg.rtx_to_media = {{100, 99}};
+    cfg.max_queue_packets = 8;
+    cfg.max_missing_packets = 16;
+
+    // Late in-order packet recovers the gap and releases buffered packets in order.
+    {
+        RtpRecovery recovery(cfg);
+        SentCapture sent;
+        const rtc::message_callback send = sent.callback();
+        feed(recovery, send, make_rtp(10, 99));
+        CHECK(feed(recovery, send, make_rtp(12, 99)).empty());
+        CHECK_EQ(recovery.stats().missing.load(), uint64_t(1));
+        CHECK_EQ(recovery.stats().nacks.load(), uint64_t(1));
+        auto late = feed(recovery, send, make_rtp(11, 99));
+        CHECK_EQ(late.size(), 2u);
+        CHECK_EQ(rtp_seq(late[0]), 11u);
+        CHECK_EQ(rtp_seq(late[1]), 12u);
+        CHECK_EQ(recovery.stats().recovered.load(), uint64_t(1));
+        CHECK_EQ(recovery.stats().packets.load(), uint64_t(3));
+        CHECK_EQ(recovery.stats().lost.load(), uint64_t(0));
+        CHECK_EQ(recovery.next_deadline_ms(steady_now_ms()), int64_t(-1));
+    }
+
+    // RTX packet wraps the original sequence number and payload type.
+    {
+        RtpRecovery recovery(cfg);
+        SentCapture sent;
+        const rtc::message_callback send = sent.callback();
+        feed(recovery, send, make_rtp(10, 99));
+        CHECK(feed(recovery, send, make_rtp(12, 99)).empty());
+        const std::vector<uint8_t> rtx_body = {0, 11, 0xaa, 0xbb};
+        auto recovered = feed(recovery, send, make_rtp(500, 100, 0, rtx_body));
+        CHECK_EQ(recovered.size(), 2u);
+        CHECK_EQ(recovered[0]->size(), size_t(14));
+        const auto *p = reinterpret_cast<const uint8_t *>(recovered[0]->data());
+        CHECK_EQ(uint8_t(p[1] & 0x7f), uint8_t(99));
+        CHECK_EQ(rtp_seq(recovered[0]), 11u);
+        CHECK_EQ(rtp_seq(recovered[1]), 12u);
+        CHECK_EQ(recovery.stats().rtx.load(), uint64_t(1));
+        CHECK_EQ(recovery.stats().recovered.load(), uint64_t(1));
+        CHECK_EQ(recovery.stats().packets.load(), uint64_t(3));
+        CHECK_EQ(recovery.stats().lost.load(), uint64_t(0));
+    }
+
+    // 16-bit sequence wrap: 65535 -> missing 0 -> 1 releases in wrapped order.
+    {
+        RtpRecovery recovery(cfg);
+        SentCapture sent;
+        const rtc::message_callback send = sent.callback();
+        auto first = feed(recovery, send, make_rtp(65535, 99));
+        CHECK_EQ(first.size(), 1u);
+        CHECK_EQ(rtp_seq(first[0]), 65535u);
+        CHECK(feed(recovery, send, make_rtp(1, 99)).empty());
+        CHECK_EQ(recovery.stats().missing.load(), uint64_t(1));
+        auto wrapped = feed(recovery, send, make_rtp(0, 99));
+        CHECK_EQ(wrapped.size(), 2u);
+        CHECK_EQ(rtp_seq(wrapped[0]), 0u);
+        CHECK_EQ(rtp_seq(wrapped[1]), 1u);
+        CHECK_EQ(recovery.stats().recovered.load(), uint64_t(1));
+        CHECK_EQ(recovery.stats().lost.load(), uint64_t(0));
+    }
+}
+
+}  // namespace
+
+int main() {
+    test_silence_watchdog_retries_and_expires();
+    test_watchdog_respects_max_nacks_and_pause();
+    test_reordering_rtx_and_wrap();
+    printf("%d checks, %d failures\n", g_checks, g_fail);
+    return g_fail == 0 ? 0 : 1;
+}

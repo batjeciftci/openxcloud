@@ -6,10 +6,10 @@
 namespace xs {
 
 struct SettingsState {
-    static constexpr unsigned kBitrates[] = {0, 20000, 15000, 10000, 8000, 5000};  // kbit/s; 0 = Auto
+    static constexpr unsigned kBitrates[] = {0, 20000, 15000, 10000, 8000, 5000, 3000, 2000, 1000};  // kbit/s; 0 = Auto
     static constexpr int kAudio[] = {20, 40, 60, 80, 100};                         // ms
-    static constexpr const char *kResolutions[] = {"Auto", "720p", "1080p", "1080p HQ"};
-    static constexpr const char *kResolutionCodes[] = {"auto", "720p", "1080p", "1080p-hq"};
+    static constexpr const char *kResolutions[] = {"Auto", "720p", "1080p", "1080p HQ", "1440p"};
+    static constexpr const char *kResolutionCodes[] = {"auto", "720p", "1080p", "1080p-hq", "1440p"};
     static constexpr const char *kFps[] = {"Auto", "60 fps", "30 fps"};
     static constexpr const char *kLocales[] = {"System", "en-US", "nl-NL", "de-DE", "fr-FR", "es-ES",
                                                "it-IT", "tr-TR", "pt-PT", "pl-PL", "ru-RU"};
@@ -21,13 +21,13 @@ struct SettingsState {
     static constexpr int kDeadzonePct[] = {0, 4, 8, 15};
     static constexpr const char *kCodecLabels[] = {"Auto", "Compatibility", "Higher quality"};
     static constexpr const char *kCodecCodes[] = {"auto", "compat", "high"};
-    static constexpr int kResolutionCount = 4;
-    static constexpr int kBitrateCount = 6;
+    static constexpr int kResolutionCount = 5;
+    static constexpr int kBitrateCount = 9;
     static constexpr int kAudioCount = 5;
 
     int bitrate = 0;     // index into kBitrates
     int audio = 1;       // index into kAudio
-    int resolution = 0;  // 0 Auto, 1 720p, 2 1080p, 3 1080p HQ (Tizen device profile)
+    int resolution = 0;  // 0 Auto, 1 720p, 2 1080p, 3 1080p HQ (Tizen), 4 1440p (modern TV only)
     int fps_mode = 0;    // 0 Auto, 1 60 fps, 2 30 fps
     int locale = 0;      // index into kLocales
     int hud = 0;         // 0 off, 1 on (in-stream performance overlay)
@@ -36,7 +36,6 @@ struct SettingsState {
     int logs = 0;        // on-stream session log overlay
     int codec_profile = 0;  // 0 Auto, 1 Compatibility (baseline), 2 Higher quality (Main profile first)
     int prefer_ipv6 = 0;    // 0 off, 1 prefer IPv6 server candidates
-    int auto_update_check = 0;  // 0 off, 1 opt-in once-per-session update check
     std::string region;     // preferred xCloud region name, empty = Auto
 
     void defaults() { *this = SettingsState{}; }
@@ -45,15 +44,36 @@ struct SettingsState {
         if (!modern) return 30;
         return fps_mode == 2 ? 30 : 60;
     }
+    int effective_resolution(bool modern) const {
+        if (resolution == 4) return modern ? 4 : 2;  // legacy webOS cannot request 1440p
+        return resolution < 0 || resolution >= kResolutionCount ? 0 : resolution;
+    }
     bool effective_hd(bool console, bool modern) const {
         if (console && !modern) return false;
-        if (resolution >= 2) return true;
-        if (resolution == 1) return false;
+        const int r = effective_resolution(modern);
+        if (r >= 2) return true;
+        if (r == 1) return false;
         return modern;
     }
     bool effective_hq(bool console, bool modern) const {
         if (console && !modern) return false;
         return resolution == 3;
+    }
+    bool effective_1440p(bool modern) const { return resolution == 4 && modern; }
+    const char *resolution_alias() const {
+        switch (resolution) {
+            case 4: return "1440";
+            case 3: return "1080HQ";
+            case 2: return "1080";
+            case 1: return "720";
+            default: return "Auto";
+        }
+    }
+    int cycle_resolution(int dir, bool modern) const {
+        const int count = modern ? kResolutionCount : kResolutionCount - 1;
+        int cur = (!modern && resolution >= 4) ? 2 : resolution;
+        if (cur < 0 || cur >= count) cur = 0;
+        return (cur + dir + count) % count;
     }
 };
 

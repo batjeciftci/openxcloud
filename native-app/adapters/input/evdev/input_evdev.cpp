@@ -1,4 +1,5 @@
 #include "adapters/input/evdev/input_evdev.hpp"
+#include "adapters/input/evdev/evdev_mapping.hpp"
 #include "adapters/input/evdev/gamepad_discovery.hpp"
 
 #include <dirent.h>
@@ -10,13 +11,14 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
 
 #include <linux/input.h>
 
-// Older webOS 4 buildroot kernel headers predate the gamepad BTN_* constants; use the standard
+// Older webOS 4 buildroot kernel headers predate some gamepad BTN_* constants; use the standard
 // Linux input-event-codes values (PROTOCOL.md §6).
 #ifndef BTN_SOUTH
 #define BTN_SOUTH 0x130
@@ -48,45 +50,41 @@
 #ifndef BTN_DPAD_RIGHT
 #define BTN_DPAD_RIGHT 0x223
 #endif
+#ifndef ABS_GAS
+#define ABS_GAS 0x09
+#endif
+#ifndef ABS_BRAKE
+#define ABS_BRAKE 0x0a
+#endif
+#ifndef SYN_DROPPED
+#define SYN_DROPPED 3
+#endif
 
 #include "core/ports/log_port.hpp"
 
 namespace xs {
 namespace {
 
-struct AxisRange {
-    int min = 0, max = 0, value = 0;
-    bool valid = false;
-};
-
-int clamp_int(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
-
-int16_t norm_stick(const AxisRange &a, int raw) {
-    if (!a.valid || a.max <= a.min) return 0;
-    int v = clamp_int(raw, a.min, a.max);
-    long long scaled;
-    if (a.min < 0) {
-        scaled = v >= 0 ? static_cast<long long>(v) * 32767 / a.max
-                        : static_cast<long long>(v) * 32767 / (-a.min);
-    } else {
-        int center = (a.min + a.max) / 2;
-        int half = std::max(1, (a.max - a.min) / 2);
-        scaled = static_cast<long long>(v - center) * 32767 / half;
-    }
-    if (scaled > 32767) scaled = 32767;
-    if (scaled < -32767) scaled = -32767;
-    return static_cast<int16_t>(scaled);
-}
-
-uint16_t norm_trigger(const AxisRange &a, int raw) {
-    if (!a.valid || a.max <= a.min) return 0;
-    int v = clamp_int(raw, a.min, a.max);
-    return static_cast<uint16_t>(static_cast<long long>(v - a.min) * 65535 / (a.max - a.min));
-}
-
 struct DeviceInfo {
     std::string path, name;
-    bool legacy_ps_hid = false;  // webOS 4 generic HID mapping for PS4/PS5 pads (BTN_C/BTN_Z present)
+    bool legacy_ps_hid = false;
+};
+
+struct Slot {
+    int index = 0;
+    int fd = -1;
+    std::string path, name;
+    bool legacy_ps_hid = false;
+    evdev::AxisSpec axes[ABS_MAX + 1];
+    bool axis_range_rejected[ABS_MAX + 1] = {};
+    bool keys[KEY_MAX + 1] = {};
+    evdev::AxisLayout layout = evdev::AxisLayout::Standard;
+    bool layout_resolved = false;
+    GamepadState last;
+    bool have_last = false;
+    bool frame_dirty = false;
+    bool dropped = false;
+    std::chrono::steady_clock::time_point last_spike_log{};
 };
 
 bool evdev_gamepad_caps(int fd, const std::string &name, bool *legacy_ps_hid = nullptr) {
@@ -132,6 +130,154 @@ std::vector<DeviceInfo> scan_gamepads() {
     return out;
 }
 
+bool known_gamepad_axis(int code) {
+    switch (code) {
+        case ABS_X:
+        case ABS_Y:
+        case ABS_Z:
+        case ABS_RX:
+        case ABS_RY:
+        case ABS_RZ:
+        case ABS_HAT0X:
+        case ABS_HAT0Y:
+        case ABS_GAS:
+        case ABS_BRAKE:
+            return true;
+        default:
+            return false;
+    }
+}
+
+int ioctl_retry(int fd, unsigned long request, void *arg) {
+    for (;;) {
+        const int result = ioctl(fd, request, arg);
+        if (result >= 0 || errno != EINTR) return result;
+    }
+}
+
+bool read_keys(int fd, bool keys[KEY_MAX + 1]) {
+    uint8_t bits[KEY_MAX / 8 + 1] = {};
+    if (ioctl_retry(fd, EVIOCGKEY(sizeof bits), bits) < 0) return false;
+    for (int c = 0; c <= KEY_MAX; c++) keys[c] = ((bits[c / 8] >> (c % 8)) & 1) != 0;
+    return true;
+}
+
+bool read_axes(int fd, evdev::AxisSpec axes[ABS_MAX + 1]) {
+    for (int code = 0; code <= ABS_MAX; code++) {
+        if (!known_gamepad_axis(code)) continue;
+        input_absinfo ai{};
+        const int result = ioctl_retry(fd, EVIOCGABS(code), &ai);
+        if (result >= 0) {
+            if (ai.maximum > ai.minimum)
+                axes[code] = evdev::make_axis_spec(ai.minimum, ai.maximum, ai.value);
+            continue;
+        }
+        if (evdev::is_fatal_evdev_errno(errno)) return false;
+    }
+    return true;
+}
+
+bool resync_slot(Slot &s) {
+    for (int code = 0; code <= ABS_MAX; code++) {
+        if (!s.axes[code].present) continue;
+        input_absinfo ai{};
+        if (ioctl_retry(s.fd, EVIOCGABS(code), &ai) < 0) return false;
+        s.axes[code].value = std::clamp(ai.value, s.axes[code].minimum, s.axes[code].maximum);
+    }
+    if (!read_keys(s.fd, s.keys)) return false;
+    s.frame_dirty = true;
+    return true;
+}
+
+void update_axis_layout(Slot &s, bool log_change) {
+    if (s.layout_resolved) return;
+    evdev::AxisRoleSpecs specs;
+    specs.x = s.axes[ABS_X];
+    specs.y = s.axes[ABS_Y];
+    specs.rx = s.axes[ABS_RX];
+    specs.ry = s.axes[ABS_RY];
+    specs.z = s.axes[ABS_Z];
+    specs.rz = s.axes[ABS_RZ];
+    specs.gas = s.axes[ABS_GAS];
+    specs.brake = s.axes[ABS_BRAKE];
+    evdev::AxisLayout chosen = s.layout;
+    if (!evdev::axis_layout_evidence(specs, chosen)) {
+        s.layout = evdev::axis_layout_hint(s.legacy_ps_hid);
+        return;
+    }
+    const bool changed = chosen != s.layout;
+    s.layout = chosen;
+    s.layout_resolved = true;
+    if (changed && log_change) {
+        LOGI("input", "Gamepad %d axis layout: %s", s.index, evdev::axis_layout_name(s.layout));
+    }
+}
+
+GamepadState rebuild(Slot &s) {
+    update_axis_layout(s, true);
+    auto keybit = [&](int code) { return code >= 0 && code <= KEY_MAX && s.keys[code]; };
+    auto has_axis = [&](int code) { return code >= 0 && code <= ABS_MAX && s.axes[code].present; };
+    GamepadState p;
+    evdev::ButtonBits bits;
+    bits.south = keybit(BTN_SOUTH);
+    bits.east = keybit(BTN_EAST);
+    bits.c = keybit(BTN_C);
+    bits.north = keybit(BTN_NORTH);
+    bits.west = keybit(BTN_WEST);
+    bits.z = keybit(BTN_Z);
+    bits.tl = keybit(BTN_TL);
+    bits.tr = keybit(BTN_TR);
+    bits.tl2 = keybit(BTN_TL2);
+    bits.tr2 = keybit(BTN_TR2);
+    bits.select = keybit(BTN_SELECT);
+    bits.start = keybit(BTN_START);
+    bits.mode = keybit(BTN_MODE);
+    bits.thumbl = keybit(BTN_THUMBL);
+    bits.thumbr = keybit(BTN_THUMBR);
+    bits.dpad_up = keybit(BTN_DPAD_UP);
+    bits.dpad_down = keybit(BTN_DPAD_DOWN);
+    bits.dpad_left = keybit(BTN_DPAD_LEFT);
+    bits.dpad_right = keybit(BTN_DPAD_RIGHT);
+    bits.hat_x = has_axis(ABS_HAT0X) ? s.axes[ABS_HAT0X].value : 0;
+    bits.hat_y = has_axis(ABS_HAT0Y) ? s.axes[ABS_HAT0Y].value : 0;
+    p.buttons = evdev::map_buttons(bits, s.legacy_ps_hid);
+
+    evdev::AxisRoleSpecs axes;
+    axes.x = s.axes[ABS_X];
+    axes.y = s.axes[ABS_Y];
+    axes.rx = s.axes[ABS_RX];
+    axes.ry = s.axes[ABS_RY];
+    axes.z = s.axes[ABS_Z];
+    axes.rz = s.axes[ABS_RZ];
+    axes.gas = s.axes[ABS_GAS];
+    axes.brake = s.axes[ABS_BRAKE];
+    const int lt_btn = s.legacy_ps_hid ? BTN_TL : BTN_TL2;
+    const int rt_btn = s.legacy_ps_hid ? BTN_TR : BTN_TR2;
+    const evdev::AnalogState analog =
+        evdev::map_analog_axes(axes, s.layout, keybit(lt_btn), keybit(rt_btn));
+    p.lx = analog.lx;
+    p.ly = analog.ly;
+    p.rx = analog.rx;
+    p.ry = analog.ry;
+    p.lt = analog.lt;
+    p.rt = analog.rt;
+    return p;
+}
+
+bool init_slot(Slot &s) {
+    for (int code = 0; code <= ABS_MAX; code++) {
+        s.axes[code] = {};
+        s.axis_range_rejected[code] = false;
+    }
+    memset(s.keys, 0, sizeof s.keys);
+    if (!read_axes(s.fd, s.axes)) return false;
+    if (!read_keys(s.fd, s.keys)) return false;
+    s.layout = evdev::axis_layout_hint(s.legacy_ps_hid);
+    s.layout_resolved = false;
+    update_axis_layout(s, false);
+    return true;
+}
+
 }  // namespace
 
 std::string EvdevGamepad::find_gamepad_event(std::string *name_out) {
@@ -156,94 +302,8 @@ EvdevGamepad::~EvdevGamepad() { stop(); }
 
 void EvdevGamepad::loop() {
     using namespace std::chrono_literals;
-    struct Slot {
-        int index = 0;
-        int fd = -1;
-        std::string path, name;
-        bool legacy_ps_hid = false;
-        AxisRange ax[ABS_MAX + 1];
-        bool keys[KEY_MAX + 1] = {};
-        GamepadState last;
-        bool have_last = false;
-    };
     std::vector<Slot> slots;
-
-    auto init_slot = [&](Slot &s) -> bool {
-        for (int code = 0; code <= ABS_MAX; code++) {
-            input_absinfo ai{};
-            if (ioctl(s.fd, EVIOCGABS(code), &ai) == 0 && ai.maximum > ai.minimum) {
-                s.ax[code].valid = true;
-                s.ax[code].min = ai.minimum;
-                s.ax[code].max = ai.maximum;
-                s.ax[code].value = ai.value;
-            }
-        }
-        uint8_t bits[KEY_MAX / 8 + 1] = {};
-        if (ioctl(s.fd, EVIOCGKEY(sizeof bits), bits) >= 0)
-            for (int c = 0; c <= KEY_MAX; c++) s.keys[c] = ((bits[c / 8] >> (c % 8)) & 1) != 0;
-        return true;
-    };
-    auto rebuild = [&](const Slot &s) -> GamepadState {
-        auto keybit = [&](int code) { return code >= 0 && code <= KEY_MAX && s.keys[code]; };
-        auto has_axis = [&](int code) { return code >= 0 && code <= ABS_MAX && s.ax[code].valid; };
-        GamepadState p;
-        if (s.legacy_ps_hid) {
-            // webOS 4's kernel 4.4 has no hid-playstation: hid-input maps DualSense/DS4 HID usages
-            // sequentially to BTN_SOUTH.. so usage 1=Square, 2=Cross, 3=Circle, 4=Triangle, 5=L1,
-            // 6=R1, 7=L2, 8=R2, 9=Create, 10=Options, 11=L3, 12=R3, 13=PS.
-            if (keybit(BTN_SOUTH)) p.buttons |= GamepadButton::kX;     // Square
-            if (keybit(BTN_EAST)) p.buttons |= GamepadButton::kA;      // Cross
-            if (keybit(BTN_C)) p.buttons |= GamepadButton::kB;         // Circle
-            if (keybit(BTN_NORTH)) p.buttons |= GamepadButton::kY;     // Triangle
-            if (keybit(BTN_WEST)) p.buttons |= GamepadButton::kLB;     // L1
-            if (keybit(BTN_Z)) p.buttons |= GamepadButton::kRB;        // R1
-            if (keybit(BTN_TL2)) p.buttons |= GamepadButton::kView;    // Create
-            if (keybit(BTN_TR2)) p.buttons |= GamepadButton::kMenu;    // Options
-            if (keybit(BTN_SELECT)) p.buttons |= GamepadButton::kLS;   // L3
-            if (keybit(BTN_START)) p.buttons |= GamepadButton::kRS;    // R3
-            if (keybit(BTN_MODE)) p.buttons |= GamepadButton::kGuide;  // PS
-        } else {
-            if (keybit(BTN_SOUTH)) p.buttons |= GamepadButton::kA;
-            if (keybit(BTN_EAST)) p.buttons |= GamepadButton::kB;
-            if (keybit(BTN_NORTH)) p.buttons |= GamepadButton::kY;
-            if (keybit(BTN_WEST)) p.buttons |= GamepadButton::kX;
-            if (keybit(BTN_TL)) p.buttons |= GamepadButton::kLB;
-            if (keybit(BTN_TR)) p.buttons |= GamepadButton::kRB;
-            if (keybit(BTN_SELECT)) p.buttons |= GamepadButton::kView;
-            if (keybit(BTN_START)) p.buttons |= GamepadButton::kMenu;
-            if (keybit(BTN_MODE)) p.buttons |= GamepadButton::kGuide;
-            if (keybit(BTN_THUMBL)) p.buttons |= GamepadButton::kLS;
-            if (keybit(BTN_THUMBR)) p.buttons |= GamepadButton::kRS;
-        }
-        if (keybit(BTN_DPAD_UP)) p.buttons |= GamepadButton::kUp;
-        if (keybit(BTN_DPAD_DOWN)) p.buttons |= GamepadButton::kDown;
-        if (keybit(BTN_DPAD_LEFT)) p.buttons |= GamepadButton::kLeft;
-        if (keybit(BTN_DPAD_RIGHT)) p.buttons |= GamepadButton::kRight;
-        int hx = has_axis(ABS_HAT0X) ? s.ax[ABS_HAT0X].value : 0;
-        int hy = has_axis(ABS_HAT0Y) ? s.ax[ABS_HAT0Y].value : 0;
-        if (hx < 0) p.buttons |= GamepadButton::kLeft;
-        else if (hx > 0) p.buttons |= GamepadButton::kRight;
-        if (hy < 0) p.buttons |= GamepadButton::kUp;
-        else if (hy > 0) p.buttons |= GamepadButton::kDown;
-        if (has_axis(ABS_X)) p.lx = norm_stick(s.ax[ABS_X], s.ax[ABS_X].value);
-        if (has_axis(ABS_Y)) p.ly = static_cast<int16_t>(-norm_stick(s.ax[ABS_Y], s.ax[ABS_Y].value));
-        // Generic HID maps DualSense Z/Rz (right stick) and Rx/Ry (triggers) instead of Xbox's
-        // RX/RY right stick + Z/RZ triggers.
-        int right_x_axis = s.legacy_ps_hid ? ABS_Z : ABS_RX;
-        int right_y_axis = s.legacy_ps_hid ? ABS_RZ : ABS_RY;
-        int lt_axis = s.legacy_ps_hid ? ABS_RX : ABS_Z;
-        int rt_axis = s.legacy_ps_hid ? ABS_RY : ABS_RZ;
-        int lt_btn = s.legacy_ps_hid ? BTN_TL : BTN_TL2;
-        int rt_btn = s.legacy_ps_hid ? BTN_TR : BTN_TR2;
-        if (has_axis(right_x_axis)) p.rx = norm_stick(s.ax[right_x_axis], s.ax[right_x_axis].value);
-        if (has_axis(right_y_axis)) p.ry = static_cast<int16_t>(-norm_stick(s.ax[right_y_axis], s.ax[right_y_axis].value));
-        if (has_axis(lt_axis)) p.lt = norm_trigger(s.ax[lt_axis], s.ax[lt_axis].value);
-        if (has_axis(rt_axis)) p.rt = norm_trigger(s.ax[rt_axis], s.ax[rt_axis].value);
-        if (!has_axis(lt_axis) && keybit(lt_btn)) p.lt = 65535;
-        if (!has_axis(rt_axis) && keybit(rt_btn)) p.rt = 65535;
-        return p;
-    };
-
+    auto next_scan = std::chrono::steady_clock::now();
     auto discover = [&]() {
         if (slots.size() >= 4) return;
         auto devs = scan_gamepads();
@@ -269,99 +329,202 @@ void EvdevGamepad::loop() {
             slot.path = d.path;
             slot.name = d.name;
             slot.legacy_ps_hid = d.legacy_ps_hid;
-            init_slot(slot);
+            if (!init_slot(slot)) {
+                close(fd);
+                continue;
+            }
             slot.last = rebuild(slot);
             slot.have_last = true;
-            LOGI("input", "Gamepad %d opened: %s (%s%s)", slot.index, slot.path.c_str(), slot.name.c_str(),
-                 slot.legacy_ps_hid ? ", legacy PS HID remap" : "");
+            LOGI("input", "Gamepad %d opened: %s (%s%s, layout=%s)", slot.index, slot.path.c_str(),
+                 slot.name.c_str(), slot.legacy_ps_hid ? ", legacy PS HID remap" : "",
+                 evdev::axis_layout_name(slot.layout));
             if (cb_) cb_(slot.index, slot.last, true, slot.name);
             slots.push_back(std::move(slot));
         }
     };
 
-    auto next_scan = std::chrono::steady_clock::now();
+    auto emit_slot = [&](Slot &s) {
+        GamepadState st = rebuild(s);
+        if (!s.have_last || !gamepad_equal(st, s.last)) {
+            const bool had_last = s.have_last;
+            const int old_mag = std::max(std::abs(static_cast<int>(s.last.rx)), std::abs(static_cast<int>(s.last.ry)));
+            const int new_mag = std::max(std::abs(static_cast<int>(st.rx)), std::abs(static_cast<int>(st.ry)));
+            const bool right_stick_spike =
+                new_mag >= 28000 &&
+                (!had_last || old_mag < 11000 || std::abs(static_cast<int>(st.rx) - static_cast<int>(s.last.rx)) >= 30000 ||
+                 std::abs(static_cast<int>(st.ry) - static_cast<int>(s.last.ry)) >= 30000);
+            const auto now = std::chrono::steady_clock::now();
+            if (right_stick_spike &&
+                (s.last_spike_log.time_since_epoch().count() == 0 || now - s.last_spike_log >= std::chrono::seconds(2))) {
+                s.last_spike_log = now;
+                auto raw = [&](int code) {
+                    return code >= 0 && code <= ABS_MAX && s.axes[code].present ? s.axes[code].value : 0;
+                };
+                LOGI("input",
+                     "Gamepad %d right stick extreme transition rx %d->%d ry %d->%d (layout=%s raw RX=%d RY=%d "
+                     "Z=%d RZ=%d BRAKE=%d GAS=%d)",
+                     s.index, static_cast<int>(s.last.rx), static_cast<int>(st.rx),
+                     static_cast<int>(s.last.ry), static_cast<int>(st.ry), evdev::axis_layout_name(s.layout),
+                     raw(ABS_RX), raw(ABS_RY), raw(ABS_Z), raw(ABS_RZ), raw(ABS_BRAKE), raw(ABS_GAS));
+            }
+            s.last = st;
+            s.have_last = true;
+            if (cb_) cb_(s.index, st, true, s.name);
+        }
+    };
+
     while (running_) {
-        auto now = std::chrono::steady_clock::now();
-        if (now >= next_scan || slots.empty()) {
-            discover();
-            next_scan = now + 1s;
-        }
+        const auto loop_now = std::chrono::steady_clock::now();
         if (slots.empty()) {
-            for (int i = 0; i < 10 && running_; i++) std::this_thread::sleep_for(100ms);
-            continue;
+            if (loop_now >= next_scan) {
+                discover();
+                next_scan = loop_now + (slots.empty() ? 500ms : 1s);
+            }
+            if (slots.empty()) {
+                std::this_thread::sleep_for(100ms);
+                continue;
+            }
         }
-        std::vector<pollfd> pfds;
-        pfds.reserve(slots.size());
-        for (const auto &s : slots) pfds.push_back({s.fd, POLLIN, 0});
-        int pr = poll(pfds.data(), static_cast<nfds_t>(pfds.size()), 200);
+
+        pollfd pfds[4];
+        const size_t slot_count = slots.size();
+        for (size_t i = 0; i < slot_count; i++) pfds[i] = {slots[i].fd, POLLIN, 0};
+        int pr = poll(pfds, static_cast<nfds_t>(slot_count), 100);
         if (pr < 0) {
             if (errno == EINTR) continue;
+            LOGW("input", "Gamepad poll failed: %s", strerror(errno));
+            for (auto &s : slots) {
+                close(s.fd);
+                if (cb_) cb_(s.index, GamepadState{}, false, "");
+                LOGI("input", "Gamepad %d disconnected: %s", s.index, s.path.c_str());
+            }
+            slots.clear();
+            next_scan = std::chrono::steady_clock::now();
             std::this_thread::sleep_for(100ms);
             continue;
         }
-        bool removed = false;
+
+        size_t active_slots = slots.size();
         for (size_t i = 0; i < slots.size();) {
-            bool disconnect = false, changed = false, syn = false;
-            if (pfds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) disconnect = true;
-            if (!disconnect && (pfds[i].revents & POLLIN)) {
-                for (;;) {
-                    input_event ev{};
-                    ssize_t n = read(slots[i].fd, &ev, sizeof ev);
-                    if (n == static_cast<ssize_t>(sizeof ev)) {
-                        if (ev.type == EV_KEY) {
-                            if (ev.code <= KEY_MAX) slots[i].keys[ev.code] = ev.value != 0;
-                            changed = true;
-                        } else if (ev.type == EV_ABS) {
-                            if (ev.code <= ABS_MAX) {
-                                if (!slots[i].ax[ev.code].valid) {
-                                    if (ev.code == ABS_HAT0X || ev.code == ABS_HAT0Y) {
-                                        slots[i].ax[ev.code].min = -1;
-                                        slots[i].ax[ev.code].max = 1;
-                                    } else {
-                                        slots[i].ax[ev.code].min = 0;
-                                        slots[i].ax[ev.code].max = 255;
+            bool disconnect = false;
+            if (pr > 0 && i < active_slots) {
+                const short rev = pfds[i].revents;
+                if (rev & (POLLERR | POLLHUP | POLLNVAL)) disconnect = true;
+                if (!disconnect && (rev & POLLIN)) {
+                    for (;;) {
+                        input_event ev{};
+                        const ssize_t n = read(slots[i].fd, &ev, sizeof ev);
+                        if (n == static_cast<ssize_t>(sizeof ev)) {
+                            Slot &s = slots[i];
+                            if (ev.type == EV_SYN) {
+                                if (ev.code == SYN_DROPPED) {
+                                    s.dropped = true;
+                                    s.frame_dirty = true;
+                                } else if (ev.code == SYN_REPORT) {
+                                    if (s.dropped) {
+                                        s.dropped = false;
+                                        if (!resync_slot(s)) {
+                                            disconnect = true;
+                                            break;
+                                        }
                                     }
-                                    slots[i].ax[ev.code].valid = true;
+                                    if (s.frame_dirty) {
+                                        s.frame_dirty = false;
+                                        emit_slot(s);
+                                    }
                                 }
-                                slots[i].ax[ev.code].value = ev.value;
+                            } else if (!s.dropped) {
+                                if (ev.type == EV_KEY) {
+                                    if (ev.code <= KEY_MAX) {
+                                        s.keys[ev.code] = ev.value != 0;
+                                        s.frame_dirty = true;
+                                    }
+                                } else if (ev.type == EV_ABS) {
+                                    if (ev.code <= ABS_MAX) {
+                                        evdev::AxisSpec &axis = s.axes[ev.code];
+                                        if (!axis.present && known_gamepad_axis(ev.code) &&
+                                            !s.axis_range_rejected[ev.code]) {
+                                            input_absinfo ai{};
+                                            const int result = ioctl_retry(s.fd, EVIOCGABS(ev.code), &ai);
+                                            if (result >= 0 &&
+                                                evdev::apply_runtime_axis_range(axis, ai.minimum, ai.maximum, ev.value)) {
+                                                // Calibrated from the kernel; never guess a signed range from 0..255.
+                                            } else if (result < 0 && evdev::is_fatal_evdev_errno(errno)) {
+                                                disconnect = true;
+                                                break;
+                                            } else {
+                                                s.axis_range_rejected[ev.code] = true;
+                                                LOGW("input", "Gamepad %d ignoring axis %d with no valid kernel range",
+                                                     s.index, ev.code);
+                                            }
+                                        }
+                                        if (axis.present) {
+                                            axis.value = std::clamp(ev.value, axis.minimum, axis.maximum);
+                                            s.frame_dirty = true;
+                                        }
+                                    }
+                                }
                             }
-                            changed = true;
-                        } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
-                            syn = true;
+                        } else if (n < 0) {
+                            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                            if (errno == EINTR) continue;
+                            disconnect = true;
+                            break;
+                        } else {
+                            disconnect = true;
+                            break;
                         }
-                    } else if (n < 0) {
-                        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-                        disconnect = true;
-                        break;
-                    } else {
-                        disconnect = true;
-                        break;
                     }
                 }
             }
             if (disconnect) {
-                int idx = slots[i].index;
-                std::string name = slots[i].name, path = slots[i].path;
+                const int idx = slots[i].index;
+                const std::string path = slots[i].path;
                 close(slots[i].fd);
-                slots.erase(slots.begin() + static_cast<long>(i));
-                pfds.erase(pfds.begin() + static_cast<long>(i));
+                slots.erase(slots.begin() + static_cast<std::ptrdiff_t>(i));
+                for (size_t j = i; j + 1 < active_slots; j++) pfds[j] = pfds[j + 1];
+                if (active_slots > 0) active_slots--;
                 if (cb_) cb_(idx, GamepadState{}, false, "");
                 LOGI("input", "Gamepad %d disconnected: %s", idx, path.c_str());
-                removed = true;
                 next_scan = std::chrono::steady_clock::now();
                 continue;
             }
-            if (changed || syn) {
-                GamepadState st = rebuild(slots[i]);
-                if (!gamepad_equal(st, slots[i].last)) {
-                    slots[i].last = st;
-                    if (cb_) cb_(slots[i].index, st, true, slots[i].name);
-                }
-            }
             ++i;
         }
-        if (removed) continue;
+
+        if (pr == 0) {
+            // 100 ms with no input events: reconcile every connected pad with kernel truth. Held
+            // buttons/sticks remain held; missed releases and partial SYN_DROPPED frames are
+            // repaired without inferring neutral state from event silence.
+            size_t i = 0;
+            while (i < slots.size()) {
+                Slot &s = slots[i];
+                const bool was_dropped = s.dropped;
+                s.dropped = false;
+                if (!resync_slot(s)) {
+                    const int idx = s.index;
+                    const std::string path = s.path;
+                    close(slots[i].fd);
+                    slots.erase(slots.begin() + static_cast<std::ptrdiff_t>(i));
+                    if (cb_) cb_(idx, GamepadState{}, false, "");
+                    LOGI("input", "Gamepad %d disconnected: %s", idx, path.c_str());
+                    next_scan = std::chrono::steady_clock::now();
+                    continue;
+                }
+                if (was_dropped) LOGI("input", "Gamepad %d resynced after dropped frame on poll timeout", s.index);
+                s.frame_dirty = false;
+                emit_slot(s);
+                ++i;
+            }
+        }
+
+        const auto after = std::chrono::steady_clock::now();
+        if (slots.size() < 4 && after >= next_scan) {
+            discover();
+            next_scan = after + 1s;
+        }
     }
+
     for (auto &s : slots) {
         close(s.fd);
         if (cb_) cb_(s.index, GamepadState{}, false, "");

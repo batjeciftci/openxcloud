@@ -3,6 +3,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <utility>
 
@@ -52,15 +53,22 @@ inline GamepadState apply_controller_layout(GamepadState p, int layout) {
 
 inline GamepadState apply_deadzone(GamepadState p, int percent) {
     if (percent <= 0) return p;
-    int th = 32767 * percent / 100;
-    auto dz = [th](int16_t &x, int16_t &y) {
-        if (std::abs(static_cast<int>(x)) < th && std::abs(static_cast<int>(y)) < th) {
+    const double dz = percent / 100.0;
+    auto apply = [dz](int16_t &x, int16_t &y) {
+        const double fx = x / 32767.0, fy = y / 32767.0;
+        const double magnitude = std::sqrt(fx * fx + fy * fy);
+        if (magnitude <= dz || magnitude <= 0.0) {
             x = 0;
             y = 0;
+            return;
         }
+        // Radial deadzone with full-range rescale, matching Xbox controller handling.
+        const double scale = std::min(1.0, (magnitude - dz) / (1.0 - dz)) / magnitude;
+        x = static_cast<int16_t>(std::clamp(std::lround(fx * scale * 32767.0), -32767L, 32767L));
+        y = static_cast<int16_t>(std::clamp(std::lround(fy * scale * 32767.0), -32767L, 32767L));
     };
-    dz(p.lx, p.ly);
-    dz(p.rx, p.ry);
+    apply(p.lx, p.ly);
+    apply(p.rx, p.ry);
     return p;
 }
 

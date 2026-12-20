@@ -1,0 +1,297 @@
+#include "app/webos/app_webos.hpp"
+
+namespace xs::webos::app_detail {
+
+void App::draw(App::Screen screen, double t) {
+    screens::set_controller_hints(last_input_pad_.load() && last_input_ps_.load(), layout_atomic_.load());
+    // Worker finished a cancelled job, or the saved sign-in was rejected: decide where to go.
+    if (rejected_.exchange(false)) {
+        load_home();  // no token any more -> sign-in screen
+        return;
+    }
+    if (after_cancel_ && job_finished_) {
+        after_cancel_ = false;
+        finish_worker();
+        stop_stream();
+        std::lock_guard<std::mutex> lock(m_);
+        if (shell_.gamertag.empty()) {
+            quit_ = true;  // cancelled before the start screen ever loaded
+            return;
+        }
+        screen_ = screen = Screen::Home;
+        normalize_shell_focus_locked();
+    }
+
+    if (screen == Screen::Streaming && menu_open_) {
+        const bool hud = settings_.hud != 0;
+        const bool logs = settings_.logs != 0;
+        const bool changed = !drew_stream_menu_ || drawn_menu_focus_ != menu_focus_ ||
+                             drawn_menu_hud_ != hud || drawn_menu_logs_ != logs ||
+                             drawn_menu_title_ != stream_desc_ || drawn_menu_cloud_ != stream_kind_cloud_ ||
+                             drawn_menu_confirm_ != stream_confirm_ ||
+                             drawn_menu_confirm_focus_ != stream_dialog_focus_ ||
+                             drawn_menu_pointer_revision_ != pointer_revision_ || pending_ui_screenshot_;
+        if (changed) {
+            ui_.begin_frame();
+            screens::stream_menu(ui_, menu_focus_, hud, logs, stream_desc_, stream_kind_cloud_, stream_confirm_,
+                                 stream_dialog_focus_);
+            screens::preview_watermark(ui_);
+            capture_pending_ui_screenshot(screen);
+            SDL_RenderPresent(ui_.renderer());
+            drew_stream_menu_ = true;
+            drawn_menu_focus_ = menu_focus_;
+            drawn_menu_hud_ = hud;
+            drawn_menu_logs_ = logs;
+            drawn_menu_title_ = stream_desc_;
+            drawn_menu_cloud_ = stream_kind_cloud_;
+            drawn_menu_confirm_ = stream_confirm_;
+            drawn_menu_confirm_focus_ = stream_dialog_focus_;
+            drawn_menu_pointer_revision_ = pointer_revision_;
+            drew_transparent_ = false;
+            drew_hud_ = false;
+            drew_log_ = false;
+            drew_idle_ = 0;
+        }
+        return;
+    }
+    drew_stream_menu_ = false;
+    ui_.begin_frame();
+    if (screen == Screen::Streaming) {
+        // Transparent: the hardware video plane is underneath. Only needs drawing once.
+        int idle = stream_ ? stream_->idle_kick_seconds() : 0;
+        if (idle) {
+            if (idle != drew_idle_ || pending_ui_screenshot_) {
+                screens::idle_warning(ui_, idle);
+                screens::preview_watermark(ui_);
+                capture_pending_ui_screenshot(screen);
+                SDL_RenderPresent(ui_.renderer());
+                drew_idle_ = idle;
+                drew_transparent_ = false;
+                drew_hud_ = false;
+                drew_log_ = false;
+            }
+            return;
+        }
+        drew_idle_ = 0;
+        bool want_hud = settings_.hud != 0;
+        bool want_logs = settings_.logs != 0;
+        if (!want_hud && !want_logs) {
+            auto now = std::chrono::steady_clock::now();
+            bool active_hint = stream_started_.time_since_epoch().count() != 0 &&
+                               now - stream_started_ < std::chrono::seconds(6);
+            if (!active_hint && stall_hint_pending_ && !stall_hint_shown_) {
+                stall_hint_pending_ = false;
+                stall_hint_shown_ = true;
+                stall_hint_until_ = now + std::chrono::seconds(6);
+            }
+            bool stall_hint = !active_hint && stall_hint_shown_ && now < stall_hint_until_;
+            if (active_hint || stall_hint) {
+                if (!drew_stream_hint_ || drew_stall_hint_ != stall_hint || pending_ui_screenshot_) {
+                    ui_.clear({0, 0, 0, 0});
+                    screens::stream_hint(ui_, stall_hint
+                                                  ? i18n::tr("Connection stalls detected. Try a lower bitrate in Settings.")
+                                                  : "EXIT / hold Guide: menu");
+                    screens::preview_watermark(ui_);
+                    capture_pending_ui_screenshot(screen);
+                    SDL_RenderPresent(ui_.renderer());
+                    drew_transparent_ = true;
+                    drew_stream_hint_ = true;
+                    drew_stall_hint_ = stall_hint;
+                }
+                return;
+            }
+            if (drew_stream_hint_) {
+                ui_.clear({0, 0, 0, 0});
+                screens::preview_watermark(ui_);
+                capture_pending_ui_screenshot(screen);
+                SDL_RenderPresent(ui_.renderer());
+                drew_transparent_ = true;
+                drew_stream_hint_ = false;
+                drew_stall_hint_ = false;
+                return;
+            }
+            if (drew_hud_ || drew_log_) {
+                ui_.clear({0, 0, 0, 0});
+                screens::preview_watermark(ui_);
+                capture_pending_ui_screenshot(screen);
+                SDL_RenderPresent(ui_.renderer());
+                drew_transparent_ = true;
+                drew_hud_ = drew_log_ = false;
+                drawn_hud_lines_.clear();
+                drawn_log_lines_.clear();
+                return;
+            }
+            if (pending_ui_screenshot_) {
+                ui_.clear({0, 0, 0, 0});
+                screens::preview_watermark(ui_);
+                capture_pending_ui_screenshot(screen);
+                SDL_RenderPresent(ui_.renderer());
+                drew_transparent_ = true;
+                drew_stream_hint_ = false;
+                drew_hud_ = drew_log_ = false;
+                return;
+            }
+            if (!drew_transparent_) {
+                ui_.clear({0, 0, 0, 0});
+                screens::preview_watermark(ui_);
+                SDL_RenderPresent(ui_.renderer());
+                drew_transparent_ = true;
+            }
+            return;
+        }
+        auto now = std::chrono::steady_clock::now();
+        if (want_hud && now - last_hud_ > std::chrono::milliseconds(400)) {
+            update_hud();
+            last_hud_ = now;
+        }
+        std::vector<std::string> logs;
+        if (want_logs) {
+            if (!drew_log_ || now - last_logs_ > std::chrono::milliseconds(200)) {
+                logs = log_tail(9);
+                last_logs_ = now;
+            } else {
+                logs = drawn_log_lines_;
+            }
+        }
+        bool hud_changed = want_hud && hud_lines_ != drawn_hud_lines_;
+        bool logs_changed = want_logs && logs != drawn_log_lines_;
+        bool clearing = drew_stream_hint_ || (drew_hud_ && !want_hud) || (drew_log_ && !want_logs);
+        if (hud_changed || logs_changed || clearing || (!drew_hud_ && !drew_log_) || pending_ui_screenshot_) {
+            ui_.clear({0, 0, 0, 0});
+            if (want_hud && !hud_lines_.empty()) screens::hud(ui_, hud_lines_);
+            if (want_logs && !logs.empty()) screens::log_overlay(ui_, logs);
+            screens::preview_watermark(ui_);
+            capture_pending_ui_screenshot(screen);
+            SDL_RenderPresent(ui_.renderer());
+            drew_transparent_ = true;
+            drew_stream_hint_ = false;
+            drew_hud_ = want_hud;
+            drew_log_ = want_logs;
+            drawn_hud_lines_ = want_hud ? hud_lines_ : std::vector<std::string>{};
+            drawn_log_lines_ = want_logs ? logs : std::vector<std::string>{};
+        }
+        return;
+    }
+    drew_transparent_ = false;
+    std::unique_lock<std::mutex> lock(m_);
+    bool pip_active = session_overlay_ && stream_ != nullptr;
+    bool pip_live = pip_live_;
+    bool pip_paused = pip_paused_;
+    const bool shell_modal = shell_.overlay != screens::Overlay::None ||
+                             shell_.confirm != screens::kConfirmNone;
+    bool pip_modal = pip_active &&
+                     ((screen == Screen::Settings &&
+                       (settings_confirm_action_ != 0 || update_dialog_ != screens::update_dialog::kNone)) ||
+                      (screen == Screen::Pair && pair_state_.confirm_unpair) ||
+                      ((screen == Screen::Home || screen == Screen::Library ||
+                        screen == Screen::Consoles) && shell_modal));
+    std::vector<std::string> toast_messages;
+    if (toast_visible_locked()) {
+        for (const auto &entry : toasts_.entries()) toast_messages.push_back(entry.text);
+    }
+    const int toast_height = screens::toast_overlay_height(ui_, toast_messages, pip_active);
+    std::string pip_title = stream_desc_;
+    if (avatar_dirty_) {
+        std::string bytes = std::move(avatar_bytes_);
+        avatar_dirty_ = false;
+        lock.unlock();
+        SDL_Texture *loaded = bytes.empty() ? nullptr : ui_.load_image(bytes, true);
+        lock.lock();
+        if (avatar_dirty_) {
+            if (loaded) SDL_DestroyTexture(loaded);
+        } else {
+            if (avatar_) SDL_DestroyTexture(avatar_);
+            avatar_ = loaded;
+        }
+    }
+    shell_.avatar = avatar_;
+    const auto pad_draw_snapshot = input_router_.snapshot();
+    shell_.pad_present = pad_draw_snapshot.pad_present;
+    shell_.pad_name = pad_draw_snapshot.pad_name;
+    shell_.hint_pad = last_input_pad_.load() && pad_draw_snapshot.pad_present;
+    shell_.session_active = session_overlay_;
+    switch (screen) {
+        case Screen::SignIn: {
+            screens::SignIn s = signin_;
+            s.seconds_left = std::max(
+                0.0, std::chrono::duration<double>(code_deadline_ - std::chrono::steady_clock::now()).count());
+            lock.unlock();
+            screens::sign_in(ui_, s, t);
+            break;
+        }
+        case Screen::Busy: {
+            std::string title = busy_title_, detail = busy_detail_;
+            bool show_log = busy_show_log_;
+            lock.unlock();
+            screens::busy(ui_, title, detail, t, show_log ? log_tail(10) : std::vector<std::string>{});
+            break;
+        }
+        case Screen::Home: {
+            // Draw directly from home_ under the lock: copying thousands of titles each frame is costly.
+            screens::home(ui_, home_, shell_, pip_active);
+            break;
+        }
+        case Screen::Library: {
+            screens::library(ui_, library_, shell_, pip_active);
+            break;
+        }
+        case Screen::Consoles: {
+            screens::consoles(ui_, consoles_view_, shell_, pip_active);
+            break;
+        }
+        case Screen::Settings: {
+            screens::SettingsState sv;
+            sv.focus = settings_focus_;
+            sv.category = settings_category_;
+            sv.category_focus = settings_category_focus_;
+            sv.confirm_action = settings_confirm_action_;
+            sv.dialog_focus = settings_dialog_focus_;
+            sv.pip = pip_active;
+            sv.hint_pad = shell_.hint_pad;
+            sv.update_dialog = update_dialog_;
+            sv.update_dialog_focus = update_dialog_focus_;
+            sv.update_latest_version = update_latest_version_;
+            sv.toast_height = toast_height;
+            screens::settings(ui_, settings_rows_, sv, &home_, &shell_, t);
+            break;
+        }
+        case Screen::Pair: {
+            screens::PairState p = pair_state_;
+            p.pad_present = pad_draw_snapshot.pad_present;
+            p.pad_name = pad_draw_snapshot.pad_name;
+            p.hint_pad = last_input_pad_.load() && pad_draw_snapshot.pad_present;
+            std::vector<std::string> evdev_connected;
+            for (int i = 0; i < 4; i++)
+                if ((pad_draw_snapshot.pads_mask & (1u << i)) &&
+                    !pad_draw_snapshot.pad_names[static_cast<size_t>(i)].empty())
+                    evdev_connected.push_back(pad_draw_snapshot.pad_names[static_cast<size_t>(i)]);
+            std::vector<std::string> bt_connected;
+            for (const auto &d : p.paired)
+                if (d.connected) bt_connected.push_back(d.name);
+            p.connected = application::merge_connected_controllers(evdev_connected, bt_connected);
+            lock.unlock();
+            screens::pairing(ui_, p, pip_active);
+            break;
+        }
+        case Screen::Error: {
+            std::string title = err_title_, msg = err_msg_, ok_label = err_ok_label_;
+            bool show_log = err_show_log_;
+            lock.unlock();
+            screens::error(ui_, title, msg, show_log ? log_tail(8) : std::vector<std::string>{},
+                           ok_label.c_str());
+            break;
+        }
+        case Screen::Streaming:
+            break;
+    }
+    if (pip_active && !pip_modal &&
+        (screen == Screen::Home || screen == Screen::Library || screen == Screen::Consoles ||
+         screen == Screen::Settings || screen == Screen::Pair))
+        screens::pip_overlay(ui_, pip_title, pip_live, pip_paused);
+    if (!toast_messages.empty()) screens::toast_overlay(ui_, toast_messages, pip_active);
+    screens::preview_watermark(ui_);
+    capture_pending_ui_screenshot(screen);
+    SDL_RenderPresent(ui_.renderer());
+}
+
+}  // namespace xs::webos::app_detail

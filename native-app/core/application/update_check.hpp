@@ -1,4 +1,4 @@
-// Pure version parsing, update decisions and the opt-in automatic-check gate.
+// Pure version parsing, update decisions and the always-on automatic-check gate.
 #pragma once
 
 #include <optional>
@@ -53,7 +53,6 @@ UpdateCheckResult evaluate_update(const std::string &current_version, const std:
 UpdateCheckResult check_for_update(ports::UpdatePort &port, const std::string &current_version);
 
 struct UpdateAutoCheckGate {
-    bool enabled = false;
     bool preview_build = false;
     bool already_attempted = false;
     bool check_in_flight = false;
@@ -64,9 +63,9 @@ struct UpdateAutoCheckGate {
     bool active_session = false;  // stream, session worker, background stream or PiP is active
 };
 
-// Automatic check runs at most once per app session, after Home is idle with no active
-// streaming/PiP session, never in preview builds and never while a modal, overlay, fullscreen
-// stream or busy screen is active.
+// Automatic check is always enabled in release builds, runs at most once per app session after
+// Home is idle with no active streaming/PiP session, never runs in preview builds and never while
+// a modal, overlay, fullscreen stream or busy screen is active.
 bool should_start_auto_update_check(const UpdateAutoCheckGate &gate);
 
 }  // namespace xs::application

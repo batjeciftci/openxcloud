@@ -1,0 +1,207 @@
+#include "app/webos/app_webos.hpp"
+
+namespace xs::webos::app_detail {
+
+const char *App::update_dialog_name(int kind) {
+    switch (kind) {
+        case screens::update_dialog::kChecking: return "checking";
+        case screens::update_dialog::kUpToDate: return "up_to_date";
+        case screens::update_dialog::kAvailable: return "available";
+        case screens::update_dialog::kNetworkError: return "network_error";
+        case screens::update_dialog::kServerError: return "server_error";
+        case screens::update_dialog::kBrowserError: return "browser_error";
+        default: return "none";
+    }
+}
+
+const char *App::update_dialog_modal_name(int kind) {
+    switch (kind) {
+        case screens::update_dialog::kChecking: return "update_checking";
+        case screens::update_dialog::kUpToDate: return "update_up_to_date";
+        case screens::update_dialog::kAvailable: return "update_available";
+        case screens::update_dialog::kNetworkError:
+        case screens::update_dialog::kServerError: return "update_error";
+        case screens::update_dialog::kBrowserError: return "update_browser_error";
+        default: return "none";
+    }
+}
+
+// Caller holds m_: true when the toast overlay may show on the active screen (no modal,
+// overlay, dialog, keyboard or full-screen busy/streaming surface).
+bool App::toast_visible_locked() const {
+    if (shell_.overlay != screens::Overlay::None || shell_.confirm != screens::kConfirmNone) return false;
+    switch (screen_) {
+        case Screen::Home:
+        case Screen::Consoles:
+            return true;
+        case Screen::Library:
+            return !library_.keyboard_open;
+        case Screen::Settings:
+            return settings_confirm_action_ == 0 && update_dialog_ == screens::update_dialog::kNone;
+        default:
+            return false;
+    }
+}
+
+void App::update_toast_clock() {
+    std::lock_guard<std::mutex> lock(m_);
+    toasts_.advance(clock_.monotonic_ms(), toast_visible_locked());
+}
+
+void App::close_update_dialog_locked() {
+    if (update_dialog_ == screens::update_dialog::kChecking) manual_check_pending_ = false;
+    update_dialog_ = screens::update_dialog::kNone;
+    update_dialog_focus_ = 0;
+    update_latest_version_.clear();
+    update_dialog_url_.clear();
+}
+
+void App::apply_update_result_dialog_locked(const application::UpdateCheckResult &result) {
+    if (result.status == application::UpdateCheckStatus::Available) {
+        update_dialog_ = screens::update_dialog::kAvailable;
+        update_latest_version_ = result.info.latest_version;
+        update_dialog_url_ = result.info.release_url;
+    } else if (result.status == application::UpdateCheckStatus::UpToDate) {
+        update_dialog_ = screens::update_dialog::kUpToDate;
+        update_latest_version_ = result.info.current_version;
+        update_dialog_url_.clear();
+    } else {
+        update_dialog_ = (result.error_code == "update.network" || result.error_code == "update.http")
+                             ? screens::update_dialog::kNetworkError
+                             : screens::update_dialog::kServerError;
+        update_latest_version_.clear();
+        update_dialog_url_.clear();
+    }
+    // Two-button dialogs default to the safe secondary action (Close).
+    update_dialog_focus_ = screens::update_dialog::two_buttons(update_dialog_) ? 1 : 0;
+}
+
+void App::start_update_check(bool automatic) {
+    bool expected = false;
+    if (!update_check_running_.compare_exchange_strong(expected, true)) return;
+    if (update_thread_.joinable()) update_thread_.join();
+    {
+        std::lock_guard<std::mutex> lock(update_mutex_);
+        update_result_ready_ = false;
+    }
+    LOGI("main", "Update check started (%s)", automatic ? "automatic" : "manual");
+    update_thread_ = std::thread([this, automatic] {
+        application::UpdateCheckResult result;
+        try {
+            result = application::check_for_update(update_port_, current_version_);
+        } catch (const std::exception &e) {
+            result.status = application::UpdateCheckStatus::Error;
+            result.error_code = "update.exception";
+            result.info.current_version = current_version_;
+            LOGW("main", "Update check failed: %s", e.what());
+        } catch (...) {
+            result.status = application::UpdateCheckStatus::Error;
+            result.error_code = "update.exception";
+            result.info.current_version = current_version_;
+        }
+        std::lock_guard<std::mutex> lock(update_mutex_);
+        update_result_ = result;
+        update_result_auto_ = automatic;
+        update_result_ready_ = true;
+    });
+}
+
+void App::start_manual_update_check() {
+    bool running = false;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        manual_check_pending_ = true;
+        update_dialog_ = screens::update_dialog::kChecking;
+        update_dialog_focus_ = 0;
+        update_latest_version_.clear();
+        update_dialog_url_.clear();
+        running = update_check_running_.load();
+    }
+    if (!running) start_update_check(false);
+}
+
+void App::poll_update_check() {
+    application::UpdateCheckResult result;
+    bool auto_origin = false;
+    {
+        std::lock_guard<std::mutex> lock(update_mutex_);
+        if (!update_result_ready_) return;
+        update_result_ready_ = false;
+        result = update_result_;
+        auto_origin = update_result_auto_;
+    }
+    update_check_running_ = false;
+    if (result.ok()) {
+        if (result.available())
+            LOGI("main", "Update available: %s (installed %s)", result.info.latest_version.c_str(),
+                 result.info.current_version.c_str());
+        else
+            LOGI("main", "Update check: up to date (%s)", result.info.current_version.c_str());
+    } else {
+        LOGW("main", "Update check failed: %s", result.error_code.c_str());
+    }
+    std::lock_guard<std::mutex> lock(m_);
+    if (manual_check_pending_) {
+        manual_check_pending_ = false;
+        if (screen_ == Screen::Settings) apply_update_result_dialog_locked(result);
+        return;
+    }
+    if (auto_origin && result.available() && auto_notified_version_ != result.info.latest_version) {
+        auto_notified_version_ = result.info.latest_version;
+        const std::string text = i18n::tr_format("Update {version} available", result.info.latest_version);
+        toasts_.push("update:" + result.info.latest_version, text, clock_.monotonic_ms());
+    }
+}
+
+void App::maybe_auto_update_check() {
+    application::UpdateAutoCheckGate gate;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        gate.preview_build = kPreviewBuild;
+        gate.already_attempted = auto_update_attempted_;
+        gate.check_in_flight = update_check_running_.load();
+        gate.home_screen = screen_ == Screen::Home;
+        gate.home_idle = job_finished_.load() && !after_cancel_;
+        gate.modal_or_overlay =
+            shell_.overlay != screens::Overlay::None || shell_.confirm != screens::kConfirmNone;
+        gate.streaming_or_busy = screen_ == Screen::Streaming || screen_ == Screen::Busy ||
+                                 screen_ == Screen::SignIn || screen_ == Screen::Pair ||
+                                 screen_ == Screen::Error;
+        gate.active_session = stream_ != nullptr || session_overlay_ || pip_live_ || pip_paused_ ||
+                              session_use_case_.active();
+        if (!application::should_start_auto_update_check(gate)) return;
+        auto_update_attempted_ = true;
+    }
+    start_update_check(true);
+}
+
+void App::activate_update_dialog_locked(std::unique_lock<std::mutex> &lock) {
+    const int kind = update_dialog_;
+    if (!screens::update_dialog::two_buttons(kind) || update_dialog_focus_ == 1) {
+        close_update_dialog_locked();
+        return;
+    }
+    if (kind == screens::update_dialog::kAvailable) {
+        const std::string url = update_dialog_url_;
+        lock.unlock();
+        const bool opened = webos::open_browser_url(url);
+        lock.lock();
+        if (update_dialog_ != screens::update_dialog::kAvailable) return;
+        if (opened) {
+            close_update_dialog_locked();
+        } else {
+            update_dialog_ = screens::update_dialog::kBrowserError;
+            update_dialog_focus_ = 0;
+            update_latest_version_.clear();
+            update_dialog_url_.clear();
+        }
+        return;
+    }
+    if (kind == screens::update_dialog::kNetworkError || kind == screens::update_dialog::kServerError) {
+        lock.unlock();
+        start_manual_update_check();
+        lock.lock();
+    }
+}
+
+}  // namespace xs::webos::app_detail

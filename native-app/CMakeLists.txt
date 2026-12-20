@@ -14,6 +14,7 @@ if (NOT XC_APP_VERSION)
 endif ()
 
 option(XC_PREVIEW_BUILD "Preview build with placeholder identity and PII-free screenshot surfaces" OFF)
+set(XC_PREVIEW_LABEL "" CACHE STRING "Preview build label shown in the preview watermark")
 
 set(TP ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 
@@ -75,7 +76,10 @@ add_library(xc_protocol_xbox STATIC
     adapters/protocol/xbox/auth.cpp
     adapters/protocol/xbox/catalog.cpp
     adapters/protocol/xbox/http.cpp
-    adapters/protocol/xbox/xbox_protocol.cpp)
+    adapters/protocol/xbox/xbox_protocol.cpp
+    adapters/protocol/xbox/xbox_session_wire.cpp
+    adapters/protocol/xbox/xbox_input_codec.cpp
+    adapters/protocol/xbox/xbox_h264.cpp)
 target_include_directories(xc_protocol_xbox PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${TP}/libdatachannel/deps/json/include)
@@ -93,8 +97,11 @@ target_compile_options(xc_update PRIVATE -Wall -Wextra -ffunction-sections -fdat
 
 add_library(xc_transport_webrtc STATIC
     adapters/transport/webrtc/audio_decoder.cpp
+    adapters/transport/webrtc/input_transport.cpp
     adapters/transport/webrtc/rtp_recovery.cpp
     adapters/transport/webrtc/stream.cpp
+    adapters/transport/webrtc/stream_input.cpp
+    adapters/transport/webrtc/stream_session.cpp
     adapters/transport/webrtc/stream_session_adapter.cpp)
 target_include_directories(xc_transport_webrtc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(xc_transport_webrtc PUBLIC
@@ -115,6 +122,8 @@ target_link_libraries(xc_input_virtual PUBLIC xc_core)
 target_compile_options(xc_input_virtual PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections)
 
 add_library(xc_input_evdev STATIC
+    adapters/input/controller/controller_input_router.cpp
+    adapters/input/evdev/evdev_mapping.cpp
     adapters/input/evdev/gamepad_discovery.cpp
     adapters/input/evdev/input_evdev.cpp)
 target_include_directories(xc_input_evdev PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -152,15 +161,39 @@ add_library(xc_ui_sdl STATIC
     adapters/ui/sdl/artwork.cpp
     adapters/ui/sdl/i18n.cpp
     adapters/ui/sdl/screens.cpp
+    adapters/ui/sdl/screens_shell.cpp
+    adapters/ui/sdl/screens_home.cpp
+    adapters/ui/sdl/screens_library.cpp
+    adapters/ui/sdl/screens_consoles.cpp
+    adapters/ui/sdl/screens_settings.cpp
+    adapters/ui/sdl/screens_pairing.cpp
+    adapters/ui/sdl/screens_overlays.cpp
+    adapters/ui/sdl/screens_signin.cpp
     adapters/ui/sdl/ui.cpp
     ${TP}/qrcodegen/c/qrcodegen.c)
 target_include_directories(xc_ui_sdl PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_include_directories(xc_ui_sdl SYSTEM PRIVATE ${TP}/stb ${TP}/qrcodegen/c)
 target_compile_definitions(xc_ui_sdl PRIVATE XC_APP_VERSION="${XC_APP_VERSION}")
+if (XC_PREVIEW_BUILD)
+    target_compile_definitions(xc_ui_sdl PRIVATE XC_PREVIEW_BUILD=1)
+    if (XC_PREVIEW_LABEL)
+        target_compile_definitions(xc_ui_sdl PRIVATE XC_PREVIEW_LABEL="${XC_PREVIEW_LABEL}")
+    endif()
+endif()
 target_include_directories(xc_ui_sdl SYSTEM PRIVATE ${TP}/libdatachannel/deps/json/include)
 target_link_libraries(xc_ui_sdl PUBLIC SDL2 xc_core)
 set_source_files_properties(
-    adapters/ui/sdl/ui.cpp adapters/ui/sdl/screens.cpp adapters/ui/sdl/artwork.cpp
+    adapters/ui/sdl/ui.cpp
+    adapters/ui/sdl/screens.cpp
+    adapters/ui/sdl/screens_shell.cpp
+    adapters/ui/sdl/screens_home.cpp
+    adapters/ui/sdl/screens_library.cpp
+    adapters/ui/sdl/screens_consoles.cpp
+    adapters/ui/sdl/screens_settings.cpp
+    adapters/ui/sdl/screens_pairing.cpp
+    adapters/ui/sdl/screens_overlays.cpp
+    adapters/ui/sdl/screens_signin.cpp
+    adapters/ui/sdl/artwork.cpp
     PROPERTIES COMPILE_OPTIONS "-Wall;-Wextra;-ffunction-sections;-fdata-sections")
 
 add_library(xc_platform_webos STATIC
@@ -183,7 +216,21 @@ set(CMAKE_BUILD_WITH_INSTALL_RPATH ON)
 set(CMAKE_INSTALL_RPATH "\$ORIGIN/../lib")
 set(CMAKE_INSTALL_RPATH_USE_LINK_PATH OFF)
 
-add_executable(xcloud-native app/webos/main_webos.cpp)
+add_executable(xcloud-native
+    app/webos/main_webos.cpp
+    app/webos/app_webos_support.cpp
+    app/webos/app_lifecycle.cpp
+    app/webos/app_pointer.cpp
+    app/webos/app_diagnostics_state.cpp
+    app/webos/app_diagnostics_capture.cpp
+    app/webos/app_artwork.cpp
+    app/webos/app_views.cpp
+    app/webos/app_navigation.cpp
+    app/webos/app_settings.cpp
+    app/webos/app_update.cpp
+    app/webos/app_pairing.cpp
+    app/webos/app_stream.cpp
+    app/webos/app_draw.cpp)
 target_include_directories(xcloud-native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(xcloud-native PRIVATE
     xc_ui_sdl xc_platform_webos xc_input_evdev xc_input_virtual xc_input_remote

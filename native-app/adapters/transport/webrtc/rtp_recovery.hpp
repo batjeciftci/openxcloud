@@ -32,6 +32,7 @@ struct RecoveryStats {
     std::atomic<uint64_t> lost{0};         // given up on (frame damaged, keyframe requested)
     std::atomic<uint64_t> nacks{0};        // NACK packets sent
     std::atomic<uint64_t> plis{0};         // keyframe requests sent
+    std::atomic<uint64_t> media_bytes{0};  // unique media payload bytes before reordering (no RTX)
 };
 
 class RtpRecovery : public rtc::MediaHandler {
@@ -51,8 +52,17 @@ public:
     explicit RtpRecovery(Config config);
 
     void incoming(rtc::message_vector &messages, const rtc::message_callback &send) override;
+    // Timer/watchdog path for media silence: retries NACKs, expires missing gaps and requests
+    // a keyframe without new incoming packets. now_ms is steady-clock milliseconds.
+    void tick(int64_t now_ms, const rtc::message_callback &send);
+    void tick(int64_t now_ms);  // uses the callback captured from the media chain
+    // Absolute steady-clock ms deadline for the next watchdog action, or -1 when idle/paused.
+    int64_t next_deadline_ms(int64_t now_ms) const;
+    // Wakes the Stream timer thread when a missing gap is first tracked; callback must not block.
+    void on_watchdog_needed(std::function<void()> cb);
 
     const RecoveryStats &stats() const { return stats_; }
+    uint64_t media_bytes() const { return stats_.media_bytes.load(); }
     // Called (from the network thread) when a packet was given up on.
     void on_loss(std::function<void()> cb) { on_loss_ = std::move(cb); }
 
@@ -78,11 +88,18 @@ private:
         int nacks = 0;
     };
 
+    using Clock = std::chrono::steady_clock;
+
     int64_t unwrap(uint16_t seq);
     rtc::message_ptr unwrap_rtx(const rtc::message_ptr &msg, uint8_t media_pt);
     void send_nack(const std::vector<int64_t> &seqs, const rtc::message_callback &send);
-    void send_pli(const rtc::message_callback &send);
+    void send_pli(const rtc::message_callback &send, Clock::time_point now);
     application::RecoveryTiming timing() const;
+    void retry_nacks_locked(Clock::time_point now, const application::RecoveryTiming &wait,
+                            std::vector<int64_t> &to_nack);
+    bool release_in_order_locked(Clock::time_point now, const application::RecoveryTiming &wait,
+                                 rtc::message_vector &out);
+    void tick_locked(int64_t now_ms, const rtc::message_callback &send);
 
     Config config_;
     mutable std::mutex mutex_;
@@ -91,9 +108,11 @@ private:
     uint32_t media_ssrc_ = 0;
     std::map<int64_t, rtc::message_ptr> buffer_;
     std::map<int64_t, Missing> missing_;
-    std::chrono::steady_clock::time_point last_pli_{};
+    Clock::time_point last_pli_{};
     RecoveryStats stats_;
     std::function<void()> on_loss_;
+    std::function<void()> watchdog_wake_;
+    rtc::message_callback watchdog_send_;
     double test_drop_percent_ = 0;
 
     bool metrics_enabled_ = false;  // guarded by mutex_

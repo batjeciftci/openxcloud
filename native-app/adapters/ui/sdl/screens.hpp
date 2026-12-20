@@ -25,6 +25,8 @@ void sign_in(ui::Ui &ui, const SignIn &s, double t);
 void set_logo(SDL_Texture *logo);
 // Build-time application version (XC_APP_VERSION, or "dev" when not provided).
 const char *app_version();
+// Fixed bottom-left preview watermark with the preview build label; empty in release builds.
+void preview_watermark(ui::Ui &ui);
 // Button prompts: when a PlayStation controller is the active input, draw Cross/Circle/Square/Triangle
 // glyphs and L1/R1 labels; layout_swaps mirrors the controller_layout remap bits.
 void set_controller_hints(bool playstation, int layout_swaps);

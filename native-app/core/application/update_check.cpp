@@ -140,7 +140,7 @@ UpdateCheckResult check_for_update(ports::UpdatePort &port, const std::string &c
 }
 
 bool should_start_auto_update_check(const UpdateAutoCheckGate &gate) {
-    return gate.enabled && !gate.preview_build && !gate.already_attempted && !gate.check_in_flight &&
+    return !gate.preview_build && !gate.already_attempted && !gate.check_in_flight &&
            gate.home_screen && gate.home_idle && !gate.modal_or_overlay && !gate.streaming_or_busy &&
            !gate.active_session;
 }

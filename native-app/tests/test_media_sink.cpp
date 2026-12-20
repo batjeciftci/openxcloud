@@ -9,6 +9,10 @@
 
 extern "C" {
 const char *SS4S_GetVideoModuleName() { return "fake-module"; }
+bool SS4S_GetVideoCapabilities(SS4S_VideoCapabilities *caps) {
+    if (caps) *caps = {};
+    return false;
+}
 bool SS4S_PlayerGetVideoLatency(SS4S_Player *, int, int *) { return false; }
 SS4S_VideoOpenResult SS4S_PlayerVideoOpen(SS4S_Player *, const SS4S_VideoInfo *) { return SS4S_VIDEO_OPEN_ERROR; }
 SS4S_VideoFeedResult SS4S_PlayerVideoFeed(SS4S_Player *, const unsigned char *, size_t,
@@ -32,8 +36,9 @@ int ndl_video_set_area(int, int, int, int) { return 0; }
 namespace {
 
 struct FakeDecoder : xs::ports::AudioDecoderPort {
+    int reset_calls = 0;
     void decode(const std::byte *, size_t, uint32_t, const Output &) override {}
-    void reset() override {}
+    void reset() override { reset_calls++; }
     uint64_t decoded() const override { return 0; }
     uint64_t concealed() const override { return 0; }
     uint64_t errors() const override { return 0; }
@@ -73,6 +78,18 @@ int main() {
     check(!resumed.take_keyframe_request(), "resume keyframe request is consumed once");
     check(paused.video_latency_us() == -1, "unavailable SS4S video latency reports -1");
     check(paused.video_backend() == "fake-module", "video backend comes from the SS4S module name");
+
+    FakeDecoder decoder3;
+    xs::Ss4sSink resumed_audio(nullptr, decoder3);
+    resumed_audio.set_background(true);
+    resumed_audio.set_background(false);
+    resumed_audio.audio_packet(frame, 0, 0);
+    check(decoder3.reset_calls == 1, "resume from background resets the audio decoder before decode");
+    resumed_audio.audio_packet(frame, 0, 0);
+    check(decoder3.reset_calls == 1, "audio decoder reset is consumed once");
+    check(!xs::application::video_latency_catchup_due(300000, 1), "one high lag sample does not flush");
+    check(xs::application::video_latency_catchup_due(250000, 2), "two high lag samples flush");
+    check(!xs::application::video_latency_catchup_due(200000, 2), "normal lag does not flush");
 
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

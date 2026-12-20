@@ -39,7 +39,6 @@ struct DiagnosticSettingsView {
     int logs = 0;
     int codec_profile = 0;
     int prefer_ipv6 = 0;
-    int auto_update_check = 0;
     std::string resolution_label;
     std::string fps_label;
     std::string bitrate_label;

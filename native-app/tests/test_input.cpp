@@ -1,0 +1,1229 @@
+// Deterministic host tests for evdev axis/trigger math, controller state routing, negotiated input
+// transport encoding/registration/ack/coalescing and legacy fallback behaviour.
+#include <cerrno>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <string>
+#include <vector>
+
+#include "adapters/input/controller/controller_input_router.hpp"
+#include "adapters/input/evdev/evdev_mapping.hpp"
+#include "adapters/protocol/xbox/xbox_protocol.hpp"
+#include "adapters/transport/webrtc/input_transport.hpp"
+#include "core/application/controller_input.hpp"
+#include "core/application/input_queue.hpp"
+
+using namespace xs;
+
+static int g_fail = 0, g_checks = 0;
+
+#define CHECK(cond)                                                              \
+    do {                                                                         \
+        g_checks++;                                                              \
+        if (!(cond)) {                                                           \
+            g_fail++;                                                            \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);      \
+        }                                                                        \
+    } while (0)
+
+#define CHECK_EQ(a, b)                                                           \
+    do {                                                                         \
+        g_checks++;                                                              \
+        auto _a = (a);                                                           \
+        auto _b = (b);                                                           \
+        if (!(_a == _b)) {                                                       \
+            g_fail++;                                                            \
+            fprintf(stderr, "FAIL %s:%d: %s == %s\n", __FILE__, __LINE__, #a, #b); \
+        }                                                                        \
+    } while (0)
+
+static uint16_t rd16(const std::vector<uint8_t> &b, size_t off) {
+    return static_cast<uint16_t>(b[off]) | (static_cast<uint16_t>(b[off + 1]) << 8);
+}
+static uint32_t rd32(const std::vector<uint8_t> &b, size_t off) {
+    return static_cast<uint32_t>(b[off]) | (static_cast<uint32_t>(b[off + 1]) << 8) |
+           (static_cast<uint32_t>(b[off + 2]) << 16) | (static_cast<uint32_t>(b[off + 3]) << 24);
+}
+static GamepadState pad_with_buttons(uint16_t buttons) { return gamepad_from_buttons(buttons); }
+static std::vector<uint8_t> to_bytes(const std::string &s) { return std::vector<uint8_t>(s.begin(), s.end()); }
+
+static void test_evdev_axis_mapping() {
+    // hid-playstation standard layout: sticks 0..255 centred at 128, triggers Z/RZ at 0.
+    evdev::AxisRoleSpecs standard;
+    standard.rx = evdev::make_axis_spec(0, 255, 128);
+    standard.ry = evdev::make_axis_spec(0, 255, 128);
+    standard.z = evdev::make_axis_spec(0, 255, 0);
+    standard.rz = evdev::make_axis_spec(0, 255, 0);
+    // All-unipolar ranges carry no static evidence; the fallback is never flipped by positions.
+    evdev::AxisLayout layout = evdev::AxisLayout::Swapped;
+    CHECK(!evdev::axis_layout_evidence(standard, layout));
+    CHECK_EQ(layout, evdev::AxisLayout::Swapped);
+    CHECK(evdev::resolve_axis_layout(standard, evdev::AxisLayout::Standard) == evdev::AxisLayout::Standard);
+    CHECK(evdev::resolve_axis_layout(standard, evdev::AxisLayout::Swapped) == evdev::AxisLayout::Swapped);
+
+    // Regression: a momentary standard layout state with RX=RY=0 and Z=RZ=128 under the Standard
+    // fallback must stay Standard instead of latching swapped and producing phantom triggers.
+    evdev::AxisRoleSpecs momentary = standard;
+    momentary.rx.value = 0;
+    momentary.ry.value = 0;
+    momentary.z.value = 128;
+    momentary.rz.value = 128;
+    evdev::AxisLayout unchanged = evdev::AxisLayout::Swapped;
+    CHECK(!evdev::axis_layout_evidence(momentary, unchanged));
+    CHECK_EQ(unchanged, evdev::AxisLayout::Swapped);
+    CHECK(evdev::resolve_axis_layout(momentary, evdev::AxisLayout::Standard) == evdev::AxisLayout::Standard);
+    CHECK(evdev::resolve_axis_layout(momentary, evdev::AxisLayout::Swapped) == evdev::AxisLayout::Swapped);
+
+    // Legacy generic PS HID positions alone do not override the device hint.
+    evdev::AxisRoleSpecs legacy;
+    legacy.rx = evdev::make_axis_spec(0, 255, 0);
+    legacy.ry = evdev::make_axis_spec(0, 255, 0);
+    legacy.z = evdev::make_axis_spec(0, 255, 128);
+    legacy.rz = evdev::make_axis_spec(0, 255, 128);
+    CHECK(evdev::resolve_axis_layout(legacy, evdev::AxisLayout::Swapped) == evdev::AxisLayout::Swapped);
+    CHECK(evdev::resolve_axis_layout(legacy, evdev::AxisLayout::Standard) == evdev::AxisLayout::Standard);
+
+    // Uninitialized kernel axes (all zero) keep the fallback unchanged.
+    evdev::AxisRoleSpecs blank;
+    blank.rx = evdev::make_axis_spec(0, 255, 0);
+    blank.ry = evdev::make_axis_spec(0, 255, 0);
+    blank.z = evdev::make_axis_spec(0, 255, 0);
+    blank.rz = evdev::make_axis_spec(0, 255, 0);
+    evdev::AxisLayout chosen = evdev::AxisLayout::Standard;
+    CHECK(!evdev::axis_layout_evidence(blank, chosen));
+    CHECK(evdev::resolve_axis_layout(blank, evdev::AxisLayout::Standard) == evdev::AxisLayout::Standard);
+    CHECK(evdev::resolve_axis_layout(blank, evdev::AxisLayout::Swapped) == evdev::AxisLayout::Swapped);
+
+    // A deflected right stick plus pressed triggers must not fake swapped evidence.
+    evdev::AxisRoleSpecs extreme = standard;
+    extreme.rx.value = 0;
+    extreme.ry.value = 0;
+    extreme.z.value = 255;
+    extreme.rz.value = 255;
+    evdev::AxisLayout extreme_chosen = evdev::AxisLayout::Standard;
+    CHECK(!evdev::axis_layout_evidence(extreme, extreme_chosen));
+
+    // Signed sticks unambiguously identify standard layout, even with the swapped hint.
+    evdev::AxisRoleSpecs signed_sticks;
+    signed_sticks.rx = evdev::make_axis_spec(-32768, 32767, 0);
+    signed_sticks.ry = evdev::make_axis_spec(-32768, 32767, 0);
+    signed_sticks.z = evdev::make_axis_spec(0, 255, 0);
+    signed_sticks.rz = evdev::make_axis_spec(0, 255, 0);
+    CHECK(evdev::resolve_axis_layout(signed_sticks, evdev::AxisLayout::Swapped) == evdev::AxisLayout::Standard);
+
+    // Signed Z/RZ identify swapped layout even without the legacy hint; both signed is ambiguous.
+    evdev::AxisRoleSpecs signed_triggers = standard;
+    signed_triggers.z = evdev::make_axis_spec(-32768, 32767, 0);
+    signed_triggers.rz = evdev::make_axis_spec(-32768, 32767, 0);
+    CHECK(evdev::resolve_axis_layout(signed_triggers, evdev::AxisLayout::Standard) == evdev::AxisLayout::Swapped);
+    evdev::AxisRoleSpecs both_signed = signed_sticks;
+    both_signed.z = evdev::make_axis_spec(-32768, 32767, 0);
+    both_signed.rz = evdev::make_axis_spec(-32768, 32767, 0);
+    CHECK(evdev::resolve_axis_layout(both_signed, evdev::AxisLayout::Standard) == evdev::AxisLayout::Standard);
+    CHECK(evdev::resolve_axis_layout(both_signed, evdev::AxisLayout::Swapped) == evdev::AxisLayout::Swapped);
+
+    // Bluetooth Xbox/Elite layout: right stick ABS_Z/ABS_RZ (0..65535 centred at 32768),
+    // triggers ABS_BRAKE/ABS_GAS (0..1023), and no ABS_RX/ABS_RY. Presence must select the
+    // Android/Bluetooth layout; centered Z/RZ must not become half-pressed triggers.
+    evdev::AxisRoleSpecs bluetooth_xbox;
+    bluetooth_xbox.x = evdev::make_axis_spec(0, 65535, 32768);
+    bluetooth_xbox.y = evdev::make_axis_spec(0, 65535, 32768);
+    bluetooth_xbox.z = evdev::make_axis_spec(0, 65535, 32768);
+    bluetooth_xbox.rz = evdev::make_axis_spec(0, 65535, 32768);
+    bluetooth_xbox.brake = evdev::make_axis_spec(0, 1023, 0);
+    bluetooth_xbox.gas = evdev::make_axis_spec(0, 1023, 0);
+    CHECK(evdev::resolve_axis_layout(bluetooth_xbox, evdev::AxisLayout::Standard) ==
+          evdev::AxisLayout::AndroidBluetooth);
+    CHECK(evdev::resolve_axis_layout(bluetooth_xbox, evdev::AxisLayout::Swapped) ==
+          evdev::AxisLayout::AndroidBluetooth);
+    evdev::AnalogState xbox_neutral =
+        evdev::map_analog_axes(bluetooth_xbox, evdev::AxisLayout::AndroidBluetooth, false, false);
+    CHECK_EQ(xbox_neutral.lx, int16_t(0));
+    CHECK_EQ(xbox_neutral.ly, int16_t(0));
+    CHECK_EQ(xbox_neutral.rx, int16_t(0));
+    CHECK_EQ(xbox_neutral.ry, int16_t(0));
+    CHECK_EQ(xbox_neutral.lt, uint16_t(0));
+    CHECK_EQ(xbox_neutral.rt, uint16_t(0));
+
+    evdev::AxisRoleSpecs xbox_right_stick = bluetooth_xbox;
+    xbox_right_stick.z = evdev::make_axis_spec(0, 65535, 65535);
+    xbox_right_stick.rz = evdev::make_axis_spec(0, 65535, 0);
+    evdev::AnalogState xbox_stick =
+        evdev::map_analog_axes(xbox_right_stick, evdev::AxisLayout::AndroidBluetooth, false, false);
+    CHECK_EQ(xbox_stick.rx, int16_t(32767));
+    CHECK_EQ(xbox_stick.ry, int16_t(32767));
+    CHECK_EQ(xbox_stick.lt, uint16_t(0));
+    CHECK_EQ(xbox_stick.rt, uint16_t(0));
+
+    evdev::AxisRoleSpecs xbox_triggers = bluetooth_xbox;
+    xbox_triggers.brake = evdev::make_axis_spec(0, 1023, 1023);
+    xbox_triggers.gas = evdev::make_axis_spec(0, 1023, 1023);
+    evdev::AnalogState xbox_pressed =
+        evdev::map_analog_axes(xbox_triggers, evdev::AxisLayout::AndroidBluetooth, false, false);
+    CHECK_EQ(xbox_pressed.rx, int16_t(0));
+    CHECK_EQ(xbox_pressed.ry, int16_t(0));
+    CHECK_EQ(xbox_pressed.lt, uint16_t(65535));
+    CHECK_EQ(xbox_pressed.rt, uint16_t(65535));
+
+    // USB xpad layout keeps RX/RY as right stick and Z/RZ as triggers; swizzles axes/signs.
+    evdev::AxisRoleSpecs usb_xbox;
+    usb_xbox.x = evdev::make_axis_spec(-32768, 32767, -32768);
+    usb_xbox.y = evdev::make_axis_spec(-32768, 32767, 32767);
+    usb_xbox.rx = evdev::make_axis_spec(-32768, 32767, 32767);
+    usb_xbox.ry = evdev::make_axis_spec(-32768, 32767, -32768);
+    usb_xbox.z = evdev::make_axis_spec(0, 255, 0);
+    usb_xbox.rz = evdev::make_axis_spec(0, 255, 255);
+    evdev::AnalogState usb_state = evdev::map_analog_axes(usb_xbox, evdev::AxisLayout::Standard, false, false);
+    CHECK_EQ(usb_state.lx, int16_t(-32767));
+    CHECK_EQ(usb_state.ly, int16_t(-32767));
+    CHECK_EQ(usb_state.rx, int16_t(32767));
+    CHECK_EQ(usb_state.ry, int16_t(32767));
+    CHECK_EQ(usb_state.lt, uint16_t(0));
+    CHECK_EQ(usb_state.rt, uint16_t(65535));
+
+    // Legacy generic PS HID: Z/RZ right stick, RX/RY triggers.
+    evdev::AxisRoleSpecs generic_ps;
+    generic_ps.z = evdev::make_axis_spec(0, 255, 255);
+    generic_ps.rz = evdev::make_axis_spec(0, 255, 0);
+    generic_ps.rx = evdev::make_axis_spec(0, 255, 255);
+    generic_ps.ry = evdev::make_axis_spec(0, 255, 0);
+    evdev::AnalogState ps_state = evdev::map_analog_axes(generic_ps, evdev::AxisLayout::Swapped, false, false);
+    CHECK_EQ(ps_state.rx, int16_t(32767));
+    CHECK_EQ(ps_state.lt, uint16_t(65535));
+    CHECK_EQ(ps_state.rt, uint16_t(0));
+
+    // Digital trigger fallback only when no analog trigger axis is present.
+    evdev::AxisRoleSpecs digital_only;
+    evdev::AnalogState digital_state = evdev::map_analog_axes(digital_only, evdev::AxisLayout::Standard, true, false);
+    CHECK_EQ(digital_state.lt, uint16_t(65535));
+    CHECK_EQ(digital_state.rt, uint16_t(0));
+
+    // Late uncalibrated axis ranges come from EVIOCGABS; invalid ranges are ignored.
+    evdev::AxisSpec late_axis;
+    CHECK(evdev::apply_runtime_axis_range(late_axis, -32768, 32767, -30000));
+    CHECK(late_axis.present);
+    CHECK_EQ(late_axis.minimum, -32768);
+    CHECK_EQ(late_axis.maximum, 32767);
+    CHECK(evdev::normalize_stick(late_axis, -30000) < -29000);
+    evdev::AxisSpec invalid_axis;
+    CHECK(!evdev::apply_runtime_axis_range(invalid_axis, 128, 128, 128));
+    CHECK(!invalid_axis.present);
+    CHECK(!evdev::apply_runtime_axis_range(invalid_axis, 255, 0, 0));
+    CHECK(evdev::is_fatal_evdev_errno(ENODEV));
+    CHECK(evdev::is_fatal_evdev_errno(EBADF));
+    CHECK(evdev::is_fatal_evdev_errno(EIO));
+    CHECK(evdev::is_fatal_evdev_errno(ENXIO));
+    CHECK(!evdev::is_fatal_evdev_errno(EINVAL));
+    CHECK(!evdev::is_fatal_evdev_errno(EAGAIN));
+
+    // Stick normalization: exact neutral for both signed and 0..255 centred axes.
+    const evdev::AxisSpec unipolar = evdev::make_axis_spec(0, 255, 128);
+    CHECK_EQ(evdev::normalize_stick(unipolar, 128), int16_t(0));
+    CHECK_EQ(evdev::normalize_stick(unipolar, 255), int16_t(32767));
+    CHECK_EQ(evdev::normalize_stick(unipolar, 0), int16_t(-32767));
+    CHECK(evdev::normalize_stick(unipolar, 64) < -15000);
+    const evdev::AxisSpec signed_axis = evdev::make_axis_spec(-32768, 32767, 0);
+    CHECK_EQ(evdev::normalize_stick(signed_axis, 0), int16_t(0));
+    CHECK_EQ(evdev::normalize_stick(signed_axis, 32767), int16_t(32767));
+    CHECK_EQ(evdev::normalize_stick(signed_axis, -32768), int16_t(-32767));
+
+    // Trigger normalization: rest/held-at-open readings stay neutral, noise below release zone is 0.
+    const evdev::AxisSpec trigger = evdev::make_axis_spec(0, 255, 0);
+    CHECK_EQ(evdev::normalize_trigger(trigger, 0), uint16_t(0));
+    CHECK_EQ(evdev::normalize_trigger(trigger, 2), uint16_t(0));
+    CHECK(evdev::normalize_trigger(trigger, 20) > 0);
+    CHECK_EQ(evdev::normalize_trigger(trigger, 255), uint16_t(65535));
+    const evdev::AxisSpec held_trigger = evdev::make_axis_spec(0, 255, 180);
+    CHECK_EQ(held_trigger.rest, 0);
+    CHECK(evdev::normalize_trigger(held_trigger, 180) > 0);
+    CHECK_EQ(evdev::normalize_trigger(held_trigger, 0), uint16_t(0));
+    const evdev::AxisSpec signed_trigger = evdev::make_axis_spec(-32768, 32767, 0);
+    CHECK_EQ(signed_trigger.rest, 0);
+    CHECK_EQ(evdev::normalize_trigger(signed_trigger, 0), uint16_t(0));
+    CHECK_EQ(evdev::normalize_trigger(signed_trigger, -200), uint16_t(0));
+    CHECK_EQ(evdev::normalize_trigger(signed_trigger, 32767), uint16_t(65535));
+
+    // Raw evdev button/d-pad state maps to the Xbox wire button order for both hid-playstation
+    // and the webOS 4 generic PS HID sequential mapping.
+    evdev::ButtonBits modern_buttons;
+    modern_buttons.south = modern_buttons.east = modern_buttons.north = modern_buttons.west = true;
+    modern_buttons.tl = modern_buttons.tr = modern_buttons.tl2 = modern_buttons.tr2 = true;
+    modern_buttons.select = modern_buttons.start = modern_buttons.mode = true;
+    modern_buttons.thumbl = modern_buttons.thumbr = true;
+    modern_buttons.dpad_up = modern_buttons.dpad_down = modern_buttons.dpad_left = modern_buttons.dpad_right = true;
+    CHECK_EQ(evdev::map_buttons(modern_buttons, false),
+             uint16_t(GamepadButton::kA | GamepadButton::kB | GamepadButton::kX | GamepadButton::kY |
+                      GamepadButton::kLB | GamepadButton::kRB | GamepadButton::kView | GamepadButton::kMenu |
+                      GamepadButton::kGuide | GamepadButton::kLS | GamepadButton::kRS | GamepadButton::kUp |
+                      GamepadButton::kDown | GamepadButton::kLeft | GamepadButton::kRight));
+    evdev::ButtonBits legacy_buttons;
+    legacy_buttons.south = legacy_buttons.east = legacy_buttons.c = legacy_buttons.north = true;
+    legacy_buttons.west = legacy_buttons.z = legacy_buttons.tl2 = legacy_buttons.tr2 = true;
+    legacy_buttons.select = legacy_buttons.start = legacy_buttons.mode = true;
+    CHECK_EQ(evdev::map_buttons(legacy_buttons, true),
+             uint16_t(GamepadButton::kX | GamepadButton::kA | GamepadButton::kB | GamepadButton::kY |
+                      GamepadButton::kLB | GamepadButton::kRB | GamepadButton::kView | GamepadButton::kMenu |
+                      GamepadButton::kLS | GamepadButton::kRS | GamepadButton::kGuide));
+    evdev::ButtonBits hat;
+    hat.hat_x = -1;
+    hat.hat_y = 1;
+    CHECK_EQ(evdev::map_buttons(hat, false), uint16_t(GamepadButton::kLeft | GamepadButton::kDown));
+
+    // Analog axis wins over duplicate digital trigger bits; digital is only a no-axis fallback.
+    CHECK_EQ(evdev::resolve_trigger(uint16_t(20000), true, true), uint16_t(20000));
+    CHECK_EQ(evdev::resolve_trigger(uint16_t(0), true, true), uint16_t(0));
+    CHECK_EQ(evdev::resolve_trigger(uint16_t(0), false, true), uint16_t(65535));
+    CHECK_EQ(evdev::resolve_trigger(uint16_t(0), false, false), uint16_t(0));
+}
+
+static void test_controller_input_state_and_router() {
+    application::ControllerInputState state(0, 4);
+    std::array<GamepadState, 4> pads{};
+    uint8_t mask = 1;
+    state.build_stream_state(pads, mask);
+    CHECK_EQ(mask, uint8_t(1));
+    CHECK(gamepad_equal(pads[0], GamepadState{}));
+
+    // No physical pad: remote virtual pad is pad 0 while live; neutral when not live.
+    auto u = state.set_remote_buttons(GamepadButton::kA);
+    CHECK(!u.stream_changed);  // still neutral while live=false
+    state.build_stream_state(pads, mask);
+    CHECK(!(pads[0].buttons & GamepadButton::kA));
+    u = state.set_live(true);
+    CHECK(u.stream_changed);
+    state.build_stream_state(pads, mask);
+    CHECK_EQ(pads[0].buttons, uint16_t(GamepadButton::kA));
+
+    // Physical pad suppresses the remote pad and uses layout/deadzone.
+    GamepadState raw;
+    raw.buttons = GamepadButton::kA | GamepadButton::kB;
+    raw.lx = 500;
+    raw.rx = 6000;
+    auto connected = state.update_pad(0, raw, true, "DualSense Wireless Controller", true);
+    CHECK(connected.presence_changed);
+    CHECK(connected.now_present);
+    CHECK(connected.stream_changed);
+    state.build_stream_state(pads, mask);
+    CHECK_EQ(mask, uint8_t(1));
+    CHECK_EQ(pads[0].buttons, uint16_t(GamepadButton::kA | GamepadButton::kB));
+    CHECK_EQ(pads[0].lx, int16_t(0));  // inside 4% deadzone
+    CHECK(pads[0].rx > 0);
+    state.set_deadzone(8);
+    GamepadState small = raw;
+    small.rx = 1000;
+    state.update_pad(0, small, true, "DualSense Wireless Controller", true);
+    state.build_stream_state(pads, mask);
+    CHECK_EQ(pads[0].rx, int16_t(0));  // ~3% axis is inside 8% radial deadzone
+
+    // Layout swap applies to stored pads and new reports.
+    state.update_pad(0, pad_with_buttons(GamepadButton::kA), true, "DualSense Wireless Controller", true);
+    state.set_layout(1);
+    state.build_stream_state(pads, mask);
+    CHECK((pads[0].buttons & GamepadButton::kA) == 0);
+    CHECK((pads[0].buttons & GamepadButton::kB) != 0);
+    CHECK_EQ(state.snapshot().pad_name, std::string("DualSense Wireless Controller"));
+    state.set_layout(0);
+    state.build_stream_state(pads, mask);
+    CHECK((pads[0].buttons & GamepadButton::kA) != 0);
+    CHECK((pads[0].buttons & GamepadButton::kB) == 0);
+
+    // Live gating sends neutral snapshots while UI/menu/PiP owns input, and resumes held state
+    // immediately when live returns without waiting for another evdev event.
+    auto to_pause = state.set_live(false);
+    CHECK(to_pause.stream_changed);
+    state.build_stream_state(pads, mask);
+    CHECK(gamepad_equal(pads[0], GamepadState{}));
+    auto during = state.update_pad(0, pad_with_buttons(GamepadButton::kB), true, "DualSense Wireless Controller", true);
+    CHECK(!during.stream_changed);  // still neutral on the wire while retaining the held state
+    auto resumed = state.set_live(true);
+    CHECK(resumed.stream_changed);
+    state.build_stream_state(pads, mask);
+    CHECK_EQ(pads[0].buttons, uint16_t(GamepadButton::kB));
+
+    // UI edges are only produced outside live gameplay, on fresh presses.
+    GamepadState a_btn = pad_with_buttons(GamepadButton::kA);
+    GamepadState release;
+    auto ui = state.update_pad(0, a_btn, true, "DualSense Wireless Controller", true);
+    CHECK(ui.ui_actions.empty());  // live gameplay suppresses UI transitions
+    state.set_live(false);
+    state.update_pad(0, release, true, "DualSense Wireless Controller", true);
+    auto press = state.update_pad(0, a_btn, true, "DualSense Wireless Controller", true);
+    CHECK_EQ(press.ui_actions.size(), 1u);
+    CHECK(press.ui_actions[0] == UiAction::Confirm);
+    auto no_repeat = state.update_pad(0, a_btn, true, "DualSense Wireless Controller", true);
+    CHECK(no_repeat.ui_actions.empty());
+    // Changing layout while a button is held renormalizes cached UI edges rather than
+    // synthesizing a second press in the new layout.
+    state.set_layout(1);
+    auto after_layout = state.update_pad(0, a_btn, true, "DualSense Wireless Controller", true);
+    CHECK(after_layout.ui_actions.empty());
+    auto released_after_layout = state.update_pad(0, release, true, "DualSense Wireless Controller", true);
+    CHECK(released_after_layout.ui_actions.empty());
+    state.set_layout(0);
+
+    // Multi-pad mask and remote fallback on disconnect.
+    state.set_live(true);
+    GamepadState pad1 = pad_with_buttons(GamepadButton::kB);
+    state.update_pad(1, pad1, true, "Xbox Wireless Controller", false);
+    state.build_stream_state(pads, mask);
+    CHECK_EQ(mask, uint8_t(0x3));
+    CHECK_EQ(pads[1].buttons, uint16_t(GamepadButton::kB));
+    auto disconnected = state.update_pad(0, GamepadState{}, false, "", false);
+    CHECK(disconnected.presence_changed);
+    CHECK(!disconnected.now_present);
+    state.build_stream_state(pads, mask);
+    CHECK_EQ(mask, uint8_t(0x2));
+    state.update_pad(1, GamepadState{}, false, "", false);
+    state.set_remote_buttons(GamepadButton::kX);
+    state.build_stream_state(pads, mask);
+    CHECK_EQ(mask, uint8_t(1));
+    CHECK_EQ(pads[0].buttons, uint16_t(GamepadButton::kX));
+
+    // Thread-safe router delivers only changed effective states and preserves UI actions.
+    ControllerInputRouter router(0, 4);
+    std::vector<uint8_t> masks;
+    std::vector<GamepadState> delivered;
+    router.set_stream_sink([&](const GamepadState p[4], uint8_t m) {
+        masks.push_back(m);
+        delivered.push_back(p[0]);
+    });
+    CHECK_EQ(delivered.size(), 1u);  // current neutral state delivered on attach
+    router.set_live(true);
+    CHECK_EQ(delivered.size(), 1u);  // remote pad 0 is neutral while no button is held
+    router.set_remote_buttons(GamepadButton::kA);
+    CHECK_EQ(delivered.size(), 2u);
+    CHECK_EQ(delivered.back().buttons, uint16_t(GamepadButton::kA));
+    router.set_live(true);
+    CHECK_EQ(delivered.size(), 2u);  // idempotent
+    router.set_live(false);
+    CHECK_EQ(delivered.size(), 3u);
+    CHECK_EQ(delivered.back().buttons, uint16_t(0));
+    router.set_remote_buttons(GamepadButton::kB);  // hidden while neutral
+    CHECK_EQ(delivered.size(), 3u);
+    router.set_live(true);
+    CHECK_EQ(delivered.size(), 4u);
+    CHECK_EQ(delivered.back().buttons, uint16_t(GamepadButton::kB));
+    router.update_pad(0, pad_with_buttons(GamepadButton::kX), true, "Pad", false);
+    CHECK_EQ(delivered.size(), 5u);
+    CHECK_EQ(delivered.back().buttons, uint16_t(GamepadButton::kX));
+    router.update_pad(0, pad_with_buttons(GamepadButton::kY), true, "Pad", false);
+    CHECK_EQ(delivered.size(), 6u);
+    CHECK_EQ(delivered.back().buttons, uint16_t(GamepadButton::kY));
+    // Returned ui_actions must remain visible to the caller for event wake-up, and the router's
+    // queue itself is capped at 64 actions. Take the existing queued actions first.
+    router.take_ui_actions();
+    router.set_live(false);
+    for (int i = 0; i < 70; i++) {
+        router.update_pad(0, GamepadState{}, true, "Pad", false);
+        auto down = router.update_pad(0, pad_with_buttons(GamepadButton::kUp), true, "Pad", false);
+        CHECK_EQ(down.ui_actions.size(), 1u);
+        router.take_ui_actions();  // clear each cycle so only the returned-action contract is tested
+    }
+    for (int i = 0; i < 70; i++) {
+        auto down = router.update_pad(0, GamepadState{}, true, "Pad", false);
+        (void)down;
+        down = router.update_pad(0, pad_with_buttons(GamepadButton::kUp), true, "Pad", false);
+        if (i == 0) CHECK_EQ(down.ui_actions.size(), 1u);
+    }
+    auto queued = router.take_ui_actions();
+    CHECK(queued.size() <= 64u);
+}
+
+static void test_input_mode_and_legacy_codec() {
+    auto modern = select_input_mode(9, 10, 10);
+    CHECK(modern.modern);
+    CHECK_EQ(modern.version, 10);
+    CHECK_EQ(modern.reliable_version, 10);
+    auto legacy = select_input_mode(9, 0, 0);
+    CHECK(!legacy.modern);
+    CHECK_EQ(legacy.version, 9);
+    auto fallback = select_input_mode(0, 0, 0);
+    CHECK(!fallback.modern);
+    CHECK_EQ(fallback.version, 9);
+    auto partial = select_input_mode(10, 9, 8);
+    CHECK(!partial.modern);
+    CHECK_EQ(partial.version, 10);
+    auto server_legacy = select_input_mode(10, 10, 10, false);
+    CHECK(!server_legacy.modern);
+    CHECK_EQ(server_legacy.version, 10);
+    auto no_legacy_fallback = select_input_mode(0, 10, 10, false);
+    CHECK(no_legacy_fallback.modern);
+
+    GamepadState p = pad_with_buttons(GamepadButton::kA | GamepadButton::kLB);
+    p.lx = -100;
+    p.lt = 500;
+    LegacyGamepadEntry entries[1] = {{2, p}};
+    auto report = make_legacy_input_report(10, 7, 1234.5, entries, 1);
+    CHECK_EQ(report.size(), 14u + 1u + 23u);
+    CHECK_EQ(rd16(report, 0), uint16_t(2));  // gamepadReport flag
+    CHECK_EQ(rd32(report, 2), 7u);
+    double ts = 0;
+    memcpy(&ts, report.data() + 6, sizeof ts);
+    CHECK(ts == 1234.5);
+    CHECK_EQ(report[14], uint8_t(1));
+    CHECK_EQ(report[15], uint8_t(2));
+    CHECK_EQ(rd16(report, 16), uint16_t(GamepadButton::kA | GamepadButton::kLB));
+    CHECK_EQ(static_cast<int16_t>(rd16(report, 18)), int16_t(-100));
+    CHECK_EQ(rd16(report, 26), uint16_t(500));
+    const uint32_t expected_phys = (1u << 12) | (1u << 8) | (1u << 16) | (1u << 18) | (1u << 19);
+    CHECK_EQ(rd32(report, 30), expected_phys);
+    CHECK_EQ(rd32(report, 34), uint32_t(0));
+
+    auto meta10 = make_legacy_input_client_metadata(10, 3, 42.0);
+    CHECK_EQ(meta10.size(), 15u);
+    CHECK_EQ(rd16(meta10, 0), uint16_t(8));
+    CHECK_EQ(rd32(meta10, 2), 3u);
+    CHECK_EQ(meta10[14], uint8_t(0));
+    CHECK(make_legacy_input_client_metadata(2, 1, 0).empty());
+
+    auto v6 = make_legacy_input_report(6, 4, 99.0, entries, 1);
+    CHECK_EQ(v6.size(), 1u + 4u + 1u + 23u);
+    CHECK_EQ(v6[0], uint8_t(2));
+    CHECK_EQ(rd32(v6, 1), 4u);
+    CHECK_EQ(v6[5], uint8_t(1));
+    CHECK_EQ(v6[6], uint8_t(2));
+    auto v1 = make_legacy_input_report(1, 4, 0.0, entries, 1);
+    CHECK_EQ(v1.size(), 1u + 4u + 1u + 15u);
+}
+
+struct FakeSend {
+    struct Sent {
+        InputChannel channel;
+        std::vector<uint8_t> bytes;
+    };
+    std::vector<Sent> sent;
+    InputSendDisposition control = InputSendDisposition::Accepted;
+    InputSendDisposition input = InputSendDisposition::Accepted;
+    InputSendDisposition reliable = InputSendDisposition::Accepted;
+    InputSendDisposition unreliable = InputSendDisposition::Accepted;
+    bool backpressure_reports = false;
+
+    InputSendDisposition operator()(InputChannel channel, const uint8_t *data, size_t size) {
+        InputSendDisposition d = InputSendDisposition::Accepted;
+        switch (channel) {
+            case InputChannel::Control: d = control; break;
+            case InputChannel::Input: {
+                const bool report = size >= 2 && ((data[0] | (data[1] << 8)) & 2) != 0;
+                if (backpressure_reports && report) d = InputSendDisposition::Backpressured;
+                if (d == InputSendDisposition::Accepted) d = input;
+                break;
+            }
+            case InputChannel::ReliableInput: d = reliable; break;
+            case InputChannel::UnreliableInput: d = unreliable; break;
+        }
+        if (d == InputSendDisposition::Accepted)
+            sent.push_back({channel, std::vector<uint8_t>(data, data + size)});
+        return d;
+    }
+    size_t count(InputChannel ch) const {
+        size_t n = 0;
+        for (const auto &s : sent)
+            if (s.channel == ch) n++;
+        return n;
+    }
+    std::vector<uint8_t> last(InputChannel ch) const {
+        for (auto it = sent.rbegin(); it != sent.rend(); ++it)
+            if (it->channel == ch) return it->bytes;
+        return {};
+    }
+};
+
+static InputTransportChannels all_channels() {
+    InputTransportChannels c;
+    c.control = c.input = c.reliable_input = c.unreliable_input = true;
+    return c;
+}
+
+static InputTransportChannels channel_set(bool control, bool input, bool reliable, bool unreliable) {
+    InputTransportChannels c;
+    c.control = control;
+    c.input = input;
+    c.reliable_input = reliable;
+    c.unreliable_input = unreliable;
+    return c;
+}
+
+static void test_modern_input_transport() {
+    FakeSend fake;
+    InputTransportConfig cfg;
+    cfg.modern = true;
+    cfg.version = 10;
+    cfg.reliable_version = 10;
+    InputTransport transport(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
+    GamepadState pads[4] = {};
+    transport.set_input(pads, 1);
+    transport.tick(0);
+    CHECK(fake.sent.empty());  // no handshake/channel yet
+
+    transport.set_ready(true, all_channels());
+    transport.tick(100000);
+    CHECK_EQ(fake.count(InputChannel::Control), 0u);
+    CHECK_EQ(fake.count(InputChannel::ReliableInput), 1u);  // client metadata
+    const auto meta = fake.last(InputChannel::ReliableInput);
+    CHECK_EQ(meta.size(), 15u);
+    CHECK_EQ(rd16(meta, 0), uint16_t(8));
+    CHECK_EQ(rd32(meta, 2), 1u);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 0u);
+    transport.tick(100000 + InputTransport::kMetadataSettleUs);
+    CHECK_EQ(fake.count(InputChannel::Control), 1u);  // gamepadChanged add 0
+    CHECK(fake.last(InputChannel::Control) == to_bytes(make_gamepad_changed_message(0, true)));
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 1u);
+    auto frame1 = fake.last(InputChannel::UnreliableInput);
+    CHECK_EQ(rd16(frame1, 0), uint16_t(1u << 9));
+    CHECK_EQ(rd32(frame1, 2), 2u);
+    CHECK_EQ(rd32(frame1, 14), 1u);  // frame id 1
+    CHECK_EQ(frame1[18], uint8_t(1));
+    CHECK_EQ(frame1[19], uint8_t(0));  // index 0
+    CHECK_EQ(rd32(frame1, 48), uint32_t(0));  // physicality neutral
+
+    // Press A: new frame 48... sent immediately when cadence has elapsed.
+    GamepadState pressed = pad_with_buttons(GamepadButton::kA);
+    pads[0] = pressed;
+    transport.set_input(pads, 1);
+    transport.tick(1000000);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 2u);
+    auto frame2 = fake.last(InputChannel::UnreliableInput);
+    CHECK_EQ(rd32(frame2, 14), 2u);
+    CHECK_EQ(frame2[19 + 1 + 12], uint8_t(1));  // A transition counter slot 12
+    CHECK_EQ(rd32(frame2, 48), uint32_t(1u << 12));
+    CHECK(transport.modern_pending_unacked());
+
+    // Retries only after 16 ms until the server acknowledges the latest frame.
+    transport.tick(1004000);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 2u);
+    transport.tick(1010000);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 2u);
+    transport.tick(1016000);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 3u);
+    CHECK_EQ(rd32(fake.last(InputChannel::UnreliableInput), 14), 2u);  // same frame retransmitted
+    CHECK_EQ(transport.stats().retransmits, uint64_t(1));
+    CHECK(transport.acknowledge(2u, 1019000));
+    CHECK_EQ(transport.stats().last_ack_rtt_us, int64_t(19000));  // measured from first send
+    CHECK(!transport.modern_pending_unacked());
+    CHECK_EQ(transport.stats().reports_acked, uint64_t(1));
+    CHECK_EQ(transport.next_wake_us(1016000), InputTransport::kNoDeadline);
+    transport.tick(1025000);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 3u);  // acked frame not retried
+
+    // Release A: next frame carries cumulative counter 2 and neutral physicality.
+    pads[0] = GamepadState{};
+    transport.set_input(pads, 1);
+    transport.tick(2000000);
+    auto frame3 = fake.last(InputChannel::UnreliableInput);
+    CHECK_EQ(rd32(frame3, 14), 3u);
+    CHECK_EQ(frame3[20 + 12], uint8_t(2));
+    CHECK_EQ(rd32(frame3, 48), uint32_t(0));
+    CHECK(transport.acknowledge(3u));
+
+    // Two state changes inside one cadence window coalesce into the newest frame; an old ack must
+    // not clear the newer pending frame.
+    pads[0] = pad_with_buttons(GamepadButton::kB);
+    transport.set_input(pads, 1);
+    transport.tick(3000000);
+    const auto frame4 = fake.last(InputChannel::UnreliableInput);
+    CHECK_EQ(rd32(frame4, 14), 4u);
+    const size_t before = fake.count(InputChannel::UnreliableInput);
+    pads[0] = pad_with_buttons(GamepadButton::kB | GamepadButton::kX);
+    transport.set_input(pads, 1);
+    transport.tick(3002000);  // new frame built, cadence blocks send
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), before);
+    transport.tick(3008000);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), before + 1);
+    const auto frame5 = fake.last(InputChannel::UnreliableInput);
+    CHECK_EQ(rd32(frame5, 14), 5u);
+    CHECK_EQ(frame5[20 + 13], uint8_t(1));  // B
+    CHECK_EQ(frame5[20 + 14], uint8_t(1));  // X
+    CHECK(transport.acknowledge(4u));       // older ack retires frame 4, keeps frame 5 pending
+    CHECK(transport.stats().last_ack_frame_id == 4u);
+    CHECK(transport.modern_pending_unacked());
+    CHECK(transport.acknowledge(5u));
+    CHECK(!transport.modern_pending_unacked());
+
+    // Backpressure does not mark a frame sent and retries without losing the latest frame.
+    GamepadState pads2[4] = {};
+    pads2[0] = pad_with_buttons(GamepadButton::kY);
+    transport.set_input(pads2, 1);
+    fake.unreliable = InputSendDisposition::Backpressured;
+    transport.tick(4000000);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), before + 1);
+    CHECK(transport.stats().backpressure_skips > 0);
+    CHECK(!transport.acknowledge(6u));  // built but unsent: stale ack must not settle it
+    CHECK(transport.modern_pending_unacked());
+    CHECK(transport.next_wake_us(4000000) == 4000000 + InputTransport::kBackpressureRetryUs);
+    fake.unreliable = InputSendDisposition::Accepted;
+    const int64_t retry = transport.next_wake_us(4000000);
+    transport.tick(retry);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), before + 2);
+    CHECK_EQ(rd32(fake.last(InputChannel::UnreliableInput), 14), 6u);
+    CHECK(transport.acknowledge(6u));
+
+    // Reliable/unreliable reopen resets metadata and the V2 tracker; frame IDs stay monotonic
+    // across channel epochs so a late ack from the old channel cannot match a new frame.
+    const size_t before_reopen = fake.count(InputChannel::UnreliableInput);
+    transport.set_ready(true, channel_set(true, true, false, false));
+    transport.tick(5000000);
+    transport.set_ready(true, all_channels());
+    transport.tick(5010000);
+    CHECK_EQ(fake.count(InputChannel::ReliableInput), 2u);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), before_reopen);
+    transport.tick(5010000 + InputTransport::kMetadataSettleUs);
+    const auto replayed = fake.last(InputChannel::UnreliableInput);
+    CHECK_EQ(rd32(replayed, 14), 7u);  // tracker reset, ID not reused
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), before_reopen + 1);
+    CHECK_EQ(transport.stats().metadata_sent, uint64_t(2));
+}
+
+static void test_fast_press_release_transition_counters() {
+    FakeSend fake;
+    InputTransportConfig cfg;
+    cfg.modern = true;
+    cfg.version = 10;
+    cfg.reliable_version = 10;
+    InputTransport transport(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
+    GamepadState pads[4] = {};
+    transport.set_ready(true, all_channels());
+    transport.tick(1000);
+    CHECK_EQ(fake.count(InputChannel::ReliableInput), 1u);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 0u);
+    transport.tick(1000 + InputTransport::kMetadataSettleUs);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 1u);  // neutral initial frame
+    CHECK(transport.acknowledge(1u));
+
+    // A press and release inside one 8 ms send cadence still carry both transitions.
+    pads[0] = pad_with_buttons(GamepadButton::kA);
+    transport.set_input(pads, 1);
+    pads[0] = GamepadState{};
+    transport.set_input(pads, 1);
+    transport.tick(1000 + InputTransport::kMetadataSettleUs + InputTransport::kMinSendIntervalUs);
+    const auto frame = fake.last(InputChannel::UnreliableInput);
+    CHECK_EQ(rd32(frame, 14), 2u);
+    CHECK_EQ(frame[20 + 12], uint8_t(2));  // A transition counter, released final state
+    CHECK_EQ(rd32(frame, 48), uint32_t(0));
+}
+
+static void test_legacy_input_transport() {
+    FakeSend fake;
+    InputTransportConfig cfg;
+    cfg.modern = false;
+    cfg.version = 10;
+    InputTransport transport(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
+    GamepadState pads[4] = {};
+    transport.set_input(pads, 1);
+    transport.set_ready(true, channel_set(true, true, false, false));
+    transport.tick(100000);
+    CHECK_EQ(fake.count(InputChannel::Control), 1u);
+    CHECK_EQ(fake.count(InputChannel::Input), 2u);  // metadata + initial full state
+    CHECK_EQ(transport.next_wake_us(100000), 100000 + InputTransport::kLegacyHeartbeatUs);
+    const auto meta = fake.sent[0].bytes;
+    CHECK_EQ(rd16(meta, 0), uint16_t(8));
+    CHECK_EQ(rd32(meta, 2), 1u);
+    const auto initial = fake.sent[2].bytes;
+    CHECK_EQ(rd16(initial, 0), uint16_t(2));
+    CHECK_EQ(rd32(initial, 2), 2u);
+    CHECK_EQ(initial.size(), 14u + 1u + 23u);
+
+    // Changed state sends only the changed pad; unchanged ticks stay quiet until heartbeat.
+    GamepadState p = pad_with_buttons(GamepadButton::kA);
+    p.lx = 1234;
+    pads[0] = p;
+    transport.set_input(pads, 1);
+    transport.tick(200000);
+    CHECK_EQ(fake.count(InputChannel::Input), 3u);
+    const auto changed = fake.last(InputChannel::Input);
+    CHECK_EQ(rd32(changed, 2), 3u);
+    CHECK_EQ(rd16(changed, 16), uint16_t(GamepadButton::kA));
+    CHECK_EQ(static_cast<int16_t>(rd16(changed, 18)), int16_t(1234));
+    transport.tick(210000);
+    CHECK_EQ(fake.count(InputChannel::Input), 3u);
+    transport.tick(700000);  // 500 ms heartbeat since last accepted send at 200 ms
+    CHECK_EQ(fake.count(InputChannel::Input), 4u);
+    CHECK_EQ(rd16(fake.last(InputChannel::Input), 0), uint16_t(2));
+    CHECK_EQ(fake.sent.back().bytes.size(), 14u + 1u + 23u);
+    CHECK_EQ(rd32(fake.last(InputChannel::Input), 2), 4u);
+
+    // Rapid release waits for the 8 ms cadence, then sends the release reliably.
+    GamepadState release;
+    pads[0] = release;
+    transport.set_input(pads, 1);
+    transport.tick(800000);
+    CHECK_EQ(fake.count(InputChannel::Input), 5u);
+    GamepadState press_b = pad_with_buttons(GamepadButton::kB);
+    pads[0] = press_b;
+    transport.set_input(pads, 1);
+    transport.tick(804000);  // within 8 ms of last send
+    CHECK_EQ(fake.count(InputChannel::Input), 5u);
+    transport.tick(808000);
+    CHECK_EQ(fake.count(InputChannel::Input), 6u);
+
+    // Multi-pad change includes only the newly attached changed pad; removal clears cache without
+    // emitting a bogus report.
+    GamepadState pad1 = pad_with_buttons(GamepadButton::kX);
+    pads[1] = pad1;
+    transport.set_input(pads, 0x3);
+    transport.tick(900000);
+    CHECK_EQ(fake.count(InputChannel::Input), 7u);
+    const auto multi = fake.last(InputChannel::Input);
+    CHECK_EQ(multi[14], uint8_t(1));
+    CHECK_EQ(multi[15], uint8_t(1));
+    CHECK_EQ(fake.count(InputChannel::Input), 7u);
+    transport.set_input(pads, 0x1);
+    transport.tick(910000);
+    CHECK_EQ(fake.count(InputChannel::Input), 7u);
+
+    // Backpressure keeps the dirty state and retries the same latest change.
+    fake.backpressure_reports = true;
+    GamepadState final_pad = pad_with_buttons(GamepadButton::kY);
+    pads[0] = final_pad;
+    pads[1] = {};
+    transport.set_input(pads, 1);
+    transport.tick(1000000);
+    CHECK_EQ(fake.count(InputChannel::Input), 7u);
+    CHECK(transport.stats().backpressure_skips > 0);
+    const int64_t retry = transport.next_wake_us(1000000);
+    CHECK(retry > 1000000);
+    fake.backpressure_reports = false;
+    transport.tick(retry);
+    CHECK_EQ(fake.count(InputChannel::Input), 8u);
+    const auto recovered = fake.last(InputChannel::Input);
+    CHECK_EQ(rd16(recovered, 16), uint16_t(GamepadButton::kY));
+}
+
+static void test_registration_and_backpressure() {
+    // Control channel backpressure gates input reports until gamepadChanged is accepted.
+    FakeSend fake;
+    fake.control = InputSendDisposition::Backpressured;
+    InputTransportConfig cfg;
+    cfg.modern = true;
+    cfg.version = 10;
+    cfg.reliable_version = 10;
+    InputTransport transport(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
+    GamepadState pads[4] = {};
+    transport.set_input(pads, 1);
+    transport.set_ready(true, all_channels());
+    transport.tick(1000);
+    CHECK_EQ(fake.count(InputChannel::Control), 0u);
+    CHECK_EQ(fake.count(InputChannel::ReliableInput), 1u);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 0u);
+    CHECK(transport.next_wake_us(1000) == 1000 + InputTransport::kMetadataSettleUs);
+    transport.tick(1000 + InputTransport::kMetadataSettleUs);
+    CHECK_EQ(fake.count(InputChannel::Control), 0u);
+    CHECK(transport.next_wake_us(1000 + InputTransport::kMetadataSettleUs) ==
+          1000 + InputTransport::kMetadataSettleUs + InputTransport::kBackpressureRetryUs);
+    fake.control = InputSendDisposition::Accepted;
+    transport.tick(1000 + InputTransport::kMetadataSettleUs + InputTransport::kBackpressureRetryUs);
+    CHECK_EQ(fake.count(InputChannel::Control), 1u);
+    CHECK_EQ(transport.registered_mask(), uint8_t(0x1));
+    CHECK_EQ(fake.count(InputChannel::ReliableInput), 1u);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 1u);
+
+    // Pad mask changes send add/remove registration messages.
+    pads[1] = pad_with_buttons(GamepadButton::kA);
+    transport.set_input(pads, 0x3);
+    transport.tick(1000000);
+    CHECK_EQ(fake.count(InputChannel::Control), 2u);
+    transport.acknowledge(transport.modern_pending_frame_id());
+    transport.set_input(pads, 0x1);
+    transport.tick(2000000);
+    CHECK_EQ(fake.count(InputChannel::Control), 3u);
+    CHECK(fake.last(InputChannel::Control) == to_bytes(make_gamepad_changed_message(1, false)));
+
+    // Metadata backpressure retries without duplicating metadata or sending a report early.
+    FakeSend meta_fake;
+    meta_fake.reliable = InputSendDisposition::Backpressured;
+    InputTransport meta_transport(cfg,
+                                  [&](InputChannel ch, const uint8_t *d, size_t n) { return meta_fake(ch, d, n); });
+    meta_transport.set_input(pads, 1);
+    meta_transport.set_ready(true, all_channels());
+    meta_transport.tick(1000);
+    CHECK_EQ(meta_fake.count(InputChannel::ReliableInput), 0u);
+    CHECK_EQ(meta_fake.count(InputChannel::UnreliableInput), 0u);
+    meta_fake.reliable = InputSendDisposition::Accepted;
+    meta_transport.tick(1000 + InputTransport::kBackpressureRetryUs);
+    CHECK_EQ(meta_fake.count(InputChannel::ReliableInput), 1u);
+    CHECK_EQ(meta_fake.count(InputChannel::UnreliableInput), 0u);
+    meta_transport.tick(1000 + InputTransport::kBackpressureRetryUs + InputTransport::kMetadataSettleUs);
+    CHECK_EQ(meta_fake.count(InputChannel::UnreliableInput), 1u);
+}
+
+static void test_media_ready_and_bootstrap_order() {
+    FakeSend fake;
+    InputTransportConfig cfg;
+    cfg.modern = true;
+    cfg.version = 10;
+    cfg.reliable_version = 10;
+    InputTransport transport(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
+    GamepadState pads[4] = {};
+    pads[0] = pad_with_buttons(GamepadButton::kA);
+    transport.set_input(pads, 1);
+
+    // V2 client metadata goes out as soon as reliableinput opens, before handshake/media and
+    // before the first unreliable report (matching the xbox.com and Swift references).
+    transport.set_ready(false, channel_set(false, false, true, false), false);
+    transport.tick(1000);
+    CHECK_EQ(fake.count(InputChannel::ReliableInput), 1u);
+    CHECK_EQ(fake.count(InputChannel::Control), 0u);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 0u);
+    CHECK(transport.metadata_sent());
+    CHECK_EQ(transport.next_wake_us(1000), InputTransport::kNoDeadline);
+
+    // Registration and reports still wait until video is flowing; metadata is not resent.
+    transport.set_ready(true, all_channels(), false);
+    transport.tick(2000);
+    CHECK_EQ(fake.count(InputChannel::ReliableInput), 1u);
+    CHECK_EQ(fake.count(InputChannel::Control), 0u);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 0u);
+
+    transport.set_ready(true, all_channels(), true);
+    transport.tick(3000);
+    CHECK_EQ(fake.sent.size(), 1u);  // metadata settled before the first report
+    transport.tick(1000 + InputTransport::kMetadataSettleUs);
+    CHECK_EQ(fake.sent.size(), 3u);
+    CHECK(fake.sent[0].channel == InputChannel::ReliableInput);
+    CHECK(fake.sent[1].channel == InputChannel::Control);
+    CHECK(fake.sent[2].channel == InputChannel::UnreliableInput);
+    const auto first = fake.sent[2].bytes;
+    CHECK_EQ(rd32(first, 14), 1u);
+    CHECK_EQ(first[20 + 12], uint8_t(1));
+
+    // Metadata only needs the reliable channel; reports wait for unreliableinput too.
+    FakeSend partial;
+    InputTransport gated(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return partial(ch, d, n); });
+    gated.set_input(pads, 1);
+    gated.set_ready(true, channel_set(true, false, true, false), true);
+    gated.tick(1000);
+    CHECK_EQ(partial.count(InputChannel::ReliableInput), 1u);
+    CHECK_EQ(partial.count(InputChannel::Control), 0u);
+    CHECK_EQ(partial.count(InputChannel::UnreliableInput), 0u);
+    gated.set_ready(true, all_channels(), true);
+    gated.tick(3000);
+    CHECK_EQ(partial.count(InputChannel::ReliableInput), 1u);
+    CHECK_EQ(partial.count(InputChannel::Control), 0u);
+    CHECK_EQ(partial.count(InputChannel::UnreliableInput), 0u);
+    gated.tick(1000 + InputTransport::kMetadataSettleUs);
+    CHECK_EQ(partial.count(InputChannel::Control), 1u);
+    CHECK_EQ(partial.count(InputChannel::UnreliableInput), 1u);
+
+    // Legacy metadata is sent once the message handshake completes, before video is flowing.
+    InputTransportConfig legacy_cfg;
+    legacy_cfg.modern = false;
+    legacy_cfg.version = 10;
+    FakeSend legacy_fake;
+    InputTransport legacy(legacy_cfg,
+                          [&](InputChannel ch, const uint8_t *d, size_t n) { return legacy_fake(ch, d, n); });
+    legacy.set_input(pads, 1);
+    legacy.set_ready(true, channel_set(true, true, false, false), false);
+    legacy.tick(4000);
+    CHECK_EQ(legacy_fake.count(InputChannel::Input), 1u);
+    CHECK_EQ(legacy_fake.count(InputChannel::Control), 0u);
+    CHECK(legacy.metadata_sent());
+    legacy.set_ready(true, channel_set(true, true, false, false), true);
+    legacy.tick(5000);
+    CHECK_EQ(legacy_fake.count(InputChannel::Control), 1u);
+    CHECK_EQ(legacy_fake.count(InputChannel::Input), 2u);
+}
+
+static void test_input_latency_metrics_and_send_failures() {
+    CHECK(datachannel_send_accepted(true, true, false, 0));
+    CHECK(datachannel_send_accepted(false, true, false, 64));
+    CHECK(!datachannel_send_accepted(false, true, false, 0));
+    CHECK(!datachannel_send_accepted(false, true, true, 64));
+    CHECK(!datachannel_send_accepted(false, false, false, 0));
+
+    InputTransportConfig cfg;
+    cfg.modern = true;
+    cfg.version = 10;
+    cfg.reliable_version = 10;
+
+    // Sample->send delay includes capture wait + backpressure; ack RTT is measured from the
+    // accepted send and spikes are counted at the documented thresholds.
+    {
+        FakeSend fake;
+        InputTransport transport(cfg,
+                                 [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
+        GamepadState pads[4] = {};
+        transport.set_input(pads, 1);
+        transport.set_ready(true, all_channels());
+        transport.tick(100000);
+        CHECK_EQ(fake.count(InputChannel::UnreliableInput), 0u);
+        transport.tick(100000 + InputTransport::kMetadataSettleUs);
+        CHECK_EQ(fake.count(InputChannel::UnreliableInput), 1u);
+        CHECK_EQ(transport.stats().last_sample_to_send_us, int64_t(-1));
+        CHECK(transport.acknowledge(1u, 100000 + InputTransport::kMetadataSettleUs +
+                                            InputTransport::kAckRttSpikeThresholdUs));
+        CHECK_EQ(transport.stats().last_ack_frame_id, 1u);
+        CHECK_EQ(transport.stats().last_ack_rtt_us, InputTransport::kAckRttSpikeThresholdUs);
+        CHECK_EQ(transport.stats().max_ack_rtt_us, InputTransport::kAckRttSpikeThresholdUs);
+        CHECK_EQ(transport.stats().ack_rtt_spikes, uint64_t(1));
+
+        pads[0] = pad_with_buttons(GamepadButton::kA);
+        transport.set_input(pads, 1, 2000000);
+        fake.unreliable = InputSendDisposition::Backpressured;
+        transport.tick(2010000);
+        CHECK(transport.modern_pending_unacked());
+        CHECK_EQ(transport.stats().last_sample_to_send_us, int64_t(-1));
+        fake.unreliable = InputSendDisposition::Accepted;
+        transport.tick(2010000 + InputTransport::kBackpressureRetryUs);
+        CHECK_EQ(fake.count(InputChannel::UnreliableInput), 2u);
+        CHECK_EQ(transport.stats().last_sample_to_send_us, int64_t(18000));
+        CHECK_EQ(transport.stats().max_sample_to_send_us, int64_t(18000));
+        CHECK_EQ(transport.stats().sample_send_spikes, uint64_t(0));
+        CHECK(transport.acknowledge(2u, 2018000 + 5000));
+        CHECK_EQ(transport.stats().last_ack_rtt_us, int64_t(5000));
+        CHECK_EQ(transport.stats().max_ack_rtt_us, InputTransport::kAckRttSpikeThresholdUs);
+        CHECK_EQ(transport.stats().ack_rtt_spikes, uint64_t(1));
+
+        pads[0] = pad_with_buttons(GamepadButton::kB);
+        transport.set_input(pads, 1, 3000000);
+        fake.unreliable = InputSendDisposition::Backpressured;
+        transport.tick(3060000);
+        fake.unreliable = InputSendDisposition::Accepted;
+        transport.tick(3060000 + InputTransport::kBackpressureRetryUs);
+        CHECK_EQ(transport.stats().last_sample_to_send_us, int64_t(68000));
+        CHECK_EQ(transport.stats().max_sample_to_send_us, int64_t(68000));
+        CHECK_EQ(transport.stats().sample_send_spikes, uint64_t(1));
+    }
+
+    // Closed send results are never treated as accepted and retry at the closed interval.
+    {
+        FakeSend fake;
+        fake.control = InputSendDisposition::Closed;
+        InputTransport transport(cfg,
+                                 [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
+        GamepadState pads[4] = {};
+        transport.set_input(pads, 1);
+        transport.set_ready(true, all_channels());
+        transport.tick(1000);
+        CHECK_EQ(fake.count(InputChannel::Control), 0u);
+        CHECK_EQ(fake.count(InputChannel::ReliableInput), 1u);
+        CHECK_EQ(fake.count(InputChannel::UnreliableInput), 0u);
+        CHECK_EQ(transport.next_wake_us(1000), 1000 + InputTransport::kMetadataSettleUs);
+        transport.tick(1000 + InputTransport::kMetadataSettleUs);
+        CHECK_EQ(fake.count(InputChannel::Control), 0u);
+        CHECK_EQ(transport.next_wake_us(1000 + InputTransport::kMetadataSettleUs),
+                 1000 + InputTransport::kMetadataSettleUs + InputTransport::kClosedRetryUs);
+        fake.control = InputSendDisposition::Accepted;
+        transport.tick(1000 + InputTransport::kMetadataSettleUs + InputTransport::kClosedRetryUs);
+        CHECK_EQ(fake.count(InputChannel::Control), 1u);
+        CHECK_EQ(fake.count(InputChannel::ReliableInput), 1u);
+        CHECK_EQ(fake.count(InputChannel::UnreliableInput), 1u);
+    }
+    {
+        FakeSend fake;
+        fake.reliable = InputSendDisposition::Closed;
+        InputTransport transport(cfg,
+                                 [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
+        GamepadState pads[4] = {};
+        transport.set_input(pads, 1);
+        transport.set_ready(true, all_channels());
+        transport.tick(1000);
+        CHECK_EQ(fake.count(InputChannel::Control), 0u);
+        CHECK_EQ(fake.count(InputChannel::ReliableInput), 0u);
+        CHECK_EQ(fake.count(InputChannel::UnreliableInput), 0u);
+        CHECK_EQ(transport.next_wake_us(1000), 1000 + InputTransport::kClosedRetryUs);
+        fake.reliable = InputSendDisposition::Accepted;
+        transport.tick(1000 + InputTransport::kClosedRetryUs);
+        CHECK_EQ(fake.count(InputChannel::Control), 0u);
+        CHECK_EQ(fake.count(InputChannel::ReliableInput), 1u);
+        CHECK_EQ(fake.count(InputChannel::UnreliableInput), 0u);
+        transport.tick(1000 + InputTransport::kClosedRetryUs + InputTransport::kMetadataSettleUs);
+        CHECK_EQ(fake.count(InputChannel::Control), 1u);
+        CHECK_EQ(fake.count(InputChannel::UnreliableInput), 1u);
+    }
+    {
+        FakeSend fake;
+        InputTransport transport(cfg,
+                                 [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
+        GamepadState pads[4] = {};
+        transport.set_input(pads, 1);
+        transport.set_ready(true, all_channels());
+        transport.tick(100000);
+        CHECK_EQ(fake.count(InputChannel::UnreliableInput), 0u);
+        transport.tick(100000 + InputTransport::kMetadataSettleUs);
+        CHECK_EQ(fake.count(InputChannel::UnreliableInput), 1u);
+        CHECK(transport.acknowledge(1u));
+        pads[0] = pad_with_buttons(GamepadButton::kA);
+        transport.set_input(pads, 1, 2000000);
+        fake.unreliable = InputSendDisposition::Closed;
+        transport.tick(2000000);
+        CHECK_EQ(fake.count(InputChannel::UnreliableInput), 1u);
+        CHECK(transport.modern_pending_unacked());
+        CHECK_EQ(transport.stats().reports_sent, uint64_t(1));
+        CHECK_EQ(transport.next_wake_us(2000000), 2000000 + InputTransport::kClosedRetryUs);
+        fake.unreliable = InputSendDisposition::Accepted;
+        transport.tick(2000000 + InputTransport::kClosedRetryUs);
+        CHECK_EQ(fake.count(InputChannel::UnreliableInput), 2u);
+        CHECK_EQ(rd32(fake.last(InputChannel::UnreliableInput), 14), 2u);
+        CHECK_EQ(transport.stats().reports_sent, uint64_t(2));
+        CHECK_EQ(transport.stats().retransmits, uint64_t(0));
+    }
+    {
+        InputTransportConfig legacy_cfg;
+        legacy_cfg.modern = false;
+        legacy_cfg.version = 10;
+        FakeSend fake;
+        fake.input = InputSendDisposition::Closed;
+        InputTransport transport(legacy_cfg,
+                                 [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
+        GamepadState pads[4] = {};
+        transport.set_input(pads, 1);
+        transport.set_ready(true, all_channels());
+        transport.tick(1000);
+        CHECK_EQ(fake.count(InputChannel::Control), 0u);
+        CHECK_EQ(fake.count(InputChannel::Input), 0u);
+        CHECK_EQ(transport.next_wake_us(1000), 1000 + InputTransport::kClosedRetryUs);
+        fake.input = InputSendDisposition::Accepted;
+        transport.tick(1000 + InputTransport::kClosedRetryUs);
+        CHECK_EQ(fake.count(InputChannel::Input), 2u);  // metadata + initial report
+        pads[0] = pad_with_buttons(GamepadButton::kA);
+        transport.set_input(pads, 1, 2000000);
+        fake.input = InputSendDisposition::Closed;
+        transport.tick(2000000);
+        CHECK_EQ(fake.count(InputChannel::Input), 2u);
+        CHECK_EQ(transport.next_wake_us(2000000), 2000000 + InputTransport::kClosedRetryUs);
+        fake.input = InputSendDisposition::Accepted;
+        transport.tick(2000000 + InputTransport::kClosedRetryUs);
+        CHECK_EQ(fake.count(InputChannel::Input), 3u);
+        CHECK_EQ(rd16(fake.last(InputChannel::Input), 16), uint16_t(GamepadButton::kA));
+        CHECK_EQ(transport.stats().last_sample_to_send_us, int64_t(50000));
+    }
+}
+
+static application::QueuedInputSample queued_sample(uint16_t buttons, uint8_t mask, int16_t lx, int64_t captured_us) {
+    application::QueuedInputSample sample;
+    sample.mask = mask;
+    sample.captured_us = captured_us;
+    for (int i = 0; i < 4; i++) {
+        if (mask & (1u << i)) sample.pads[i] = pad_with_buttons(buttons);
+    }
+    sample.pads[0].lx = lx;
+    return sample;
+}
+
+static void test_queued_input_overflow() {
+    using application::enqueue_queued_input_sample;
+    using application::InputEnqueueResult;
+    using application::merge_adjacent_duplicate_edges;
+    using application::same_queued_input_edges;
+    using QueuedInputSample = application::QueuedInputSample;
+
+    // Tail coalescing keeps the earliest capture timestamp and the newest analog state.
+    std::deque<QueuedInputSample> q;
+    CHECK_EQ(enqueue_queued_input_sample(q, queued_sample(GamepadButton::kA, 1, 100, 1000)), InputEnqueueResult::Enqueued);
+    CHECK_EQ(enqueue_queued_input_sample(q, queued_sample(GamepadButton::kA, 1, 900, 2000)),
+             InputEnqueueResult::ReplacedTail);
+    CHECK_EQ(q.size(), 1u);
+    CHECK_EQ(q.back().captured_us, int64_t(1000));
+    CHECK_EQ(q.back().pads[0].lx, 900);
+
+    // A different button edge or mask is not coalesced into the tail.
+    CHECK_EQ(enqueue_queued_input_sample(q, queued_sample(GamepadButton::kA | GamepadButton::kB, 1, 0, 3000)),
+             InputEnqueueResult::Enqueued);
+    CHECK_EQ(q.size(), 2u);
+    CHECK(!same_queued_input_edges(q[0], q[1]));
+    CHECK(same_queued_input_edges(q[0], queued_sample(GamepadButton::kA, 1, -123, 9999)));
+
+    // Manual adjacent duplicates merge in place, preserving the earlier timestamp.
+    std::deque<QueuedInputSample> manual;
+    manual.push_back(queued_sample(GamepadButton::kA, 1, 10, 111));
+    manual.push_back(queued_sample(GamepadButton::kA, 1, 20, 222));
+    CHECK(merge_adjacent_duplicate_edges(manual));
+    CHECK_EQ(manual.size(), 1u);
+    CHECK_EQ(manual[0].captured_us, int64_t(111));
+    CHECK_EQ(manual[0].pads[0].lx, 20);
+    CHECK(!merge_adjacent_duplicate_edges(manual));
+
+    // Under soft cap, distinct edges grow toward the hard cap without dropping transitions.
+    q.clear();
+    const uint16_t edges[] = {GamepadButton::kA, GamepadButton::kB, GamepadButton::kX, GamepadButton::kY};
+    for (size_t i = 0; i < 4; i++) {
+        CHECK_EQ(enqueue_queued_input_sample(q, queued_sample(edges[i], 1, 0, 100 + static_cast<int64_t>(i) * 10), 2, 4),
+                 InputEnqueueResult::Enqueued);
+    }
+    CHECK_EQ(q.size(), 4u);
+    for (size_t i = 0; i < 4; i++) CHECK_EQ(q[i].pads[0].buttons, edges[i]);
+
+    // At the hard cap, true edges use the documented bounded policy: drop the oldest edge.
+    const int64_t before = q.front().captured_us;
+    CHECK_EQ(enqueue_queued_input_sample(q, queued_sample(GamepadButton::kUp, 1, 0, 200), 2, 4),
+             InputEnqueueResult::DroppedOldestEdge);
+    CHECK_EQ(q.size(), 4u);
+    CHECK(q.front().captured_us != before);
+    CHECK_EQ(q.front().pads[0].buttons, uint16_t(edges[1]));
+    CHECK_EQ(q.back().pads[0].buttons, uint16_t(GamepadButton::kUp));
+
+    // When soft == hard, adjacent duplicates are compacted before dropping.
+    std::deque<QueuedInputSample> compact;
+    compact.push_back(queued_sample(GamepadButton::kA, 1, 1, 1));
+    compact.push_back(queued_sample(GamepadButton::kA, 1, 2, 2));
+    compact.push_back(queued_sample(GamepadButton::kB, 1, 3, 3));
+    CHECK_EQ(compact.size(), 3u);
+    CHECK_EQ(enqueue_queued_input_sample(compact, queued_sample(GamepadButton::kUp, 1, 4, 4), 3, 1),
+             InputEnqueueResult::Enqueued);
+    CHECK_EQ(compact.size(), 3u);
+    CHECK_EQ(compact[0].pads[0].buttons, uint16_t(GamepadButton::kA));
+    CHECK_EQ(compact[1].pads[0].buttons, uint16_t(GamepadButton::kB));
+    CHECK_EQ(compact[2].pads[0].buttons, uint16_t(GamepadButton::kUp));
+
+    // A mask-only transition is a distinct edge and survives overflow.
+    std::deque<QueuedInputSample> masks;
+    enqueue_queued_input_sample(masks, queued_sample(GamepadButton::kA, 1, 0, 1), 1, 2);
+    enqueue_queued_input_sample(masks, queued_sample(GamepadButton::kA, 3, 0, 2), 1, 2);
+    CHECK_EQ(masks.size(), 2u);
+    CHECK(!same_queued_input_edges(masks[0], masks[1]));
+}
+
+static void test_legacy_edge_queue() {
+    FakeSend fake;
+    InputTransportConfig cfg;
+    cfg.modern = false;
+    cfg.version = 10;
+    InputTransport transport(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
+    GamepadState pads[4] = {};
+    transport.set_input(pads, 1);
+    transport.set_ready(true, channel_set(true, true, false, false));
+    transport.tick(100000);
+    CHECK_EQ(fake.count(InputChannel::Input), 2u);  // metadata + initial state
+
+    // A quick press and release arriving before the next transport wake must both go out
+    // instead of collapsing to the latest neutral snapshot.
+    pads[0] = pad_with_buttons(GamepadButton::kA);
+    transport.set_input(pads, 1, 110000);
+    pads[0] = GamepadState{};
+    transport.set_input(pads, 1, 120000);
+    transport.tick(200000);
+    CHECK_EQ(fake.count(InputChannel::Input), 3u);
+    CHECK_EQ(rd16(fake.last(InputChannel::Input), 16), uint16_t(GamepadButton::kA));
+    transport.tick(204000);  // within the 8 ms cadence: hold the release
+    CHECK_EQ(fake.count(InputChannel::Input), 3u);
+    transport.tick(208000);
+    CHECK_EQ(fake.count(InputChannel::Input), 4u);
+    CHECK_EQ(rd16(fake.last(InputChannel::Input), 16), uint16_t(0));
+
+    // Analog-only updates between wakes still coalesce to the newest snapshot.
+    pads[0].lx = 1000;
+    transport.set_input(pads, 1, 210000);
+    pads[0].lx = 2000;
+    transport.set_input(pads, 1, 211000);
+    transport.tick(300000);
+    CHECK_EQ(fake.count(InputChannel::Input), 5u);
+    CHECK_EQ(static_cast<int16_t>(rd16(fake.last(InputChannel::Input), 18)), int16_t(2000));
+    transport.tick(308000);
+    CHECK_EQ(fake.count(InputChannel::Input), 5u);
+}
+
+int main() {
+    test_evdev_axis_mapping();
+    test_controller_input_state_and_router();
+    test_input_mode_and_legacy_codec();
+    test_modern_input_transport();
+    test_fast_press_release_transition_counters();
+    test_legacy_input_transport();
+    test_legacy_edge_queue();
+    test_registration_and_backpressure();
+    test_media_ready_and_bootstrap_order();
+    test_input_latency_metrics_and_send_failures();
+    test_queued_input_overflow();
+    printf("%d checks, %d failures\n", g_checks, g_fail);
+    return g_fail == 0 ? 0 : 1;
+}

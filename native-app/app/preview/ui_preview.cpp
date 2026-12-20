@@ -58,7 +58,13 @@ int main(int argc, char *argv[]) {
         }
         if (argc > 4 && argv[4][0]) {
             std::string bytes = read_file(argv[4]);
-            if (!bytes.empty()) logo = ui.load_image_white(bytes, false);
+            if (!bytes.empty()) {
+#if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
+                logo = ui.load_image(bytes, false);
+#else
+                logo = ui.load_image_white(bytes, false);
+#endif
+            }
         }
         screens::set_logo(logo);
 
@@ -166,14 +172,14 @@ int main(int argc, char *argv[]) {
 
         std::vector<screens::SettingRow> settings_rows = {
             {"Video quality", "Auto (1080p)",
-             "Auto picks 1080p on newer TVs and 720p on webOS 4. 1080p HQ requests the Tizen profile; some Xbox 360 titles may not support it.",
-             false, ui::Icon::Display, screens::kGroupAudioVideo, 0, 4},
+             "Auto picks 1080p on newer TVs and 720p on webOS 4. 1080p HQ requests the Tizen profile; 1440p uses the modern web profile on webOS 5+. Some titles may deliver lower.",
+             false, ui::Icon::Display, screens::kGroupAudioVideo, 0, 5},
             {"Frame rate", "Auto (60 fps)",
              "Auto uses this TV's maximum decoder rate: 60 fps on webOS 5+, 30 fps on webOS 4.", false,
              ui::Icon::Gauge, screens::kGroupAudioVideo, 0, 3},
             {"Maximum bitrate", "Auto",
-             "Auto uses up to 20 Mbit/s for capable 1080p60 (Wi-Fi starts at 15 and ramps when clean; Ethernet starts at 20), keeps 15 Mbit/s Ethernet / 12 Mbit/s Wi-Fi on legacy 720p30, and adapts to loss or stalls. Explicit caps win; Ethernet is recommended if Wi-Fi stutters.",
-             false, ui::Icon::Signal, screens::kGroupAudioVideo, 0, 6},
+             "Auto follows the Xbox profile ceilings: up to 21 Mbit/s for 1080p60 and 30 Mbit/s for 1440p (the service decides the actual rate), keeps 15 Mbit/s Ethernet / 12 Mbit/s Wi-Fi on legacy 720p30, and adapts quickly to loss or stalls down to 1 Mbit/s. Explicit caps win; Ethernet is recommended if Wi-Fi stutters.",
+             false, ui::Icon::Signal, screens::kGroupAudioVideo, 0, 9},
             {"Video codec", "Compatibility",
              "Auto offers H.264 Main for 60 fps with Baseline fallback. Compatibility forces Baseline.", false,
              ui::Icon::Display, screens::kGroupAudioVideo, 0, 3},
@@ -200,9 +206,6 @@ int main(int argc, char *argv[]) {
             {"Check for updates", screens::app_version(),
              "Checks the latest Homebrew release. OpenXCloud only notifies you and never downloads or installs updates.",
              true, ui::Icon::Info, screens::kGroupAccount, -1, 0},
-            {"Automatic update check", "Off",
-             "Checks once per app session after Home is idle and shows a notification when an update is available. Off by default.",
-             false, ui::Icon::Info, screens::kGroupAccount, -1, 0, true},
             {"Restore defaults", "Reset", "Reset all settings to their recommended values.", true, ui::Icon::Reset,
              screens::kGroupAccount, -1, 0},
             {"Sign out", "Sign out", "Remove your Microsoft account from this TV.", true, ui::Icon::SignOut,
@@ -763,6 +766,14 @@ int main(int argc, char *argv[]) {
             auto p = base_pair;
             p.can_pair = false;
             p.status.clear();
+            p.connected = {"Xbox Wireless Controller", "DualSense Wireless Controller"};
+            screens::pairing(ui, p);
+        }});
+        shots.push_back({"pairing-tvsettings-empty", [&] {
+            auto p = base_pair;
+            p.can_pair = false;
+            p.status.clear();
+            p.connected.clear();
             screens::pairing(ui, p);
         }});
         shots.push_back({"signin", [&] {
@@ -851,6 +862,7 @@ int main(int argc, char *argv[]) {
             SDL_SetRenderDrawColor(ren, 5, 7, 12, 255);
             SDL_RenderClear(ren);
             draw();
+            screens::preview_watermark(ui);
             SDL_RenderPresent(ren);
             std::string path = std::string(argv[2]) + "/" + name + ".bmp";
             SDL_SaveBMP(surf, path.c_str());

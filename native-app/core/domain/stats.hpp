@@ -62,6 +62,11 @@ struct StreamStats {
     std::string region;                 // region label only; never a hostname/URI/IP
     std::string backend;                // platform video module name, e.g. "ndl-webos5"
     uint32_t receive_buffer_kib = 0;    // startup UDP SO_RCVBUF probe (0 = not probed)
+    uint32_t requested_width = 0;
+    uint32_t requested_height = 0;
+    bool delivered_resolution_valid = false;
+    uint32_t delivered_width = 0;       // from ServerMetadata or H.264 SPS
+    uint32_t delivered_height = 0;
 
     RecoveryCounters recovery;  // cumulative
     WindowMetrics window;       // latest estimator window
