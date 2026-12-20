@@ -129,6 +129,11 @@ Bug reports, TV testing, translations, UI polish and platform adapters are welco
 [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) and
 [SECURITY.md](SECURITY.md).
 
+## Community
+
+Russian-language overview and installation thread on webOS Forums:
+[OpenXCloud on webOS Forums](https://webos-forums.ru/openxcloud-xbox-cloud-gaming-remote-play-t9495.html).
+
 ## Contact and licence
 
 Questions: [info@batuhanciftci.nl](mailto:info@batuhanciftci.nl).
