@@ -31,6 +31,27 @@ Opus audio and raw controller input, with no Chromium, Electron or browser runti
 Captured on LG OLED65G45LW (webOS 11.2.0) with real catalog data and preview placeholders.
 [More screenshots](docs/SCREENSHOTS.md).
 
+### GTA VI Remote Play
+
+| | |
+|:---:|:---:|
+| [![OpenXCloud Home with Grand Theft Auto VI artwork, Jump back in cards and Living Room console](docs/screenshots/gta6-home.webp)](docs/screenshots/gta6-home.webp) | [![OpenXCloud Consoles screen with linked Living Room Xbox Series S console](docs/screenshots/gta6-consoles.webp)](docs/screenshots/gta6-consoles.webp) |
+| **Home**: Grand Theft Auto VI artwork, Jump back in cards and linked Living Room console | **Consoles**: Living Room Xbox Series S with Remote play |
+| [![OpenXCloud Home with Grand Theft Auto VI playing live in the floating PiP window](docs/screenshots/gta6-pip-home.webp)](docs/screenshots/gta6-pip-home.webp) | [![Live GTA VI Remote Play gameplay at the twilight gas station](docs/screenshots/gta6-remote-play-01.webp)](docs/screenshots/gta6-remote-play-01.webp) |
+| **PiP**: Home browsing while Grand Theft Auto VI plays live in the floating PiP window | **Remote Play**: twilight gas-station opening |
+| [![Live GTA VI Remote Play cinematic close-up at the gas station](docs/screenshots/gta6-remote-play-02.webp)](docs/screenshots/gta6-remote-play-02.webp) | [![Live GTA VI Remote Play gameplay walking past the gas pumps](docs/screenshots/gta6-remote-play-03.webp)](docs/screenshots/gta6-remote-play-03.webp) |
+| **Remote Play**: cinematic close-up at the gas station | **Remote Play**: walking past the pumps |
+
+Captured on the Beanjar LG webOS 4.10.2 TV VM (55SM9000PUA) from a local clean
+release-branded OpenXCloud 0.4.3 capture build with live catalog and Remote Play data, preview
+placeholder identity (`Alex Example`, `Player#1234`, `Living Room`) and a non-personal
+cartoon burger avatar. All six captures were audited for PII and show no preview watermark,
+ribbon, tokens, account data, private IPs, device addresses or session IDs. Grand Theft
+Auto VI and its artwork and footage belong to their owners: these images are UI demonstration
+and reference only, not OpenXCloud branding, store art or paid marketing without permission.
+OpenXCloud is an independent, non-commercial project.
+[Capture provenance and all screenshots](docs/SCREENSHOTS.md#gta-vi-remote-play-gallery).
+
 ## Why OpenXCloud
 
 - **Built for the TV you own.** Runs natively on old webOS 4 ARMv7 hardware and modern webOS
