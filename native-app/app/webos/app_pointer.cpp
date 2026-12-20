@@ -65,10 +65,7 @@ void App::virtual_stream_action(UiAction action) {
         case UiAction::PageDown: bit = GamepadButton::kView; break;
         default: return;
     }
-    auto now = std::chrono::steady_clock::now();
-    pending_release_ &= static_cast<uint16_t>(~bit);
-    pressed_at_[__builtin_ctz(bit)] = now;
-    set_pad(static_cast<uint16_t>(pad_buttons_ | bit));
+    begin_stream_pad_button(bit);
     pending_release_ |= bit;
 }
 

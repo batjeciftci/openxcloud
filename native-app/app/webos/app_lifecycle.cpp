@@ -476,14 +476,22 @@ void App::stream_key(const SDL_KeyboardEvent &k, bool down) {
     if (down && k.repeat) return;  // still held
     auto now = std::chrono::steady_clock::now();
     if (down) {
-        pending_release_ &= ~bit;
-        pressed_at_[__builtin_ctz(bit)] = now;
-        set_pad(pad_buttons_ | bit);
+        begin_stream_pad_button(bit);
     } else if (now - pressed_at_[__builtin_ctz(bit)] < kMinHold) {
         pending_release_ |= bit;  // released too quickly for the console to notice: hold a bit longer
     } else {
         set_pad(pad_buttons_ & ~bit);
     }
+}
+
+// A deferred release can still be holding this bit when the next rapid tap arrives; send the
+// release edge before the new press so repeated taps are not merged into one hold.
+void App::begin_stream_pad_button(uint16_t bit) {
+    const bool release_pending = (pending_release_ & bit) != 0;
+    pending_release_ &= static_cast<uint16_t>(~bit);
+    pressed_at_[__builtin_ctz(bit)] = std::chrono::steady_clock::now();
+    if (release_pending) set_pad(static_cast<uint16_t>(pad_buttons_ & ~bit));
+    set_pad(static_cast<uint16_t>(pad_buttons_ | bit));
 }
 
 // Releases buttons whose minimum hold time has passed (called every tick while streaming).

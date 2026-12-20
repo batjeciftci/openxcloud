@@ -139,6 +139,7 @@ private:
              bool show_log = false);
     void on_key(UiAction k);
     void stream_key(const SDL_KeyboardEvent &k, bool down);
+    void begin_stream_pad_button(uint16_t bit);
     void flush_releases();
     void set_pad(uint16_t buttons);
     void set_pad_locked(uint16_t buttons);
