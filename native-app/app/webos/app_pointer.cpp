@@ -65,8 +65,10 @@ void App::virtual_stream_action(UiAction action) {
         case UiAction::PageDown: bit = GamepadButton::kView; break;
         default: return;
     }
-    begin_stream_pad_button(bit);
-    pending_release_ |= bit;
+    const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                               std::chrono::steady_clock::now().time_since_epoch())
+                               .count();
+    set_pad(remote_pad_.tap(bit, now_us));
 }
 
 void App::dispatch_virtual_input(const ports::InputEvent &ev) {

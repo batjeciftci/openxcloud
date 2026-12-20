@@ -84,7 +84,7 @@ bool App::tick(double t) {
     const auto wait_started = std::chrono::steady_clock::now();
     const bool menu_overlay = streaming_screen && menu_open_;
     const bool fast_tick = !app_backgrounded_ &&
-                           ((streaming_screen && !menu_overlay) || pending_release_ ||
+                           ((streaming_screen && !menu_overlay) || remote_pad_.pending() ||
                             (virtual_input_ && virtual_input_->pending() != 0));
     const int wait_ms = app_backgrounded_ ? 100 : (fast_tick ? 4 : 16);
     SDL_Event e;
@@ -474,37 +474,21 @@ void App::stream_key(const SDL_KeyboardEvent &k, bool down) {
         return;
     }
     if (down && k.repeat) return;  // still held
-    auto now = std::chrono::steady_clock::now();
     if (down) {
-        begin_stream_pad_button(bit);
-    } else if (now - pressed_at_[__builtin_ctz(bit)] < kMinHold) {
-        pending_release_ |= bit;  // released too quickly for the console to notice: hold a bit longer
+        set_pad(remote_pad_.key_down(bit));
     } else {
-        set_pad(pad_buttons_ & ~bit);
+        set_pad(remote_pad_.key_up(bit));
     }
 }
 
-// A deferred release can still be holding this bit when the next rapid tap arrives; send the
-// release edge before the new press so repeated taps are not merged into one hold.
-void App::begin_stream_pad_button(uint16_t bit) {
-    const bool release_pending = (pending_release_ & bit) != 0;
-    pending_release_ &= static_cast<uint16_t>(~bit);
-    pressed_at_[__builtin_ctz(bit)] = std::chrono::steady_clock::now();
-    if (release_pending) set_pad(static_cast<uint16_t>(pad_buttons_ & ~bit));
-    set_pad(static_cast<uint16_t>(pad_buttons_ | bit));
-}
-
-// Releases buttons whose minimum hold time has passed (called every tick while streaming).
+// Releases synthetic virtual taps whose short hold elapsed (called every tick while streaming).
 void App::flush_releases() {
-    if (!pending_release_) return;
-    auto now = std::chrono::steady_clock::now();
-    uint16_t buttons = pad_buttons_;
-    for (int b = 0; b < 16; b++)
-        if ((pending_release_ & (1u << b)) && now - pressed_at_[b] >= kMinHold) {
-            buttons &= ~(1u << b);
-            pending_release_ &= ~(1u << b);
-        }
-    set_pad(buttons);
+    if (!remote_pad_.pending()) return;
+    const int64_t now_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                               std::chrono::steady_clock::now().time_since_epoch())
+                               .count();
+    uint16_t buttons = 0;
+    if (remote_pad_.flush(now_us, buttons)) set_pad(buttons);
 }
 
 void App::set_pad(uint16_t buttons) {
@@ -521,12 +505,12 @@ void App::set_pad_locked(uint16_t buttons) {
 }
 
 void App::release_pad() {
-    pending_release_ = 0;
+    remote_pad_.clear();
     set_pad(0);
 }
 
 void App::release_pad_locked() {
-    pending_release_ = 0;
+    remote_pad_.clear();
     set_pad_locked(0);
 }
 

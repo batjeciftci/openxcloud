@@ -87,6 +87,7 @@ void InputTransport::reset_legacy_cache() {
     legacy_have_sent_ = false;
     legacy_last_sent_mask_ = 0;
     legacy_last_sent_us_ = 0;
+    legacy_last_edge_sent_us_ = 0;
     report_retry_at_us_ = 0;
     pending_change_us_ = 0;
     for (auto &pad : legacy_last_sent_) pad = {};
@@ -187,6 +188,63 @@ void InputTransport::set_input(const GamepadState pads[4], uint8_t mask, int64_t
     // Legacy reports are state snapshots. Keep every button/mask/trigger edge in order so a
     // quick press+release pair arriving before the next input wake cannot collapse to neutral.
     enqueue_legacy_state(pads_, input_mask_, captured_us);
+}
+
+bool InputTransport::legacy_edge_changed(const GamepadState pads[4], uint8_t mask, uint8_t previous_mask) const {
+    if (mask != previous_mask) return true;
+    for (int i = 0; i < 4; i++) {
+        if (!(mask & (1u << i))) continue;
+        const GamepadState &prev = legacy_last_sent_[i];
+        const GamepadState &next = pads[i];
+        if (next.buttons != prev.buttons) return true;
+        if ((next.lt != 0) != (prev.lt != 0)) return true;
+        if ((next.rt != 0) != (prev.rt != 0)) return true;
+    }
+    return false;
+}
+
+GamepadState InputTransport::legacy_wire_pad(const GamepadState &state, int index) const {
+    GamepadState p = state;
+    const uint8_t bit = static_cast<uint8_t>(1u << index);
+    if (!(input_mask_ & bit)) return p;
+    const GamepadState &latest = pads_[index];
+    p.lx = latest.lx;
+    p.ly = latest.ly;
+    p.rx = latest.rx;
+    p.ry = latest.ry;
+    if ((p.lt != 0) == (latest.lt != 0)) p.lt = latest.lt;
+    if ((p.rt != 0) == (latest.rt != 0)) p.rt = latest.rt;
+    return p;
+}
+
+size_t InputTransport::legacy_held_analog_entries(LegacyGamepadEntry out[4]) const {
+    size_t count = 0;
+    for (int i = 0; i < 4; i++) {
+        const uint8_t bit = static_cast<uint8_t>(1u << i);
+        if (!(legacy_last_sent_mask_ & bit)) continue;
+        const GamepadState wire = legacy_wire_pad(legacy_last_sent_[i], i);
+        if (!gamepad_equal(wire, legacy_last_sent_[i])) out[count++] = {static_cast<uint8_t>(i), wire};
+    }
+    return count;
+}
+
+bool InputTransport::legacy_next_wire_state(LegacyQueuedState &selected, uint8_t &previous_mask) const {
+    uint8_t mask = legacy_last_sent_mask_;
+    for (const auto &candidate : legacy_queue_) {
+        bool wire_change = false;
+        for (int i = 0; i < 4 && !wire_change; i++) {
+            const uint8_t bit = static_cast<uint8_t>(1u << i);
+            if (!(candidate.mask & bit)) continue;
+            if (!(mask & bit) || !gamepad_equal(legacy_last_sent_[i], candidate.pads[i])) wire_change = true;
+        }
+        if (wire_change) {
+            selected = candidate;
+            previous_mask = mask;
+            return true;
+        }
+        mask = candidate.mask;
+    }
+    return false;
 }
 
 bool InputTransport::same_legacy_edge_key(const LegacyQueuedState &state, const GamepadState pads[4],
@@ -437,7 +495,9 @@ void InputTransport::tick(int64_t now_us) {
     const bool dirty = legacy_dirty();
     const bool heartbeat_due = !legacy_have_sent_ || now_us >= legacy_last_sent_us_ + kLegacyHeartbeatUs;
     if (!dirty && !heartbeat_due) return;
-    if (legacy_have_sent_ && dirty && !heartbeat_due && now_us < legacy_last_sent_us_ + kMinSendIntervalUs) return;
+    if (legacy_have_sent_ && dirty && !heartbeat_due &&
+        now_us < legacy_last_sent_us_ + kMinSendIntervalUs)
+        return;
     if (report_retry_at_us_ != 0 && now_us < report_retry_at_us_) return;
 
     LegacyQueuedState selected;
@@ -462,14 +522,50 @@ void InputTransport::tick(int64_t now_us) {
     }
     if (!have_selected && !heartbeat_due) return;
 
+    bool selected_edge = false;
+    if (have_selected) {
+        selected_edge = legacy_edge_changed(selected.pads, selected.mask, legacy_last_sent_mask_);
+        if (selected_edge && legacy_have_sent_ &&
+            now_us < legacy_last_edge_sent_us_ + kLegacyStateDwellUs) {
+            // Keep the previous discrete state visible while continuous analog updates still
+            // flow at the normal cadence.
+            LegacyGamepadEntry held[4];
+            const size_t held_count = legacy_held_analog_entries(held);
+            if (held_count == 0) return;
+            const auto report = make_legacy_input_report(config_.version, next_token(),
+                                                         timestamp_ms_from_us(now_us), held, held_count);
+            if (report.empty()) return;
+            const auto disposition = send_(InputChannel::Input, report.data(), report.size());
+            if (disposition == InputSendDisposition::Accepted) {
+                stats_.reports_sent++;
+                stats_.legacy_reports_sent++;
+                legacy_have_sent_ = true;
+                legacy_last_sent_us_ = now_us;
+                report_retry_at_us_ = 0;
+                if (selected.captured_us > 0 && now_us >= selected.captured_us)
+                    record_sample_delay(now_us - selected.captured_us);
+                for (size_t i = 0; i < held_count; i++) legacy_last_sent_[held[i].index] = held[i].state;
+            } else if (disposition == InputSendDisposition::Backpressured) {
+                stats_.backpressure_skips++;
+                report_retry_at_us_ = now_us + kBackpressureRetryUs;
+            } else {
+                report_retry_at_us_ = now_us + kClosedRetryUs;
+            }
+            return;
+        }
+    }
+
     LegacyGamepadEntry entries[4];
     size_t count = 0;
     if (have_selected) {
         for (int i = 0; i < 4; i++) {
             const uint8_t bit = static_cast<uint8_t>(1u << i);
             if (!(selected.mask & bit)) continue;
-            if (!(legacy_last_sent_mask_ & bit) || !gamepad_equal(legacy_last_sent_[i], selected.pads[i]))
-                entries[count++] = {static_cast<uint8_t>(i), selected.pads[i]};
+            if (!(legacy_last_sent_mask_ & bit) || !gamepad_equal(legacy_last_sent_[i], selected.pads[i])) {
+                const GamepadState state =
+                    selected_edge ? legacy_wire_pad(selected.pads[i], i) : selected.pads[i];
+                entries[count++] = {static_cast<uint8_t>(i), state};
+            }
         }
     } else {
         for (int i = 0; i < 4; i++) {
@@ -490,8 +586,10 @@ void InputTransport::tick(int64_t now_us) {
                 record_sample_delay(now_us - selected.captured_us);
             legacy_queue_.pop_front();
             legacy_last_sent_mask_ = selected.mask;
+            if (selected_edge) legacy_last_edge_sent_us_ = now_us;
         } else {
             legacy_last_sent_mask_ = input_mask_;
+            if (!legacy_have_sent_) legacy_last_edge_sent_us_ = now_us;
         }
         legacy_have_sent_ = true;
         legacy_last_sent_us_ = now_us;
@@ -580,6 +678,18 @@ int64_t InputTransport::next_wake_us(int64_t now_us) const {
         return best;
     }
     due = legacy_have_sent_ ? legacy_last_sent_us_ + kMinSendIntervalUs : now_us;
+    if (legacy_have_sent_) {
+        LegacyQueuedState selected;
+        uint8_t previous_mask = 0;
+        if (legacy_next_wire_state(selected, previous_mask) &&
+            legacy_edge_changed(selected.pads, selected.mask, previous_mask)) {
+            const int64_t edge_due = legacy_last_edge_sent_us_ + kLegacyStateDwellUs;
+            if (now_us < edge_due) {
+                LegacyGamepadEntry held[4];
+                due = legacy_held_analog_entries(held) != 0 ? legacy_last_sent_us_ + kMinSendIntervalUs : edge_due;
+            }
+        }
+    }
     if (report_retry_at_us_ > due) due = report_retry_at_us_;
     if (due < now_us) due = now_us;
     consider(due);
