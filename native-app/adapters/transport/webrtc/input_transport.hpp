@@ -53,7 +53,8 @@ inline bool datachannel_send_accepted(bool send_result, bool channel_open, bool 
 class InputTransport {
 public:
     static constexpr int64_t kNoDeadline = std::numeric_limits<int64_t>::max();
-    static constexpr int64_t kMinSendIntervalUs = 8000;      // 8 ms changed-frame cadence
+    static constexpr int64_t kMinSendIntervalUs = 8000;      // modern changed-frame cadence
+    static constexpr int64_t kLegacyStateDwellUs = 50000;    // keep queued legacy edges visible at 30 fps
     static constexpr int64_t kRetransmitIntervalUs = 16000;  // 16 ms V2 retry until acked
     static constexpr int64_t kMetadataSettleUs = 8000;       // metadata must precede first report
     static constexpr int64_t kBackpressureRetryUs = 8000;
@@ -131,6 +132,10 @@ private:
     bool registration_diff(uint8_t &diff) const;
     bool flush_registration(int64_t now_us);
     bool legacy_dirty() const;
+    bool legacy_edge_changed(const GamepadState pads[4], uint8_t mask, uint8_t previous_mask) const;
+    GamepadState legacy_wire_pad(const GamepadState &state, int index) const;
+    size_t legacy_held_analog_entries(LegacyGamepadEntry out[4]) const;
+    bool legacy_next_wire_state(LegacyQueuedState &selected, uint8_t &previous_mask) const;
     bool same_legacy_edge_key(const LegacyQueuedState &state, const GamepadState pads[4], uint8_t mask) const;
     void enqueue_legacy_state(const GamepadState pads[4], uint8_t mask, int64_t captured_us);
     void record_sample_delay(int64_t delay_us);
@@ -186,6 +191,7 @@ private:
     GamepadState legacy_last_sent_[4] = {};
     uint8_t legacy_last_sent_mask_ = 0;
     int64_t legacy_last_sent_us_ = 0;
+    int64_t legacy_last_edge_sent_us_ = 0;
     int64_t legacy_metadata_retry_at_us_ = 0;
     std::deque<LegacyQueuedState> legacy_queue_;
 };

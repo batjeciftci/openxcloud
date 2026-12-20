@@ -660,7 +660,8 @@ void App::stop_stream() {
         input_router_.set_stream_sink({});
         refresh_input_live_locked();
     }
-    pad_buttons_ = pending_release_ = 0;
+    remote_pad_.clear();
+    pad_buttons_ = 0;
     input_router_.set_remote_buttons(0);
     menu_open_ = false;
     stream_confirm_ = 0;

@@ -1,6 +1,7 @@
 #include "adapters/ui/sdl/ui.hpp"
 
 #include "adapters/ui/sdl/i18n.hpp"
+#include "adapters/ui/sdl/rounded_rect_mask.hpp"
 
 #include <algorithm>
 #include <array>
@@ -234,22 +235,9 @@ SDL_Texture *Ui::shape(int pw, int ph, int pr) {
         }
         shape_lru_.pop_back();
     }
-    int W = pw, H = ph;
-    // Signed distance to a rounded rect centred at (cx, cy) with half size (hw, hh) and radius r.
-    auto sdf = [](double x, double y, double cx, double cy, double hw, double hh, double r) {
-        double qx = std::abs(x - cx) - (hw - r), qy = std::abs(y - cy) - (hh - r);
-        double ox = std::max(qx, 0.0), oy = std::max(qy, 0.0);
-        return std::hypot(ox, oy) + std::min(std::max(qx, qy), 0.0) - r;
-    };
+    const int W = pw, H = ph;
     std::vector<uint32_t> px(static_cast<size_t>(W) * H);
-    double cx = W / 2.0, cy = H / 2.0;
-    double r = std::min({double(pr), pw / 2.0, ph / 2.0});
-    for (int y = 0; y < H; y++)
-        for (int x = 0; x < W; x++) {
-            double fx = x + 0.5, fy = y + 0.5;
-            double cov = std::clamp(0.5 - sdf(fx, fy, cx, cy, pw / 2.0, ph / 2.0, r), 0.0, 1.0);
-            px[static_cast<size_t>(y) * W + x] = (uint32_t(std::lround(cov * 255)) << 24) | 0xFFFFFF;
-        }
+    fill_rounded_rect_mask(px.data(), W, H, pr);
     SDL_Texture *t = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, W, H);
     if (!t) return nullptr;
     if (SDL_UpdateTexture(t, nullptr, px.data(), W * 4) != 0) {

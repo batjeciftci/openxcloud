@@ -62,6 +62,7 @@
 #include "core/application/hud_format.hpp"
 #include "core/application/navigation.hpp"
 #include "core/application/preview_identity.hpp"
+#include "core/application/remote_pad.hpp"
 #include "core/application/session_use_case.hpp"
 #include "core/application/shell_focus.hpp"
 #include "core/application/stream_profile.hpp"
@@ -364,9 +365,8 @@ private:
     bool pip_live_ = false;
     bool pip_paused_ = false;
     int settings_focus_ = 0;
-    static constexpr auto kMinHold = std::chrono::milliseconds(150);
-    uint16_t pad_buttons_ = 0, pending_release_ = 0;
-    std::chrono::steady_clock::time_point pressed_at_[16]{};
+    application::RemotePad remote_pad_;
+    uint16_t pad_buttons_ = 0;
     bool menu_open_ = false;
     int menu_focus_ = 0;
     bool drew_stream_menu_ = false;
