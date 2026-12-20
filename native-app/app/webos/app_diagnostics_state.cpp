@@ -532,7 +532,7 @@ ports::DiagnosticState App::build_diagnostics_state() {
 
     auto &upv = st.update;
     upv.current_version = current_version_;
-    upv.auto_check = !kPreviewBuild;
+    upv.auto_check = true;
     upv.checking = update_check_running_.load() || update_dialog_ == screens::update_dialog::kChecking;
     upv.dialog = update_dialog_name(update_dialog_);
     upv.latest_version = update_latest_version_;

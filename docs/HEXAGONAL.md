@@ -65,7 +65,7 @@ app/{webos,host,preview}           composition roots and loops
 | Window/gamepad hint | `SdlWindow : WindowPort`; `cloudgame_active` only on webOS >= 8.3 while streaming |
 | Media | `Ss4sSink : MediaSinkPort` with `AudioDecoder : AudioDecoderPort`; H.264 to SS4S/NDL, Opus to PCM |
 | Artwork | `ArtService` over `XboxArtworkClient : ArtworkPort` and `CurlHttpClient` |
-| Updates | `HomebrewUpdateClient : UpdatePort` over the fixed release manifest; pure decision in `core/application/update_check.*`; release-page URL only from validated version |
+| Updates | `HomebrewUpdateClient : UpdatePort` over the fixed manifest for the installed channel; pure decision in `core/application/update_check.*`; channel page URL only from validated fixed policy |
 | Diagnostics | `LocalDiagnostics : DiagnosticsPort` on `$HOME/conf/diagnostics.sock`, debug-only virtual input and capture hooks |
 | Input | `adapters/input/remote` and `EvdevGamepad` callbacks owned by the app loop |
 
@@ -89,7 +89,7 @@ Known partial boundaries:
 | `xc_core` | stdlib | pure domain/application; include path only `core/`; runs boundary check |
 | `xc_storage_file` | `xc_core` | atomic file storage, settings JSON; JSON include internal |
 | `xc_protocol_xbox` | `xc_core`, curl, Threads | wire parsers/clients; owns JSON include path |
-| `xc_update` | `xc_core`, curl | fixed release manifest fetch/parser; no account data |
+| `xc_update` | `xc_core`, curl | fixed channel manifest fetch/parser; no account data |
 | `xc_transport_webrtc` | `xc_core`, `xc_protocol_xbox`, libdatachannel, Opus | allowed wire-helper edge; peer, RTP, audio, session bridge |
 | `xc_diagnostics_local` | `xc_core`, Threads | Unix socket, ring, protocol; no SDL/network |
 | `xc_input_evdev` / `xc_input_virtual` | `xc_core` | raw input and debug virtual queue |

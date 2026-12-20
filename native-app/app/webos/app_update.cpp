@@ -88,7 +88,7 @@ void App::start_update_check(bool automatic) {
     update_thread_ = std::thread([this, automatic] {
         application::UpdateCheckResult result;
         try {
-            result = application::check_for_update(update_port_, current_version_);
+            result = application::check_for_update(update_port_, current_version_, update_channel());
         } catch (const std::exception &e) {
             result.status = application::UpdateCheckStatus::Error;
             result.error_code = "update.exception";
@@ -157,7 +157,6 @@ void App::maybe_auto_update_check() {
     application::UpdateAutoCheckGate gate;
     {
         std::lock_guard<std::mutex> lock(m_);
-        gate.preview_build = kPreviewBuild;
         gate.already_attempted = auto_update_attempted_;
         gate.check_in_flight = update_check_running_.load();
         gate.home_screen = screen_ == Screen::Home;

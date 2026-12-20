@@ -29,12 +29,13 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 - Documentation, READMEs, PR/MR templates and repository guides were condensed to plain
   reference material. Microsoft/Xbox account authentication is described only as a required
   service flow, not as a feature or selling point.
-- Automatic update checks are now always enabled in release builds and cannot be disabled: the
-  Automatic update check setting row was removed and legacy `auto_update_check` settings are
-  ignored. The check still runs at most once per app session after Home is idle with no active
-  streaming/PiP session, busy screen, overlay or dialog, stays notify-only with a toast once per
-  available version, and remains disabled in preview builds. Manual Check for updates is
-  unchanged.
+- Automatic update checks are now always enabled in both release and preview builds and cannot
+  be disabled: the Automatic update check setting row was removed and legacy
+  `auto_update_check` settings are ignored. Release builds check the fixed release manifest and
+  package id; preview builds check the fixed preview-channel manifest and preview id. Checks
+  run at most once per app session after Home is idle with no active streaming/PiP session,
+  busy screen, overlay or dialog, stay notify-only with a toast once per available version,
+  and never download or install. Manual Check for updates checks the same channel manifest.
 - Adaptive bitrate now evaluates every second instead of every three seconds, cuts 35% on loss
   or delivery stalls, lowers the Auto floor from 2.5 to 1 Mbit/s, and bounds reductions by the
   measured delivered throughput. Recovered or reordered RTP gaps no longer count as loss;

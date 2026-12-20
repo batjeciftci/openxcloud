@@ -77,7 +77,7 @@ next patch tag.
   metadata keeps the numeric target version; the `-preview-...` suffix goes only in the IPK
   filename and on-screen watermark.
 - Preview builds compile `XC_PREVIEW_BUILD=1`: placeholder profile/console identity for
-  PII-free preview UI, automatic update checks disabled and separate preview `conf/`.
+  PII-free preview UI, preview-channel update checks and separate preview `conf/`.
 - `tools/make-homebrew.sh` default mode validates and emits only the release id and rejects
   `.preview` IPKs. `--preview` accepts only preview IPKs, rejects release IPKs, uses the
   ribbon icon and emits `preview_full_description.html`.
@@ -101,13 +101,15 @@ next patch tag.
   `rootRequired: false`).
 - Release manifest fields: `version`, `ipkUrl`, `ipkHash.sha256`, `ipkSize`, `installedSize`,
   `iconUri`, `sourceUrl` and `fullDescriptionUrl` must match the published release assets.
-- In-app updates are notify-only. Manual Check for updates reads the fixed Homebrew release
-  manifest, selects only `io.github.batjeciftci.openxcloud`, and compares strict numeric
-  versions. A newer release can open the validated release page; it never downloads or
-  installs.
-- Automatic checks are always enabled in release builds (not disableable) and disabled in
-  preview builds. They run at most once per session after Home is idle with no active
-  stream/PiP, busy screen, overlay or dialog, never open a dialog and toast once per version.
+- In-app updates are notify-only. Manual Check for updates reads the fixed manifest for the
+  installed channel and compares strict numeric versions. Release builds select only
+  `io.github.batjeciftci.openxcloud` from the release manifest; preview builds select only
+  `io.github.batjeciftci.openxcloud.preview` from the preview manifest. A newer build can open
+  the validated release tag page (release) or the fixed preview release page (preview); it
+  never downloads or installs.
+- Automatic checks are always enabled in both channels (not disableable). They run at most once
+  per session after Home is idle with no active stream/PiP, busy screen, overlay or dialog,
+  never open a dialog and toast once per version.
 - Update checks send no tokens, account data, device IDs or query secrets and never open
   URLs from remote JSON.
 - Settings/tokens live in the app's `conf/`; settings format changes must remain backwards

@@ -11,9 +11,10 @@ namespace xs::update {
 constexpr const char *kReleasePackageId = "io.github.batjeciftci.openxcloud";
 constexpr const char *kPreviewPackageId = "io.github.batjeciftci.openxcloud.preview";
 
-// Selects exactly the release package id and reads manifest.version. The preview package id
-// and unknown packages are ignored; malformed JSON/shape returns update.parse; a missing release
-// package returns update.not_found.
-Result<ports::LatestRelease> parse_homebrew_apps_json(const std::string &body);
+// selects exactly the channel package id selected by `channel` and reads manifest.version.
+// The other channel package and unknown packages are ignored; malformed JSON/shape returns
+// update.parse; a missing requested package returns update.not_found.
+Result<ports::LatestRelease> parse_homebrew_apps_json(
+    const std::string &body, ports::UpdateChannel channel = ports::UpdateChannel::Release);
 
 }  // namespace xs::update

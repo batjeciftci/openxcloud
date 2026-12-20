@@ -94,9 +94,9 @@ credentials from the app's private `conf/` directory.
 - Authentication, catalog, artwork, cloud streams and Remote Play connect to Microsoft/Xbox
   endpoints.
 - Remote Play WebRTC uses public STUN servers (Google and Cloudflare).
-- Update checks read the fixed Homebrew release manifest from GitHub and send no account data
-  or device identifiers. Release builds check automatically once per session after Home is
-  idle; preview builds disable automatic checks.
+- Update checks read the fixed manifest for the installed channel (release or preview) from
+  GitHub and send no account data or device identifiers. Both channels check automatically once
+  per session after Home is idle and update through Homebrew Channel.
 - Debug logging and the local diagnostics bridge are opt-in (`conf/debug` or `XS_DEBUG=1`) and
   use an app-private Unix socket only. See [docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md).
 

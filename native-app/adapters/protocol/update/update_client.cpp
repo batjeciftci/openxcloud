@@ -46,7 +46,8 @@ Result<ports::LatestRelease> HomebrewUpdateClient::fetch_latest_release() {
     headers = curl_slist_append(headers, "Accept: application/json");
     headers = curl_slist_append(headers, "User-Agent: OpenXCloud-Updater");
     BodyBuffer body;
-    curl_easy_setopt(curl, CURLOPT_URL, kHomebrewAppsUrl);
+    curl_easy_setopt(curl, CURLOPT_URL,
+                     channel_ == ports::UpdateChannel::Preview ? kPreviewAppsUrl : kHomebrewAppsUrl);
     curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &body);
@@ -74,7 +75,7 @@ Result<ports::LatestRelease> HomebrewUpdateClient::fetch_latest_release() {
     curl_easy_cleanup(curl);
     if (rc != CURLE_OK || body.overflow) return failure("update.network");
     if (status < 200 || status >= 300) return failure("update.http");
-    return parse_homebrew_apps_json(body.bytes);
+    return parse_homebrew_apps_json(body.bytes, channel_);
 }
 
 }  // namespace xs::update

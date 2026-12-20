@@ -21,7 +21,7 @@ boundaries (see [`docs/HEXAGONAL.md`](../docs/HEXAGONAL.md)).
 | `core/ports/` | Port interfaces for auth, catalog, session, transport, media, input, storage, HTTP, clock, log, artwork, diagnostics and updates |
 | `core/application/` | Pure use cases and policy: catalog/filter/scroll math, focus/navigation, stream metrics, network/media/settings policy, update decision, toast queue, diagnostics redaction |
 | `adapters/protocol/xbox/` | Auth, catalog, artwork, curl HTTP, wire parsers, endpoints, SDP/ICE/control envelopes |
-| `adapters/protocol/update/` | Homebrew manifest parser and release check client |
+| `adapters/protocol/update/` | Homebrew channel manifest parser and update client |
 | `adapters/transport/webrtc/` | libdatachannel stream, data channels, RTP recovery, Opus decoder, session adapter |
 | `adapters/platform/webos/` | SS4S/NDL sink, SDL window, capability/network probes, Luna/Bluetooth helpers |
 | `adapters/platform/posix/` | Clock and log ring |
@@ -75,8 +75,8 @@ cmake --build build/host --target xcloud-native-host
   `PREVIEW_BUILD=1` and legacy `<version>-preview` are accepted.
 - Preview stages the `.preview` app id/title and the ribbon assets in `tools/preview/` for
   both icons, the monochrome white in-app logo and splash. It compiles `XC_PREVIEW_BUILD=1`
-  (placeholder profile/console identity, automatic update checks off), draws the per-screen
-  `PREVIEW <label>` watermark and keeps preview `$HOME/conf` separate.
+  (placeholder profile/console identity, preview-channel update checks) and draws the
+  per-screen `PREVIEW <label>` watermark with separate preview `$HOME/conf`.
 - Appinfo/package metadata stays numeric because webOS rejects hyphenated prerelease versions
   in metadata. Suffixes (`-preview-YYYYMMDD-HHMMSS` or `PREVIEW_SUFFIX`) go only in the IPK
   filename and watermark. Release assets, `appinfo.json`, `VERSION` and Homebrew manifests
@@ -177,9 +177,10 @@ webosbrew/SDL-webOS 2.30.12-webos.5, stb, Nayuki qrcodegen v1.8.0.
   `nl`, `tr`, `fr`, `de`, `es`, `it`, `pt`, `pl`, `ru`, with English fallback.
 - Settings (`conf/settings.json`, atomic JSON): video quality/frame rate/bitrate/codec/audio
   buffer, cloud region, IPv6, stream language, HUD/logs, controller layout/deadzone and
-  update checks. Release automatic update checks run at most once per session after Home is
-  idle, never open dialogs and toast once per version; preview builds disable them. Checks
-  read only the fixed release manifest and release id, and never download or install.
+  update checks. Automatic update checks run at most once per session after Home is idle in
+  both channels, never open dialogs and toast once per version. Release builds read the fixed
+  release manifest and release id; preview builds read the fixed preview manifest and preview
+  id. They open only the fixed channel page URL and never download or install.
 - Navigation: Guide/brand button, centered Home/Consoles/Library header, controllers and
   profile avatar. LB/RB cycles header/categories; Back closes overlays/returns; Search rows
   open Library search with keyboard focus.

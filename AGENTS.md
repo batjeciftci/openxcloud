@@ -167,12 +167,13 @@ device test unless you actually ran it.
   `docs/DIAGNOSTICS.md`.
 - Never embed a GitHub token or credentials in the client. Future crash reporting must be
   opt-in and go through a proxy/GitHub App, not a client-side secret.
-- Update checking is notify-only: manual Check for updates plus an automatic check that is
-  always enabled in release builds (not disableable) at most once per app session after Home is
-  idle with no active streaming/PiP session, and always disabled in preview builds. Never
-  self-download or self-install, never send tokens/account data/device IDs/query secrets, fetch
-  only the fixed Homebrew release manifest, and open only release page URLs constructed from a
-  validated version (never URLs supplied by remote JSON).
+- Update checking is notify-only in both channels: manual Check for updates plus an automatic
+  check (not disableable) at most once per app session after Home is idle with no active
+  streaming/PiP session. Release builds read the fixed release Homebrew manifest and select the
+  release package id; preview builds read the fixed preview-channel manifest and select the
+  preview package id. Never self-download or self-install, never send tokens/account data/device
+  IDs/query secrets, and open only the fixed channel page URL (release tag from a validated
+  version, or the fixed preview release page), never URLs supplied by remote JSON.
 - Report vulnerabilities privately per `SECURITY.md`.
 
 ## Versioning, releases and Homebrew

@@ -157,7 +157,7 @@ int main(int argc, char *argv[]) {
         XboxArtworkClient artwork_client(http_client);
         StreamSessionAdapter stream_adapter(auth_client, sink);
         application::SessionUseCase session_use_case(stream_adapter, stream_adapter, stream_adapter);
-        update::HomebrewUpdateClient update_client(ca_bundle);
+        update::HomebrewUpdateClient update_client(ca_bundle, update_channel());
         PosixClock clock;
 
         ui::Ui ui(window.renderer(), {"/usr/share/fonts", home + "/fonts"});

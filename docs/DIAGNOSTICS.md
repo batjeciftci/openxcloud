@@ -85,8 +85,8 @@ the webOS capture service for `--mode full`; a `.bmp` path keeps the raw readbac
   `console:*`, `featured:*`, `filter:*`, `guide:*`, `profile:*`, `category:*`, `setting:*`,
   `key:*`, `pair:*`, `menu:*`, `dialog:*`, `action:*`). Only viewport Library cards and the
   active Settings category are listed.
-- `settings` values, `update` fields (`auto_check` false in preview, dialog/checking/latest/
-  toast state), `stream` flags and RTP/audio stats, `input`, `signin` waiting state (never the
+- `settings` values, `update` fields (`auto_check`, dialog/checking/latest/toast state),
+  `stream` flags and RTP/audio stats, `input`, `signin` waiting state (never the
   device code, URI or QR data), `search` query/result/scroll state, `pair` and `device`.
   `stream.background` reflects the paused media gate; `stream.pip_live` and
   `stream.pip_paused` distinguish live PiP from the paused fallback.

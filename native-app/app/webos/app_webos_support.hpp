@@ -14,6 +14,7 @@
 #include "core/ports/media_ports.hpp"
 #include "core/ports/storage_port.hpp"
 #include "core/ports/transport_port.hpp"
+#include "core/ports/update_port.hpp"
 
 namespace xs::webos::app_detail {
 
@@ -23,6 +24,10 @@ constexpr bool kPreviewBuild =
 #else
     false;
 #endif
+
+constexpr ports::UpdateChannel update_channel() {
+    return kPreviewBuild ? ports::UpdateChannel::Preview : ports::UpdateChannel::Release;
+}
 
 unsigned library_facet_bit(int facet);
 const char *library_facet_slug(int facet);

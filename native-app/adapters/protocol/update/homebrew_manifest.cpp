@@ -21,18 +21,22 @@ Result<ports::LatestRelease> not_found_error() {
 
 }  // namespace
 
-Result<ports::LatestRelease> parse_homebrew_apps_json(const std::string &body) {
+Result<ports::LatestRelease> parse_homebrew_apps_json(const std::string &body, ports::UpdateChannel channel) {
     const json root = json::parse(body, nullptr, false);
     if (root.is_discarded() || !root.is_object()) return parse_error();
     const auto packages = root.find("packages");
     if (packages == root.end() || !packages->is_array()) return parse_error();
+    const std::string target =
+        channel == ports::UpdateChannel::Preview ? kPreviewPackageId : kReleasePackageId;
+    const std::string ignored =
+        channel == ports::UpdateChannel::Preview ? kReleasePackageId : kPreviewPackageId;
     for (const auto &package : *packages) {
         if (!package.is_object()) return parse_error();
         const auto id = package.find("id");
         if (id == package.end() || !id->is_string()) return parse_error();
         const std::string package_id = id->get<std::string>();
-        if (package_id == kPreviewPackageId) continue;  // preview app is never the release lookup target
-        if (package_id != kReleasePackageId) continue;
+        if (package_id == ignored) continue;
+        if (package_id != target) continue;
         const auto manifest = package.find("manifest");
         if (manifest == package.end() || !manifest->is_object()) return parse_error();
         const auto version = manifest->find("version");

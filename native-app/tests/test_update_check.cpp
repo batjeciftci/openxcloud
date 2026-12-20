@@ -102,6 +102,11 @@ static void test_version_parsing_and_compare() {
     CHECK(!is_release_page_url("http://github.com/batjeciftci/openxcloud/releases/tag/v0.2.10"));
     CHECK(!is_release_page_url("https://github.com/batjeciftci/openxcloud/releases/tag/v0.2.10?x=1"));
     CHECK(!is_release_page_url("https://github.com/batjeciftci/openxcloud/releases/tag/v0.2.02"));
+    const std::string preview_page = "https://github.com/batjeciftci/openxcloud/releases/tag/preview";
+    CHECK_EQ(release_page_url("0.4.3", ports::UpdateChannel::Preview), preview_page);
+    CHECK(release_page_url("bad", ports::UpdateChannel::Preview).empty());
+    CHECK(is_release_page_url(preview_page));
+    CHECK(!is_release_page_url(preview_page + "/extra"));
 }
 
 static void test_update_decisions_and_port_mapping() {
@@ -114,6 +119,12 @@ static void test_update_decisions_and_port_mapping() {
     CHECK_EQ(newer.info.latest_version, std::string("0.2.10"));
     CHECK_EQ(newer.info.release_url,
              std::string("https://github.com/batjeciftci/openxcloud/releases/tag/v0.2.10"));
+
+    const std::string preview_page = "https://github.com/batjeciftci/openxcloud/releases/tag/preview";
+    auto preview_newer = evaluate_update("0.4.2", "0.4.3", ports::UpdateChannel::Preview);
+    CHECK(preview_newer.status == UpdateCheckStatus::Available);
+    CHECK_EQ(preview_newer.info.latest_version, std::string("0.4.3"));
+    CHECK_EQ(preview_newer.info.release_url, preview_page);
 
     auto same = evaluate_update("0.2.1", "v0.2.1");
     CHECK(same.status == UpdateCheckStatus::UpToDate);
@@ -140,6 +151,12 @@ static void test_update_decisions_and_port_mapping() {
     CHECK(ok.status == UpdateCheckStatus::Available);
     CHECK_EQ(port.calls, 1);
 
+    FakeUpdatePort preview_port;
+    preview_port.version = "0.4.3";
+    auto preview_ok = check_for_update(preview_port, "0.4.2", ports::UpdateChannel::Preview);
+    CHECK(preview_ok.status == UpdateCheckStatus::Available);
+    CHECK_EQ(preview_ok.info.release_url, preview_page);
+
     FakeUpdatePort network;
     network.error = DomainError{"update.network", "update.network"};
     auto failed = check_for_update(network, "0.2.1");
@@ -161,9 +178,6 @@ static void test_auto_check_gate() {
     gate.home_idle = true;
     CHECK(should_start_auto_update_check(gate));
 
-    auto preview = gate;
-    preview.preview_build = true;
-    CHECK(!should_start_auto_update_check(preview));
     auto attempted = gate;
     attempted.already_attempted = true;
     CHECK(!should_start_auto_update_check(attempted));
@@ -241,6 +255,9 @@ static void test_homebrew_manifest_fixtures() {
     auto parsed = parse_homebrew_apps_json(valid);
     CHECK(parsed.ok());
     CHECK_EQ(parsed->version, std::string("0.2.10"));
+    auto parsed_preview = parse_homebrew_apps_json(valid, ports::UpdateChannel::Preview);
+    CHECK(parsed_preview.ok());
+    CHECK_EQ(parsed_preview->version, std::string("9.9.9"));
 
     const char *preview_only = R"({
       "packages": [{"id": "io.github.batjeciftci.openxcloud.preview",
@@ -249,6 +266,16 @@ static void test_homebrew_manifest_fixtures() {
     auto preview = parse_homebrew_apps_json(preview_only);
     CHECK(!preview.ok());
     CHECK_EQ(preview.error().code, std::string("update.not_found"));
+    auto preview_selected = parse_homebrew_apps_json(preview_only, ports::UpdateChannel::Preview);
+    CHECK(preview_selected.ok());
+    CHECK_EQ(preview_selected->version, std::string("0.2.2"));
+
+    const char *release_only = R"({
+      "packages": [{"id": "io.github.batjeciftci.openxcloud",
+                    "manifest": {"version": "0.2.10"}}]
+    })";
+    CHECK_EQ(parse_homebrew_apps_json(release_only, ports::UpdateChannel::Preview).error().code,
+             std::string("update.not_found"));
 
     const char *malformed = "{not json";
     auto bad_json = parse_homebrew_apps_json(malformed);
@@ -321,6 +348,19 @@ static void test_homebrew_manifest_fixtures() {
     })";
     CHECK_EQ(parse_homebrew_apps_json(preview_malformed_only).error().code,
              std::string("update.not_found"));
+    CHECK_EQ(parse_homebrew_apps_json(preview_malformed_only, ports::UpdateChannel::Preview).error().code,
+             std::string("update.parse"));
+
+    const char *release_malformed_ignored = R"({
+      "packages": [
+        {"id": "io.github.batjeciftci.openxcloud", "manifest": "not-an-object"},
+        {"id": "io.github.batjeciftci.openxcloud.preview", "manifest": {"version": "0.4.3"}}
+      ]
+    })";
+    auto ignored_release =
+        parse_homebrew_apps_json(release_malformed_ignored, ports::UpdateChannel::Preview);
+    CHECK(ignored_release.ok());
+    if (ignored_release.ok()) CHECK_EQ(ignored_release->version, std::string("0.4.3"));
 
     // Prerelease channel versions are parsed raw and rejected by the pure update decision.
     const char *prerelease = R"({
