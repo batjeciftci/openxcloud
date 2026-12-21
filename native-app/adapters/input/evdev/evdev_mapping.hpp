@@ -24,7 +24,8 @@ AxisSpec make_axis_spec(int minimum, int maximum, int current, int flat = 0);
 // maps to 0, flat-adjusted slope, clamped endpoints.
 int16_t normalize_stick(const AxisSpec &axis, int raw);
 
-// Official Gamepad API AxisToButton*(65535) equivalent over rest..maximum; no release zone.
+// Official Gamepad API mapping: joydev-corrected axis through Chromium AxisToButton, then *65535
+// truncating to [0, 65535], including the kernel flat deadband.
 uint16_t normalize_trigger(const AxisSpec &axis, int raw);
 
 // Analog trigger axes win over duplicate digital trigger bits some drivers expose.

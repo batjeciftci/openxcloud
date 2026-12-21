@@ -558,6 +558,88 @@ void test_bounded_nack_retries_and_expiry() {
     CHECK_EQ(snap.reorder_buffer, uint32_t(1));
 }
 
+void test_watchdog_skips_all_expired_gaps_with_buffered_packets() {
+    using Clock = std::chrono::steady_clock;
+    int64_t fake_ms = 1000;
+    RtpRecovery::Config cfg;
+    cfg.max_wait = std::chrono::milliseconds(60);
+    cfg.nack_retry = std::chrono::milliseconds(20);
+    cfg.max_nacks = 2;
+    cfg.max_queue_packets = 8;
+    cfg.max_missing_packets = 16;
+    cfg.now_fn = [&fake_ms] { return Clock::time_point(std::chrono::milliseconds(fake_ms)); };
+    RtpRecovery recovery(cfg);
+    int losses = 0;
+    recovery.on_loss([&] { losses++; });
+    SentCapture sent;
+    const rtc::message_callback send = sent.callback();
+
+    // Repro: 10 released, then 12 and 16 leave gaps {11}, {13,14,15} with buffered {12,16}.
+    fake_ms = 1000;
+    CHECK_EQ(feed(recovery, send, make_rtp(10, 99)).size(), 1u);
+    fake_ms = 1010;
+    CHECK(feed(recovery, send, make_rtp(12, 99)).empty());
+    fake_ms = 1020;
+    CHECK(feed(recovery, send, make_rtp(16, 99)).empty());
+    CHECK_EQ(recovery.stats().missing.load(), uint64_t(4));
+    RecoverySnapshot snap = recovery.snapshot(1020);
+    CHECK_EQ(snap.reorder_buffer, uint32_t(2));
+    CHECK_EQ(snap.pending_missing, uint32_t(4));
+    CHECK_EQ(recovery.next_deadline_ms(1020), int64_t(1030));  // NACK retry for gap 11
+
+    // Gap 11 expires at 1070, later gaps at 1080. First tick skips only 11, keeps 12/16 and
+    // schedules the later missing entries even though next_ is now buffered and NACKs are done.
+    fake_ms = 1075;
+    recovery.tick(1075);
+    CHECK_EQ(recovery.stats().lost.load(), uint64_t(1));
+    CHECK_EQ(recovery.stats().plis.load(), uint64_t(1));
+    CHECK_EQ(losses, 1);
+    snap = recovery.snapshot(1075);
+    CHECK_EQ(snap.reorder_buffer, uint32_t(2));
+    CHECK_EQ(snap.pending_missing, uint32_t(3));
+    CHECK_EQ(snap.holds.holds, uint64_t(1));
+    CHECK_EQ(snap.holds.nack_exhausted, uint64_t(1));
+    CHECK_EQ(snap.holds.last_hold_ms, 65u);
+    CHECK_EQ(recovery.next_deadline_ms(1075), int64_t(1080));
+
+    // Later gaps expire without any incoming packets; all are removed, buffered packets kept,
+    // PLI stays rate-limited and hold/lost stats cover every skipped gap.
+    fake_ms = 1080;
+    recovery.tick(1080);
+    CHECK_EQ(recovery.stats().lost.load(), uint64_t(4));
+    CHECK_EQ(recovery.stats().plis.load(), uint64_t(1));
+    CHECK_EQ(losses, 2);
+    snap = recovery.snapshot(1080);
+    CHECK_EQ(snap.reorder_buffer, uint32_t(2));
+    CHECK_EQ(snap.pending_missing, uint32_t(0));
+    CHECK_EQ(snap.holds.holds, uint64_t(4));
+    CHECK_EQ(snap.holds.nack_exhausted, uint64_t(4));
+    CHECK_EQ(snap.holds.recovered, uint64_t(0));
+    CHECK_EQ(snap.holds.wait_expired, uint64_t(0));
+    CHECK_EQ(snap.holds.memory_bound, uint64_t(0));
+    CHECK_EQ(snap.holds.last_hold_ms, 60u);
+    CHECK_EQ(snap.holds.max_hold_ms, 65u);
+    CHECK_EQ(recovery.next_deadline_ms(1080), int64_t(-1));
+
+    // More silence is a no-op; no duplicate PLI/NACK.
+    const size_t rtcp_before = sent.messages.size();
+    recovery.tick(1500);
+    CHECK_EQ(sent.messages.size(), rtcp_before);
+    CHECK_EQ(recovery.stats().plis.load(), uint64_t(1));
+
+    // Next incoming packet releases the retained 12 and 16 in sequence order together with 17.
+    fake_ms = 1090;
+    auto released = feed(recovery, send, make_rtp(17, 99));
+    CHECK_EQ(released.size(), 3u);
+    CHECK_EQ(rtp_seq(released[0]), 12u);
+    CHECK_EQ(rtp_seq(released[1]), 16u);
+    CHECK_EQ(rtp_seq(released[2]), 17u);
+    CHECK_EQ(recovery.stats().packets.load(), uint64_t(4));
+    CHECK_EQ(recovery.stats().lost.load(), uint64_t(4));
+    CHECK_EQ(recovery.snapshot(1090).reorder_buffer, uint32_t(0));
+    CHECK_EQ(recovery.next_deadline_ms(1090), int64_t(-1));
+}
+
 }  // namespace
 
 int main() {
@@ -566,6 +648,7 @@ int main() {
     test_recovery_hold_metrics();
     test_reordering_rtx_and_wrap();
     test_watchdog_expiry_keeps_later_packets();
+    test_watchdog_skips_all_expired_gaps_with_buffered_packets();
     test_bounded_nack_retries_and_expiry();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

@@ -121,22 +121,20 @@ void RtpRecovery::tick(int64_t now_ms) {
 int64_t RtpRecovery::next_deadline_ms(int64_t now_ms) const {
     std::lock_guard<std::mutex> lock(mutex_);
     if (paused_ || !started_ || missing_.empty()) return -1;
-    const auto wait = timing();
+    const application::RecoveryTiming wait = timing();
+    const bool over_memory = buffer_.size() > config_.max_queue_packets ||
+                             missing_.size() > config_.max_missing_packets;
+    if (over_memory) return now_ms;
     int64_t best = std::numeric_limits<int64_t>::max();
     for (const auto &[seq, miss] : missing_) {
-        if (miss.nacks >= wait.max_nacks) continue;
-        int64_t due = steady_ms(miss.last_nack) + static_cast<int64_t>(wait.nack_retry_ms);
-        if (due < now_ms) due = now_ms;
-        best = std::min(best, due);
-    }
-    auto next_missing = missing_.find(next_);
-    if (next_missing != missing_.end()) {
-        const bool over_memory = buffer_.size() > config_.max_queue_packets ||
-                                 missing_.size() > config_.max_missing_packets;
-        if (over_memory) return now_ms;
-        int64_t due = steady_ms(next_missing->second.first) + static_cast<int64_t>(wait.max_wait_ms);
-        if (due < now_ms) due = now_ms;
-        best = std::min(best, due);
+        if (miss.nacks < wait.max_nacks) {
+            int64_t due = steady_ms(miss.last_nack) + static_cast<int64_t>(wait.nack_retry_ms);
+            if (due < now_ms) due = now_ms;
+            best = std::min(best, due);
+        }
+        int64_t expiry = steady_ms(miss.first) + static_cast<int64_t>(wait.max_wait_ms);
+        if (expiry < now_ms) expiry = now_ms;
+        best = std::min(best, expiry);
     }
     return best == std::numeric_limits<int64_t>::max() ? -1 : best;
 }
@@ -269,6 +267,25 @@ void RtpRecovery::finish_hold_locked(clock_type::time_point now, HoldEnd end) {
     hold_start_ = {};
 }
 
+void RtpRecovery::expire_gap_hold_locked(int64_t seq, const Missing &missing, clock_type::time_point now,
+                                         const application::RecoveryTiming &wait, bool over_memory) {
+    const HoldEnd end = hold_end_reason(missing, wait, over_memory);
+    if (hold_active_ && hold_seq_ == seq) {
+        finish_hold_locked(now, end);
+        return;
+    }
+    const bool saved_active = hold_active_;
+    const int64_t saved_seq = hold_seq_;
+    const clock_type::time_point saved_start = hold_start_;
+    hold_active_ = true;
+    hold_seq_ = seq;
+    hold_start_ = missing.first;
+    finish_hold_locked(now, end);
+    hold_active_ = saved_active;
+    hold_seq_ = saved_seq;
+    hold_start_ = saved_start;
+}
+
 void RtpRecovery::cancel_hold_locked() {
     hold_active_ = false;
     hold_seq_ = 0;
@@ -323,10 +340,10 @@ bool RtpRecovery::release_in_order_locked(clock_type::time_point now, const appl
 }
 
 // Media-silence watchdog: no incoming packet vector exists here to hand released packets to
-// the depacketizer. Retry NACKs while the gap is still within its wait window; when the next
-// missing sequence expires (or memory is over bound), skip only that gap and keep later buffered
-// packets and ordering intact for the next incoming call, then request a fresh IDR. Bounded by
-// missing_ (<= max_missing_packets) and buffer_ (<= max_queue_packets).
+// the depacketizer. Retry NACKs while gaps are still within their wait windows; when any
+// missing gap expires (or memory is over bound), skip all expired gaps while keeping later
+// buffered packets and ordering intact for the next incoming call, then request a fresh IDR.
+// Bounded by missing_ (<= max_missing_packets) and buffer_ (<= max_queue_packets).
 void RtpRecovery::tick_locked(int64_t now_ms, const rtc::message_callback &send) {
     if (!send || paused_ || !started_ || missing_.empty()) return;
     const auto now = clock_type::time_point(std::chrono::milliseconds(now_ms));
@@ -339,27 +356,30 @@ void RtpRecovery::tick_locked(int64_t now_ms, const rtc::message_callback &send)
     }
     const auto max_wait = std::chrono::milliseconds(wait.max_wait_ms);
     bool gave_up = false;
-    while (true) {
-        auto miss = missing_.find(next_);
-        if (miss == missing_.end()) {
-            if (!buffer_.empty() && next_ < buffer_.begin()->first) next_ = buffer_.begin()->first;
-            break;
-        }
+    for (auto it = missing_.begin(); it != missing_.end();) {
         const bool over_memory = buffer_.size() > config_.max_queue_packets ||
                                  missing_.size() > config_.max_missing_packets;
-        if (!over_memory && now - miss->second.first < max_wait) break;
-        start_hold_locked(next_, miss->second.first);
-        finish_hold_locked(now, hold_end_reason(miss->second, wait, over_memory));
-        missing_.erase(miss);
+        if (!over_memory && now - it->second.first < max_wait) {
+            ++it;
+            continue;
+        }
+        expire_gap_hold_locked(it->first, it->second, now, wait, over_memory);
+        it = missing_.erase(it);
         stats_.lost++;
         gave_up = true;
-        next_++;
-        if (buffer_.count(next_)) break;  // cannot emit here; next incoming releases in order
     }
-    if (gave_up) {
-        send_pli(send, now);
-        if (on_loss_) on_loss_();
+    if (!gave_up) return;
+    // Keep next_ pointing at the earliest undelivered buffered or still-missing sequence so
+    // subsequent incoming packets release buffered data in order.
+    if (buffer_.find(next_) == buffer_.end() && missing_.find(next_) == missing_.end()) {
+        int64_t candidate = std::numeric_limits<int64_t>::max();
+        if (!buffer_.empty()) candidate = buffer_.begin()->first;
+        if (!missing_.empty()) candidate = std::min(candidate, missing_.begin()->first);
+        if (candidate != std::numeric_limits<int64_t>::max()) next_ = candidate;
+        else if (highest_ >= next_) next_ = highest_ + 1;
     }
+    send_pli(send, now);
+    if (on_loss_) on_loss_();
 }
 
 void RtpRecovery::incoming(rtc::message_vector &messages, const rtc::message_callback &send) {

@@ -101,6 +101,8 @@ private:
     enum class HoldEnd : uint8_t { Recovered, WaitExpired, NackExhausted, MemoryBound, Overdue };
     void start_hold_locked(int64_t seq, Clock::time_point first);
     void finish_hold_locked(Clock::time_point now, HoldEnd end);
+    void expire_gap_hold_locked(int64_t seq, const Missing &missing, Clock::time_point now,
+                                const application::RecoveryTiming &wait, bool over_memory);
     void cancel_hold_locked();
     static HoldEnd hold_end_reason(const Missing &missing, const application::RecoveryTiming &wait,
                                    bool over_memory);

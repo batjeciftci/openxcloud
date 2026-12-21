@@ -314,22 +314,31 @@ static void test_evdev_axis_mapping() {
     CHECK_EQ(evdev::normalize_stick(signed_axis, 32767), int16_t(32767));
     CHECK_EQ(evdev::normalize_stick(signed_axis, -32768), int16_t(-32767));
 
-    // Trigger normalization matches official Gamepad API AxisToButton*(65535): no custom
-    // release zone, truncating linear rest..maximum mapping, rest stays 0.
+    // Trigger normalization matches Chromium joydev-corrected axis + AxisToButton((axis+1)/2)
+    // scaled by 65535 and truncated; DualSense flat=0 center 127 maps to half (32767).
     const evdev::AxisSpec trigger = evdev::make_axis_spec(0, 255, 0);
     CHECK_EQ(evdev::normalize_trigger(trigger, 0), uint16_t(0));
     CHECK_EQ(evdev::normalize_trigger(trigger, 1), uint16_t(257));
-    CHECK_EQ(evdev::normalize_trigger(trigger, 2), uint16_t(514));
-    CHECK_EQ(evdev::normalize_trigger(trigger, 20), uint16_t(5140));
+    CHECK_EQ(evdev::normalize_trigger(trigger, 2), uint16_t(515));
+    CHECK_EQ(evdev::normalize_trigger(trigger, 20), uint16_t(5159));
+    CHECK_EQ(evdev::normalize_trigger(trigger, 127), uint16_t(32767));
+    CHECK_EQ(evdev::normalize_trigger(trigger, 128), uint16_t(33025));
     CHECK_EQ(evdev::normalize_trigger(trigger, 255), uint16_t(65535));
     const evdev::AxisSpec held_trigger = evdev::make_axis_spec(0, 255, 180);
     CHECK_EQ(held_trigger.rest, 0);
-    CHECK(evdev::normalize_trigger(held_trigger, 180) > 0);
+    CHECK_EQ(evdev::normalize_trigger(held_trigger, 180), uint16_t(46441));
     CHECK_EQ(evdev::normalize_trigger(held_trigger, 0), uint16_t(0));
+    const evdev::AxisSpec flat_trigger = evdev::make_axis_spec(0, 255, 0, 15);
+    CHECK_EQ(evdev::normalize_trigger(flat_trigger, 0), uint16_t(0));
+    CHECK_EQ(evdev::normalize_trigger(flat_trigger, 20), uint16_t(1688));
+    for (int raw = 112; raw <= 142; raw++)
+        CHECK_EQ(evdev::normalize_trigger(flat_trigger, raw), uint16_t(32767));
+    CHECK_EQ(evdev::normalize_trigger(flat_trigger, 254), uint16_t(65535));
+    CHECK_EQ(evdev::normalize_trigger(flat_trigger, 255), uint16_t(65535));
     const evdev::AxisSpec signed_trigger = evdev::make_axis_spec(-32768, 32767, 0);
     CHECK_EQ(signed_trigger.rest, 0);
-    CHECK_EQ(evdev::normalize_trigger(signed_trigger, 0), uint16_t(0));
-    CHECK_EQ(evdev::normalize_trigger(signed_trigger, -200), uint16_t(0));
+    CHECK_EQ(evdev::normalize_trigger(signed_trigger, 0), uint16_t(32767));
+    CHECK_EQ(evdev::normalize_trigger(signed_trigger, -200), uint16_t(32567));
     CHECK_EQ(evdev::normalize_trigger(signed_trigger, 32767), uint16_t(65535));
 
     // Raw evdev button/d-pad state maps to the Xbox wire button order for both hid-playstation
@@ -3130,17 +3139,25 @@ static void test_v2_ack_floor_retires_through_frame() {
     pads[0] = pad_with_buttons(GamepadButton::kA | GamepadButton::kB | GamepadButton::kX);
     transport.set_input(pads, 1);
     transport.tick(2002000);
-    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 4u);
-    CHECK_EQ(rd32(fake.last(InputChannel::UnreliableInput), 14), 4u);
+    pads[0] = pad_with_buttons(GamepadButton::kA | GamepadButton::kB | GamepadButton::kX | GamepadButton::kY);
+    transport.set_input(pads, 1);
+    transport.tick(2003000);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 5u);
+    CHECK_EQ(rd32(fake.last(InputChannel::UnreliableInput), 14), 5u);
 
-    // Official ack floor: acking frame 3 retires frames 2 and 3, leaves 4 pending; late 2 is ignored.
+    // Official ackFrame floor: acking frame 3 retires frames 2 and 3, leaves 4 and 5 pending;
+    // late, duplicate and lower ids are ignored. An ack beyond the newest pending frame retires
+    // the whole queue and records the highest retired frame id.
     CHECK(transport.acknowledge(3u));
     CHECK(!transport.acknowledge(2u));
-    CHECK(!transport.acknowledge(99u));
+    CHECK(!transport.acknowledge(3u));
     CHECK(transport.modern_pending_unacked());
-    CHECK_EQ(transport.modern_pending_frame_id(), 4u);
-    CHECK(transport.acknowledge(4u));
+    CHECK_EQ(transport.modern_pending_frame_id(), 5u);
+    CHECK(transport.acknowledge(99u));
     CHECK(!transport.modern_pending_unacked());
+    CHECK_EQ(transport.stats().last_ack_frame_id, 5u);
+    CHECK(!transport.acknowledge(4u));  // at/below acknowledged floor
+    CHECK(!transport.acknowledge(5u));
     CHECK_EQ(transport.stats().reports_acked, uint64_t(3));
 }
 
@@ -3258,6 +3275,34 @@ static void test_physicality_idle_settle_v2_and_legacy() {
         CHECK_EQ(rd32(settled, 30), uint32_t(0));
         CHECK_EQ(transport.next_wake_us(t + InputTransport::kPhysicalitySettleUs),
                  InputTransport::kNoDeadline);
+    }
+
+    // Legacy v1 reports have no physicality field: no idle-settle scheduling or duplicate report.
+    {
+        FakeSend fake;
+        InputTransportConfig cfg;
+        cfg.modern = false;
+        cfg.version = 1;
+        InputTransport transport(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
+        GamepadState pads[4] = {};
+        transport.set_ready(true, channel_set(true, true, false, false));
+        transport.tick(100000);
+        CHECK_EQ(fake.count(InputChannel::Input), 1u);  // initial full state, no metadata on v1
+        CHECK_EQ(fake.last(InputChannel::Input).size(), 1u + 4u + 1u + 15u);
+
+        GamepadState small;
+        small.rx = 1000;
+        pads[0] = small;
+        transport.set_input(pads, 1);
+        const int64_t t = 200000;
+        transport.tick(t);
+        CHECK_EQ(fake.count(InputChannel::Input), 2u);
+        const auto fresh = fake.last(InputChannel::Input);
+        CHECK_EQ(static_cast<int16_t>(rd16(fresh, 13)), int16_t(1000));  // v1: header 5 + count + index + buttons + lx/ly = rx offset 13
+        CHECK_EQ(transport.next_wake_us(t), InputTransport::kNoDeadline);
+        transport.tick(t + InputTransport::kPhysicalitySettleUs);
+        transport.tick(t + 2 * InputTransport::kPhysicalitySettleUs);
+        CHECK_EQ(fake.count(InputChannel::Input), 2u);  // no physicality-only duplicate
     }
 }
 

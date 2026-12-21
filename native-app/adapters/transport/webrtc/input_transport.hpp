@@ -224,6 +224,7 @@ private:
     uint8_t legacy_last_sent_mask_ = 0;
     int64_t legacy_metadata_retry_at_us_ = 0;
     std::deque<LegacyQueuedState> legacy_queue_;
+    uint32_t acknowledged_frame_id_ = 0;
 };
 
 }  // namespace xs

@@ -55,16 +55,13 @@ int16_t normalize_stick(const AxisSpec &axis, int raw) {
 
 uint16_t normalize_trigger(const AxisSpec &axis, int raw) {
     if (!axis.present || axis.maximum <= axis.minimum) return 0;
-    int rest = axis.rest;
-    if (rest < axis.minimum || rest >= axis.maximum) rest = axis.minimum;
-    const int span = axis.maximum - rest;
-    if (span <= 0) return 0;
-    const int v = clamp_int(raw, rest, axis.maximum);
-    if (v <= rest) return 0;
-    // Equivalent to Chromium AxisToButton((axis + 1) / 2) * 65535 for a rest..maximum trigger:
-    // linear, truncating, no release deadzone.
-    int64_t scaled = static_cast<int64_t>(v - rest) * 65535 / span;
-    return static_cast<uint16_t>(std::clamp<int64_t>(scaled, 0, 65535));
+    // Chromium reads the joydev-corrected axis as float/32767, maps it through
+    // AxisToButton((axis + 1) / 2), then the official client multiplies by 65535 and truncates.
+    const float axis_value = static_cast<float>(normalize_stick(axis, raw)) / 32767.0f;
+    const float button_value = (axis_value + 1.0f) / 2.0f;
+    if (button_value < 0.0f) return 0;
+    const double scaled = static_cast<double>(button_value) * 65535.0;
+    return static_cast<uint16_t>(std::clamp(scaled, 0.0, 65535.0));
 }
 
 uint16_t resolve_trigger(uint16_t analog, bool has_axis, bool digital_pressed) {
