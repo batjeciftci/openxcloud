@@ -39,6 +39,34 @@ inline bool v2_pads_share_player_one(bool modern_input, uint8_t pads_mask) {
     return modern_input && present_pad_count(pads_mask) >= 2;
 }
 
+// Effective local co-op mode is what the negotiated channel can actually deliver: legacy maps
+// per-controller slots (true); V2 folds every controller into shared wire slot 0 (false).
+inline bool effective_local_coop(bool modern_input) { return !modern_input; }
+
+inline bool local_coop_forced_v2_shared(bool local_coop_requested, bool modern_input) {
+    return local_coop_requested && modern_input;
+}
+
+inline const char *input_coop_fallback_reason(bool local_coop_requested, bool modern_input) {
+    if (local_coop_requested && modern_input) return "legacy_input_unavailable";
+    if (!local_coop_requested && !modern_input) return "v2_input_unavailable";
+    return "none";
+}
+
+enum class InputCoopNotice : uint8_t { None, SharedPlayerOne, LocalCoopUnavailableV2 };
+
+// Single decision point for the V2 notice to show: forced V2 sharing under a Local co-op request
+// takes precedence even with 0/1 pads; normal shared-Player-1 needs 2+ pads and Local co-op off.
+inline InputCoopNotice input_coop_notice(bool stream_active, bool local_coop_requested, bool modern_input,
+                                         uint8_t pads_mask) {
+    if (!stream_active) return InputCoopNotice::None;
+    if (local_coop_forced_v2_shared(local_coop_requested, modern_input))
+        return InputCoopNotice::LocalCoopUnavailableV2;
+    if (!local_coop_requested && v2_pads_share_player_one(modern_input, pads_mask))
+        return InputCoopNotice::SharedPlayerOne;
+    return InputCoopNotice::None;
+}
+
 // Deterministic single logical pad for V2 slot 0: buttons OR, triggers max, sticks sum clamped.
 // Releases fall out naturally because the aggregate is rebuilt from only present controllers.
 inline GamepadState aggregate_gamepads(const std::array<GamepadState, 4> &pads, uint8_t mask) {

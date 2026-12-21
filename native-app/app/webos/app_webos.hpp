@@ -347,7 +347,7 @@ private:
     Stream *stream_ = nullptr;
     bool stream_modern_input_ = false;
     bool stream_local_coop_ = false;
-    bool coop_share_notice_active_ = false;
+    application::InputCoopNotice active_coop_notice_ = application::InputCoopNotice::None;
     std::atomic<bool> cancel_{false}, quit_{false}, after_cancel_{false}, rejected_{false};
     bool drew_transparent_ = false;
     int drew_idle_ = 0;

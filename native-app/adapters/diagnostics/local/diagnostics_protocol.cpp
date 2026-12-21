@@ -484,7 +484,9 @@ std::string json_state(const ports::DiagnosticState &s) {
         input += join_field("aggregation", json_quote(s.input.aggregation), f);
         input += join_field("physical_pads", std::to_string(s.input.physical_pads), f);
         input += join_field("local_coop", json_bool(s.input.local_coop), f);
-        input += join_field("local_coop_active", json_bool(s.input.local_coop_active), f);
+        input += join_field("local_coop_requested", json_bool(s.input.local_coop_requested), f);
+        input += join_field("local_coop_effective", json_bool(s.input.local_coop_effective), f);
+        input += join_field("fallback_reason", json_quote(s.input.fallback_reason), f);
         input += join_field("pointer_active", json_bool(s.input.pointer_active), f);
         input += join_field("pointer_visible", json_bool(s.input.pointer_visible), f);
         input += join_field("pointer_x", std::to_string(s.input.pointer_x), f);

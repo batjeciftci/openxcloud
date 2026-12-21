@@ -15,6 +15,7 @@
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "adapters/transport/webrtc/rtp_recovery.hpp"
 #include "adapters/transport/webrtc/stream_clock.hpp"
+#include "core/application/controller_input.hpp"
 #include "core/ports/log_port.hpp"
 
 namespace xs {
@@ -658,10 +659,23 @@ void Stream::negotiate() {
     const char *aggregation =
         input_config_.modern && input_config_.aggregate_pads ? "shared_slot0 (all controllers folded to wire slot 0)"
                                                               : "per_controller_slots";
-    LOGI("webrtc", "Input negotiation: input=%d unreliable=%d reliable=%d -> %s v%d%s; aggregation=%s",
+    const bool requested_local_coop = !options_.allow_modern_input;
+    const bool effective_local_coop = application::effective_local_coop(input_config_.modern);
+    const char *fallback_reason =
+        application::input_coop_fallback_reason(requested_local_coop, input_config_.modern);
+    LOGI("webrtc",
+         "Input negotiation: input=%d unreliable=%d reliable=%d -> %s v%d%s; aggregation=%s; "
+         "requested_local_coop=%s; effective_local_coop=%s; fallback_reason=%s",
          parsed_answer.input_version, parsed_answer.unreliable_input_version,
          parsed_answer.reliable_input_version, input_mode, input_config_.version,
-         input_config_.modern ? " (unreliable/reliable channels)" : " (ordered input channel)", aggregation);
+         input_config_.modern ? " (unreliable/reliable channels)" : " (ordered input channel)", aggregation,
+         requested_local_coop ? "on" : "off", effective_local_coop ? "on" : "off", fallback_reason);
+    if (application::local_coop_forced_v2_shared(requested_local_coop, input_config_.modern)) {
+        LOGW("webrtc",
+             "Local co-op requested but SDP answer offered no legacy input; forced to V2 shared wire slot 0 "
+             "(effective_local_coop=off, fallback_reason=%s)",
+             fallback_reason);
+    }
     LOGI("webrtc", "SDP answer received (%zu bytes)", answer_sdp.size());
     LOGD("webrtc", "Remote SDP:\n%s", answer_sdp.c_str());
     {

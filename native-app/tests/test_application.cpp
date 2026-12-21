@@ -647,6 +647,10 @@ static void test_localization_selector_and_fallback() {
             const char *coop_restart =
                 "Local co-op changed. Restart the session to apply the new input mode.";
             CHECK(std::strcmp(i18n::tr(coop_restart), coop_restart) != 0);
+            const char *coop_unavailable =
+                "Local co-op is unavailable because this service only offers V2 input. Controllers share Player 1 "
+                "for this session; restart when legacy input is available.";
+            CHECK(std::strcmp(i18n::tr(coop_unavailable), coop_unavailable) != 0);
             CHECK(std::strcmp(i18n::tr("Restart the session to apply Local co-op."),
                               "Restart the session to apply Local co-op.") != 0);
             CHECK(std::strcmp(i18n::tr("Local co-op applies on the next session."),

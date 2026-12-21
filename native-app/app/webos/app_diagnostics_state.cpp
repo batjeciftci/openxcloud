@@ -587,7 +587,12 @@ ports::DiagnosticState App::build_diagnostics_state() {
     if (stream_) {
         iv.transport = stream_modern_input_ ? "v2" : "legacy";
         iv.aggregation = stream_modern_input_ ? "shared_slot0" : "per_controller";
-        iv.local_coop_active = stream_local_coop_;
+        iv.local_coop_requested = stream_local_coop_;
+        iv.local_coop_effective = application::effective_local_coop(stream_modern_input_);
+        iv.fallback_reason = application::input_coop_fallback_reason(stream_local_coop_, stream_modern_input_);
+    } else {
+        iv.local_coop_requested = settings_.local_coop != 0;
+        iv.local_coop_effective = false;
     }
     iv.pointer_active = pointer_active_;
     iv.pointer_visible = cursor_shown_;

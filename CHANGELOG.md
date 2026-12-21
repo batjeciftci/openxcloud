@@ -54,8 +54,11 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   and two or more pads show a shared-Player-1 notice explaining how to enable Local co-op.
   Settings adds a persisted Local co-op toggle (default Off): On selects the ordered legacy
   channel for per-controller slots, and changing it during a session shows a restart notice
-  without renegotiating the active stream. Legacy v1 reports remain change-driven with a
-  low-rate 500 ms state refresh as a fallback when V2 is not offered.
+  without renegotiating the active stream. If Local co-op is requested but the service offers
+  only V2, both logs and diagnostics distinguish requested vs effective mode and a localized
+  notice explains that legacy input is unavailable so controllers share Player 1. Legacy v1
+  reports remain change-driven with a low-rate 500 ms state refresh as a fallback when V2 is
+  not offered.
 - Controller input now flows through one normalized router into the transport: evdev
   calibration selects stick/trigger roles from static kernel axis capabilities/range signs and
   the device layout hint (including Bluetooth Xbox/Android, webOS 4 generic HID and

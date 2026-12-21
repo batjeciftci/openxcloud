@@ -531,6 +531,56 @@ static void test_v2_aggregation_and_local_coop_policy() {
     legacy_only.use_unreliable = false;
     CHECK(!resolve_input_offer(legacy_only, application::modern_input_allowed(false)).use_unreliable);
 
+    // Negotiation effective mode: Local co-op On with a V2-only service (no legacy `input`
+    // version in the SDP) is forced to modern V2 shared slot 0; effective co-op is off and the
+    // fallback reason is explicit. Legacy-available and Local co-op Off cases stay unchanged.
+    const bool coop_requested = !application::modern_input_allowed(true);
+    const auto v2_only_coop = select_input_mode(0, 10, 10, application::modern_input_allowed(true));
+    CHECK(coop_requested);
+    CHECK(v2_only_coop.modern);
+    CHECK_EQ(v2_only_coop.version, 10);
+    CHECK(application::local_coop_forced_v2_shared(true, v2_only_coop.modern));
+    CHECK(!application::effective_local_coop(v2_only_coop.modern));
+    CHECK_EQ(std::string(application::input_coop_fallback_reason(true, v2_only_coop.modern)),
+             std::string("legacy_input_unavailable"));
+    const auto legacy_available_coop = select_input_mode(10, 10, 10, application::modern_input_allowed(true));
+    CHECK(!legacy_available_coop.modern);
+    CHECK(application::effective_local_coop(legacy_available_coop.modern));
+    CHECK_EQ(std::string(application::input_coop_fallback_reason(true, legacy_available_coop.modern)),
+             std::string("none"));
+    const auto normal_v2_off = select_input_mode(10, 10, 10, application::modern_input_allowed(false));
+    CHECK(normal_v2_off.modern);
+    CHECK(!application::effective_local_coop(normal_v2_off.modern));
+    CHECK_EQ(std::string(application::input_coop_fallback_reason(false, normal_v2_off.modern)),
+             std::string("none"));
+    const auto legacy_fallback_off = select_input_mode(10, 0, 0, application::modern_input_allowed(false));
+    CHECK(!legacy_fallback_off.modern);
+    CHECK(application::effective_local_coop(legacy_fallback_off.modern));
+    CHECK_EQ(std::string(application::input_coop_fallback_reason(false, legacy_fallback_off.modern)),
+             std::string("v2_input_unavailable"));
+
+    // Notice decision: forced V2 co-op notice takes precedence regardless of pad count; normal
+    // shared-Player-1 notice needs Local co-op off and 2+ pads; legacy and stopped streams clear.
+    using CoopNotice = application::InputCoopNotice;
+    CHECK(application::input_coop_notice(true, true, true, 0x0) == CoopNotice::LocalCoopUnavailableV2);
+    CHECK(application::input_coop_notice(true, true, true, 0x1) == CoopNotice::LocalCoopUnavailableV2);
+    CHECK(application::input_coop_notice(true, true, true, 0x3) == CoopNotice::LocalCoopUnavailableV2);
+    CHECK(application::input_coop_notice(true, false, true, 0x1) == CoopNotice::None);
+    CHECK(application::input_coop_notice(true, false, true, 0x3) == CoopNotice::SharedPlayerOne);
+    CHECK(application::input_coop_notice(true, false, true, 0xf) == CoopNotice::SharedPlayerOne);
+    CHECK(application::input_coop_notice(true, false, false, 0x3) == CoopNotice::None);
+    CHECK(application::input_coop_notice(true, true, false, 0x3) == CoopNotice::None);
+    CHECK(application::input_coop_notice(false, true, true, 0x3) == CoopNotice::None);
+    CHECK(application::input_coop_notice(false, false, true, 0x3) == CoopNotice::None);
+    CoopNotice active_notice = application::input_coop_notice(true, false, true, 0x3);
+    CHECK(active_notice == CoopNotice::SharedPlayerOne);
+    active_notice = application::input_coop_notice(true, false, true, 0x1);
+    CHECK(active_notice == CoopNotice::None);  // unplug clears normal 2-pad notice
+    active_notice = application::input_coop_notice(true, true, true, 0x0);
+    CHECK(active_notice == CoopNotice::LocalCoopUnavailableV2);
+    active_notice = application::input_coop_notice(false, true, true, 0x0);
+    CHECK(active_notice == CoopNotice::None);  // stream stop dismisses forced notice
+
     // Sole controller at any physical slot is accepted as the single V2 logical pad on wire slot 0;
     // restoring legacy maps it back to its physical slot.
     for (int slot = 0; slot < 4; slot++) {

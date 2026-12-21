@@ -101,8 +101,10 @@ struct DiagnosticInputView {
     std::string transport = "idle";    // idle/v2/legacy
     std::string aggregation = "none";  // none/shared_slot0/per_controller
     int physical_pads = 0;
-    bool local_coop = false;         // persisted setting
-    bool local_coop_active = false;  // setting snapshot for the active session
+    bool local_coop = false;            // persisted setting
+    bool local_coop_requested = false;  // active session requested co-op setting
+    bool local_coop_effective = false;  // negotiated per-controller legacy slots active
+    std::string fallback_reason = "none";  // none/legacy_input_unavailable/v2_input_unavailable
     bool pointer_active = false;
     bool pointer_visible = false;
     int pointer_x = 0;

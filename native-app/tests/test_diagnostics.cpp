@@ -174,7 +174,9 @@ static void test_protocol() {
     st.input.aggregation = "shared_slot0";
     st.input.physical_pads = 2;
     st.input.local_coop = true;
-    st.input.local_coop_active = false;
+    st.input.local_coop_requested = true;
+    st.input.local_coop_effective = false;
+    st.input.fallback_reason = "legacy_input_unavailable";
     std::string json = json_state(st);
     CHECK(json.find("\"screen\":\"home\"") != std::string::npos);
     CHECK(json.find("\"id\":\"title:1\"") != std::string::npos);
@@ -192,7 +194,10 @@ static void test_protocol() {
     CHECK(json.find("\"transport\":\"v2\"") != std::string::npos);
     CHECK(json.find("\"aggregation\":\"shared_slot0\"") != std::string::npos);
     CHECK(json.find("\"physical_pads\":2") != std::string::npos);
-    CHECK(json.find("\"local_coop_active\":false") != std::string::npos);
+    CHECK(json.find("\"local_coop_requested\":true") != std::string::npos);
+    CHECK(json.find("\"local_coop_effective\":false") != std::string::npos);
+    CHECK(json.find("\"fallback_reason\":\"legacy_input_unavailable\"") != std::string::npos);
+    CHECK(json.find("local_coop_active") == std::string::npos);
 }
 
 static void test_ring() {
