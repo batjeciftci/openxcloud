@@ -94,6 +94,7 @@ void App::resume_session() {
         on_error_ok_ = [this] { set_screen(Screen::Home); };
         on_error_back_ = [this] { set_screen(Screen::Home); };
     } else {
+        ui_.release_cached_layer();
         LOGI("main", "Resumed background session");
     }
     wake_ui();

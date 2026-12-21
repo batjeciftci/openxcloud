@@ -2,6 +2,8 @@
 // Not a public API; public screen types and entry points stay in screens.hpp.
 #pragma once
 
+#include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -33,6 +35,8 @@ struct PowerInfo {
     Color color;
 };
 
+using WrappedLines = std::shared_ptr<const std::vector<std::string>>;
+
 const char *T(const char *english);
 std::string ellipsize(Ui &ui, std::string text, int size, Weight w, int max_w);
 int fit_text(Ui &ui, const std::string &s, int x, int y, int size, int min_size, int max_w, Color c, Weight w,
@@ -40,8 +44,11 @@ int fit_text(Ui &ui, const std::string &s, int x, int y, int size, int min_size,
 int vcenter(Ui &ui, int y, int h, int size, Weight w = Weight::Regular);
 int draw_wrapped(Ui &ui, const std::string &text, int x, int y, int size, int max_w, int line_gap, Color c,
                  Weight w, Align a = Align::Left, int max_lines = 2);
-std::vector<std::string> wrap_lines(Ui &ui, const std::string &text, int size, int max_w, Weight w);
+WrappedLines wrap_lines(Ui &ui, const std::string &text, int size, int max_w, Weight w);
+int wrap_height(Ui &ui, const WrappedLines &lines, int size, int gap, Weight w);
 int wrap_height(Ui &ui, const std::vector<std::string> &lines, int size, int gap, Weight w);
+void draw_text_lines(Ui &ui, const WrappedLines &lines, int x, int y, int size, int gap, Color c, Weight w,
+                     Align a = Align::Left);
 void draw_text_lines(Ui &ui, const std::vector<std::string> &lines, int x, int y, int size, int gap, Color c,
                      Weight w, Align a = Align::Left);
 std::string plain_arrow(std::string s);
@@ -68,6 +75,16 @@ void empty_panel(Ui &ui, Icon icon, const char *title, const char *line, int x, 
 void home_jump_card(Ui &ui, const TitleTile &t, int x, int y, int w, int h, bool focused, bool hovered,
                     Color base_bg);
 void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints);
+void hash_mix(uint64_t &h, uint64_t v);
+void hash_text(uint64_t &h, const std::string &s);
+void hash_title_tile(uint64_t &h, const TitleTile &t);
+void hash_console_tile(uint64_t &h, const ConsoleTile &c);
+void hash_shell_header(uint64_t &h, const Shell &sh);
+uint64_t backdrop_base_key(Ui &ui);
+uint64_t home_backdrop_key(Ui &ui, const Home &h, const Shell &sh);
+uint64_t library_backdrop_key(Ui &ui, const LibraryState &l, const Shell &sh);
+uint64_t consoles_backdrop_key(Ui &ui, const ConsolesState &c, const Shell &sh);
+uint64_t visual_epoch();
 void draw_toggle(Ui &ui, int x, int y, bool on);
 
 }  // namespace xs::screens

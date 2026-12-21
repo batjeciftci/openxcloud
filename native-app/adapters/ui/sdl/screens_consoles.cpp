@@ -136,15 +136,43 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
     }
 }
 
+uint64_t consoles_backdrop_key(Ui &ui, const ConsolesState &c, const Shell &sh) {
+    uint64_t k = backdrop_base_key(ui);
+    hash_shell_header(k, sh);
+    const int n = static_cast<int>(c.consoles.size());
+    hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(c.focus)));
+    hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(c.saved_focus)));
+    hash_mix(k, static_cast<uint64_t>(n));
+    const int focus_idx = c.focus >= 0 ? c.focus : -1;
+    const int saved = std::clamp(std::max(0, c.saved_focus), 0, std::max(0, n - 1));
+    const int page = (focus_idx >= 0 ? focus_idx : saved) / kConsolesPerPage;
+    const int start = page * kConsolesPerPage;
+    const int end = std::min(n, start + kConsolesPerPage);
+    for (int i = start; i < end; i++) hash_console_tile(k, c.consoles[static_cast<size_t>(i)]);
+    return k;
+}
+
 void consoles(Ui &ui, const ConsolesState &c, const Shell &sh, bool pip) {
     (void)pip;
     const bool modal = sh.overlay != Overlay::None || sh.confirm != kConfirmNone;
-    if (modal) ui.set_hover_enabled(false);
-    consoles_contents(ui, c, sh, !modal);
-    if (modal) {
-        ui.set_hover_enabled(true);
-        draw_shell_overlay(ui, sh, 0);
+    if (!modal) {
+        ui.release_cached_layer();
+        consoles_contents(ui, c, sh, true);
+        return;
     }
+    ui.set_hover_enabled(false);
+    const uint64_t key = consoles_backdrop_key(ui, c, sh);
+    bool drawn = ui.draw_cached_layer(key);
+    if (!drawn) {
+        if (ui.begin_cached_layer(key)) {
+            consoles_contents(ui, c, sh, false);
+            ui.end_cached_layer();
+            drawn = ui.draw_cached_layer(key);
+        }
+        if (!drawn) consoles_contents(ui, c, sh, false);
+    }
+    ui.set_hover_enabled(true);
+    draw_shell_overlay(ui, sh, 0);
 }
 
 }  // namespace xs::screens

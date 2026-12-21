@@ -365,6 +365,8 @@ bool App::stream_shell_active() const {
 
 bool App::process_streaming_frame(double t) {
     const uint32_t events = shell_events_.exchange(0, std::memory_order_acq_rel);
+    if ((events & shell_event::kStreamStarted) && streaming_screen_.load(std::memory_order_acquire))
+        ui_.release_cached_layer();
     if ((events & shell_event::kOpenMenu) && !menu_open_ && stream_live_.load() &&
         gameplay_input_active_.load(std::memory_order_acquire)) {
         open_stream_menu();
@@ -446,6 +448,7 @@ bool App::process_shell_frame(double t, bool toast_due) {
         art_pending = !art_decode_out_.empty();
     }
     if (screen == Screen::Streaming) {
+        ui_.release_cached_layer();
         streaming_screen_.store(true, std::memory_order_release);
         return process_streaming_frame(t);
     }
@@ -466,6 +469,7 @@ bool App::process_shell_frame(double t, bool toast_due) {
     if (housekeeping_due || dirty || toast_due || events != 0) update_toast_clock();
     screen = current();
     if (screen == Screen::Streaming) {
+        ui_.release_cached_layer();
         streaming_screen_.store(true, std::memory_order_release);
         return process_streaming_frame(t);
     }
@@ -533,6 +537,7 @@ void App::set_app_background(bool background) {
         }
         window_.set_gamepad_exclusive(false);
         cloudgame_on_ = false;
+        ui_.release_cached_layer();
         if (pause_session) {
             sink_.set_background(true);
             session_use_case_.set_background(true);

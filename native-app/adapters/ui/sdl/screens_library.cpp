@@ -278,15 +278,58 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
     }
 }
 
+uint64_t library_backdrop_key(Ui &ui, const LibraryState &l, const Shell &sh) {
+    uint64_t k = backdrop_base_key(ui);
+    hash_shell_header(k, sh);
+    const int n = static_cast<int>(l.titles.size());
+    hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.focus)));
+    hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.saved_focus)));
+    hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.scroll_row)));
+    hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.filter_cursor)));
+    hash_mix(k, l.keyboard_open ? 1u : 0u);
+    hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.key_focus)));
+    hash_mix(k, static_cast<uint64_t>(l.filters));
+    hash_mix(k, static_cast<uint64_t>(n));
+    for (int i = 0; i < 6; i++)
+        hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.facet_counts[i])));
+    hash_text(k, l.query);
+    const int cols = kLibraryColumns;
+    const int visible_rows = library_visible_rows(ui.height(), l.keyboard_open);
+    const int focus_idx = (l.focus >= 1 && l.focus <= n) ? l.focus - 1 : -1;
+    const int saved = std::clamp(std::max(1, l.saved_focus) - 1, 0, std::max(0, n - 1));
+    const int scroll_row =
+        l.keyboard_open
+            ? 0
+            : application::grid_scroll_row_for_focus(l.scroll_row, focus_idx >= 0 ? focus_idx : saved, n, cols,
+                                                     visible_rows);
+    hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(scroll_row)));
+    const int start = scroll_row * cols;
+    const int end = std::min(n, start + visible_rows * cols);
+    for (int i = start; i < end; i++) hash_title_tile(k, l.titles[static_cast<size_t>(i)]);
+    return k;
+}
+
 void library(Ui &ui, const LibraryState &l, const Shell &sh, bool pip) {
     (void)pip;
     const bool modal = sh.overlay != Overlay::None || sh.confirm != kConfirmNone;
-    if (modal) ui.set_hover_enabled(false);
-    library_contents(ui, l, sh, !modal);
-    if (modal) {
-        ui.set_hover_enabled(true);
-        draw_shell_overlay(ui, sh, 0);
+    if (!modal) {
+        ui.release_cached_layer();
+        library_contents(ui, l, sh, true);
+        return;
     }
+    ui.set_hover_enabled(false);
+    const uint64_t key = library_backdrop_key(ui, l, sh);
+    bool drawn = ui.draw_cached_layer(key);
+    if (!drawn) {
+        if (ui.begin_cached_layer(key)) {
+            library_contents(ui, l, sh, false);
+            ui.end_cached_layer();
+            drawn = ui.draw_cached_layer(key);
+        }
+        if (!drawn) library_contents(ui, l, sh, false);
+    }
+    ui.set_hover_enabled(true);
+    draw_shell_overlay(ui, sh, 0);
 }
 
 // ---------------------------------------------------------------------------------------------
