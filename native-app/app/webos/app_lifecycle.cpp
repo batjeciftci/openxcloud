@@ -3,6 +3,27 @@
 #include "core/application/frame_policy.hpp"
 
 namespace xs::webos::app_detail {
+namespace {
+
+constexpr int kUiWakeSignal = SIGUSR1;
+
+void on_ui_wake_signal(int) {}
+
+void install_ui_wake_signal() {
+    struct sigaction sa {};
+    sa.sa_handler = on_ui_wake_signal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART;
+    sigaction(kUiWakeSignal, &sa, nullptr);
+}
+
+int64_t steady_now_us() {
+    return std::chrono::duration_cast<std::chrono::microseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+}  // namespace
 
 App::App(ports::AuthPort &auth, ports::ConsoleControlPort &console_control, application::SignInUseCase &sign_in, application::CatalogUseCase &catalog, application::SessionUseCase &session_use_case, StreamSessionAdapter &stream_adapter, ports::StoragePort &storage, ports::ClockPort &clock, ports::WindowPort &window, ports::HttpPort &http, ports::ArtworkPort &artwork, ports::MediaSinkPort &sink, ports::UpdatePort &update_port, ui::Ui &ui, diagnostics::LocalDiagnostics *diagnostics, VirtualInputSource *virtual_input, std::string platform_release, std::string current_version)
         : auth_(auth), console_control_(console_control), sign_in_(sign_in), catalog_(catalog),
@@ -13,6 +34,9 @@ App::App(ports::AuthPort &auth, ports::ConsoleControlPort &console_control, appl
           current_version_(std::move(current_version)),
           art_(artwork, storage_.cache_path("titles.json"),
                g_modern_tv ? 48u * 1024u * 1024u : 20u * 1024u * 1024u) {
+    ui_thread_ = pthread_self();
+    ui_thread_id_ = std::this_thread::get_id();
+    install_ui_wake_signal();
     settings_.load(storage_);
     auth_.set_preferred_region(settings_.region);
     last_refresh_ms_ = clock_.monotonic_ms();
@@ -53,6 +77,10 @@ void App::wake_ui() {
     SDL_Event wake{};
     wake.type = SDL_USEREVENT;
     SDL_PushEvent(&wake);
+    // SDL's Wayland wakeup relies on a compositor sync roundtrip; signal the UI thread so
+    // cross-thread input interrupts the wait immediately even when that roundtrip stalls.
+    if (std::this_thread::get_id() != ui_thread_id_)
+        (void)pthread_kill(ui_thread_, kUiWakeSignal);
 }
 
 bool App::shell_animating_locked(Screen s) const {
@@ -121,7 +149,10 @@ bool App::tick(double t) {
     wait_inputs.dirty = ui_dirty_.load(std::memory_order_acquire) || pending_ui_screenshot_ ||
                         rejected_.load() || (after_cancel_.load() && job_finished_.load());
     wait_inputs.streaming = streaming_before_wait;
-    wait_inputs.pending_input = remote_pad_.pending() || (virtual_input_ && virtual_input_->pending() != 0);
+    wait_inputs.pending_input = input_router_.has_ui_actions() ||
+                                (virtual_input_ && virtual_input_->pending() != 0);
+    wait_inputs.release_remaining_ms =
+        remote_pad_.pending() ? remote_pad_.release_remaining_ms(steady_now_us()) : -1;
     {
         std::lock_guard<std::mutex> lock(m_);
         wait_inputs.stream_menu_open = screen_ == Screen::Streaming && menu_open_;

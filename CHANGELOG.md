@@ -88,6 +88,12 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Fixed
 
+- Controller D-pad and button navigation on Guide, Settings and other menus now wakes the
+  UI thread directly instead of relying only on SDL's cross-thread Wayland wakeup roundtrip,
+  so rapid presses keep every edge, render individually and land in order instead of pausing
+  and jumping. Queued controller actions drain without an artificial wait, streaming
+  housekeeping and stream-failure checks run at frame cadence instead of a 4 ms spin, and
+  pending virtual remote releases keep their 150 ms hold deadline.
 - Shell screens, Guide/Profile overlays, confirm/update dialogs, toasts and PiP now repaint
   only when visible state changes or an animation is active (spinners, sign-in countdown,
   stream HUD/log refresh, toast expiry); input still wakes the main loop immediately and idle

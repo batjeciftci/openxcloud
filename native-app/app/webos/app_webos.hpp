@@ -2,6 +2,8 @@
 #pragma once
 
 #include <dlfcn.h>
+#include <pthread.h>
+#include <signal.h>
 #include <unistd.h>
 #include <algorithm>
 #include <atomic>
@@ -281,6 +283,8 @@ private:
     std::string platform_release_;
     std::string current_version_;
     std::thread worker_;
+    pthread_t ui_thread_{};
+    std::thread::id ui_thread_id_;
     std::atomic<bool> job_finished_{true};
     std::atomic<bool> ui_dirty_{true};
     std::thread update_thread_;
