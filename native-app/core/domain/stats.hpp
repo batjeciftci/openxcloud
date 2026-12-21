@@ -96,7 +96,7 @@ struct StreamStats {
     // Transport / session labels (plain, non-secret; formatter sanitizes before display).
     bool rtt_valid = false;             // SCTP data-channel SRTT (not RTP/ICMP RTT)
     uint32_t rtt_ms = 0;
-    uint32_t effective_cap_kbps = 0;    // static Auto/user REMB cap
+    uint32_t effective_cap_kbps = 0;    // current Auto/user REMB cap after feedback
     CapReason cap_reason = CapReason::Auto;
     LinkHint link_hint = LinkHint::Unknown;
     std::string video_codec;            // e.g. "H.264 Main L4.2"; empty if not negotiated yet

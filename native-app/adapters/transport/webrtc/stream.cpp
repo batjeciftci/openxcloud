@@ -247,6 +247,7 @@ void Stream::set_background(bool enabled) {
             if (transition == StreamPauseControl::Transition::Paused) {
                 keyframe_wanted_ = false;
                 cap_send_wanted_.store(false, std::memory_order_release);
+                network_policy_.reset_clean_window();
             }
             if (transition == StreamPauseControl::Transition::Resumed) {
                 last_keyframe_request_ms_.store(0);
@@ -263,9 +264,10 @@ void Stream::set_background(bool enabled) {
 
 void Stream::set_picture_in_picture(bool enabled) { picture_in_picture_.store(enabled); }
 
-// Event-driven keyframe servicing, static REMB cap retries and 1 s RTP diagnostics window
-// rotation. Blocking keepalive runs on its own thread so slow HTTP never delays them.
-// Paused/background: diagnostics rotation and cap sends stay idle; resume re-applies the cap once.
+// Event-driven keyframe servicing, 1 s active-window adaptive REMB updates, cap retries and RTP
+// diagnostics window rotation. Blocking keepalive runs on its own thread so slow HTTP never
+// delays them. Paused/background: adaptive evaluation, diagnostics rotation and cap sends stay
+// idle; resume re-applies the current cap once.
 void Stream::background_loop() {
     auto last_window = std::chrono::steady_clock::now();
     auto keyframe_retry_at = std::chrono::steady_clock::time_point{};
@@ -338,7 +340,41 @@ void Stream::background_loop() {
                 if (window_due || cap_wanted) {
                     std::lock_guard<std::mutex> pause_lock(pause_mutex_);
                     if (pause_control_.media_allowed()) {
-                        if (cap_wanted) {
+                        bool cap_changed = false;
+                        if (window_due) {
+                            if (auto recovery = recovery_shared()) {
+                                const WindowMetrics window = recovery->take_window_metrics(steady_ms());
+                                const application::CapDecision decision = network_policy_.observe(window);
+                                if (decision.changed) {
+                                    bitrate_cap_kbps_.store(decision.effective_kbps);
+                                    cap_reason_.store(decision.reason);
+                                    cap_changed = true;
+                                }
+                                const char *cap_source =
+                                    decision.reason == CapReason::User ? "user" : "auto";
+                                if (decision.loss_reduction) {
+                                    LOGI("stream",
+                                         "Adaptive bitrate: loss %u / %u RTP packets, gap max %u ms -> "
+                                         "cap %u kbit/s (%s)",
+                                         window.lost, window.packets, window.max_gap_ms,
+                                         decision.effective_kbps, cap_source);
+                                } else if (decision.gap_reduction) {
+                                    LOGI("stream",
+                                         "Adaptive bitrate: delivery gap max %u / p95 %u ms (%u RTP "
+                                         "packets) -> cap %u kbit/s (%s)",
+                                         window.max_gap_ms, window.p95_gap_ms, window.packets,
+                                         decision.effective_kbps, cap_source);
+                                } else if (decision.ramped) {
+                                    LOGI("stream",
+                                         "Adaptive bitrate: clean window (gap max %u / p95 %u ms, "
+                                         "%u RTP packets) -> cap %u kbit/s (%s)",
+                                         window.max_gap_ms, window.p95_gap_ms, window.packets,
+                                         decision.effective_kbps, cap_source);
+                                }
+                            }
+                            last_window = now;
+                        }
+                        if (cap_wanted || cap_changed) {
                             if (send_bitrate_cap_locked()) {
                                 cap_send_wanted_.store(false, std::memory_order_release);
                                 cap_retry_at = {};
@@ -346,11 +382,6 @@ void Stream::background_loop() {
                                 cap_send_wanted_.store(true, std::memory_order_release);
                                 cap_retry_at = now + std::chrono::milliseconds(250);
                             }
-                        }
-                        if (window_due) {
-                            if (auto recovery = recovery_shared())
-                                (void)recovery->take_window_metrics(steady_ms());
-                            last_window = now;
                         }
                     } else {
                         if (cap_wanted) cap_retry_at = now + std::chrono::milliseconds(250);

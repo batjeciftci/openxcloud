@@ -178,7 +178,7 @@ int main(int argc, char *argv[]) {
              "Auto uses this TV's maximum decoder rate: 60 fps on webOS 5+, 30 fps on webOS 4.", false,
              ui::Icon::Gauge, screens::kGroupAudioVideo, 0, 3},
             {"Maximum bitrate", "Auto",
-             "Auto uses the Xbox profile ceilings as a static cap: up to 21 Mbit/s for 1080p60 and 30 Mbit/s for 1440p (the service decides the actual rate), and 15 Mbit/s Ethernet / 12 Mbit/s Wi-Fi on legacy 720p30. Explicit caps win; Ethernet is recommended if Wi-Fi stutters.",
+             "Auto uses the Xbox profile ceilings: up to 21 Mbit/s for 1080p60 (Wi-Fi starts at 12), 30 Mbit/s for 1440p (Wi-Fi starts at 15), and 15 Mbit/s Ethernet / 12 Mbit/s Wi-Fi on legacy 720p30. It gently lowers on sustained loss or delivery gaps and slowly recovers after three clean windows. Manual caps are a hard maximum: feedback may lower below them but never above, and low manual caps are never raised by the floor. Ethernet is recommended if Wi-Fi stutters.",
              false, ui::Icon::Signal, screens::kGroupAudioVideo, 0, 9},
             {"Video codec", "Compatibility",
              "Auto offers H.264 Main for 60 fps with Baseline fallback. Compatibility forces Baseline.", false,
