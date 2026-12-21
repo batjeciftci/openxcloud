@@ -190,12 +190,10 @@ public:
         if (await_keyframe_.load() && !keyframe) return;
         int flags = SS4S_VIDEO_FEED_DATA_FRAME_START | SS4S_VIDEO_FEED_DATA_FRAME_END;
         if (keyframe) flags |= SS4S_VIDEO_FEED_DATA_KEYFRAME;
-        const auto feed_start = std::chrono::steady_clock::now();
-        auto rc = SS4S_PlayerVideoFeed(player_, reinterpret_cast<const unsigned char *>(data), size,
-                                       static_cast<SS4S_VideoFeedFlags>(flags));
-        video_feed_timing_.record_us(std::chrono::duration_cast<std::chrono::microseconds>(
-                                         std::chrono::steady_clock::now() - feed_start)
-                                         .count());
+        auto rc = timed_feed_call(video_feed_timing_, [&] {
+            return SS4S_PlayerVideoFeed(player_, reinterpret_cast<const unsigned char *>(data), size,
+                                        static_cast<SS4S_VideoFeedFlags>(flags));
+        });
         if (rc == SS4S_VIDEO_FEED_OK) {
             fed_++;
             await_keyframe_ = false;
@@ -236,11 +234,9 @@ public:
                 audio_dropped_ += samples;
                 return;
             }
-            const auto feed_start = std::chrono::steady_clock::now();
-            auto rc = SS4S_PlayerAudioFeed(player_, reinterpret_cast<const unsigned char *>(pcm), bytes);
-            audio_feed_timing_.record_us(std::chrono::duration_cast<std::chrono::microseconds>(
-                                             std::chrono::steady_clock::now() - feed_start)
-                                             .count());
+            auto rc = timed_feed_call(audio_feed_timing_, [&] {
+                return SS4S_PlayerAudioFeed(player_, reinterpret_cast<const unsigned char *>(pcm), bytes);
+            });
             if (rc == SS4S_AUDIO_FEED_OK) {
                 audio_fed_ += samples;
             } else if (rc == SS4S_AUDIO_FEED_ERROR) {

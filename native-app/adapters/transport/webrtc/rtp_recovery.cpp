@@ -235,7 +235,9 @@ void RtpRecovery::send_pli(const rtc::message_callback &send, clock_type::time_p
 }
 
 RtpRecovery::HoldEnd RtpRecovery::hold_end_reason(const Missing &missing,
-                                                  const application::RecoveryTiming &wait) {
+                                                  const application::RecoveryTiming &wait,
+                                                  bool over_memory) {
+    if (over_memory) return HoldEnd::MemoryBound;
     return missing.nacks >= wait.max_nacks ? HoldEnd::NackExhausted : HoldEnd::WaitExpired;
 }
 
@@ -260,9 +262,13 @@ void RtpRecovery::finish_hold_locked(clock_type::time_point now, HoldEnd end) {
     hold_stats_.holds++;
     hold_stats_.last_hold_ms = ms;
     if (ms > hold_stats_.max_hold_ms) hold_stats_.max_hold_ms = ms;
-    if (end == HoldEnd::Recovered) hold_stats_.recovered++;
-    else if (end == HoldEnd::NackExhausted) hold_stats_.nack_exhausted++;
-    else hold_stats_.wait_expired++;
+    switch (end) {
+        case HoldEnd::Recovered: hold_stats_.recovered++; break;
+        case HoldEnd::WaitExpired: hold_stats_.wait_expired++; break;
+        case HoldEnd::NackExhausted: hold_stats_.nack_exhausted++; break;
+        case HoldEnd::MemoryBound: hold_stats_.memory_bound++; break;
+        case HoldEnd::Overdue: hold_stats_.overdue++; break;
+    }
     hold_active_ = false;
     hold_seq_ = 0;
     hold_start_ = {};
@@ -309,7 +315,7 @@ bool RtpRecovery::release_in_order_locked(clock_type::time_point now, const appl
                 break;
             }
             start_hold_locked(next_, miss->second.first);
-            finish_hold_locked(now, hold_end_reason(miss->second, wait));
+            finish_hold_locked(now, hold_end_reason(miss->second, wait, over_memory));
             missing_.erase(miss);
             stats_.lost++;
             gave_up = true;
@@ -342,7 +348,7 @@ void RtpRecovery::tick_locked(int64_t now_ms, const rtc::message_callback &send)
                              missing_.size() > config_.max_missing_packets;
     if (!over_memory && now - miss->second.first < max_wait) return;
     start_hold_locked(next_, miss->second.first);
-    finish_hold_locked(now, hold_end_reason(miss->second, wait));
+    finish_hold_locked(now, hold_end_reason(miss->second, wait, over_memory));
     stats_.lost += missing_.size();
     buffer_.clear();
     missing_.clear();
@@ -359,7 +365,7 @@ void RtpRecovery::incoming(rtc::message_vector &messages, const rtc::message_cal
         messages.clear();  // no depacketizer/sink work, NACK or PLI while paused/backgrounded
         return;
     }
-    auto now = clock_type::now();
+    auto now = config_.now_fn ? config_.now_fn() : clock_type::now();
     const int64_t arrival_ms = metrics_enabled_ ? steady_ms(now) : 0;
     const application::RecoveryTiming wait = timing();
     rtc::message_vector out;
@@ -415,7 +421,11 @@ void RtpRecovery::incoming(rtc::message_vector &messages, const rtc::message_cal
         stats_.media_bytes += msg->size();
         auto missing_it = missing_.find(seq);
         if (missing_it != missing_.end()) {
-            if (hold_active_ && hold_seq_ == seq) finish_hold_locked(now, HoldEnd::Recovered);
+            if (hold_active_ && hold_seq_ == seq) {
+                const auto max_wait = std::chrono::milliseconds(wait.max_wait_ms);
+                const bool overdue = now - missing_it->second.first >= max_wait;
+                finish_hold_locked(now, overdue ? HoldEnd::Overdue : HoldEnd::Recovered);
+            }
             missing_.erase(missing_it);
             stats_.recovered++;
         }

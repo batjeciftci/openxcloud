@@ -210,7 +210,16 @@ void test_watchdog_respects_max_nacks_and_pause() {
 }
 
 void test_recovery_hold_metrics() {
-    // Recovered gap: hold duration ends when the missing packet arrives.
+    using Clock = std::chrono::steady_clock;
+    int64_t fake_ms = 1000;
+    auto set_clock = [&fake_ms](RtpRecovery::Config &cfg) {
+        cfg.now_fn = [&fake_ms] { return Clock::time_point(std::chrono::milliseconds(fake_ms)); };
+    };
+    auto hold_sum = [](const RecoveryHoldStats &h) {
+        return h.recovered + h.wait_expired + h.nack_exhausted + h.memory_bound + h.overdue;
+    };
+
+    // In-time recovery: missing packet arrives before the wait deadline.
     {
         RtpRecovery::Config cfg;
         cfg.max_wait = std::chrono::milliseconds(500);
@@ -218,23 +227,32 @@ void test_recovery_hold_metrics() {
         cfg.max_nacks = 3;
         cfg.max_queue_packets = 8;
         cfg.max_missing_packets = 16;
+        set_clock(cfg);
         RtpRecovery recovery(cfg);
         SentCapture sent;
         const rtc::message_callback send = sent.callback();
+        fake_ms = 1000;
         feed(recovery, send, make_rtp(10, 99));
+        fake_ms = 1020;
         CHECK(feed(recovery, send, make_rtp(12, 99)).empty());
-        const RecoverySnapshot held = recovery.snapshot(steady_now_ms());
+        const RecoverySnapshot held = recovery.snapshot(fake_ms);
         CHECK_EQ(held.holds.holds, uint64_t(0));
         CHECK_EQ(held.reorder_buffer, uint32_t(1));
+        fake_ms = 1040;
         auto late = feed(recovery, send, make_rtp(11, 99));
         CHECK_EQ(late.size(), 2u);
-        const RecoverySnapshot snap = recovery.snapshot(steady_now_ms());
+        const RecoverySnapshot snap = recovery.snapshot(fake_ms);
         CHECK_EQ(snap.holds.holds, uint64_t(1));
         CHECK_EQ(snap.holds.recovered, uint64_t(1));
         CHECK_EQ(snap.holds.wait_expired, uint64_t(0));
         CHECK_EQ(snap.holds.nack_exhausted, uint64_t(0));
-        CHECK_EQ(snap.holds.max_hold_ms, snap.holds.last_hold_ms);
+        CHECK_EQ(snap.holds.memory_bound, uint64_t(0));
+        CHECK_EQ(snap.holds.overdue, uint64_t(0));
+        CHECK_EQ(hold_sum(snap.holds), snap.holds.holds);
+        CHECK_EQ(snap.holds.last_hold_ms, 20u);
+        CHECK_EQ(snap.holds.max_hold_ms, 20u);
     }
+
     // Wait expired before NACK retries were exhausted.
     {
         RtpRecovery::Config cfg;
@@ -243,23 +261,123 @@ void test_recovery_hold_metrics() {
         cfg.max_nacks = 3;
         cfg.max_queue_packets = 8;
         cfg.max_missing_packets = 16;
+        set_clock(cfg);
         RtpRecovery recovery(cfg);
         int losses = 0;
         recovery.on_loss([&] { losses++; });
         SentCapture sent;
         const rtc::message_callback send = sent.callback();
+        fake_ms = 2000;
         feed(recovery, send, make_rtp(10, 99));
+        fake_ms = 2100;
         CHECK(feed(recovery, send, make_rtp(12, 99)).empty());
-        const int64_t now_ms = steady_now_ms();
-        recovery.tick(now_ms + 70);
+        recovery.tick(2165);
         CHECK_EQ(losses, 1);
         CHECK_EQ(recovery.stats().lost.load(), uint64_t(1));
-        const RecoverySnapshot snap = recovery.snapshot(now_ms + 70);
+        const RecoverySnapshot snap = recovery.snapshot(2165);
         CHECK_EQ(snap.holds.holds, uint64_t(1));
         CHECK_EQ(snap.holds.recovered, uint64_t(0));
         CHECK_EQ(snap.holds.wait_expired, uint64_t(1));
         CHECK_EQ(snap.holds.nack_exhausted, uint64_t(0));
-        CHECK(snap.holds.last_hold_ms >= 60u);
+        CHECK_EQ(snap.holds.memory_bound, uint64_t(0));
+        CHECK_EQ(snap.holds.overdue, uint64_t(0));
+        CHECK_EQ(hold_sum(snap.holds), snap.holds.holds);
+        CHECK_EQ(snap.holds.last_hold_ms, 65u);
+        CHECK_EQ(snap.holds.max_hold_ms, 65u);
+    }
+
+    // All NACK retries used before the wait deadline.
+    {
+        RtpRecovery::Config cfg;
+        cfg.max_wait = std::chrono::milliseconds(60);
+        cfg.nack_retry = std::chrono::milliseconds(20);
+        cfg.max_nacks = 2;
+        cfg.max_queue_packets = 8;
+        cfg.max_missing_packets = 16;
+        set_clock(cfg);
+        RtpRecovery recovery(cfg);
+        SentCapture sent;
+        const rtc::message_callback send = sent.callback();
+        fake_ms = 3000;
+        feed(recovery, send, make_rtp(10, 99));
+        fake_ms = 3100;
+        CHECK(feed(recovery, send, make_rtp(12, 99)).empty());
+        recovery.tick(3125);
+        CHECK_EQ(recovery.stats().nacks.load(), uint64_t(2));
+        CHECK_EQ(recovery.snapshot(3125).holds.holds, uint64_t(0));
+        recovery.tick(3170);
+        const RecoverySnapshot snap = recovery.snapshot(3170);
+        CHECK_EQ(snap.holds.holds, uint64_t(1));
+        CHECK_EQ(snap.holds.recovered, uint64_t(0));
+        CHECK_EQ(snap.holds.wait_expired, uint64_t(0));
+        CHECK_EQ(snap.holds.nack_exhausted, uint64_t(1));
+        CHECK_EQ(snap.holds.memory_bound, uint64_t(0));
+        CHECK_EQ(snap.holds.overdue, uint64_t(0));
+        CHECK_EQ(hold_sum(snap.holds), snap.holds.holds);
+        CHECK_EQ(snap.holds.last_hold_ms, 70u);
+        CHECK_EQ(snap.holds.max_hold_ms, 70u);
+    }
+
+    // Reorder buffer bound drops the gap before its wait deadline.
+    {
+        RtpRecovery::Config cfg;
+        cfg.max_wait = std::chrono::milliseconds(500);
+        cfg.nack_retry = std::chrono::milliseconds(100);
+        cfg.max_nacks = 3;
+        cfg.max_queue_packets = 1;
+        cfg.max_missing_packets = 16;
+        set_clock(cfg);
+        RtpRecovery recovery(cfg);
+        SentCapture sent;
+        const rtc::message_callback send = sent.callback();
+        fake_ms = 4000;
+        feed(recovery, send, make_rtp(10, 99));
+        fake_ms = 4010;
+        CHECK(feed(recovery, send, make_rtp(12, 99)).empty());
+        fake_ms = 4020;
+        (void)feed(recovery, send, make_rtp(13, 99));
+        const RecoverySnapshot snap = recovery.snapshot(4020);
+        CHECK_EQ(snap.holds.holds, uint64_t(1));
+        CHECK_EQ(snap.holds.recovered, uint64_t(0));
+        CHECK_EQ(snap.holds.wait_expired, uint64_t(0));
+        CHECK_EQ(snap.holds.nack_exhausted, uint64_t(0));
+        CHECK_EQ(snap.holds.memory_bound, uint64_t(1));
+        CHECK_EQ(snap.holds.overdue, uint64_t(0));
+        CHECK_EQ(hold_sum(snap.holds), snap.holds.holds);
+        CHECK_EQ(snap.holds.last_hold_ms, 10u);
+        CHECK_EQ(snap.holds.max_hold_ms, 10u);
+    }
+
+    // Missing packet arrives after the wait deadline: overdue, not a clean recovery.
+    {
+        RtpRecovery::Config cfg;
+        cfg.max_wait = std::chrono::milliseconds(60);
+        cfg.nack_retry = std::chrono::milliseconds(50);
+        cfg.max_nacks = 3;
+        cfg.max_queue_packets = 8;
+        cfg.max_missing_packets = 16;
+        set_clock(cfg);
+        RtpRecovery recovery(cfg);
+        SentCapture sent;
+        const rtc::message_callback send = sent.callback();
+        fake_ms = 5000;
+        feed(recovery, send, make_rtp(10, 99));
+        fake_ms = 5100;
+        CHECK(feed(recovery, send, make_rtp(12, 99)).empty());
+        fake_ms = 5170;
+        auto late = feed(recovery, send, make_rtp(11, 99));
+        CHECK_EQ(late.size(), 2u);
+        CHECK_EQ(recovery.stats().recovered.load(), uint64_t(1));
+        const RecoverySnapshot snap = recovery.snapshot(5170);
+        CHECK_EQ(snap.holds.holds, uint64_t(1));
+        CHECK_EQ(snap.holds.recovered, uint64_t(0));
+        CHECK_EQ(snap.holds.wait_expired, uint64_t(0));
+        CHECK_EQ(snap.holds.nack_exhausted, uint64_t(0));
+        CHECK_EQ(snap.holds.memory_bound, uint64_t(0));
+        CHECK_EQ(snap.holds.overdue, uint64_t(1));
+        CHECK_EQ(hold_sum(snap.holds), snap.holds.holds);
+        CHECK_EQ(snap.holds.last_hold_ms, 70u);
+        CHECK_EQ(snap.holds.max_hold_ms, 70u);
     }
 }
 

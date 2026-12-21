@@ -47,6 +47,7 @@ public:
         size_t max_missing_packets = 1024; // bound tracked sequence gaps
         bool metrics_enabled = false;      // timestamp arrivals for gap/jitter metrics when true
         std::function<application::RecoveryTiming(int rtt_ms, int observed_gap_ms)> timing_policy;
+        std::function<std::chrono::steady_clock::time_point()> now_fn;  // test-injectable clock
     };
 
     explicit RtpRecovery(Config config);
@@ -100,11 +101,12 @@ private:
     bool release_in_order_locked(Clock::time_point now, const application::RecoveryTiming &wait,
                                  rtc::message_vector &out);
     void tick_locked(int64_t now_ms, const rtc::message_callback &send);
-    enum class HoldEnd : uint8_t { Recovered, WaitExpired, NackExhausted };
+    enum class HoldEnd : uint8_t { Recovered, WaitExpired, NackExhausted, MemoryBound, Overdue };
     void start_hold_locked(int64_t seq, Clock::time_point first);
     void finish_hold_locked(Clock::time_point now, HoldEnd end);
     void cancel_hold_locked();
-    static HoldEnd hold_end_reason(const Missing &missing, const application::RecoveryTiming &wait);
+    static HoldEnd hold_end_reason(const Missing &missing, const application::RecoveryTiming &wait,
+                                   bool over_memory);
 
     Config config_;
     mutable std::mutex mutex_;

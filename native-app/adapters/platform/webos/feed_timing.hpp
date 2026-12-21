@@ -1,11 +1,14 @@
-// Lock-free hot-path accumulator for NDL feed call durations (video/audio feeder threads write,
-// the background/UI thread snapshots). No allocation and no mutex on the per-frame feed path.
+// Lock-free hot-path accumulator for media feed call durations (video/audio feeder threads write,
+// the background/UI thread snapshots). No allocation and no mutex on the per-frame feed path;
+// timing work is skipped entirely unless debug logging is enabled.
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 
 #include "core/domain/stats.hpp"
+#include "core/ports/log_port.hpp"
 
 namespace xs {
 
@@ -46,5 +49,16 @@ private:
     std::atomic<int64_t> last_us_{-1};
     std::atomic<int64_t> max_us_{0};
 };
+
+template <typename Fn>
+auto timed_feed_call(FeedTimingCounter &counter, Fn &&call) {
+    if (!ports::log_debug_enabled()) return call();
+    const auto start = std::chrono::steady_clock::now();
+    auto result = call();
+    counter.record_us(std::chrono::duration_cast<std::chrono::microseconds>(
+                          std::chrono::steady_clock::now() - start)
+                          .count());
+    return result;
+}
 
 }  // namespace xs

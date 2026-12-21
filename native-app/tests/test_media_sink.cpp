@@ -7,6 +7,13 @@
 
 #include "adapters/platform/webos/ss4s_media_sink.hpp"
 
+namespace {
+bool g_video_open_ok = false;
+bool g_video_feed_ok = false;
+bool g_audio_open_ok = false;
+bool g_audio_feed_ok = false;
+}  // namespace
+
 extern "C" {
 const char *SS4S_GetVideoModuleName() { return "fake-module"; }
 bool SS4S_GetVideoCapabilities(SS4S_VideoCapabilities *caps) {
@@ -14,15 +21,19 @@ bool SS4S_GetVideoCapabilities(SS4S_VideoCapabilities *caps) {
     return false;
 }
 bool SS4S_PlayerGetVideoLatency(SS4S_Player *, int, int *) { return false; }
-SS4S_VideoOpenResult SS4S_PlayerVideoOpen(SS4S_Player *, const SS4S_VideoInfo *) { return SS4S_VIDEO_OPEN_ERROR; }
+SS4S_VideoOpenResult SS4S_PlayerVideoOpen(SS4S_Player *, const SS4S_VideoInfo *) {
+    return g_video_open_ok ? SS4S_VIDEO_OPEN_OK : SS4S_VIDEO_OPEN_ERROR;
+}
 SS4S_VideoFeedResult SS4S_PlayerVideoFeed(SS4S_Player *, const unsigned char *, size_t,
                                           SS4S_VideoFeedFlags) {
-    return SS4S_VIDEO_FEED_ERROR;
+    return g_video_feed_ok ? SS4S_VIDEO_FEED_OK : SS4S_VIDEO_FEED_ERROR;
 }
 bool SS4S_PlayerVideoClose(SS4S_Player *) { return true; }
-SS4S_AudioOpenResult SS4S_PlayerAudioOpen(SS4S_Player *, const SS4S_AudioInfo *) { return SS4S_AUDIO_OPEN_ERROR; }
+SS4S_AudioOpenResult SS4S_PlayerAudioOpen(SS4S_Player *, const SS4S_AudioInfo *) {
+    return g_audio_open_ok ? SS4S_AUDIO_OPEN_OK : SS4S_AUDIO_OPEN_ERROR;
+}
 SS4S_AudioFeedResult SS4S_PlayerAudioFeed(SS4S_Player *, const unsigned char *, size_t) {
-    return SS4S_AUDIO_FEED_ERROR;
+    return g_audio_feed_ok ? SS4S_AUDIO_FEED_OK : SS4S_AUDIO_FEED_ERROR;
 }
 bool SS4S_PlayerAudioClose(SS4S_Player *) { return true; }
 void SS4S_PlayerSetWaitAudioVideoReady(SS4S_Player *, bool) {}
@@ -37,7 +48,12 @@ namespace {
 
 struct FakeDecoder : xs::ports::AudioDecoderPort {
     int reset_calls = 0;
-    void decode(const std::byte *, size_t, uint32_t, const Output &) override {}
+    bool emit_pcm = false;
+    void decode(const std::byte *, size_t, uint32_t, const Output &out) override {
+        if (!emit_pcm) return;
+        const int16_t pcm[4] = {};
+        out(pcm, 2);
+    }
     void reset() override { reset_calls++; }
     uint64_t decoded() const override { return 0; }
     uint64_t concealed() const override { return 0; }
@@ -98,6 +114,39 @@ int main() {
           "feed timing reset clears counters");
     check(paused.video_feed_timing().calls == 0 && paused.audio_feed_timing().calls == 0,
           "sink exposes empty feed timing before feeds");
+
+    // Feed timing is skipped unless debug logging is enabled and is cleared on close.
+    g_video_open_ok = g_video_feed_ok = true;
+    g_audio_open_ok = g_audio_feed_ok = true;
+    {
+        FakeDecoder timed_decoder;
+        timed_decoder.emit_pcm = true;
+        xs::Ss4sSink sink(nullptr, timed_decoder);
+        xs::ports::set_log_debug(false);
+        sink.video_frame(frame, 0, true, 0);
+        sink.audio_packet(frame, 0, 0);
+        check(sink.video_feed_timing().calls == 0, "video feed timing skipped when debug is off");
+        check(sink.audio_feed_timing().calls == 0, "audio feed timing skipped when debug is off");
+        xs::ports::set_log_debug(true);
+        sink.video_frame(frame, 0, true, 0);
+        sink.audio_packet(frame, 0, 0);
+        const xs::FeedTimingStats vs = sink.video_feed_timing();
+        const xs::FeedTimingStats as = sink.audio_feed_timing();
+        check(vs.calls == 1 && vs.last_us >= 0 && vs.max_us >= vs.last_us,
+              "video feed timing recorded when debug is on");
+        check(as.calls == 1 && as.last_us >= 0 && as.max_us >= as.last_us,
+              "audio feed timing recorded when debug is on");
+        sink.close();
+        const xs::FeedTimingStats vc = sink.video_feed_timing();
+        const xs::FeedTimingStats ac = sink.audio_feed_timing();
+        check(vc.calls == 0 && vc.slow_calls == 0 && vc.last_us == -1 && vc.max_us == 0,
+              "close resets video feed timing");
+        check(ac.calls == 0 && ac.slow_calls == 0 && ac.last_us == -1 && ac.max_us == 0,
+              "close resets audio feed timing");
+        xs::ports::set_log_debug(false);
+    }
+    g_video_open_ok = g_video_feed_ok = false;
+    g_audio_open_ok = g_audio_feed_ok = false;
 
     FakeDecoder decoder3;
     xs::Ss4sSink resumed_audio(nullptr, decoder3);

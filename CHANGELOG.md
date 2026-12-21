@@ -58,7 +58,7 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 - Streaming debug logging now emits a compact 1 s stats line while media is active, independent
   of shell overlays and skipped while paused/backgrounded: stream fps/bitrate, input sender
   sample-to-send delay, ack RTT, retransmits, frames sent/acked, backpressure and pending age,
-  RTP recovery hold durations with recovery/wait-expiry/NACK-exhausted reasons, and NDL
+  RTP recovery hold durations with recovery/wait-expiry/NACK-exhausted/memory-bound/overdue reasons, and NDL
   video/audio feed-call durations with slow-call counts. The existing detailed debug stats log
   includes the same fields.
 - Auto streaming now follows the observed Xbox web profile ceilings instead of a 40 Mbit/s

@@ -108,12 +108,15 @@ void log_stats(ports::TransportPort &transport, ports::MediaSinkPort &sink) {
          (unsigned long long) s.input.sample_send_spikes, ack_last_ms,
          (long long) s.input.max_ack_rtt_us / 1000, (unsigned long long) s.input.ack_rtt_spikes,
          s.input.pending_unacked_ms, s.input.pending_unacked ? "" : " (none)");
-    LOGD("stats", "rtp hold: %llu total (recovered %llu, wait expired %llu, NACK exhausted %llu), "
-                  "last/max %u/%u ms; feed video calls %llu slow %llu last/max %lld/%lld ms; "
+    LOGD("stats", "rtp hold: %llu total (recovered %llu, wait expired %llu, NACK exhausted %llu, "
+                  "memory bound %llu, overdue %llu), last/max %u/%u ms; "
+                  "feed video calls %llu slow %llu last/max %lld/%lld ms; "
                   "audio calls %llu slow %llu last/max %lld/%lld ms",
          (unsigned long long) s.recovery_holds.holds, (unsigned long long) s.recovery_holds.recovered,
          (unsigned long long) s.recovery_holds.wait_expired,
-         (unsigned long long) s.recovery_holds.nack_exhausted, s.recovery_holds.last_hold_ms,
+         (unsigned long long) s.recovery_holds.nack_exhausted,
+         (unsigned long long) s.recovery_holds.memory_bound,
+         (unsigned long long) s.recovery_holds.overdue, s.recovery_holds.last_hold_ms,
          s.recovery_holds.max_hold_ms, (unsigned long long) s.video_feed.calls,
          (unsigned long long) s.video_feed.slow_calls, video_feed_last_ms,
          (long long) s.video_feed.max_us / 1000, (unsigned long long) s.audio_feed.calls,

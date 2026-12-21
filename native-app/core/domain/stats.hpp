@@ -45,6 +45,8 @@ struct RecoveryHoldStats {
     uint64_t recovered = 0;       // missing packet arrived before the wait expired
     uint64_t wait_expired = 0;    // wait elapsed before NACK retries were exhausted
     uint64_t nack_exhausted = 0;  // all NACK retries were used before the wait expired
+    uint64_t memory_bound = 0;    // reorder buffer or missing-map bound forced a drop
+    uint64_t overdue = 0;         // missing packet arrived after the wait deadline
     uint32_t max_hold_ms = 0;
     uint32_t last_hold_ms = 0;
 };
@@ -78,7 +80,7 @@ struct InputMetrics {
     uint32_t pending_unacked_ms = 0;
 };
 
-// NDL feed call timings (video/audio), measured around the existing SS4S feed calls.
+// Media-sink feed call timings (video/audio), measured around the existing sink feed calls.
 struct FeedTimingStats {
     uint64_t calls = 0;
     uint64_t slow_calls = 0;

@@ -58,6 +58,7 @@ inline std::string format_stream_debug_stats(const StreamStats &s, const StreamD
     const RecoveryHoldStats &h = s.recovery_holds;
     out += " | rtp hold=" + std::to_string(h.holds) + " rec=" + std::to_string(h.recovered) +
            " wait=" + std::to_string(h.wait_expired) + " nackx=" + std::to_string(h.nack_exhausted) +
+           " mem=" + std::to_string(h.memory_bound) + " overdue=" + std::to_string(h.overdue) +
            " max=" + std::to_string(h.max_hold_ms) + "ms last=" + std::to_string(h.last_hold_ms) + "ms";
     out += " pkt=" + std::to_string(s.recovery.packets) + " missing=" + std::to_string(s.recovery.missing) +
            " recovered=" + std::to_string(s.recovery.recovered) + " lost=" + std::to_string(s.recovery.lost) +

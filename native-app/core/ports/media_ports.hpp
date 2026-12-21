@@ -23,7 +23,7 @@ public:
     virtual bool video_flowing() const { return true; }
     // Decoder-side keyframe need; transport-owned media thread services it without shell help.
     virtual bool take_keyframe_request() { return false; }
-    // Feed-call timing diagnostics populated by hardware sinks (default empty for non-NDL sinks).
+    // Feed-call timing diagnostics populated by media sinks (empty by default).
     virtual FeedTimingStats video_feed_timing() const { return {}; }
     virtual FeedTimingStats audio_feed_timing() const { return {}; }
 };

@@ -690,10 +690,12 @@ static void test_stream_debug_format() {
     s.input.ack_rtt_spikes = 2;
     s.input.pending_unacked = true;
     s.input.pending_unacked_ms = 89;
-    s.recovery_holds.holds = 4;
+    s.recovery_holds.holds = 6;
     s.recovery_holds.recovered = 2;
     s.recovery_holds.wait_expired = 1;
     s.recovery_holds.nack_exhausted = 1;
+    s.recovery_holds.memory_bound = 1;
+    s.recovery_holds.overdue = 1;
     s.recovery_holds.max_hold_ms = 150;
     s.recovery_holds.last_hold_ms = 120;
     s.recovery.packets = 500;
@@ -721,7 +723,8 @@ static void test_stream_debug_format() {
           std::string::npos);
     CHECK(line.find("| input=v2 meta=1 reg=2 built=10 sent=12 acked=11 retx=2 bp=3") != std::string::npos);
     CHECK(line.find("s2s=12/68ms sp=1 ack=45/260ms asp=2 pend=89ms") != std::string::npos);
-    CHECK(line.find("| rtp hold=4 rec=2 wait=1 nackx=1 max=150ms last=120ms") != std::string::npos);
+    CHECK(line.find("| rtp hold=6 rec=2 wait=1 nackx=1 mem=1 overdue=1 max=150ms last=120ms") !=
+          std::string::npos);
     CHECK(line.find("pkt=500 missing=4 recovered=2 lost=2 nack=7 pli=1 q=1/2") != std::string::npos);
     CHECK(line.find("feed video calls=100 slow=2 last=1/max=12ms") != std::string::npos);
     CHECK(line.find("audio calls=50 slow=0 last=-/max=4ms") != std::string::npos);
