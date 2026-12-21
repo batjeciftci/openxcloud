@@ -184,12 +184,32 @@ static void test_wrap_cache() {
         WrappedLineCache cache(8, b1 + b2, 64);
         CHECK(cache.insert("k1", l1, 2) == l1);
         CHECK(cache.insert("k2", l2, 2) == l2);
+        CHECK_EQ(cache.bytes(), b1 + b2);
         CHECK(cache.insert("k3", l3, 2) == l3);
         CHECK(cache.find("k1") == nullptr);
         CHECK(cache.find("k2") == l2);
         CHECK(cache.find("k3") == l3);
         CHECK_EQ(cache.size(), size_t(2));
+        CHECK_EQ(cache.bytes(), b2 + b3);
         CHECK(cache.bytes() <= cache.max_bytes());
+    }
+    // The retained key is counted once, and long keys consume their full key bytes so the
+    // configured budget remains truthful.
+    {
+        const std::string short_key = "k";
+        const std::string long_key(512, 'x');
+        CHECK_EQ(WrappedLineCache::entry_bytes(long_key, *l1) - WrappedLineCache::entry_bytes(short_key, *l1),
+                 long_key.capacity() - short_key.capacity());
+        const size_t long_weight = WrappedLineCache::entry_bytes(long_key, *l1);
+        CHECK(long_weight >= long_key.capacity());
+        WrappedLineCache cache(8, long_weight + b2 / 2, 64);
+        CHECK(cache.insert(long_key, l1, 2) == l1);
+        CHECK_EQ(cache.bytes(), long_weight);
+        CHECK(cache.find(long_key) == l1);
+        CHECK(cache.insert("k2", l2, 2) == l2);  // over budget, evicts the long key
+        CHECK(cache.find(long_key) == nullptr);
+        CHECK(cache.find("k2") == l2);
+        CHECK_EQ(cache.bytes(), b2);
     }
     // Oversized inputs are rejected without touching existing entries or byte accounting.
     {
