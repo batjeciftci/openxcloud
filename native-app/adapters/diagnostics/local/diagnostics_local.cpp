@@ -235,6 +235,9 @@ struct LocalDiagnostics::Impl {
     std::mutex main_mutex_;
     std::deque<std::shared_ptr<MainTask>> main_queue_;
     std::atomic<bool> main_pending_{false};
+    std::mutex main_wake_mutex_;
+    std::condition_variable main_wake_done_;
+    int main_wake_inflight_ = 0;
     std::function<void()> main_wake_;
 
     std::atomic<bool> running_{false};
@@ -396,12 +399,7 @@ struct LocalDiagnostics::Impl {
             main_pending_.store(true, std::memory_order_release);
             queued = true;
         }
-        if (queued && main_wake_) {
-            try {
-                main_wake_();
-            } catch (...) {
-            }
-        }
+        if (queued) invoke_wake();
         return task;
     }
 
@@ -410,7 +408,31 @@ struct LocalDiagnostics::Impl {
         return private_terms_;
     }
 
-    void set_wake(std::function<void()> cb) { main_wake_ = std::move(cb); }
+    void invoke_wake() {
+        std::function<void()> wake;
+        {
+            std::lock_guard<std::mutex> lock(main_wake_mutex_);
+            wake = main_wake_;
+            if (!wake) return;
+            main_wake_inflight_++;
+        }
+        try {
+            wake();
+        } catch (...) {
+        }
+        {
+            std::lock_guard<std::mutex> lock(main_wake_mutex_);
+            if (--main_wake_inflight_ == 0) main_wake_done_.notify_all();
+        }
+    }
+
+    void set_wake(std::function<void()> cb) {
+        std::unique_lock<std::mutex> lock(main_wake_mutex_);
+        // Clearing/replacing must wait for any already-copied callback to finish so no callback
+        // can run after teardown returns from set_wake_callback({}).
+        main_wake_done_.wait(lock, [this] { return main_wake_inflight_ == 0; });
+        main_wake_ = std::move(cb);
+    }
 
     void add_terms_impl(const std::vector<std::string> &terms) {
         std::lock_guard<std::mutex> lock(terms_mutex_);
