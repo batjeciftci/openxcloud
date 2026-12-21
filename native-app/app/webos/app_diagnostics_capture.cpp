@@ -9,6 +9,7 @@ void App::request_ui_screenshot(std::function<void(diagnostics::DiagnosticImage,
         return;
     }
     pending_ui_screenshot_ = std::move(done);
+    wake_ui();
 }
 
 // Full TV/NDL composite capture via webOS executeOneShot when available. Refuses screens

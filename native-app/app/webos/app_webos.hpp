@@ -176,6 +176,10 @@ private:
     void activate_header_locked(int cursor, std::unique_lock<std::mutex> &lock);
     void activate_guide_locked(int f, std::unique_lock<std::mutex> &lock);
     void activate_profile_locked(int row, std::unique_lock<std::mutex> &lock);
+    bool shell_animating_locked(Screen s) const;
+    int64_t toast_remaining_ms_locked() const;
+    void mark_ui_dirty() { ui_dirty_.store(true, std::memory_order_release); }
+    void wake_ui();
     bool shell_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock);
     bool shell_header_key_locked(UiAction k, std::unique_lock<std::mutex> &lock);
     void focus_header_from_content_locked(int dir, int from_cursor);
@@ -277,6 +281,7 @@ private:
     std::string current_version_;
     std::thread worker_;
     std::atomic<bool> job_finished_{true};
+    std::atomic<bool> ui_dirty_{true};
     std::thread update_thread_;
     std::atomic<bool> update_check_running_{false};
     std::mutex update_mutex_;

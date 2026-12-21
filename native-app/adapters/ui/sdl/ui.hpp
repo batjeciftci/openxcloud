@@ -118,9 +118,9 @@ private:
         int w, h;
         std::list<std::string>::iterator lru;
     };
-    struct ShapeEntry {
-        SDL_Texture *tex;
-        std::list<uint64_t>::iterator lru;
+    struct CornerEntry {
+        SDL_Texture *tex[4] = {nullptr, nullptr, nullptr, nullptr};
+        std::list<int>::iterator lru;
     };
     struct GradKey {
         uint32_t a = 0, b = 0;
@@ -143,15 +143,15 @@ private:
     int text_px(int logical_size) const;
     SDL_FRect snap(float x, float y, float w, float h) const;
     void fill_px(int px, int py, int pw, int ph, Color c);
-    SDL_Texture *shape(int pw, int ph, int pr);  // anti-aliased rounded rect coverage texture
+    CornerEntry *corner_entry(double radius_px, int extent);
     SDL_Texture *corner_mask(int which);
     SDL_Texture *icon_texture(Icon ic);
     SDL_Texture *glow_texture();
     SDL_Texture *spinner_texture();
     SDL_Texture *gradient_texture(Color a, Color b, bool horizontal);
     void draw_shape(SDL_Texture *t, const SDL_FRect &dst, Color c);
-    std::unordered_map<uint64_t, ShapeEntry> shapes_;
-    std::list<uint64_t> shape_lru_;
+    std::unordered_map<int, CornerEntry> corners_;
+    std::list<int> corner_lru_;
     std::unordered_map<int, SDL_Texture *> glyphs_;
     std::unordered_map<int, SDL_Texture *> icons_;
     std::unordered_map<GradKey, SDL_Texture *, GradHash> gradients_;

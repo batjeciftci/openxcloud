@@ -3,9 +3,12 @@
 namespace xs::webos::app_detail {
 
 void App::set_pointer_logical(int lx, int ly) {
-    int lw = ui_.width(), lh = ui_.height();
-    pointer_x_ = std::clamp(lx, 0, lw - 1);
-    pointer_y_ = std::clamp(ly, 0, lh - 1);
+    const int lw = ui_.width(), lh = ui_.height();
+    const int nx = std::clamp(lx, 0, lw - 1);
+    const int ny = std::clamp(ly, 0, lh - 1);
+    const bool changed = !pointer_active_ || pointer_x_ != nx || pointer_y_ != ny;
+    pointer_x_ = nx;
+    pointer_y_ = ny;
     pointer_active_ = true;
     pointer_revision_++;
     last_pointer_move_ = std::chrono::steady_clock::now();
@@ -14,6 +17,7 @@ void App::set_pointer_logical(int lx, int ly) {
         SDL_ShowCursor(SDL_ENABLE);
         cursor_shown_ = true;
     }
+    if (changed) mark_ui_dirty();
 }
 
 void App::set_pointer_from_window(int wx, int wy, Uint32 window_id) {
@@ -51,6 +55,7 @@ void App::virtual_stream_action(UiAction action) {
         stream_confirm_ = 0;
         stream_dialog_focus_ = 1;
         refresh_input_live_locked();
+        mark_ui_dirty();
         return;
     }
     uint16_t bit = 0;
@@ -110,11 +115,13 @@ void App::clear_pointer_hover() {
     pointer_active_ = false;
     pointer_revision_++;
     ui_.set_pointer(pointer_x_, pointer_y_, false);
+    mark_ui_dirty();
 }
 
 // Pointer (Magic Remote / mouse) clicks map the hit region under the cursor to the same
 // actions as D-pad focus + OK; hover itself never changes keyboard focus.
 void App::dispatch_pointer(int hit_id) {
+    mark_ui_dirty();
     using namespace screens::hit;
     if (hit_id == kPip && session_overlay_ && stream_) {
         resume_session();

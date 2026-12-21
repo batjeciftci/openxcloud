@@ -12,6 +12,7 @@
 #include "core/application/catalog_use_case.hpp"
 #include "core/application/connected_controllers.hpp"
 #include "core/application/control_bootstrap.hpp"
+#include "core/application/frame_policy.hpp"
 #include "core/application/media_policy.hpp"
 #include "core/application/navigation.hpp"
 #include "core/domain/console.hpp"
@@ -1041,7 +1042,47 @@ static void test_preview_identity() {
     CHECK(single.status == ConsoleStatus::Standby);
 }
 
+static void test_frame_wait_policy() {
+    using application::FrameWaitInputs;
+    using application::frame_wait_ms;
+    FrameWaitInputs in;
+    // Static shell idle: bounded low-rate housekeeping, not a busy spin.
+    CHECK_EQ(frame_wait_ms(in), 100);
+    // Dirty input/state must render immediately; backgrounded stays low-rate.
+    in.dirty = true;
+    CHECK_EQ(frame_wait_ms(in), 0);
+    in.backgrounded = true;
+    CHECK_EQ(frame_wait_ms(in), 100);
+    in = FrameWaitInputs{};
+    // Live streaming input/gameplay cadence and PiP/session watch cadence.
+    in.streaming = true;
+    CHECK_EQ(frame_wait_ms(in), 4);
+    in.stream_menu_open = true;
+    CHECK_EQ(frame_wait_ms(in), 16);
+    in = FrameWaitInputs{};
+    in.session_overlay = true;
+    CHECK_EQ(frame_wait_ms(in), 16);
+    in = FrameWaitInputs{};
+    in.animating = true;
+    CHECK_EQ(frame_wait_ms(in), 16);
+    in = FrameWaitInputs{};
+    in.pending_input = true;
+    CHECK_EQ(frame_wait_ms(in), 4);
+    // Visible toast deadline shortens the wait, never below 1 ms.
+    in = FrameWaitInputs{};
+    in.toast_remaining_ms = 30;
+    CHECK_EQ(frame_wait_ms(in), 30);
+    in.toast_remaining_ms = 5000;
+    CHECK_EQ(frame_wait_ms(in), 100);
+    in.toast_remaining_ms = 0;
+    CHECK_EQ(frame_wait_ms(in), 1);
+    in.animating = true;
+    in.toast_remaining_ms = 5;
+    CHECK_EQ(frame_wait_ms(in), 5);
+}
+
 int main() {
+    test_frame_wait_policy();
     test_paused_pip_and_audio_fallback_policy();
     test_localization_selector_and_fallback();
     test_merge_and_recent();

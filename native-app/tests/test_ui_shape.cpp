@@ -74,8 +74,45 @@ static void test_rounded_rect_mask() {
     xs::ui::fill_rounded_rect_mask(nullptr, 5, 3, 2);
 }
 
+// 9-slice rendering must produce exactly the same coverage as the full-size mask: four mirrored
+// corner boxes plus opaque edges and interior.
+static void test_corner_slice_matches_full_mask() {
+    const int widths[] = {1, 2, 3, 7, 20, 21, 60, 80, 193};
+    const int heights[] = {1, 2, 3, 5, 20, 21, 40, 81, 127};
+    const int radii[] = {0, 1, 2, 3, 5, 8, 12, 17, 999};
+    for (int w : widths) {
+        for (int h : heights) {
+            for (int r : radii) {
+                std::vector<uint32_t> full(static_cast<size_t>(w) * h);
+                xs::ui::fill_rounded_rect_mask(full.data(), w, h, r);
+                const double er = xs::ui::rounded_effective_radius(w, h, r);
+                const int extent = xs::ui::rounded_corner_extent(w, h, r);
+                std::vector<uint32_t> corner(static_cast<size_t>(extent) * extent);
+                xs::ui::fill_rounded_corner_mask(corner.data(), extent, er);
+                std::vector<uint32_t> rebuilt(static_cast<size_t>(w) * h, 0xFFFFFFFFu);
+                for (int y = 0; y < extent; y++) {
+                    for (int x = 0; x < extent; x++) {
+                        const uint32_t px = corner[static_cast<size_t>(y) * extent + x];
+                        rebuilt[static_cast<size_t>(y) * w + x] = px;
+                        rebuilt[static_cast<size_t>(y) * w + (w - 1 - x)] = px;
+                        rebuilt[static_cast<size_t>(h - 1 - y) * w + x] = px;
+                        rebuilt[static_cast<size_t>(h - 1 - y) * w + (w - 1 - x)] = px;
+                    }
+                }
+                CHECK(rebuilt == full);
+            }
+        }
+    }
+    // Non-integer effective radius from a pill clamp on odd heights.
+    CHECK_EQ(xs::ui::rounded_effective_radius(60, 21, 999), 10.5);
+    CHECK_EQ(xs::ui::rounded_corner_extent(60, 21, 999), 10);
+    CHECK_EQ(xs::ui::rounded_corner_extent(60, 20, 999), 10);
+    CHECK_EQ(xs::ui::rounded_corner_extent(4, 4, 0), 0);
+}
+
 int main() {
     test_rounded_rect_mask();
+    test_corner_slice_matches_full_mask();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
