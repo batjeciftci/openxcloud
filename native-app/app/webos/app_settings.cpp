@@ -47,6 +47,7 @@ void App::cycle_setting(int dir) {
         LOGI("main", "Cloud region preference: %s", settings_.region.empty() ? "Auto" : settings_.region.c_str());
     } else if (label == "Prefer IPv6") settings_.prefer_ipv6 = (settings_.prefer_ipv6 + dir + 2) % 2;
     else if (label == "Performance HUD") settings_.hud = (settings_.hud + dir + 2) % 2;
+    else if (label == "Local co-op") settings_.local_coop = (settings_.local_coop + dir + 2) % 2;
 }
 
 void App::cycle_controller_setting(int dir) {
@@ -122,6 +123,7 @@ void App::open_settings() {
 }
 
 void App::restore_defaults() {
+    const bool coop_before = settings_.local_coop != 0;
     settings_.defaults();
     auth_.set_preferred_region("");
     request_refresh();
@@ -133,17 +135,30 @@ void App::restore_defaults() {
     settings_category_focus_ = false;
     refresh_settings_rows();
     sync_settings_selection_locked();
+    if (coop_before != (settings_.local_coop != 0) && stream_) {
+        LOGI("input", "Local co-op preference reset to off during active session; restart required to apply input mode");
+        toasts_.push("coop_restart", i18n::tr("Local co-op changed. Restart the session to apply the new input mode."),
+                     clock_.monotonic_ms(), 10000);
+    }
     LOGI("main", "Settings restored to defaults");
 }
 
 void App::apply_cycle_settings_locked(int dir) {
     if (settings_focus_ < 0 || settings_focus_ >= static_cast<int>(settings_rows_.size())) return;
+    const bool coop_before = settings_.local_coop != 0;
     cycle_setting(dir);
     cycle_controller_setting(dir);
+    const bool coop_changed = coop_before != (settings_.local_coop != 0);
     apply_language();
     settings_.save(storage_);
     refresh_settings_rows();
     sync_settings_selection_locked();
+    if (coop_changed && stream_) {
+        LOGI("input", "Local co-op preference changed to %s during active session; restart required to apply input mode",
+             settings_.local_coop ? "on" : "off");
+        toasts_.push("coop_restart", i18n::tr("Local co-op changed. Restart the session to apply the new input mode."),
+                     clock_.monotonic_ms(), 10000);
+    }
 }
 
 void App::settings_key(UiAction k) {
@@ -186,14 +201,14 @@ void App::settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
     }
     if (k == UiAction::Back || k == UiAction::Exit || k == UiAction::Menu) {
         settings_.save(storage_);
-        LOGI("main", "Settings saved: max %u kbit/s, audio %d ms, %s, fps %s, locale %s, hud %d, codec %s, ipv6 %d, region %s",
+        LOGI("main", "Settings saved: max %u kbit/s, audio %d ms, %s, fps %s, locale %s, hud %d, codec %s, ipv6 %d, coop %d, region %s",
              Settings::kBitrates[std::clamp(settings_.bitrate, 0, Settings::kBitrateCount - 1)],
              Settings::kAudio[std::clamp(settings_.audio, 0, Settings::kAudioCount - 1)],
              Settings::kResolutions[std::clamp(settings_.resolution, 0, Settings::kResolutionCount - 1)],
              settings_.fps_label(g_modern_tv).c_str(),
              Settings::kLocales[std::clamp(settings_.locale, 0, Settings::kLocaleCount - 1)], settings_.hud,
              Settings::kCodecCodes[std::clamp(settings_.codec_profile, 0, 2)], settings_.prefer_ipv6,
-             settings_.region.empty() ? "auto" : settings_.region.c_str());
+             settings_.local_coop, settings_.region.empty() ? "auto" : settings_.region.c_str());
         if (session_overlay_ && stream_ && (k == UiAction::Back || k == UiAction::Exit)) {
             lock.unlock();
             resume_session();

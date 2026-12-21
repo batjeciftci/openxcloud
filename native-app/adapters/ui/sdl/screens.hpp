@@ -240,8 +240,9 @@ std::vector<std::vector<std::string>> keyboard_rows();
 
 void idle_warning(ui::Ui &ui, int seconds);
 // confirm_dialog: 0 = none, 1 = end session, 2 = quit app, 3 = restart Xbox (Remote Play only).
-void stream_menu(ui::Ui &ui, int focus, bool hud_on, bool logs_on, const std::string &title = "",
-                 bool cloud = true, int confirm_dialog = 0, int confirm_focus = 1);
+void stream_menu(ui::Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_on,
+                 bool local_coop_pending, const std::string &title = "", bool cloud = true,
+                 int confirm_dialog = 0, int confirm_focus = 1);
 // Transparent on-stream log overlay (caller clears to transparent first).
 void log_overlay(ui::Ui &ui, const std::vector<std::string> &lines);
 void stream_hint(ui::Ui &ui, const std::string &text);

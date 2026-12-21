@@ -22,6 +22,11 @@ void ControllerInputRouter::set_deadzone(int deadzone_percent) {
     if (state_.set_deadzone(deadzone_percent)) deliver_locked();
 }
 
+void ControllerInputRouter::set_stream_aggregate_pads(bool aggregate) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (state_.set_stream_aggregate_pads(aggregate)) deliver_locked();
+}
+
 void ControllerInputRouter::set_live(bool live) {
     std::lock_guard<std::mutex> lock(mutex_);
     const auto update = state_.set_live(live);
@@ -54,6 +59,11 @@ std::vector<UiAction> ControllerInputRouter::take_ui_actions() {
 application::ControllerInputState::Snapshot ControllerInputRouter::snapshot() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return state_.snapshot();
+}
+
+uint8_t ControllerInputRouter::pads_mask() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return state_.pads_mask();
 }
 
 uint8_t ControllerInputRouter::guide_held_mask() const {

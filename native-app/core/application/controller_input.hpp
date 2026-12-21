@@ -3,6 +3,7 @@
 // No OS, threading or platform headers.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <string>
@@ -21,6 +22,73 @@ struct ControllerInputUpdate {
     std::vector<UiAction> ui_actions;
     std::string name;
 };
+
+inline int present_pad_count(uint8_t pads_mask) {
+    int count = 0;
+    for (int i = 0; i < 4; i++)
+        if (pads_mask & (1u << i)) count++;
+    return count;
+}
+
+// Local co-op off (default) prefers service-offered V2 for every pad count and aggregates all
+// active physical pads into wire slot 0; local co-op on selects ordered legacy per-controller slots.
+inline bool modern_input_allowed(bool local_coop_enabled) { return !local_coop_enabled; }
+
+// Whether the V2 shared Player 1 notice applies: only when V2 won negotiation with 2+ pads.
+inline bool v2_pads_share_player_one(bool modern_input, uint8_t pads_mask) {
+    return modern_input && present_pad_count(pads_mask) >= 2;
+}
+
+// Effective local co-op mode is what the negotiated channel can actually deliver: legacy maps
+// per-controller slots (true); V2 folds every controller into shared wire slot 0 (false).
+inline bool effective_local_coop(bool modern_input) { return !modern_input; }
+
+inline bool local_coop_forced_v2_shared(bool local_coop_requested, bool modern_input) {
+    return local_coop_requested && modern_input;
+}
+
+inline const char *input_coop_fallback_reason(bool local_coop_requested, bool modern_input) {
+    if (local_coop_requested && modern_input) return "legacy_input_unavailable";
+    if (!local_coop_requested && !modern_input) return "v2_input_unavailable";
+    return "none";
+}
+
+enum class InputCoopNotice : uint8_t { None, SharedPlayerOne, LocalCoopUnavailableV2 };
+
+// Single decision point for the V2 notice to show: forced V2 sharing under a Local co-op request
+// takes precedence even with 0/1 pads; normal shared-Player-1 needs 2+ pads and Local co-op off.
+inline InputCoopNotice input_coop_notice(bool stream_active, bool local_coop_requested, bool modern_input,
+                                         uint8_t pads_mask) {
+    if (!stream_active) return InputCoopNotice::None;
+    if (local_coop_forced_v2_shared(local_coop_requested, modern_input))
+        return InputCoopNotice::LocalCoopUnavailableV2;
+    if (!local_coop_requested && v2_pads_share_player_one(modern_input, pads_mask))
+        return InputCoopNotice::SharedPlayerOne;
+    return InputCoopNotice::None;
+}
+
+// Deterministic single logical pad for V2 slot 0: buttons OR, triggers max, sticks sum clamped.
+// Releases fall out naturally because the aggregate is rebuilt from only present controllers.
+inline GamepadState aggregate_gamepads(const std::array<GamepadState, 4> &pads, uint8_t mask) {
+    GamepadState out;
+    int32_t lx = 0, ly = 0, rx = 0, ry = 0;
+    for (int i = 0; i < 4; i++) {
+        if (!(mask & (1u << i))) continue;
+        const GamepadState &p = pads[static_cast<size_t>(i)];
+        out.buttons |= p.buttons;
+        out.lt = std::max(out.lt, p.lt);
+        out.rt = std::max(out.rt, p.rt);
+        lx += p.lx;
+        ly += p.ly;
+        rx += p.rx;
+        ry += p.ry;
+    }
+    out.lx = static_cast<int16_t>(std::clamp(lx, int(PadAxis::kMin), int(PadAxis::kMax)));
+    out.ly = static_cast<int16_t>(std::clamp(ly, int(PadAxis::kMin), int(PadAxis::kMax)));
+    out.rx = static_cast<int16_t>(std::clamp(rx, int(PadAxis::kMin), int(PadAxis::kMax)));
+    out.ry = static_cast<int16_t>(std::clamp(ry, int(PadAxis::kMin), int(PadAxis::kMax)));
+    return out;
+}
 
 class ControllerInputState {
 public:
@@ -47,6 +115,14 @@ public:
         if (deadzone_ == deadzone_percent) return false;
         deadzone_ = deadzone_percent;
         renormalize_all();
+        return true;
+    }
+
+    // V2 mode aggregates every active physical pad into wire slot 0 as one logical player;
+    // legacy mode maps physical slots 1:1. Local UI, diagnostics and snapshots always see every pad.
+    bool set_stream_aggregate_pads(bool aggregate) {
+        if (stream_aggregate_ == aggregate) return false;
+        stream_aggregate_ = aggregate;
         return true;
     }
 
@@ -133,15 +209,32 @@ public:
         for (int i = 0; i < 4; i++)
             if (pads_[static_cast<size_t>(i)].present) physical_mask |= static_cast<uint8_t>(1u << i);
         if (physical_mask) {
-            mask = physical_mask;
-            if (live_) {
-                for (int i = 0; i < 4; i++)
-                    if (physical_mask & (1u << i)) out[static_cast<size_t>(i)] = pads_[static_cast<size_t>(i)].normalized;
+            if (stream_aggregate_) {
+                mask = 1;
+                if (live_) {
+                    std::array<GamepadState, 4> normalized{};
+                    for (int i = 0; i < 4; i++)
+                        if (physical_mask & (1u << i)) normalized[static_cast<size_t>(i)] = pads_[static_cast<size_t>(i)].normalized;
+                    out[0] = aggregate_gamepads(normalized, physical_mask);
+                }
+            } else {
+                mask = physical_mask;
+                if (live_) {
+                    for (int i = 0; i < 4; i++)
+                        if (physical_mask & (1u << i)) out[static_cast<size_t>(i)] = pads_[static_cast<size_t>(i)].normalized;
+                }
             }
         } else {
             mask = 1;
             if (live_) out[0] = gamepad_from_buttons(remote_buttons_);
         }
+    }
+
+    uint8_t pads_mask() const {
+        uint8_t mask = 0;
+        for (int i = 0; i < 4; i++)
+            if (pads_[static_cast<size_t>(i)].present) mask |= static_cast<uint8_t>(1u << i);
+        return mask;
     }
 
     Snapshot snapshot() const {
@@ -226,6 +319,7 @@ private:
     std::array<Pad, 4> pads_{};
     std::array<uint16_t, 4> prev_ui_buttons_{};
     uint16_t remote_buttons_ = 0;
+    bool stream_aggregate_ = false;
     int layout_ = 0;
     int deadzone_ = 4;
     bool live_ = false;

@@ -45,11 +45,20 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   client target: 1080p60 allows up to 21 Mbit/s (Wi-Fi starts at 12 Mbit/s) and the opt-in 1440p
   profile allows up to 30 Mbit/s (Wi-Fi starts at 20 Mbit/s), both ramping in 25% clean-link
   steps below 75% of the ceiling. The service still decides the actual bitrate.
-- Input now negotiates Xbox's V2 transport (`unreliableinput` + `reliableinput` 2.0) when
-  offered, sending transition-counted frames on an unordered, zero-retransmit channel with
-  server frame acknowledgements (8 ms change / 16 ms retry). This avoids ordered SCTP
-  head-of-line stalls and stale input queuing under packet loss; legacy v1 reports remain
-  change-driven on the ordered channel as a fallback with a low-rate 500 ms state refresh.
+- Input now negotiates Xbox's V2 transport (`unreliableinput` + `reliableinput` 2.0) by
+  default when Local co-op is off, sending transition-counted frames on an unordered,
+  zero-retransmit channel with server frame acknowledgements (8 ms change / 16 ms retry). This
+  avoids ordered SCTP head-of-line stalls and stale input queuing under packet loss. All active
+  physical controllers aggregate deterministically into V2 wire slot 0 (buttons OR, triggers
+  max, sticks sum clamped, releases recomputed; a sole pad at any local slot maps to slot 0),
+  and two or more pads show a shared-Player-1 notice explaining how to enable Local co-op.
+  Settings adds a persisted Local co-op toggle (default Off): On selects the ordered legacy
+  channel for per-controller slots, and changing it during a session shows a restart notice
+  without renegotiating the active stream. If Local co-op is requested but the service offers
+  only V2, both logs and diagnostics distinguish requested vs effective mode and a localized
+  notice explains that legacy input is unavailable so controllers share Player 1. Legacy v1
+  reports remain change-driven with a low-rate 500 ms state refresh as a fallback when V2 is
+  not offered.
 - Controller input now flows through one normalized router into the transport: evdev
   calibration selects stick/trigger roles from static kernel axis capabilities/range signs and
   the device layout hint (including Bluetooth Xbox/Android, webOS 4 generic HID and
@@ -108,11 +117,14 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 - Controller input bootstrap now follows the Xbox web/independent-client order: client
   metadata is sent when its input channel opens, controller registration and gameplay reports
-  wait until the video sink is actually decoding, the ordered input channel is preferred (it
-  keeps per-controller slots; V2 remains a fallback when the server declines legacy), and data
-  channels are created in xbox.com order so SCTP stream IDs match the web input model. Legacy
-  input now queues every button, trigger, and pad-mask edge so quick menu taps cannot collapse
-  to neutral before the next input wake.
+  wait until the video sink is actually decoding, and data channels are created in xbox.com
+  order so SCTP stream IDs match the web input model. With Local co-op off (default), V2 is
+  offered regardless of pad count and reports carry one aggregated logical pad on wire slot 0;
+  with Local co-op on, streams select legacy per-controller slots. Legacy input now queues
+  every button, trigger, and pad-mask edge so quick menu taps cannot collapse to neutral before
+  the next input wake; after a transport stall stale queued snapshots are trimmed, the newest
+  state and recent edges are kept, and 60 fps streams use a shorter edge dwell while keeping
+  the 8 ms analog cadence.
 
 - Cloud playability is now conservative: static Game Pass membership no longer marks a title as
   streamable on Xbox Cloud Gaming. Titles require an explicit cloud availability flag or account

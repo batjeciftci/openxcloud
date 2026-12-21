@@ -252,6 +252,7 @@ private:
     void job_restart_console(const ConsoleId &console_id);
     void job_connect_console(const Console &c);
     void watch_stream();
+    void check_coop_notice();
     void maybe_controller_menu();
     void update_hud();
     void mask_pixel_rect(std::vector<uint8_t> &pixels, int w, int h, int lx, int ly, int lw, int lh);
@@ -329,7 +330,7 @@ private:
     bool nexus_triggered_[4]{};
     std::atomic<bool> last_input_pad_{false};
     std::atomic<bool> last_input_ps_{false};
-    std::vector<std::string> hud_lines_, drawn_hud_lines_, drawn_log_lines_;
+    std::vector<std::string> hud_lines_, drawn_hud_lines_, drawn_log_lines_, drawn_toast_lines_;
     bool drew_hud_ = false, drew_log_ = false;
     std::chrono::steady_clock::time_point last_hud_{}, last_logs_{};
     uint64_t hud_prev_frames_ = 0, hud_prev_bytes_ = 0;
@@ -349,6 +350,9 @@ private:
     std::string failure_title_ = "Something went wrong";
     std::function<void()> on_error_ok_, on_error_back_;
     Stream *stream_ = nullptr;
+    bool stream_modern_input_ = false;
+    bool stream_local_coop_ = false;
+    application::InputCoopNotice active_coop_notice_ = application::InputCoopNotice::None;
     std::atomic<bool> cancel_{false}, quit_{false}, after_cancel_{false}, rejected_{false};
     bool drew_transparent_ = false;
     int drew_idle_ = 0;
@@ -377,6 +381,7 @@ private:
     bool drew_stream_menu_ = false;
     int drawn_menu_focus_ = -1;
     bool drawn_menu_hud_ = false, drawn_menu_logs_ = false;
+    bool drawn_menu_coop_ = false, drawn_menu_coop_pending_ = false;
     std::string drawn_menu_title_;
     bool drawn_menu_cloud_ = true;
     int drawn_menu_confirm_ = 0, drawn_menu_confirm_focus_ = 0;

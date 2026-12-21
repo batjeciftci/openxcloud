@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <string>
 
+#include "core/ports/log_port.hpp"
+
 namespace xs {
 namespace {
 
@@ -87,7 +89,9 @@ void InputTransport::reset_legacy_cache() {
     legacy_have_sent_ = false;
     legacy_last_sent_mask_ = 0;
     legacy_last_sent_us_ = 0;
+    legacy_edge_sent_ = false;
     legacy_last_edge_sent_us_ = 0;
+    legacy_backpressure_since_us_ = 0;
     report_retry_at_us_ = 0;
     pending_change_us_ = 0;
     for (auto &pad : legacy_last_sent_) pad = {};
@@ -275,6 +279,35 @@ void InputTransport::enqueue_legacy_state(const GamepadState pads[4], uint8_t ma
     legacy_queue_.push_back(next);
 }
 
+bool InputTransport::legacy_state_has_discrete_input(const GamepadState pads[4], uint8_t mask) const {
+    for (int i = 0; i < 4; i++) {
+        if (!(mask & (1u << i))) continue;
+        if (pads[i].buttons || pads[i].lt || pads[i].rt) return true;
+    }
+    return false;
+}
+
+int64_t InputTransport::legacy_edge_dwell_us() const {
+    return std::max<int64_t>(kMinSendIntervalUs, config_.legacy_edge_dwell_us);
+}
+
+void InputTransport::note_legacy_backpressure(int64_t now_us) {
+    if (legacy_backpressure_since_us_ == 0) legacy_backpressure_since_us_ = now_us;
+}
+
+// A long transport stall leaves stale snapshots queued. Drop old history on recovery so only
+// recent button/mask edges and the newest analog state reach the wire; normal edge pacing stays
+// intact because it never sets legacy_backpressure_since_us_.
+void InputTransport::trim_legacy_stalled_queue(int64_t now_us) {
+    if (legacy_backpressure_since_us_ == 0) return;
+    if (now_us - legacy_backpressure_since_us_ < kLegacyStallCoalesceUs) return;
+    while (legacy_queue_.size() > 1) {
+        const int64_t captured = legacy_queue_.front().captured_us;
+        if (captured > 0 && now_us >= captured && now_us - captured < kLegacyStallRecentUs) break;
+        legacy_queue_.pop_front();
+    }
+}
+
 void InputTransport::sync_modern_slots() {
     bool changed = false;
     for (int i = 0; i < 4; i++) {
@@ -398,6 +431,8 @@ void InputTransport::tick(int64_t now_us) {
                 metadata_retry_at_us_ = 0;
                 modern_needs_sync_ = true;
                 stats_.metadata_sent++;
+                LOGI("input", "V2 client metadata sent (version %d, aggregation=%s)", config_.version,
+                     config_.aggregate_pads ? "shared_slot0" : "per_controller_slots");
                 return;  // let metadata reach reliableinput before any unreliable report
             } else if (disposition == InputSendDisposition::Backpressured) {
                 stats_.backpressure_skips++;
@@ -420,6 +455,7 @@ void InputTransport::tick(int64_t now_us) {
             frame.frame_id = next_frame_id();
             for (int i = 0; i < 4; i++)
                 if (slots_[i].attached) frame.pads[frame.pad_count++] = slots_[i].snapshot(static_cast<uint8_t>(i));
+            stats_.last_report_pad_count = frame.pad_count;
             latest_frame_ = frame;
             has_latest_frame_ = true;
             pending_unacked_ = true;
@@ -440,6 +476,9 @@ void InputTransport::tick(int64_t now_us) {
         if (report.empty()) return;
         const auto disposition = send_(InputChannel::UnreliableInput, report.data(), report.size());
         if (disposition == InputSendDisposition::Accepted) {
+            if (stats_.reports_sent == 0)
+                LOGI("input", "V2 report stream started: %u logical pad slot(s) per frame, aggregation=%s",
+                     latest_frame_.pad_count, config_.aggregate_pads ? "shared_slot0" : "per_controller_slots");
             stats_.reports_sent++;
             if (retransmit) stats_.retransmits++;
             const bool first_send = mark_pending_frame_sent(latest_frame_.frame_id, now_us);
@@ -499,6 +538,7 @@ void InputTransport::tick(int64_t now_us) {
         now_us < legacy_last_sent_us_ + kMinSendIntervalUs)
         return;
     if (report_retry_at_us_ != 0 && now_us < report_retry_at_us_) return;
+    trim_legacy_stalled_queue(now_us);
 
     LegacyQueuedState selected;
     bool have_selected = false;
@@ -520,13 +560,16 @@ void InputTransport::tick(int64_t now_us) {
         legacy_last_sent_mask_ = candidate.mask;
         legacy_queue_.pop_front();
     }
-    if (!have_selected && !heartbeat_due) return;
+    if (!have_selected && !heartbeat_due) {
+        if (legacy_queue_.empty()) legacy_backpressure_since_us_ = 0;
+        return;
+    }
 
     bool selected_edge = false;
+    const int64_t dwell_us = legacy_edge_dwell_us();
     if (have_selected) {
         selected_edge = legacy_edge_changed(selected.pads, selected.mask, legacy_last_sent_mask_);
-        if (selected_edge && legacy_have_sent_ &&
-            now_us < legacy_last_edge_sent_us_ + kLegacyStateDwellUs) {
+        if (selected_edge && legacy_edge_sent_ && now_us < legacy_last_edge_sent_us_ + dwell_us) {
             // Keep the previous discrete state visible while continuous analog updates still
             // flow at the normal cadence.
             LegacyGamepadEntry held[4];
@@ -541,12 +584,14 @@ void InputTransport::tick(int64_t now_us) {
                 stats_.legacy_reports_sent++;
                 legacy_have_sent_ = true;
                 legacy_last_sent_us_ = now_us;
+                legacy_backpressure_since_us_ = 0;
                 report_retry_at_us_ = 0;
                 if (selected.captured_us > 0 && now_us >= selected.captured_us)
                     record_sample_delay(now_us - selected.captured_us);
                 for (size_t i = 0; i < held_count; i++) legacy_last_sent_[held[i].index] = held[i].state;
             } else if (disposition == InputSendDisposition::Backpressured) {
                 stats_.backpressure_skips++;
+                note_legacy_backpressure(now_us);
                 report_retry_at_us_ = now_us + kBackpressureRetryUs;
             } else {
                 report_retry_at_us_ = now_us + kClosedRetryUs;
@@ -579,6 +624,7 @@ void InputTransport::tick(int64_t now_us) {
     if (report.empty()) return;
     const auto disposition = send_(InputChannel::Input, report.data(), report.size());
     if (disposition == InputSendDisposition::Accepted) {
+        const bool had_sent = legacy_have_sent_;
         stats_.reports_sent++;
         stats_.legacy_reports_sent++;
         if (have_selected) {
@@ -586,17 +632,22 @@ void InputTransport::tick(int64_t now_us) {
                 record_sample_delay(now_us - selected.captured_us);
             legacy_queue_.pop_front();
             legacy_last_sent_mask_ = selected.mask;
-            if (selected_edge) legacy_last_edge_sent_us_ = now_us;
+            if (selected_edge &&
+                (had_sent || legacy_state_has_discrete_input(selected.pads, selected.mask))) {
+                legacy_edge_sent_ = true;
+                legacy_last_edge_sent_us_ = now_us;
+            }
         } else {
             legacy_last_sent_mask_ = input_mask_;
-            if (!legacy_have_sent_) legacy_last_edge_sent_us_ = now_us;
         }
         legacy_have_sent_ = true;
         legacy_last_sent_us_ = now_us;
+        legacy_backpressure_since_us_ = 0;
         report_retry_at_us_ = 0;
         for (size_t i = 0; i < count; i++) legacy_last_sent_[entries[i].index] = entries[i].state;
     } else if (disposition == InputSendDisposition::Backpressured) {
         stats_.backpressure_skips++;
+        note_legacy_backpressure(now_us);
         report_retry_at_us_ = now_us + kBackpressureRetryUs;
     } else {
         report_retry_at_us_ = now_us + kClosedRetryUs;
@@ -681,9 +732,9 @@ int64_t InputTransport::next_wake_us(int64_t now_us) const {
     if (legacy_have_sent_) {
         LegacyQueuedState selected;
         uint8_t previous_mask = 0;
-        if (legacy_next_wire_state(selected, previous_mask) &&
+        if (legacy_edge_sent_ && legacy_next_wire_state(selected, previous_mask) &&
             legacy_edge_changed(selected.pads, selected.mask, previous_mask)) {
-            const int64_t edge_due = legacy_last_edge_sent_us_ + kLegacyStateDwellUs;
+            const int64_t edge_due = legacy_last_edge_sent_us_ + legacy_edge_dwell_us();
             if (now_us < edge_due) {
                 LegacyGamepadEntry held[4];
                 due = legacy_held_analog_entries(held) != 0 ? legacy_last_sent_us_ + kMinSendIntervalUs : edge_due;

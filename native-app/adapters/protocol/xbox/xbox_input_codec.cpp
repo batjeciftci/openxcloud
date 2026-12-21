@@ -138,6 +138,12 @@ bool parse_modern_input_ack(const uint8_t *data, size_t size, uint32_t &frame_id
     return true;
 }
 
+InputOfferConfig resolve_input_offer(const InputOfferConfig &server_config, bool allow_modern) {
+    InputOfferConfig out = server_config;
+    out.use_unreliable = server_config.use_unreliable && allow_modern;
+    return out;
+}
+
 InputModeSelection select_input_mode(int input_version, int unreliable_version, int reliable_version,
                                      bool allow_modern) {
     InputModeSelection out;
