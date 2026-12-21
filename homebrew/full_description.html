@@ -14,6 +14,16 @@
     <li>Open source under the MIT licence with a self-hostable Homebrew manifest</li>
     <li>0% telemetry, no first-party backend and no external account service</li>
   </ul>
+  <h2>What is new</h2>
+  <ul>
+    <li>Low-latency input is now the default: the app negotiates Xbox's newer V2 input transport, avoiding ordered-channel stalls and stale input when packets are lost.</li>
+    <li>Settings adds a Local co-op toggle (default Off). Off combines active controllers into Player 1 and shows a shared-Player-1 notice when two or more pads are connected; On uses separate controller slots. Changing it during a session shows a restart notice.</li>
+    <li>Smoother menus, dialogs and overlays: screens redraw only when something changes, rounded cards no longer stall when they first appear, and controller input wakes the UI immediately.</li>
+    <li>Adaptive bitrate now reacts every second, cuts bitrate faster on packet loss or delivery stalls, and adds manual 3, 2 and 1 Mbit/s caps plus opt-in 1440p on modern webOS TVs. Packet-loss recovery waits at most 180 ms.</li>
+    <li>Controller support is more accurate: Xbox 360/XInput receivers, generic Bluetooth/Android pads and Bluetooth Xbox/Elite controllers map sticks, triggers and face buttons correctly, and connected controllers appear on the Controllers screen.</li>
+    <li>Automatic update checks are now always on and notify only: Check for updates stays in Settings and an automatic check shows a toast once per available version. The app never downloads or installs updates.</li>
+    <li>Cloud playability is more accurate: console-only Game Pass titles now show as Unavailable instead of failing at session launch.</li>
+  </ul>
   <p>OpenXCloud is an independent hobby and community project. It is not affiliated with, endorsed by or sponsored by Microsoft, Xbox, LG, webOS, Samsung or Tizen. All trademarks belong to their respective owners.</p>
 </body>
 </html>
