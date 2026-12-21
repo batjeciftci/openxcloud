@@ -292,18 +292,39 @@ void Stream::input_loop() {
                 }
             }
         }
-        if (pending_unacked && pending_since > 0 && now_us - pending_since >= 1000000 &&
-            now_us - last_unacked_log_us_ >= 2000000) {
-            last_unacked_log_us_ = now_us;
+        if (pending_unacked && pending_since > 0 && now_us - pending_since >= 1000000) {
             const long long rtt_ms = stats.last_ack_rtt_us >= 0 ? stats.last_ack_rtt_us / 1000 : -1;
-            LOGW("input",
-                 "Modern input frame %u unacknowledged for %lld ms (last ack rtt %lld ms, acks rx %llu, "
-                 "matched %llu, malformed %llu, feedback rx %llu)",
-                 input_transport_->modern_pending_frame_id(), static_cast<long long>(unacked_ms), rtt_ms,
-                 static_cast<unsigned long long>(ack_packets),
-                 static_cast<unsigned long long>(input_acks_matched_),
-                 static_cast<unsigned long long>(input_malformed_ack_packets_.load(std::memory_order_relaxed)),
-                 static_cast<unsigned long long>(input_feedback_packets_.load(std::memory_order_relaxed)));
+            const bool no_ack_feedback = ack_packets == 0 && stats.reports_acked == 0;
+            if (no_ack_feedback) {
+                // A service that never sends V2 ack packets is an expected deployment mode; cap
+                // and report once instead of logging the same warning forever. Malformed,
+                // mismatched or previously-working acks still repeat through the branch below.
+                if (!logged_ack_absent_) {
+                    logged_ack_absent_ = true;
+                    last_unacked_log_us_ = now_us;
+                    LOGW("input",
+                         "Modern input frame %u unacknowledged for %lld ms; no V2 ack feedback received, "
+                         "retransmits capped and backed off to %lld ms (last ack rtt %lld ms, acks rx 0, "
+                         "matched 0, malformed %llu, feedback rx %llu, retransmits %llu, backed off %llu)",
+                         input_transport_->modern_pending_frame_id(), static_cast<long long>(unacked_ms),
+                         static_cast<long long>(InputTransport::kSlowRetransmitIntervalUs / 1000), rtt_ms,
+                         static_cast<unsigned long long>(input_malformed_ack_packets_.load(std::memory_order_relaxed)),
+                         static_cast<unsigned long long>(input_feedback_packets_.load(std::memory_order_relaxed)),
+                         static_cast<unsigned long long>(stats.retransmits),
+                         static_cast<unsigned long long>(stats.retransmits_backed_off));
+                }
+            } else if (now_us - last_unacked_log_us_ >= 2000000) {
+                last_unacked_log_us_ = now_us;
+                LOGW("input",
+                     "Modern input frame %u unacknowledged for %lld ms (last ack rtt %lld ms, acks rx %llu, "
+                     "matched %llu, malformed %llu, feedback rx %llu, retransmits %llu)",
+                     input_transport_->modern_pending_frame_id(), static_cast<long long>(unacked_ms), rtt_ms,
+                     static_cast<unsigned long long>(ack_packets),
+                     static_cast<unsigned long long>(input_acks_matched_),
+                     static_cast<unsigned long long>(input_malformed_ack_packets_.load(std::memory_order_relaxed)),
+                     static_cast<unsigned long long>(input_feedback_packets_.load(std::memory_order_relaxed)),
+                     static_cast<unsigned long long>(stats.retransmits));
+            }
         }
 
         int64_t deadline = input_transport_->next_wake_us(now_us);
