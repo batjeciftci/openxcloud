@@ -376,13 +376,12 @@ void Stream::fetch_configuration() {
     const json body = r.json_body();
     keepalive_s_ = parse_keepalive_seconds(body, 20);
     input_offer_ = parse_input_offer_config(body);
-    // The ordered input channel is what every independent client uses and it preserves
-    // per-controller slots (V2 merges controllers into slot 0 on current Xbox service builds).
-    // The V2 transport remains a fallback if the service answers without a legacy version.
     const bool server_v2 = input_offer_.use_unreliable;
-    input_offer_.use_unreliable = false;
-    LOGI("stream", "Configuration: keepalive every %d s, server input %s v%d; offering ordered input",
-         keepalive_s_.load(), server_v2 ? "V2" : "legacy", input_offer_.max_version);
+    input_offer_ = resolve_input_offer(input_offer_, options_.allow_modern_input);
+    LOGI("stream", "Configuration: keepalive every %d s, server input %s v%d; offering %s%s",
+         keepalive_s_.load(), server_v2 ? "V2" : "legacy", input_offer_.max_version,
+         input_offer_.use_unreliable ? "V2 unreliable input" : "ordered input",
+         server_v2 && !options_.allow_modern_input ? " (legacy for local co-op)" : "");
 }
 
 void Stream::setup_peer() {
@@ -649,6 +648,10 @@ void Stream::negotiate() {
     input_config_.modern = selected_input.modern;
     input_config_.version = selected_input.version;
     input_config_.reliable_version = selected_input.reliable_version;
+    // 60 fps streams keep rapid taps visible with a shorter legacy edge dwell; 30 fps keeps
+    // the validated 50 ms margin.
+    input_config_.legacy_edge_dwell_us =
+        options_.max_fps >= 60 ? InputTransport::kLegacy60FpsDwellUs : InputTransport::kLegacyStateDwellUs;
     const char *input_mode = input_config_.modern ? "modern V2" : "legacy";
     LOGI("webrtc", "Input negotiation: input=%d unreliable=%d reliable=%d -> %s v%d%s", parsed_answer.input_version,
          parsed_answer.unreliable_input_version, parsed_answer.reliable_input_version, input_mode, input_config_.version,

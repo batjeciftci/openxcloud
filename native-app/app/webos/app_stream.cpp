@@ -233,6 +233,11 @@ StreamOptions App::make_stream_options(bool console) {
     opts.tz_offset_minutes = tz_offset_minutes();
     opts.h264_profile = std::clamp(settings_.codec_profile, 0, 2);
     opts.prefer_ipv6 = settings_.prefer_ipv6 != 0;
+    const auto pad_snapshot = input_router_.snapshot();
+    int controller_count = 0;
+    for (int i = 0; i < 4; i++)
+        if (pad_snapshot.pads_mask & (1u << i)) controller_count++;
+    opts.allow_modern_input = controller_count <= 1;
     opts.link_hint = detect_link_hint();
     opts.region = console ? auth_.selected_console_region() : auth_.selected_cloud_region();
     opts.backend = sink_.video_backend();

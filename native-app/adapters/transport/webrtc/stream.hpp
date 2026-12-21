@@ -56,6 +56,9 @@ struct StreamOptions {
     int h264_profile = 0;
     // Prefer server ICE candidates with an IPv6 address (falls back to IPv4 candidates).
     bool prefer_ipv6 = false;
+    // Single-controller sessions offer service-advertised V2 input; local co-op disables it to
+    // keep the ordered legacy channel's per-controller slots.
+    bool allow_modern_input = true;
     // Platform hints for the adaptive network policy and HUD (labels never contain secrets/IPs).
     LinkHint link_hint = LinkHint::Unknown;
     std::string region;                 // region label only

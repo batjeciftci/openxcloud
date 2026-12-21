@@ -549,6 +549,16 @@ static void test_modern_input_protocol() {
     CHECK(!absent_override.use_unreliable);
     CHECK_EQ(absent_override.max_version, 10);
 
+    // Single-controller sessions keep service-offered V2; local co-op keeps ordered legacy.
+    const auto single_v2 = resolve_input_offer(server_override, true);
+    CHECK(single_v2.use_unreliable);
+    CHECK_EQ(single_v2.max_version, 9);
+    const auto coop_legacy = resolve_input_offer(server_override, false);
+    CHECK(!coop_legacy.use_unreliable);
+    CHECK_EQ(coop_legacy.max_version, 9);
+    CHECK(!resolve_input_offer(absent_override, true).use_unreliable);
+    CHECK(!resolve_input_offer(object_override, true).use_unreliable);
+
     ModernGamepadSlot slot;
     CHECK(!slot.record(GamepadState{}));
     slot.attach();
