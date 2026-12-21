@@ -127,13 +127,13 @@ public:
     }
 
     ControllerInputUpdate update_pad(int index, const GamepadState &raw, bool present, const std::string &name,
-                                     bool playstation) {
+                                     bool playstation, bool emit_ui_actions = true) {
         ControllerInputUpdate out;
         if (index < 0 || index >= 4) return out;
         Pad &pad = pads_[static_cast<size_t>(index)];
         out.presence_changed = pad.present != present;
         out.now_present = present;
-        out.name = name;
+        if (out.presence_changed) out.name = name;
         std::array<GamepadState, 4> before_pads{};
         uint8_t before_mask = 1;
         build_stream_state(before_pads, before_mask);
@@ -141,12 +141,14 @@ public:
             pad.present = true;
             pad.raw = raw;
             pad.normalized = normalize(raw);
-            pad.name = name;
+            if (out.presence_changed || pad.name != name) pad.name = name;
             pad.playstation = playstation;
             if (!live_) {
                 const uint16_t ui = ui_buttons_for(pad.normalized);
-                const uint16_t pressed = out.presence_changed ? 0 : static_cast<uint16_t>(ui & ~prev_ui_buttons_[static_cast<size_t>(index)]);
-                append_ui_actions(pressed, out.ui_actions);
+                const uint16_t pressed = (out.presence_changed || !emit_ui_actions)
+                                             ? 0
+                                             : static_cast<uint16_t>(ui & ~prev_ui_buttons_[static_cast<size_t>(index)]);
+                if (emit_ui_actions) append_ui_actions(pressed, out.ui_actions);
                 prev_ui_buttons_[static_cast<size_t>(index)] = ui;
             } else {
                 prev_ui_buttons_[static_cast<size_t>(index)] = ui_buttons_for(pad.normalized);
@@ -185,10 +187,7 @@ public:
 
     ControllerInputUpdate set_live(bool live) {
         ControllerInputUpdate out;
-        if (live_ == live) {
-            build_stream_state(out.stream_pads, out.stream_mask);
-            return out;
-        }
+        if (live_ == live) return out;
         std::array<GamepadState, 4> before_pads{};
         uint8_t before_mask = 1;
         build_stream_state(before_pads, before_mask);
@@ -200,6 +199,38 @@ public:
         out.stream_pads = after_pads;
         out.stream_mask = after_mask;
         return out;
+    }
+
+    struct PhysicalPad {
+        bool present = false;
+        bool playstation = false;
+        GamepadState raw;
+        std::string name;
+    };
+
+    std::array<PhysicalPad, 4> physical_pads() const {
+        std::array<PhysicalPad, 4> out;
+        for (size_t i = 0; i < pads_.size(); i++) {
+            out[i].present = pads_[i].present;
+            out[i].playstation = pads_[i].playstation;
+            out[i].raw = pads_[i].raw;
+            out[i].name = pads_[i].name;
+        }
+        return out;
+    }
+
+    // Restores raw physical state across an input-mode handoff without synthesizing UI edges.
+    void restore_physical_pads(const std::array<PhysicalPad, 4> &in) {
+        for (size_t i = 0; i < pads_.size(); i++) {
+            const PhysicalPad &src = in[i];
+            Pad &dst = pads_[i];
+            dst.present = src.present;
+            dst.playstation = src.present && src.playstation;
+            dst.raw = src.present ? src.raw : GamepadState{};
+            dst.name = src.present ? src.name : std::string{};
+            dst.normalized = src.present ? normalize(src.raw) : GamepadState{};
+            prev_ui_buttons_[i] = src.present ? ui_buttons_for(dst.normalized) : 0;
+        }
     }
 
     // Layout/deadzone setter above renormalizes every stored physical pad.
@@ -323,6 +354,61 @@ private:
     int layout_ = 0;
     int deadzone_ = 4;
     bool live_ = false;
+};
+
+// Pure long-press detector for Home/Guide. Only a hold crossing the threshold fires once per
+// pad hold; short presses and releases never fire. The host timer calls update at the deadline
+// returned by next_deadline_ms(), so the shell loop does not poll per frame.
+class GuideHoldDetector {
+public:
+    static constexpr int64_t kHoldMs = 650;
+
+    bool update(uint8_t guide_held_mask, int64_t now_ms) {
+        bool triggered = false;
+        for (int i = 0; i < 4; i++) {
+            const bool held = (guide_held_mask & (1u << i)) != 0;
+            if (!held) {
+                active_[static_cast<size_t>(i)] = false;
+                fired_[static_cast<size_t>(i)] = false;
+                continue;
+            }
+            if (!active_[static_cast<size_t>(i)]) {
+                active_[static_cast<size_t>(i)] = true;
+                fired_[static_cast<size_t>(i)] = false;
+                start_ms_[static_cast<size_t>(i)] = now_ms;
+                continue;
+            }
+            if (!fired_[static_cast<size_t>(i)] &&
+                now_ms - start_ms_[static_cast<size_t>(i)] >= kHoldMs) {
+                fired_[static_cast<size_t>(i)] = true;
+                triggered = true;
+            }
+        }
+        return triggered;
+    }
+
+    // Earliest absolute deadline at which update() can trigger, -1 when no hold is pending.
+    int64_t next_deadline_ms() const {
+        int64_t best = -1;
+        for (int i = 0; i < 4; i++) {
+            const size_t idx = static_cast<size_t>(i);
+            if (!active_[idx] || fired_[idx]) continue;
+            const int64_t due = start_ms_[idx] + kHoldMs;
+            if (best < 0 || due < best) best = due;
+        }
+        return best;
+    }
+
+    void reset() {
+        active_.fill(false);
+        fired_.fill(false);
+        start_ms_.fill(0);
+    }
+
+private:
+    std::array<bool, 4> active_{};
+    std::array<bool, 4> fired_{};
+    std::array<int64_t, 4> start_ms_{};
 };
 
 }  // namespace xs::application

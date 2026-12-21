@@ -108,6 +108,17 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   through 32/64/100 ms. Ack-silent lost-release recovery drops from 180 ms to 160 ms worst-case,
   legacy/co-op button releases skip the 50 ms edge dwell, and periodic controller scans no longer
   reopen unchanged non-gamepad input devices.
+- Gameplay streaming no longer runs shell housekeeping on the main loop. The shell sleeps
+  while a session is active and closed (no draw/SDL present, no toast/log/HUD/art/update/
+  catalog locks or copies) and wakes only for explicit events: a Guide/Home 650 ms long hold,
+  TV remote Exit/menu, stream ended/failed, sustained network trouble, idle warning or
+  visible overlay deadlines. Stream keyframe requests are serviced on the transport media
+  path. Gameplay and shell controller input use separate routers and locks: live gameplay
+  goes straight to the stream sink without shell UI actions or neutral snapshots, shell open
+  neutralizes input once, and closing resumes the current physical pad state immediately.
+  The shell controller wake is signal-first and bounded to 8 ms while shell input is active
+  (without polling during gameplay, background or idle streaming), and pointer motion only
+  redraws when the hover hit target, pointer visibility or active state changes.
 - V2 input on a service that sends no ack feedback now bounds its 16 ms retries and backs off to
   a 100 ms latest-state refresh instead of retransmitting the same frame every 16 ms forever. New
   button, trigger and stick changes still send at the 8 ms change cadence with cumulative

@@ -6,18 +6,28 @@ void App::set_pointer_logical(int lx, int ly) {
     const int lw = ui_.width(), lh = ui_.height();
     const int nx = std::clamp(lx, 0, lw - 1);
     const int ny = std::clamp(ly, 0, lh - 1);
-    const bool changed = !pointer_active_ || pointer_x_ != nx || pointer_y_ != ny;
+    const bool was_active = pointer_active_;
+    const int old_hit = was_active ? ui_.hit_at(pointer_x_, pointer_y_) : 0;
     pointer_x_ = nx;
     pointer_y_ = ny;
     pointer_active_ = true;
-    pointer_revision_++;
     last_pointer_move_ = std::chrono::steady_clock::now();
     ui_.set_pointer(pointer_x_, pointer_y_, true);
+    bool visibility_changed = false;
     if (!cursor_shown_) {
         SDL_ShowCursor(SDL_ENABLE);
         cursor_shown_ = true;
+        visibility_changed = true;
     }
-    if (changed) mark_ui_dirty();
+    const int new_hit = ui_.hit_at(pointer_x_, pointer_y_);
+    if (!was_active || old_hit != new_hit || visibility_changed) {
+        pointer_revision_++;
+        if (streaming_screen_.load(std::memory_order_acquire)) {
+            if (menu_open_) mark_stream_dirty();
+        } else {
+            mark_ui_dirty();
+        }
+    }
 }
 
 void App::set_pointer_from_window(int wx, int wy, Uint32 window_id) {
@@ -48,14 +58,7 @@ void App::click_hit_target(int hit_id) {
 void App::virtual_stream_action(UiAction action) {
     if (action == UiAction::Exit || action == UiAction::Menu) {
         LOGI("input", "Virtual stream menu");
-        release_pad();
-        std::lock_guard<std::mutex> lock(m_);
-        menu_open_ = true;
-        menu_focus_ = 0;
-        stream_confirm_ = 0;
-        stream_dialog_focus_ = 1;
-        refresh_input_live_locked();
-        mark_ui_dirty();
+        open_stream_menu();
         return;
     }
     uint16_t bit = 0;
@@ -78,6 +81,9 @@ void App::virtual_stream_action(UiAction action) {
 
 void App::dispatch_virtual_input(const ports::InputEvent &ev) {
     using Kind = ports::InputEvent::Kind;
+    if (ev.kind == Kind::PointerMove || ev.kind == Kind::PointerClick) {
+        if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_) return;
+    }
     if (ev.kind == Kind::PointerMove) {
         set_pointer_logical(ev.x, ev.y);
         return;
@@ -115,13 +121,18 @@ void App::clear_pointer_hover() {
     pointer_active_ = false;
     pointer_revision_++;
     ui_.set_pointer(pointer_x_, pointer_y_, false);
-    mark_ui_dirty();
+    if (streaming_screen_.load(std::memory_order_acquire)) {
+        if (menu_open_) mark_stream_dirty();
+    } else {
+        mark_ui_dirty();
+    }
 }
 
 // Pointer (Magic Remote / mouse) clicks map the hit region under the cursor to the same
 // actions as D-pad focus + OK; hover itself never changes keyboard focus.
 void App::dispatch_pointer(int hit_id) {
     mark_ui_dirty();
+    if (streaming_screen_.load(std::memory_order_acquire)) mark_stream_dirty();
     using namespace screens::hit;
     if (hit_id == kPip && session_overlay_ && stream_) {
         resume_session();

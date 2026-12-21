@@ -1979,6 +1979,71 @@ static void test_repeated_dpad_edges_and_remote_pad() {
     CHECK(!router.has_ui_actions());
 }
 
+static void test_controller_runtime_input_isolation() {
+    ControllerInputRouter game(0, 4);
+    ControllerInputRouter shell(0, 4);
+    int deliveries = 0;
+    GamepadState delivered[4] = {};
+    uint8_t delivered_mask = 0;
+    game.set_stream_sink([&](const GamepadState pads[4], uint8_t mask) {
+        deliveries++;
+        delivered_mask = mask;
+        for (int i = 0; i < 4; i++) delivered[i] = pads[i];
+    });
+
+    // Shell path captures while no session is live.
+    shell.update_pad(0, GamepadState{}, true, "DualSense", true);
+    CHECK(!shell.has_ui_actions());
+    shell.update_pad(0, pad_with_buttons(GamepadButton::kDown), true, "DualSense", true);
+    auto shell_actions = shell.take_ui_actions();
+    CHECK_EQ(shell_actions.size(), 1u);
+    CHECK(shell_actions[0] == UiAction::Down);
+
+    // Releasing input to gameplay resumes the current physical state immediately.
+    game.resume_from_snapshot(shell.physical_pads());
+    CHECK(game.live());
+    CHECK_EQ(deliveries, 2);
+    CHECK_EQ(delivered_mask, uint8_t(1));
+    CHECK_EQ(delivered[0].buttons & GamepadButton::kDown, uint16_t(GamepadButton::kDown));
+
+    // Pure gameplay pad activity goes straight to the stream sink and never queues shell actions.
+    const auto update = game.update_pad(0, pad_with_buttons(GamepadButton::kA), true, "DualSense", true, false);
+    CHECK(update.ui_actions.empty());
+    CHECK(!game.has_ui_actions());
+    CHECK(game.take_ui_actions().empty());
+    CHECK_EQ(deliveries, 3);
+    CHECK_EQ(delivered[0].buttons & GamepadButton::kA, uint16_t(GamepadButton::kA));
+    // Repeated set_live(true) is a no-op and does not re-deliver or rebuild.
+    game.set_live(true);
+    CHECK_EQ(deliveries, 3);
+    application::ControllerInputState state;
+    state.update_pad(0, GamepadState{}, true, "Pad", false);
+    CHECK(!state.set_live(true).stream_changed);
+    const auto noop = state.set_live(true);
+    CHECK(!noop.stream_changed);
+    CHECK(!noop.presence_changed);
+    CHECK(noop.ui_actions.empty());
+
+    // Opening the shell neutralizes the stream exactly once and hands physical state to shell.
+    const auto captured = game.neutralize_and_snapshot();
+    CHECK_EQ(deliveries, 4);
+    CHECK(!game.live());
+    CHECK_EQ(delivered[0].buttons & GamepadButton::kA, uint16_t(0));
+    game.set_live(false);
+    CHECK_EQ(deliveries, 4);  // already neutral: no second snapshot
+    shell.restore_physical_pads(captured, false, false);
+    const auto shell_update = shell.update_pad(0, pad_with_buttons(GamepadButton::kB), true, "DualSense", true, true);
+    CHECK_EQ(shell_update.ui_actions.size(), 1u);
+    CHECK(shell_update.ui_actions[0] == UiAction::Back);
+    CHECK(shell.has_ui_actions());
+    CHECK_EQ(deliveries, 4);  // shell actions never reach the gameplay sink
+    // Closing the shell resumes the held physical state without waiting for a new report.
+    game.resume_from_snapshot(shell.physical_pads());
+    CHECK(game.live());
+    CHECK_EQ(deliveries, 5);
+    CHECK_EQ(delivered[0].buttons & GamepadButton::kB, uint16_t(GamepadButton::kB));
+}
+
 static void test_modern_backpressure_keeps_latest_state_and_edges() {
     FakeSend fake;
     InputTransportConfig cfg;
@@ -2708,6 +2773,7 @@ int main() {
     test_legacy_stall_recovery_drops_stale_history();
     test_legacy_queue_bound_preserves_latest_edges();
     test_repeated_dpad_edges_and_remote_pad();
+    test_controller_runtime_input_isolation();
     test_modern_backpressure_keeps_latest_state_and_edges();
     test_v2_ack_silence_backoff_and_edges();
     test_v2_injected_loss_recovery();

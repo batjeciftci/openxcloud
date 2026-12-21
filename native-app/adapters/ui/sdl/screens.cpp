@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "adapters/ui/sdl/i18n.hpp"
+#include "adapters/ui/sdl/wrap_cache.hpp"
 #include "core/application/text_wrap.hpp"
 
 #ifndef XC_APP_VERSION
@@ -27,6 +28,7 @@ using namespace ui::tok;
 SDL_Texture *g_logo = nullptr;
 bool g_ps_hints = false;
 int g_layout_swaps = 0;
+uint64_t g_visual_epoch = 1;
 
 const char *T(const char *english) { return i18n::tr(english); }
 const char *app_version() { return XC_APP_VERSION; }
@@ -80,9 +82,44 @@ int draw_wrapped(Ui &ui, const std::string &text, int x, int y, int size, int ma
     return cy;
 }
 
-std::vector<std::string> wrap_lines(Ui &ui, const std::string &text, int size, int max_w, Weight w) {
-    return application::wrap_text_lines(
-        text, max_w, [&](const std::string &cand) { return ui.measure_raw(cand, size, w); });
+namespace {
+WrappedLineCache &wrap_cache() {
+    static WrappedLineCache cache;
+    return cache;
+}
+
+std::string wrap_key(Ui &ui, const std::string &text, int size, int max_w, Weight w) {
+    std::string key;
+    key.resize(17 + text.size());
+    const uint64_t state = ui.render_state_key();
+    const uint32_t sz = static_cast<uint32_t>(size);
+    const uint32_t mw = static_cast<uint32_t>(max_w);
+    memcpy(&key[0], &state, 8);
+    memcpy(&key[8], &sz, 4);
+    memcpy(&key[12], &mw, 4);
+    key[16] = static_cast<char>(w);
+    if (!text.empty()) memcpy(&key[17], text.data(), text.size());
+    return key;
+}
+}  // namespace
+
+WrappedLines wrap_lines(Ui &ui, const std::string &text, int size, int max_w, Weight w) {
+    auto make_lines = [&]() {
+        return std::make_shared<const std::vector<std::string>>(application::wrap_text_lines(
+            text, max_w, [&](const std::string &cand) { return ui.measure_raw(cand, size, w); }));
+    };
+    if (text.size() > WrappedLineCache::kMaxInputTextBytes) return make_lines();
+    std::string key = wrap_key(ui, text, size, max_w, w);
+    auto &cache = wrap_cache();
+    if (WrappedLines hit = cache.find(key)) return hit;
+    WrappedLines lines = make_lines();
+    if (WrappedLines stored = cache.insert(key, lines, text.size())) return stored;
+    return lines;
+}
+
+int wrap_height(Ui &ui, const WrappedLines &lines, int size, int gap, Weight w) {
+    return application::wrapped_text_height(static_cast<int>(lines ? lines->size() : 0), ui.line_height(size, w),
+                                            gap);
 }
 
 int wrap_height(Ui &ui, const std::vector<std::string> &lines, int size, int gap, Weight w) {
@@ -99,6 +136,11 @@ void draw_text_lines(Ui &ui, const std::vector<std::string> &lines, int x, int y
     }
 }
 
+void draw_text_lines(Ui &ui, const WrappedLines &lines, int x, int y, int size, int gap, Color c, Weight w,
+                     Align a) {
+    if (lines) draw_text_lines(ui, *lines, x, y, size, gap, c, w, a);
+}
+
 std::string plain_arrow(std::string s) {
     const std::string arrow = "\xE2\x86\x92";
     for (size_t p = 0; (p = s.find(arrow, p)) != std::string::npos;) {
@@ -112,7 +154,59 @@ void soft_shadow(Ui &ui, int x, int y, int w, int h, int strength) {
     ui.glow(x + w / 2, y + h / 2 + 8, w / 2 + 44, h / 2 + 44, alpha(kShade, strength));
 }
 
-void stage_bg(Ui &ui) { ui.clear(kBase); }
+void stage_bg(Ui &ui) {
+    ui.release_cached_layer();
+    ui.clear(kBase);
+}
+
+uint64_t visual_epoch() { return g_visual_epoch; }
+
+void hash_mix(uint64_t &h, uint64_t v) {
+    h ^= v;
+    h *= 1099511628211ull;
+}
+
+void hash_text(uint64_t &h, const std::string &s) {
+    for (unsigned char c : s) hash_mix(h, c);
+    hash_mix(h, 0xff);
+}
+
+void hash_title_tile(uint64_t &h, const TitleTile &t) {
+    hash_text(h, t.product_id);
+    hash_text(h, t.name);
+    hash_mix(h, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(t.art)));
+    hash_mix(h, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(t.hero_art)));
+    const uint32_t badges = (t.badges.game_pass ? 1u : 0u) | (t.badges.free_to_play ? 2u : 0u) |
+                            (t.badges.owned ? 4u : 0u) | (t.badges.early_access ? 8u : 0u) |
+                            (t.badges.cloud_playable ? 16u : 0u);
+    hash_mix(h, badges);
+    hash_mix(h, t.meta_loaded ? 1u : 0u);
+}
+
+void hash_console_tile(uint64_t &h, const ConsoleTile &c) {
+    hash_text(h, c.name);
+    hash_text(h, c.type);
+    hash_mix(h, static_cast<uint64_t>(static_cast<int>(c.status)));
+}
+
+void hash_shell_header(uint64_t &h, const Shell &sh) {
+    hash_mix(h, sh.header_focused ? 1u : 0u);
+    hash_mix(h, static_cast<uint64_t>(static_cast<int64_t>(sh.header_cursor)));
+    hash_mix(h, sh.pad_present ? 1u : 0u);
+    hash_mix(h, static_cast<uint64_t>(static_cast<int>(sh.overlay)));
+    hash_text(h, sh.gamertag);
+    hash_mix(h, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(sh.avatar)));
+}
+
+uint64_t backdrop_base_key(Ui &ui) {
+    uint64_t h = 1469598103934665603ull;
+    hash_mix(h, ui.render_state_key());
+    hash_mix(h, visual_epoch());
+    hash_text(h, i18n::language());
+    hash_mix(h, static_cast<uint64_t>(ui.width()));
+    hash_mix(h, static_cast<uint64_t>(ui.height()));
+    return h;
+}
 
 void brand_mark(Ui &ui, int x, int y, int size) {
     if (g_logo) {
@@ -289,10 +383,15 @@ void art_rounded(Ui &ui, SDL_Texture *tex, int x, int y, int w, int h, int r, Co
 // ---------------------------------------------------------------------------------------------
 // Static hooks
 // ---------------------------------------------------------------------------------------------
-void set_logo(SDL_Texture *logo) { g_logo = logo; }
+void set_logo(SDL_Texture *logo) {
+    if (g_logo != logo) ++g_visual_epoch;
+    g_logo = logo;
+}
 void set_controller_hints(bool playstation, int layout_swaps) {
+    const int swaps = layout_swaps & 3;
+    if (g_ps_hints != playstation || g_layout_swaps != swaps) ++g_visual_epoch;
     g_ps_hints = playstation;
-    g_layout_swaps = layout_swaps & 3;
+    g_layout_swaps = swaps;
 }
 
 std::string signin_qr_url(const std::string &uri, const std::string &code) {

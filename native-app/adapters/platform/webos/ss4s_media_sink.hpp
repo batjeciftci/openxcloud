@@ -81,6 +81,7 @@ public:
         area_pending_ = true;
     }
     bool take_pip_failure() override { return pip_failed_.exchange(false); }
+    void set_wake_callback(std::function<void()> cb) override { wake_ = std::move(cb); }
 
     bool video_flowing() const override { return opened_.load(std::memory_order_acquire) && fed_.load(std::memory_order_relaxed) > 0; }
 
@@ -151,7 +152,7 @@ public:
                 LOGI("video", "Decoder fallback open 1920x1080 -> %d", static_cast<int>(rc));
             }
             if (rc != SS4S_VIDEO_OPEN_OK) {
-                failed_ = true;
+                if (!failed_.exchange(true)) notify_wake();
                 latency_us_.store(-1);
                 return;
             }
@@ -180,7 +181,7 @@ public:
             }
             int rc = ndl_video_set_area(ax, ay, aw, ah);
             if (rc != 0) {
-                pip_failed_ = true;
+                if (!pip_failed_.exchange(true)) notify_wake();
                 LOGW("video", "NDL SetArea(%d,%d %dx%d) failed (%d); falling back to paused PiP", ax, ay, aw, ah,
                      rc);
             }
@@ -388,7 +389,7 @@ private:
                 return;
             }
             case application::AudioWaitAction::FailVideo:
-                failed_ = true;
+                if (!failed_.exchange(true)) notify_wake();
                 LOGW("video", "Combined/video pipeline never became ready; failing video");
                 return;
             case application::AudioWaitAction::Wait:
@@ -401,6 +402,14 @@ private:
 
     SS4S_Player *player_;
     ports::AudioDecoderPort &audio_;
+    std::function<void()> wake_;
+    void notify_wake() {
+        if (!wake_) return;
+        try {
+            wake_();
+        } catch (...) {
+        }
+    }
     std::atomic<int> video_width_{1280}, video_height_{720}, video_fps_{30};
     std::atomic<bool> opened_{false};
     std::atomic<bool> failed_{false}, need_keyframe_{false};

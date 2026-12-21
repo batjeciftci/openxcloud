@@ -52,13 +52,13 @@ void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t)
     auto draw_button_label = [&](const std::string &label, int bx, Color color) {
         const int pad = scaled(20);
         int fs = kTypeCard;
-        std::vector<std::string> lines;
+        WrappedLines lines;
         if (ui.measure(label, fs, Weight::Bold) <= bw - 2 * pad) {
-            lines.push_back(label);
+            lines = std::make_shared<const std::vector<std::string>>(1, label);
         } else {
             fs = kTypeSmall;
             lines = wrap_lines(ui, label, fs, bw - 2 * pad, Weight::Bold);
-            if (lines.size() > 2 || wrap_height(ui, lines, fs, scaled(1), Weight::Bold) > bh - scaled(8)) {
+            if (lines->size() > 2 || wrap_height(ui, lines, fs, scaled(1), Weight::Bold) > bh - scaled(8)) {
                 fs = kTypeCaption;
                 lines = wrap_lines(ui, label, fs, bw - 2 * pad, Weight::Bold);
             }

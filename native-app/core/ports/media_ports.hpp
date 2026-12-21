@@ -19,6 +19,8 @@ public:
     virtual void audio_packet(const std::byte *data, size_t size, uint32_t rtp_ts) = 0;
     // True once the sink is actually consuming decoded video (input bootstrap gate).
     virtual bool video_flowing() const { return true; }
+    // Decoder-side keyframe need; transport-owned media thread services it without shell help.
+    virtual bool take_keyframe_request() { return false; }
 };
 
 namespace ports {
@@ -53,7 +55,7 @@ public:
     virtual void set_background(bool bg) = 0;
     virtual void set_display_area(int x, int y, int w, int h) = 0;
     virtual bool take_pip_failure() = 0;
-    virtual bool take_keyframe_request() = 0;
+    virtual bool take_keyframe_request() override = 0;
     virtual bool failed() const = 0;
     virtual uint64_t fed() const = 0;
     virtual uint64_t errors() const = 0;
@@ -69,6 +71,9 @@ public:
     // Module-reported video lag in microseconds from SS4S_PlayerGetVideoLatency; <0 unavailable.
     virtual int64_t video_latency_us() const = 0;
     virtual void close() = 0;
+    // Event-only wake for decoder/pipeline failures and PiP resize failure. Called off the
+    // main thread; sinks invoke it once per state transition.
+    virtual void set_wake_callback(std::function<void()> cb) { (void)cb; }
 };
 
 }  // namespace ports

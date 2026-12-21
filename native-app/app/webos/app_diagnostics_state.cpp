@@ -419,7 +419,7 @@ ports::DiagnosticState App::build_diagnostics_state() {
             int total = 1 + paired_n + disc_n;
             int focus = std::clamp(pair_state_.focus, 0, std::max(0, total - 1));
             int connected_n = 0;
-            const auto pair_pad_snapshot = input_router_.snapshot();
+            const auto pair_pad_snapshot = active_input_snapshot();
             for (int i = 0; i < 4; i++)
                 if ((pair_pad_snapshot.pads_mask & (1u << i)) &&
                     !pair_pad_snapshot.pad_names[static_cast<size_t>(i)].empty())
@@ -579,7 +579,7 @@ ports::DiagnosticState App::build_diagnostics_state() {
     auto &iv = st.input;
     iv.capabilities = {"up", "down", "left", "right", "confirm", "back", "exit", "menu", "page_up",
                        "page_down", "tab", "filter", "pointer_move", "pointer_click"};
-    const auto pad_snapshot = input_router_.snapshot();
+    const auto pad_snapshot = active_input_snapshot();
     iv.physical_gamepad = pad_snapshot.pad_present;
     iv.pad_name = pad_snapshot.pad_name;
     iv.physical_pads = application::present_pad_count(pad_snapshot.pads_mask);

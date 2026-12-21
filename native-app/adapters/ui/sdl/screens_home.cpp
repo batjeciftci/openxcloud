@@ -237,15 +237,63 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints) {
     }
 }
 
+uint64_t home_backdrop_key(Ui &ui, const Home &h, const Shell &sh) {
+    uint64_t k = backdrop_base_key(ui);
+    hash_shell_header(k, sh);
+
+    const int titles_n = static_cast<int>(h.titles.size());
+    const bool has_consoles = !h.consoles.empty();
+    const bool has_featured = !h.featured.empty();
+    const int lower_n = has_consoles ? static_cast<int>(h.consoles.size())
+                                     : (has_featured ? static_cast<int>(h.featured.size()) : 0);
+    hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(h.focus)));
+    hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(h.saved_jump_focus)));
+    hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(h.lower_focus)));
+    hash_mix(k, static_cast<uint64_t>(titles_n));
+    hash_mix(k, static_cast<uint64_t>(lower_n));
+    if (const TitleTile *hero = hero_tile(h)) {
+        hash_text(k, hero->product_id);
+        hash_mix(k, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(hero->hero_art)));
+    }
+    const int jump_focus_idx = (h.focus >= 1 && h.focus <= titles_n) ? h.focus - 1 : -1;
+    const int saved_idx = std::clamp(std::max(1, h.saved_jump_focus) - 1, 0, std::max(0, titles_n - 1));
+    const int page = (jump_focus_idx >= 0 ? jump_focus_idx : saved_idx) / kJumpPerPage;
+    const int start = page * kJumpPerPage;
+    const int end = std::min(titles_n, start + kJumpPerPage);
+    for (int i = start; i < end; i++) hash_title_tile(k, h.titles[static_cast<size_t>(i)]);
+
+    const int lp = std::max(0, h.lower_focus) / kLowerPerPage;
+    const int lstart = lp * kLowerPerPage;
+    const int lend = std::min(lower_n, lstart + kLowerPerPage);
+    if (has_consoles) {
+        for (int i = lstart; i < lend; i++) hash_console_tile(k, h.consoles[static_cast<size_t>(i)]);
+    } else if (has_featured) {
+        for (int i = lstart; i < lend; i++) hash_title_tile(k, h.featured[static_cast<size_t>(i)]);
+    }
+    return k;
+}
+
 void home(Ui &ui, const Home &h, const Shell &sh, bool pip) {
     (void)pip;
     const bool modal = sh.overlay != Overlay::None || sh.confirm != kConfirmNone;
-    if (modal) ui.set_hover_enabled(false);
-    home_contents(ui, h, sh, !modal);
-    if (modal) {
-        ui.set_hover_enabled(true);
-        draw_shell_overlay(ui, sh, 0);
+    if (!modal) {
+        ui.release_cached_layer();
+        home_contents(ui, h, sh, true);
+        return;
     }
+    ui.set_hover_enabled(false);
+    const uint64_t key = home_backdrop_key(ui, h, sh);
+    bool drawn = ui.draw_cached_layer(key);
+    if (!drawn) {
+        if (ui.begin_cached_layer(key)) {
+            home_contents(ui, h, sh, false);
+            ui.end_cached_layer();
+            drawn = ui.draw_cached_layer(key);
+        }
+        if (!drawn) home_contents(ui, h, sh, false);
+    }
+    ui.set_hover_enabled(true);
+    draw_shell_overlay(ui, sh, 0);
 }
 
 }  // namespace xs::screens

@@ -55,6 +55,8 @@ compile diagnostics -I . -I core -pthread \
     adapters/diagnostics/local/diagnostics_local.cpp
 compile ui-shape -I . \
     tests/test_ui_shape.cpp
+compile ui-cache -I . \
+    tests/test_ui_cache.cpp
 compile input -I . -I core -pthread \
     -I third_party/libdatachannel/deps/json/include \
     tests/test_input.cpp \
@@ -104,6 +106,7 @@ run_test network
 run_test update
 run_test diagnostics
 run_test ui-shape
+run_test ui-cache
 run_test input
 [[ $have_rtp == 1 ]] && run_test rtp-recovery
 

@@ -5,8 +5,22 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <vector>
 
 namespace xs::ui {
+
+// Single-texture rounded mask cache bounds and key packing (hash inputs in output pixels).
+constexpr size_t kRoundedMaskMaxSingleBytes = 512u * 1024u;
+
+inline bool rounded_mask_cache_eligible(int pw, int ph) {
+    if (pw <= 0 || ph <= 0) return false;
+    return static_cast<size_t>(pw) * static_cast<size_t>(ph) * 4u <= kRoundedMaskMaxSingleBytes;
+}
+
+inline uint64_t rounded_mask_key(int pw, int ph, int radius2) {
+    return (static_cast<uint64_t>(pw) << 42) | (static_cast<uint64_t>(ph) << 21) |
+           static_cast<uint64_t>(radius2);
+}
 
 inline double rounded_effective_radius(int pw, int ph, int pr) {
     return std::min({static_cast<double>(pr), pw / 2.0, ph / 2.0});
@@ -33,6 +47,26 @@ inline void fill_rounded_corner_mask(uint32_t *px, int extent, double r) {
             const double cov = std::clamp(0.5 - d, 0.0, 1.0);
             px[static_cast<size_t>(y) * extent + x] =
                 (static_cast<uint32_t>(std::lround(cov * 255.0)) << 24) | 0xFFFFFFu;
+        }
+    }
+}
+
+// Fast full-size mask built from the cached corner coverage: identical pixels to the reference.
+inline void fill_rounded_rect_mask_fast(uint32_t *px, int pw, int ph, int pr) {
+    if (!px || pw <= 0 || ph <= 0) return;
+    const size_t count = static_cast<size_t>(pw) * static_cast<size_t>(ph);
+    std::fill(px, px + count, 0xFFFFFFFFu);
+    const int extent = rounded_corner_extent(pw, ph, pr);
+    if (extent <= 0) return;
+    std::vector<uint32_t> corner(static_cast<size_t>(extent) * extent);
+    fill_rounded_corner_mask(corner.data(), extent, rounded_effective_radius(pw, ph, pr));
+    for (int y = 0; y < extent; ++y) {
+        for (int x = 0; x < extent; ++x) {
+            const uint32_t v = corner[static_cast<size_t>(y) * extent + x];
+            px[static_cast<size_t>(y) * pw + x] = v;
+            px[static_cast<size_t>(y) * pw + (pw - 1 - x)] = v;
+            px[static_cast<size_t>(ph - 1 - y) * pw + x] = v;
+            px[static_cast<size_t>(ph - 1 - y) * pw + (pw - 1 - x)] = v;
         }
     }
 }

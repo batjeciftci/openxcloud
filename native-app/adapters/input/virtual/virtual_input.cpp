@@ -16,6 +16,7 @@ void VirtualInputSource::stop() {
     std::lock_guard<std::mutex> lock(mutex_);
     callback_ = nullptr;
     queue_.clear();
+    pending_.store(0, std::memory_order_release);
 }
 
 std::vector<ports::InputEvent> VirtualInputSource::poll() {
@@ -29,6 +30,7 @@ std::vector<ports::InputEvent> VirtualInputSource::poll() {
             out.push_back(std::move(queue_.front()));
             queue_.pop_front();
         }
+        pending_.store(0, std::memory_order_release);
     }
     if (callback) {
         for (const auto &event : out) callback(event);
@@ -41,6 +43,7 @@ bool VirtualInputSource::push(const ports::InputEvent &event) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (queue_.size() >= max_queued_) return false;
     queue_.push_back(event);
+    pending_.store(queue_.size(), std::memory_order_release);
     return true;
 }
 
@@ -83,11 +86,11 @@ bool VirtualInputSource::enqueue_semantic_click(int hit_id) {
 void VirtualInputSource::clear() {
     std::lock_guard<std::mutex> lock(mutex_);
     queue_.clear();
+    pending_.store(0, std::memory_order_release);
 }
 
 size_t VirtualInputSource::pending() const {
-    std::lock_guard<std::mutex> lock(mutex_);
-    return queue_.size();
+    return pending_.load(std::memory_order_acquire);
 }
 
 }  // namespace xs
