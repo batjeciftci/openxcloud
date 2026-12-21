@@ -66,6 +66,9 @@ public:
     // Main-thread pump (call once per app tick when the bridge is enabled).
     void poll();
 
+    // Wakes the main loop when a bridge request is queued (thread-safe, set before start).
+    void set_wake_callback(std::function<void()> cb);
+
     // DiagnosticsPort (thread-safe).
     void record_log(ports::LogLevel level, const char *tag, const std::string &message) override;
     void record_event(const ports::DiagnosticEvent &event) override;

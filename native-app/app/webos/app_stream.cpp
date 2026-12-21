@@ -4,6 +4,14 @@
 
 namespace xs::webos::app_detail {
 
+namespace {
+int64_t steady_now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+}  // namespace
+
 void App::set_ndl_display_rect(const screens::PipRect &r) {
     int sx = ui_.width() > 0 ? r.x * 1920 / ui_.width() : r.x;
     int sy = ui_.height() > 0 ? r.y * 1080 / ui_.height() : r.y;
@@ -30,6 +38,7 @@ void App::enter_pip_browse() {
     shell_.header_cursor = screens::shell_focus::kHome;
     screen_ = Screen::Home;
     normalize_shell_focus_locked();
+    streaming_screen_.store(false, std::memory_order_release);
     refresh_input_live_locked();
     session_use_case_.set_picture_in_picture(true);
     session_use_case_.set_background(false);
@@ -49,18 +58,25 @@ void App::resume_session() {
             paused = pip_paused_;
             set_ndl_fullscreen();
             screen_ = Screen::Streaming;
+            streaming_screen_.store(true, std::memory_order_release);
             menu_open_ = false;
             stream_confirm_ = 0;
             session_overlay_ = false;
             pip_live_ = false;
             pip_paused_ = false;
+            stream_idle_kick_ = 0;
             drew_transparent_ = false;
             drew_hud_ = false;
+            drew_log_ = false;
             drew_stream_hint_ = false;
             drew_stall_hint_ = false;
             stream_started_ = {};
             drawn_hud_lines_.clear();
             hud_lines_.clear();
+            drawn_log_lines_.clear();
+            drawn_toast_lines_.clear();
+            stream_toast_lines_.clear();
+            stream_toast_deadline_ms_ = -1;
             last_hud_ = {};
             last_stats_ = std::chrono::steady_clock::now();
             // Arm the sink before resuming the stream so the resume keyframe request is ready.
@@ -68,6 +84,7 @@ void App::resume_session() {
             session_use_case_.set_picture_in_picture(false);
             session_use_case_.set_background(false);
             refresh_input_live_locked();
+            stream_dirty_.store(true, std::memory_order_release);
             ok = true;
         }
     }
@@ -77,6 +94,7 @@ void App::resume_session() {
         on_error_ok_ = [this] { set_screen(Screen::Home); };
         on_error_back_ = [this] { set_screen(Screen::Home); };
     } else {
+        ui_.release_cached_layer();
         LOGI("main", "Resumed background session");
     }
     wake_ui();
@@ -352,12 +370,21 @@ void App::job_fetch_avatar(std::string picture_url) {
         avatar_bytes_ = pic;
         avatar_dirty_ = true;
     }
+    if (startup_bg_cancel_.load(std::memory_order_acquire)) return;
     storage::StartupCacheStore store(storage_);
     if (!store.save_avatar(pic)) LOGW("main", "Startup avatar cache not saved");
     wake_ui();
 }
 
 void App::handle_startup_refresh_failure(application::StartupRefreshOutcome outcome, bool cached_home_visible) {
+    if (startup_bg_cancel_.load(std::memory_order_acquire) ||
+        streaming_screen_.load(std::memory_order_acquire) || stream_live_.load(std::memory_order_acquire) != nullptr) {
+        // A game session started while the warm refresh was in flight: do not touch shell state
+        // or cache files during gameplay; cached Home stays active.
+        std::lock_guard<std::mutex> lock(m_);
+        startup_refreshing_ = false;
+        return;
+    }
     const auto action = application::startup_refresh_action(outcome, cached_home_visible);
     if (action == application::StartupRefreshAction::ClearCacheAndSignIn) {
         LOGW("main", "Startup: saved session rejected; clearing cached Home");
@@ -480,6 +507,7 @@ void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std
     application::apply_preview_identity(p);
     application::apply_preview_identity(consoles);
 #endif
+    if (cancelled()) return;
     const size_t title_count = titles.size();
     const size_t console_count = consoles.size();
     save_startup_cache(p, titles, consoles);
@@ -515,6 +543,7 @@ void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std
                 }
             }
             if (!cancelled()) {
+                if (startup_bg_cancel_.load(std::memory_order_acquire)) return;
                 storage::StartupCacheStore store(storage_);
                 if (!store.save_avatar(pic)) LOGW("main", "Startup avatar cache not saved");
                 wake_ui();
@@ -572,6 +601,7 @@ StreamOptions App::make_stream_options(bool console) {
         std::lock_guard<std::mutex> lock(m_);
         busy_detail_ = text;
     };
+    opts.on_wake = [this] { on_session_wake(); };
     return opts;
 }
 
@@ -790,6 +820,12 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
     }
     last_stats_ = std::chrono::steady_clock::now();
     stream_started_ = std::chrono::steady_clock::now();
+    stream_shell_ticks_ = 0;
+    stream_shell_draws_ = 0;
+    stream_session_checks_ = 0;
+    stream_idle_kick_ = 0;
+    stream_toast_lines_.clear();
+    stream_toast_deadline_ms_ = -1;
     drew_stream_hint_ = false;
     drew_stall_hint_ = false;
     stall_hint_pending_ = false;
@@ -799,6 +835,8 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
     drawn_hud_lines_.clear();
     drawn_toast_lines_.clear();
     last_hud_ = {};
+    // Starting a stream suspends non-game shell background refresh.
+    startup_bg_cancel_.store(true, std::memory_order_release);
     bool cancelled = false;
     {
         std::lock_guard<std::mutex> lock(m_);
@@ -812,12 +850,11 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
             pip_paused_ = false;
             stream_modern_input_ = stream_ != nullptr && stream_->modern_input();
             stream_local_coop_ = settings_.local_coop != 0;
-            input_router_.set_stream_aggregate_pads(stream_modern_input_);
-            active_coop_notice_ = application::InputCoopNotice::None;
-            toasts_.dismiss("coop_share");
-            toasts_.dismiss("coop_forced_v2");
-            toasts_.dismiss("coop_restart");
-            const uint8_t pad_mask = input_router_.pads_mask();
+            game_input_.set_stream_aggregate_pads(stream_modern_input_);
+            screen_ = Screen::Streaming;
+            streaming_screen_.store(true, std::memory_order_release);
+            refresh_input_live_locked();
+            const uint8_t pad_mask = physical_pads_mask_.load(std::memory_order_acquire);
             const bool effective_coop = application::effective_local_coop(stream_modern_input_);
             const char *fallback_reason =
                 application::input_coop_fallback_reason(stream_local_coop_, stream_modern_input_);
@@ -835,15 +872,14 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
                      "(effective_local_coop=off, fallback_reason=%s)",
                      fallback_reason);
             }
-            screen_ = Screen::Streaming;
-            refresh_input_live_locked();
         }
     }
-    wake_ui();
     if (cancelled) {
         abort_started_session();
         throw Stream::Cancelled();
     }
+    // Shell notices (coop reset, fresh stream) cross the runtime boundary as an event.
+    request_shell_event(shell_event::kStreamStarted | shell_event::kCoop | shell_event::kSession);
 }
 
 // Worker: start a cloud session for title `t` -> Streaming.
@@ -918,10 +954,19 @@ void App::job_connect_console(const Console &c) {
     finish_stream_start(false, c.id, console_label(c));
 }
 
-void App::watch_stream() {
-    if (!stream_->running()) {
-        auto why = stream_->end_reason();
-        std::string detail = describe_console_disconnect(stream_->end_detail());  // before stop_stream() frees it
+// Shell-side reaction to a session/game event. Called only when the session mailbox woke the
+// shell or while a visible stream overlay needs its idle countdown refreshed; never per tick
+// while pure gameplay is dormant.
+void App::service_stream_events() {
+    // During Busy/startup the worker owns the start result; only a published session (full
+    // stream or PiP browsing) hands session events to the shell.
+    if (!streaming_screen_.load(std::memory_order_acquire) && !session_overlay_) return;
+    Stream *stream = stream_live_.load(std::memory_order_acquire);
+    if (!stream) return;
+    stream_session_checks_++;
+    if (!stream->running()) {
+        auto why = stream->end_reason();
+        std::string detail = describe_console_disconnect(stream->end_detail());  // before stop_stream() frees it
         LOGI("main", "Stream ended (%d)", static_cast<int>(why));
         bool cloud = stream_kind_cloud_;
         stop_stream();
@@ -933,14 +978,34 @@ void App::watch_stream() {
         show_error("The stream ended", text, "Reconnect");
         return;
     }
-    if (!pip_paused_ && sink_.take_keyframe_request()) stream_->request_keyframe();
     if (sink_.failed()) {
         stop_stream();
         show_error("Couldn\xE2\x80\x99t start the video", "The TV\xE2\x80\x99s video decoder failed to open.");
         return;
     }
-    if (!stall_hint_pending_ && !stall_hint_shown_ && stream_adapter_.network_trouble())
+    if (session_overlay_ && stream_ && !pip_paused_ && sink_.take_pip_failure()) {
+        pip_paused_ = true;
+        pip_live_ = false;
+        sink_.set_background(true);
+        session_use_case_.set_background(true);
+        mark_ui_dirty();
+        LOGW("main", "NDL video plane cannot resize; pausing stream while browsing");
+    }
+    if (stream->network_trouble() && !stall_hint_pending_ && !stall_hint_shown_) {
         stall_hint_pending_ = true;
+        if (streaming_screen_.load(std::memory_order_acquire))
+            mark_stream_dirty();
+        else
+            mark_ui_dirty();
+    }
+    const int idle = stream->idle_kick_seconds();
+    if (idle != stream_idle_kick_) {
+        stream_idle_kick_ = idle;
+        if (streaming_screen_.load(std::memory_order_acquire))
+            mark_stream_dirty();
+        else
+            mark_ui_dirty();
+    }
     if (ports::log_debug_enabled() && std::chrono::steady_clock::now() - last_stats_ > std::chrono::seconds(5)) {
         log_stats(stream_adapter_, sink_);
         last_stats_ = std::chrono::steady_clock::now();
@@ -950,12 +1015,25 @@ void App::watch_stream() {
 // V2 sessions aggregate every active physical controller into wire slot 0. Normal 2+ pad play
 // with Local co-op off shows the shared-Player-1 notice; a Local co-op request forced onto a
 // V2-only service shows a distinct legacy-unavailable notice once per session episode.
-void App::check_coop_notice() {
+void App::service_coop_notice(bool reset) {
     std::lock_guard<std::mutex> lock(m_);
-    const uint8_t pads_mask = input_router_.pads_mask();
+    bool changed = reset;
+    if (reset) {
+        active_coop_notice_ = application::InputCoopNotice::None;
+        toasts_.dismiss("coop_share");
+        toasts_.dismiss("coop_forced_v2");
+        toasts_.dismiss("coop_restart");
+    }
+    const uint8_t pads_mask = physical_pads_mask_.load(std::memory_order_acquire);
     const application::InputCoopNotice notice = application::input_coop_notice(
         stream_ != nullptr, stream_local_coop_, stream_modern_input_, pads_mask);
-    if (notice == active_coop_notice_) return;
+    if (notice == active_coop_notice_) {
+        if (changed) {
+            mark_ui_dirty();
+            if (streaming_screen_.load(std::memory_order_acquire)) mark_stream_dirty();
+        }
+        return;
+    }
     if (active_coop_notice_ == application::InputCoopNotice::SharedPlayerOne) toasts_.dismiss("coop_share");
     if (active_coop_notice_ == application::InputCoopNotice::LocalCoopUnavailableV2)
         toasts_.dismiss("coop_forced_v2");
@@ -981,39 +1059,28 @@ void App::check_coop_notice() {
                      clock_.monotonic_ms(), 10000);
     }
     mark_ui_dirty();
+    if (streaming_screen_.load(std::memory_order_acquire)) mark_stream_dirty();
 }
 
-void App::maybe_controller_menu() {
-    const uint8_t guide_mask = input_router_.guide_held_mask();
-    auto now = std::chrono::steady_clock::now();
-    std::lock_guard<std::mutex> lock(m_);
-    bool trigger = false;
-    for (int i = 0; i < 4; i++) {
-        const bool held = (guide_mask & (1u << i)) != 0;
-        if (!held) {
-            nexus_since_[i] = {};
-            nexus_triggered_[i] = false;
-            continue;
-        }
-        if (nexus_since_[i].time_since_epoch().count() == 0) {
-            nexus_since_[i] = now;
-            continue;
-        }
-        if (!nexus_triggered_[i] && now - nexus_since_[i] > std::chrono::milliseconds(650)) {
-            nexus_triggered_[i] = true;
-            trigger = true;
+// Caches the shell-visible toast overlay for the streaming path. Only runs on events or the
+// toast deadline; the transparent stream path reads the cache without locking or copying per tick.
+void App::sync_stream_toasts(bool advance) {
+    std::vector<std::string> lines;
+    int64_t remaining = -1;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        const bool visible = toast_visible_locked();
+        if (advance) toasts_.advance(clock_.monotonic_ms(), visible);
+        if (visible && !toasts_.empty()) {
+            remaining = toast_remaining_ms_locked();
+            for (const auto &entry : toasts_.entries()) lines.push_back(entry.text);
         }
     }
-    if (trigger) {
-        release_pad_locked();
-        menu_open_ = true;
-        menu_focus_ = 0;
-        stream_confirm_ = 0;
-        stream_dialog_focus_ = 1;
-        refresh_input_live_locked();
-        mark_ui_dirty();
-        LOGI("input", "Controller Guide long-press: opening native stream menu");
+    if (lines != stream_toast_lines_) {
+        stream_toast_lines_ = std::move(lines);
+        mark_stream_dirty();
     }
+    stream_toast_deadline_ms_ = remaining >= 0 ? steady_now_ms() + remaining : -1;
 }
 
 void App::update_hud() {
@@ -1064,19 +1131,22 @@ void App::stop_stream() {
     {
         std::lock_guard<std::mutex> lock(m_);
         stream_ = nullptr;
+        stream_live_.store(nullptr, std::memory_order_release);
+        streaming_screen_.store(false, std::memory_order_release);
         stream_modern_input_ = false;
         stream_local_coop_ = false;
+        stream_idle_kick_ = 0;
         active_coop_notice_ = application::InputCoopNotice::None;
         toasts_.dismiss("coop_share");
         toasts_.dismiss("coop_forced_v2");
         toasts_.dismiss("coop_restart");
-        input_router_.set_stream_sink({});
-        input_router_.set_stream_aggregate_pads(false);
+        game_input_.set_stream_sink({});
+        game_input_.set_stream_aggregate_pads(false);
         refresh_input_live_locked();
     }
     remote_pad_.clear();
     pad_buttons_ = 0;
-    input_router_.set_remote_buttons(0);
+    game_input_.set_remote_buttons(0);
     menu_open_ = false;
     stream_confirm_ = 0;
     stream_dialog_focus_ = 1;
@@ -1084,6 +1154,8 @@ void App::stop_stream() {
     stream_console_id_.clear();
     stream_desc_.clear();
     stream_started_ = {};
+    stream_toast_lines_.clear();
+    stream_toast_deadline_ms_ = -1;
     hud_lines_.clear();
     drawn_hud_lines_.clear();
     drawn_log_lines_.clear();
@@ -1104,6 +1176,15 @@ void App::stop_stream() {
     app_paused_stream_ = false;
     session_use_case_.stop();
     sink_.close();
+    if (stream_shell_ticks_ > 0) {
+        LOGI("perf", "Stream runtime: main-loop ticks=%llu shell draws=%llu session checks=%llu",
+             static_cast<unsigned long long>(stream_shell_ticks_),
+             static_cast<unsigned long long>(stream_shell_draws_),
+             static_cast<unsigned long long>(stream_session_checks_));
+        stream_shell_ticks_ = 0;
+        stream_shell_draws_ = 0;
+        stream_session_checks_ = 0;
+    }
     wake_ui();
 }
 

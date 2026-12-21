@@ -2,6 +2,7 @@
 // Never mutates app state directly; the app drains events on its main thread like real input.
 #pragma once
 
+#include <atomic>
 #include <cstddef>
 #include <deque>
 #include <mutex>
@@ -35,6 +36,7 @@ private:
 
     mutable std::mutex mutex_;
     std::deque<ports::InputEvent> queue_;
+    std::atomic<size_t> pending_{0};
     size_t max_queued_;
     Callback callback_;
 };

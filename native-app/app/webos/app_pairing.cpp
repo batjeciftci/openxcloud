@@ -3,7 +3,7 @@
 namespace xs::webos::app_detail {
 
 std::vector<std::string> App::evdev_names() {
-    const auto pad_snapshot = input_router_.snapshot();
+    const auto pad_snapshot = active_input_snapshot();
     std::vector<std::string> names;
     for (int i = 0; i < 4; i++)
         if ((pad_snapshot.pads_mask & (1u << i)) &&

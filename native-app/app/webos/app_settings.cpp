@@ -10,8 +10,11 @@ void App::refresh_settings_rows() {
 
 void App::sync_controller_settings() {
     layout_atomic_ = settings_.layout;
-    input_router_.set_layout(settings_.layout);
-    input_router_.set_deadzone(Settings::kDeadzonePct[std::clamp(settings_.deadzone, 0, 3)]);
+    game_input_.set_layout(settings_.layout);
+    shell_input_.set_layout(settings_.layout);
+    const int deadzone = Settings::kDeadzonePct[std::clamp(settings_.deadzone, 0, 3)];
+    game_input_.set_deadzone(deadzone);
+    shell_input_.set_deadzone(deadzone);
 }
 
 void App::apply_language() {

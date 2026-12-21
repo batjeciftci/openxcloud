@@ -12,8 +12,10 @@
 #include "core/application/catalog_use_case.hpp"
 #include "core/application/connected_controllers.hpp"
 #include "core/application/control_bootstrap.hpp"
+#include "core/application/controller_input.hpp"
 #include "core/application/frame_policy.hpp"
 #include "core/application/media_policy.hpp"
+#include "core/application/runtime_events.hpp"
 #include "core/application/navigation.hpp"
 #include "core/domain/console.hpp"
 #include "core/application/preview_identity.hpp"
@@ -1087,33 +1089,81 @@ static void test_frame_wait_policy() {
     using application::FrameWaitInputs;
     using application::frame_wait_ms;
     FrameWaitInputs in;
-    // Static shell idle: bounded low-rate housekeeping, not a busy spin.
+    // Static shell screen: 10 Hz housekeeping.
     CHECK_EQ(frame_wait_ms(in), 100);
-    // Dirty input/state must render immediately; backgrounded stays low-rate.
+    // Dirty input/state renders immediately; backgrounded stays low-rate.
     in.dirty = true;
     CHECK_EQ(frame_wait_ms(in), 0);
     in.backgrounded = true;
     CHECK_EQ(frame_wait_ms(in), 100);
     in = FrameWaitInputs{};
-    // Live streaming housekeeping/PiP watch cadence stays frame aligned; gameplay input bypasses
-    // the UI wait. While streaming the wait is capped at one 60 Hz frame instead of a 4 ms spin.
+    // Pure gameplay with the shell closed is event-driven: no periodic shell wake even with a
+    // physical controller present during gameplay.
     in.streaming = true;
-    CHECK_EQ(frame_wait_ms(in), 16);
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitDormantMs);
+    in.controller_present = true;
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitDormantMs);
+    // Game-critical synthetic remote release still wakes at its 150 ms deadline.
+    in.release_remaining_ms = 150;
+    CHECK_EQ(frame_wait_ms(in), 150);
+    in.release_remaining_ms = 0;
+    CHECK_EQ(frame_wait_ms(in), 1);
+    in.release_remaining_ms = -1;
+    // Guide hold / hint deadlines clamp dormant play only when supplied.
+    in.guide_remaining_ms = 649;
+    CHECK_EQ(frame_wait_ms(in), 649);
+    in.guide_remaining_ms = -1;
+    in.stream_hint_remaining_ms = 5;
+    CHECK_EQ(frame_wait_ms(in), 5);
+    in = FrameWaitInputs{};
+    // Stream menu is shell input capture; without a controller it is event-driven (no timer),
+    // while a present controller bounds wake latency to 8 ms.
+    in.streaming = true;
+    in.shell_active = true;
     in.stream_menu_open = true;
-    CHECK_EQ(frame_wait_ms(in), 16);
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitDormantMs);
+    in.controller_present = true;
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitControllerWakeMs);
+    in.animating = true;
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitControllerWakeMs);
     in = FrameWaitInputs{};
+    // Visible stream overlays clamp to their explicit deadlines; gameplay input never polls.
+    in.streaming = true;
+    in.shell_active = true;
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitDormantMs);
+    in.controller_present = true;
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitDormantMs);
+    in.hud_remaining_ms = 400;
+    CHECK_EQ(frame_wait_ms(in), 400);
+    in.hud_remaining_ms = 120;
+    CHECK_EQ(frame_wait_ms(in), 120);
+    in.hud_remaining_ms = -1;
+    in.logs_remaining_ms = 200;
+    CHECK_EQ(frame_wait_ms(in), 200);
+    in.logs_remaining_ms = 0;
+    CHECK_EQ(frame_wait_ms(in), 1);
+    in.logs_remaining_ms = -1;
+    in.idle_warning_remaining_ms = application::kFrameWaitStreamMs;
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitStreamMs);
+    in = FrameWaitInputs{};
+    // Shell screens including paused/live PiP browsing are demand-driven (100 ms), not 16 ms,
+    // unless an animation or visible overlay deadline asks for it.
     in.session_overlay = true;
-    CHECK_EQ(frame_wait_ms(in), 16);
-    in = FrameWaitInputs{};
+    CHECK_EQ(frame_wait_ms(in), 100);
+    in.controller_present = true;
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitControllerWakeMs);
+    in.controller_present = false;
     in.animating = true;
     CHECK_EQ(frame_wait_ms(in), 16);
-    // Queued input ready now must be drained without an artificial wait.
-    in = FrameWaitInputs{};
+    in.animating = false;
+    // Queued controller/virtual input drains immediately.
     in.pending_input = true;
     CHECK_EQ(frame_wait_ms(in), 0);
+    in.pending_input = false;
     in.backgrounded = true;
+    in.pending_input = true;
     CHECK_EQ(frame_wait_ms(in), 100);
-    // Visible toast and synthetic release deadlines shorten the wait, never below 1 ms.
+    // Visible toast deadline shortens the wait, never below 1 ms.
     in = FrameWaitInputs{};
     in.toast_remaining_ms = 30;
     CHECK_EQ(frame_wait_ms(in), 30);
@@ -1128,21 +1178,120 @@ static void test_frame_wait_policy() {
     in.release_remaining_ms = 100;
     CHECK_EQ(frame_wait_ms(in), 100);
     in.streaming = true;
+    in.shell_active = true;
     in.release_remaining_ms = 100;
-    CHECK_EQ(frame_wait_ms(in), 16);
+    CHECK_EQ(frame_wait_ms(in), 100);
     in.release_remaining_ms = 7;
     CHECK_EQ(frame_wait_ms(in), 7);
-    in.release_remaining_ms = 0;
-    CHECK_EQ(frame_wait_ms(in), 1);
-    in.release_remaining_ms = -1;
+    in = FrameWaitInputs{};
+    in.streaming = true;
+    in.shell_active = true;
     in.toast_remaining_ms = 20;
-    CHECK_EQ(frame_wait_ms(in), 16);
+    CHECK_EQ(frame_wait_ms(in), 20);
     in.dirty = true;
     CHECK_EQ(frame_wait_ms(in), 0);
 }
 
+static void test_runtime_events_and_shell_dormancy() {
+    using application::ShellEvent;
+    using application::has_shell_event;
+    using application::merge_shell_events;
+    using application::shell_event_bit;
+    using application::StreamShellOverlayState;
+    using application::stream_shell_active;
+    using application::take_shell_events;
+    // Distinct typed event bits cross the game -> shell mailbox and coalesce without loss.
+    CHECK(shell_event_bit(ShellEvent::SessionEvent) != shell_event_bit(ShellEvent::ShellOpenRequest));
+    CHECK(shell_event_bit(ShellEvent::ShellOpenRequest) != shell_event_bit(ShellEvent::CoopEvent));
+    CHECK(shell_event_bit(ShellEvent::CoopEvent) != shell_event_bit(ShellEvent::StreamStarted));
+    uint32_t pending = 0;
+    CHECK(!has_shell_event(pending, ShellEvent::SessionEvent));
+    pending = merge_shell_events(pending, ShellEvent::SessionEvent);
+    pending = merge_shell_events(pending, ShellEvent::CoopEvent);
+    pending = merge_shell_events(pending, ShellEvent::CoopEvent);
+    CHECK(has_shell_event(pending, ShellEvent::SessionEvent));
+    CHECK(has_shell_event(pending, ShellEvent::CoopEvent));
+    CHECK(!has_shell_event(pending, ShellEvent::ShellOpenRequest));
+    const uint32_t taken = take_shell_events(pending);
+    CHECK_EQ(pending, uint32_t(0));
+    CHECK(has_shell_event(taken, ShellEvent::SessionEvent));
+    CHECK(has_shell_event(taken, ShellEvent::CoopEvent));
+    // Idle transparent gameplay with no events/overlays leaves the shell fully dormant.
+    StreamShellOverlayState state;
+    CHECK(!stream_shell_active(state));
+    state.shell_events_pending = true;
+    CHECK(stream_shell_active(state));
+    state = StreamShellOverlayState{};
+    state.menu_open = true;
+    CHECK(stream_shell_active(state));
+    state = StreamShellOverlayState{};
+    state.stream_confirm = true;
+    CHECK(stream_shell_active(state));
+    state = StreamShellOverlayState{};
+    state.hud = true;
+    CHECK(stream_shell_active(state));
+    state = StreamShellOverlayState{};
+    state.logs = true;
+    CHECK(stream_shell_active(state));
+    state = StreamShellOverlayState{};
+    state.idle_warning = true;
+    CHECK(stream_shell_active(state));
+    state = StreamShellOverlayState{};
+    state.hint_active = true;
+    CHECK(stream_shell_active(state));
+    state = StreamShellOverlayState{};
+    state.toasts = true;
+    CHECK(stream_shell_active(state));
+    state = StreamShellOverlayState{};
+    state.pending_screenshot = true;
+    CHECK(stream_shell_active(state));
+    state = StreamShellOverlayState{};
+    state.dirty = true;
+    CHECK(stream_shell_active(state));
+    state = StreamShellOverlayState{};
+    state.drew_transparent = false;
+    CHECK(stream_shell_active(state));
+}
+
+static void test_guide_hold_detector() {
+    using application::GuideHoldDetector;
+    GuideHoldDetector d;
+    int64_t t = 10000;
+    CHECK(!d.update(0, t));
+    CHECK_EQ(d.next_deadline_ms(), int64_t(-1));
+    // Short press and release never fires.
+    CHECK(!d.update(1, t));
+    CHECK_EQ(d.next_deadline_ms(), t + GuideHoldDetector::kHoldMs);
+    CHECK(!d.update(1, t + 649));
+    CHECK_EQ(d.next_deadline_ms(), t + 650);
+    CHECK(!d.update(0, t + 660));
+    CHECK_EQ(d.next_deadline_ms(), int64_t(-1));
+    // Exactly at the threshold fires once, then stays latched until release.
+    CHECK(!d.update(1, t + 1000));
+    CHECK_EQ(d.next_deadline_ms(), t + 1650);
+    CHECK(!d.update(1, t + 1649));
+    CHECK(d.update(1, t + 1650));
+    CHECK_EQ(d.next_deadline_ms(), int64_t(-1));
+    CHECK(!d.update(1, t + 1700));
+    CHECK(!d.update(1, t + 5000));
+    CHECK(!d.update(0, t + 5100));
+    // Per-pad holds are independent.
+    CHECK(!d.update(1u << 1, t + 6000));
+    CHECK(!d.update((1u << 1) | (1u << 2), t + 6100));  // pad 2 starts here
+    CHECK_EQ(d.next_deadline_ms(), t + 6650);            // pad 1 first
+    CHECK(d.update((1u << 1) | (1u << 2), t + 6650));    // pad 1 fires
+    CHECK_EQ(d.next_deadline_ms(), t + 6750);            // pad 2 pending
+    CHECK(!d.update((1u << 1) | (1u << 2), t + 6749));
+    CHECK(d.update((1u << 1) | (1u << 2), t + 6750));    // pad 2 fires once
+    CHECK(!d.update((1u << 1) | (1u << 2), t + 6751));
+    d.reset();
+    CHECK_EQ(d.next_deadline_ms(), int64_t(-1));
+}
+
 int main() {
     test_frame_wait_policy();
+    test_runtime_events_and_shell_dormancy();
+    test_guide_hold_detector();
     test_paused_pip_and_audio_fallback_policy();
     test_localization_selector_and_fallback();
     test_merge_and_recent();

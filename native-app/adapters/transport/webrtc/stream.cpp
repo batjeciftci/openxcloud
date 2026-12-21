@@ -125,6 +125,14 @@ void Stream::status(const std::string &text) {
     }
 }
 
+void Stream::notify_wake() {
+    if (!options_.on_wake) return;
+    try {
+        options_.on_wake();
+    } catch (...) {
+    }
+}
+
 
 // REMB to the service: the receiver's estimate of the bandwidth available, which the encoder keeps under.
 // Wait for video RTP/RTX so libdatachannel's receiving session has learned the media SSRC.
@@ -339,8 +347,10 @@ void Stream::background_loop() {
                                     cap_reason_ = decision.reason;
                                 }
                                 const bool troubled = decision.loss_reduction || decision.gap_reduction;
-                                if (application::sustained_trouble_window(trouble_windows_, troubled))
-                                    network_trouble_ = true;
+                                if (application::sustained_trouble_window(trouble_windows_, troubled)) {
+                                    if (!network_trouble_.exchange(true, std::memory_order_acq_rel))
+                                        notify_wake();
+                                }
                                 if (decision.loss_reduction) {
                                     LOGI("stream",
                                          "Adaptive bitrate: %u missing / %u RTP packets (gap max %u ms) -> cap %u "
@@ -442,15 +452,17 @@ void Stream::keepalive_loop() {
 void Stream::end(EndReason why) {
     EndReason none = EndReason::None;
     end_reason_.compare_exchange_strong(none, why);  // first reason wins
+    bool first_end = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        ended_ = true;
+        first_end = !ended_.exchange(true);
     }
     cv_.notify_all();
     {
         std::lock_guard<std::mutex> lock(input_wake_mutex_);
     }
     input_wake_cv_.notify_all();
+    if (first_end) notify_wake();
 }
 
 void Stream::stop() {
