@@ -51,6 +51,7 @@ endif ()
 add_library(xc_core STATIC
     core/application/catalog_use_case.cpp
     core/application/diagnostics_redaction.cpp
+    core/application/startup_cache.cpp
     core/application/ui_automation.cpp
     core/application/update_check.cpp)
 target_include_directories(xc_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/core)
@@ -64,7 +65,8 @@ add_dependencies(xc_core check-core-boundaries)
 add_library(xc_storage_file STATIC
     adapters/storage/file/atomic_file.cpp
     adapters/storage/file/file_storage.cpp
-    adapters/storage/file/settings_store.cpp)
+    adapters/storage/file/settings_store.cpp
+    adapters/storage/file/startup_cache_store.cpp)
 target_include_directories(xc_storage_file PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${TP}/libdatachannel/deps/json/include)

@@ -1,5 +1,7 @@
 #include "app/webos/app_webos.hpp"
 
+#include "adapters/storage/file/startup_cache_store.hpp"
+
 namespace xs::webos::app_detail {
 
 void App::set_ndl_display_rect(const screens::PipRect &r) {
@@ -161,31 +163,15 @@ void App::restart_console(ConsoleId console_id) {
 void App::sign_out() {
     LOGI("main", "Signing out");
     finish_worker();
+    stop_startup_background();
     stop_stream();
     sign_in_.sign_out();
     {
         std::lock_guard<std::mutex> lock(m_);
-        home_ = {};
-        library_ = {};
-        consoles_view_ = {};
-        shell_ = {};
-        recent_titles_.clear();
-        library_titles_.clear();
-        all_titles_.clear();
-        consoles_.clear();
-        settings_focus_ = 0;
-        settings_category_ = 0;
-        settings_category_focus_ = false;
-        settings_confirm_action_ = 0;
-        close_update_dialog_locked();
-        pair_return_screen_ = Screen::Home;
+        clear_account_state_locked();
         for (auto &[k, t] : art_tex_) SDL_DestroyTexture(t);
         art_tex_.clear();
         art_order_.clear();
-        art_visible_hash_ = 0;
-        art_hash_valid_ = false;
-        avatar_bytes_.clear();
-        avatar_dirty_ = true;
     }
     art_.clear_images();
     {
@@ -194,6 +180,348 @@ void App::sign_out() {
         art_decode_out_.clear();
     }
     load_home();
+}
+
+void App::clear_account_state_locked() {
+    home_ = {};
+    library_ = {};
+    consoles_view_ = {};
+    shell_ = {};
+    signin_ = {};
+    recent_titles_.clear();
+    library_titles_.clear();
+    all_titles_.clear();
+    consoles_.clear();
+    settings_focus_ = 0;
+    settings_category_ = 0;
+    settings_category_focus_ = false;
+    settings_confirm_action_ = 0;
+    close_update_dialog_locked();
+    pair_return_screen_ = Screen::Home;
+    avatar_bytes_.clear();
+    avatar_dirty_ = true;
+    art_visible_hash_ = 0;
+    art_hash_valid_ = false;
+    art_req_dirty_.store(true);
+    startup_refreshing_ = false;
+    toasts_.clear();
+    {
+        std::lock_guard<std::mutex> pending_lock(startup_pending_mutex_);
+        startup_pending_ = {};
+    }
+    screen_ = Screen::SignIn;
+}
+
+void App::apply_pending_home_refresh() {
+    PlayerProfile p;
+    std::vector<Game> titles;
+    std::vector<Console> consoles;
+    {
+        std::lock_guard<std::mutex> lock(startup_pending_mutex_);
+        if (!startup_pending_.valid) return;
+        p = std::move(startup_pending_.profile);
+        titles = std::move(startup_pending_.titles);
+        consoles = std::move(startup_pending_.consoles);
+        startup_pending_ = {};
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        publish_home_locked(p, titles, consoles, false, nullptr);
+        startup_refreshing_ = false;
+        toasts_.dismiss("home_refresh");
+    }
+    wake_ui();
+    LOGI("main", "Startup: warm refresh published (%zu titles, %zu consoles)", titles.size(), consoles.size());
+}
+
+void App::publish_home_locked(const PlayerProfile &p, const std::vector<Game> &titles,
+                              const std::vector<Console> &consoles, bool initial,
+                              const std::string *avatar) {
+    shell_.gamertag = p.gamertag;
+    shell_.display_name = p.display_name;
+    shell_.real_name = p.real_name;
+    if (initial) {
+        shell_.header_cursor = screens::shell_focus::kHome;
+        home_ = {};
+        library_ = {};
+        consoles_view_ = {};
+        home_.saved_jump_focus = 1;
+        home_.lower_focus = 0;
+        library_.filters = catalog_filter::kAll;
+        library_.filter_cursor = 0;
+        library_.query.clear();
+        library_.keyboard_open = false;
+        library_.key_focus = 0;
+        library_.saved_focus = 1;
+        library_.scroll_row = 0;
+    }
+    set_titles(titles);
+    set_consoles(consoles);
+    if (!initial) {
+        refresh_settings_rows();
+        sync_settings_selection_locked();
+    }
+    if (initial) {
+        if (home_.titles.empty())
+            home_.focus = (!home_.consoles.empty() || !home_.featured.empty()) ? -4 : -2;
+        else
+            home_.focus = 1;
+        library_.focus = library_titles_.empty() ? screens::kLibraryFocusFilters : 1;
+        consoles_view_.focus = 0;
+        consoles_view_.saved_focus = 0;
+        shell_.overlay = screens::Overlay::None;
+        shell_.confirm = screens::kConfirmNone;
+        shell_.dialog_focus = 1;
+        settings_focus_ = 0;
+        settings_category_ = 0;
+        settings_category_focus_ = false;
+        refresh_settings_rows();
+        sync_settings_selection_locked();
+        last_refresh_ms_ = clock_.monotonic_ms();
+        startup_refreshing_ = false;
+        toasts_.dismiss("home_refresh");
+        if (avatar) {
+            avatar_bytes_ = *avatar;
+            avatar_dirty_ = true;
+        }
+        screen_ = Screen::Home;
+    }
+    normalize_shell_focus_locked();
+}
+
+void App::save_startup_cache(const PlayerProfile &p, const std::vector<Game> &titles,
+                             const std::vector<Console> &consoles) {
+    application::StartupSnapshot snapshot;
+    snapshot.profile = p;
+    snapshot.titles = titles;
+    snapshot.consoles = consoles;
+    storage::StartupCacheStore store(storage_);
+    if (!store.save_snapshot(snapshot))
+        LOGW("main", "Startup snapshot not saved");
+    else
+        LOGI("main", "Startup snapshot saved (%zu titles, %zu consoles)", titles.size(), consoles.size());
+}
+
+std::string App::fetch_gamerpic(const std::string &picture_url) {
+    if (picture_url.empty()) return "";
+    ports::HttpRequest request;
+    request.method = "GET";
+    request.url = picture_url + (picture_url.find('?') == std::string::npos ? "?" : "&") +
+                  "w=208&h=208&format=png";
+    request.headers["Accept"] = "image/*";
+    auto r = http_.send(request);
+    if (r && r->ok()) return r->body;
+    LOGW("main", "Gamerpic download failed (%ld)", r ? r->status : 0);
+    return "";
+}
+
+void App::stop_startup_background() {
+    std::lock_guard<std::mutex> lock(startup_bg_mutex_);
+    startup_bg_cancel_.store(true);
+    if (startup_bg_thread_.joinable()) startup_bg_thread_.join();
+    startup_bg_cancel_.store(false);
+}
+
+void App::start_startup_background(std::function<void()> task) {
+    std::lock_guard<std::mutex> lock(startup_bg_mutex_);
+    startup_bg_cancel_.store(true);
+    if (startup_bg_thread_.joinable()) startup_bg_thread_.join();
+    startup_bg_cancel_.store(false);
+    startup_bg_thread_ = std::thread([this, task = std::move(task)] {
+        try {
+            task();
+        } catch (const std::exception &e) {
+            LOGW("main", "Startup background task failed: %s", e.what());
+            {
+                std::lock_guard<std::mutex> lock(m_);
+                startup_refreshing_ = false;
+            }
+            wake_ui();
+        }
+    });
+}
+
+void App::job_fetch_avatar(std::string picture_url) {
+    std::string pic = fetch_gamerpic(picture_url);
+    if (pic.empty() || startup_bg_cancel_.load()) return;
+    const bool session = sign_in_.has_session();
+    if (!session) return;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        if (startup_bg_cancel_.load()) return;
+        avatar_bytes_ = pic;
+        avatar_dirty_ = true;
+    }
+    storage::StartupCacheStore store(storage_);
+    if (!store.save_avatar(pic)) LOGW("main", "Startup avatar cache not saved");
+    wake_ui();
+}
+
+void App::handle_startup_refresh_failure(application::StartupRefreshOutcome outcome, bool cached_home_visible) {
+    const auto action = application::startup_refresh_action(outcome, cached_home_visible);
+    if (action == application::StartupRefreshAction::ClearCacheAndSignIn) {
+        LOGW("main", "Startup: saved session rejected; clearing cached Home");
+        sign_in_.sign_out();
+        storage::StartupCacheStore store(storage_);
+        store.clear();
+        art_.clear_images();
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            clear_account_state_locked();
+        }
+        rejected_ = true;
+        wake_ui();
+        return;
+    }
+    if (action == application::StartupRefreshAction::KeepCachedWithRetry) {
+        LOGW("main", "Startup: refresh failed transiently; keeping cached Home");
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            startup_refreshing_ = false;
+            toasts_.push("home_refresh",
+                         i18n::tr("Couldn't refresh Home. Showing saved data; retrying automatically."),
+                         clock_.monotonic_ms(), 8000);
+        }
+        wake_ui();
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        startup_refreshing_ = false;
+    }
+    show_error("Couldn't refresh Home", "Check your connection and try again.", "Try again");
+}
+
+void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std::string cached_picture_url) {
+    auto elapsed_ms = [](std::chrono::steady_clock::time_point since) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now() - since)
+            .count();
+    };
+    const auto cancelled = [this] { return startup_bg_cancel_.load(); };
+    set_failure_title("Couldn't load your profile");
+    auto session = sign_in_.restore_session();
+    if (cancelled()) return;
+    if (!session) {
+        const bool rejected = session.error().code == "rejected";
+        handle_startup_refresh_failure(
+            rejected ? application::StartupRefreshOutcome::AuthRejected
+                     : application::StartupRefreshOutcome::TransientError,
+            true);
+        return;
+    }
+    PlayerProfile p;
+    bool profile_ok = false;
+    std::optional<DomainError> profile_error;
+    std::vector<Console> consoles;
+    std::vector<Game> titles;
+    std::string catalog_error;
+    std::string pic;
+    const std::string avatar_url = cached_picture_url;
+    const auto parallel_started = std::chrono::steady_clock::now();
+    std::thread profile_thread([this, &p, &profile_ok, &profile_error] {
+        auto restored = sign_in_.refresh_profile();
+        if (restored) {
+            p = *restored;
+            profile_ok = true;
+        } else {
+            profile_error = restored.error();
+        }
+    });
+    std::thread con_thread([this, &consoles] {
+        try {
+            auto result = catalog_.consoles();
+            if (result) consoles = *result;
+            else LOGW("main", "Remote Play consoles unavailable: %s", result.error().message_key.c_str());
+        } catch (const std::exception &e) {
+            LOGW("main", "Remote Play consoles unavailable: %s", e.what());
+        }
+    });
+    std::thread cat_thread([this, &titles, &catalog_error] {
+        try {
+            auto loaded = catalog_.load_home(25);
+            if (loaded) titles = std::move(*loaded);
+            else catalog_error = loaded.error().message_key;
+        } catch (const std::exception &e) {
+            catalog_error = e.what();
+        }
+    });
+    std::thread pic_thread([this, &pic, avatar_url] {
+        if (!avatar_url.empty()) pic = fetch_gamerpic(avatar_url);
+    });
+    profile_thread.join();
+    cat_thread.join();
+    con_thread.join();
+    const auto parallel_ms = elapsed_ms(parallel_started);
+    if (cancelled()) {
+        pic_thread.join();
+        return;
+    }
+    if (!profile_ok) {
+        pic_thread.join();
+        const bool rejected = !sign_in_.has_session() ||
+                              (profile_error && profile_error->code == "rejected");
+        handle_startup_refresh_failure(
+            rejected ? application::StartupRefreshOutcome::AuthRejected
+                     : application::StartupRefreshOutcome::TransientError,
+            true);
+        return;
+    }
+    if (!catalog_error.empty()) {
+        const bool rejected = !sign_in_.has_session();
+        pic_thread.join();
+        handle_startup_refresh_failure(
+            rejected ? application::StartupRefreshOutcome::AuthRejected
+                     : application::StartupRefreshOutcome::TransientError,
+            true);
+        return;
+    }
+#if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
+    application::apply_preview_identity(p);
+    application::apply_preview_identity(consoles);
+#endif
+    const size_t title_count = titles.size();
+    const size_t console_count = consoles.size();
+    save_startup_cache(p, titles, consoles);
+    bool stopped = false;
+    {
+        std::lock_guard<std::mutex> lock(startup_pending_mutex_);
+        if (cancelled()) {
+            stopped = true;
+        } else {
+            startup_pending_.profile = p;
+            startup_pending_.titles = std::move(titles);
+            startup_pending_.consoles = std::move(consoles);
+            startup_pending_.valid = true;
+        }
+    }
+    pic_thread.join();
+    if (stopped) return;
+    wake_ui();
+    LOGI("main",
+         "Startup: warm refresh ready in %lld ms (parallel load %lld ms, %zu titles, %zu consoles)",
+         elapsed_ms(started), parallel_ms, title_count, console_count);
+    if (!cancelled()) {
+        if (!p.picture_url.empty() && p.picture_url != avatar_url) {
+            std::string fresh_pic = fetch_gamerpic(p.picture_url);
+            if (!fresh_pic.empty()) pic = std::move(fresh_pic);
+        }
+        if (!cancelled() && !pic.empty()) {
+            {
+                std::lock_guard<std::mutex> lock(m_);
+                if (!cancelled()) {
+                    avatar_bytes_ = pic;
+                    avatar_dirty_ = true;
+                }
+            }
+            if (!cancelled()) {
+                storage::StartupCacheStore store(storage_);
+                if (!store.save_avatar(pic)) LOGW("main", "Startup avatar cache not saved");
+                wake_ui();
+            }
+        }
+    }
+    LOGI("main", "Startup: refresh complete in %lld ms (avatar %zu bytes)", elapsed_ms(started), pic.size());
 }
 
 std::string App::effective_locale() const {
@@ -247,11 +575,67 @@ StreamOptions App::make_stream_options(bool console) {
     return opts;
 }
 
-// Worker: sign in (if needed), then profile + consoles -> Home.
+// Worker: publish cached Home when a session and usable snapshot exist, otherwise sign in/load.
 void App::job_home() {
+    const auto startup_started = std::chrono::steady_clock::now();
+    auto elapsed_ms = [](std::chrono::steady_clock::time_point since) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now() - since)
+            .count();
+    };
+    stop_startup_background();
     set_failure_title("Couldn\xE2\x80\x99t sign in");
     PlayerProfile p;
     bool have_profile = false;
+    long long cache_read_ms = 0;
+
+    if (sign_in_.has_session()) {
+        const auto cache_started = std::chrono::steady_clock::now();
+        storage::StartupCacheStore store(storage_);
+        auto snapshot = store.load_snapshot();
+        auto cached_avatar = store.load_avatar();
+        cache_read_ms = elapsed_ms(cache_started);
+        const bool usable = snapshot && application::startup_snapshot_usable(*snapshot);
+        const auto mode = application::startup_mode(true, usable);
+        LOGI("main", "Startup: cache read %lld ms, usable=%s, mode=%s", cache_read_ms, usable ? "yes" : "no",
+             application::startup_mode_name(mode));
+        if (mode == application::StartupMode::Warm && snapshot) {
+            PlayerProfile cached_profile = snapshot->profile;
+            std::vector<Game> cached_titles = snapshot->titles;
+            std::vector<Console> cached_consoles = snapshot->consoles;
+#if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
+            application::apply_preview_identity(cached_profile);
+            application::apply_preview_identity(cached_consoles);
+#endif
+            {
+                std::lock_guard<std::mutex> lock(m_);
+                if (cancel_) throw Stream::Cancelled();
+                const std::string *avatar =
+                    cached_avatar && !cached_avatar->empty() ? &*cached_avatar : nullptr;
+                publish_home_locked(cached_profile, cached_titles, cached_consoles, true, avatar);
+                startup_refreshing_ = true;
+                toasts_.push("home_refresh", i18n::tr("Refreshing Home..."), clock_.monotonic_ms(), 15000);
+            }
+            wake_ui();
+            LOGI("main",
+                 "Startup: warm Home published in %lld ms (cache read %lld ms, %zu titles, %zu consoles)",
+                 elapsed_ms(startup_started), cache_read_ms, cached_titles.size(), cached_consoles.size());
+            std::string cached_picture_url = cached_profile.picture_url;
+            start_startup_background([this, startup_started, cached_picture_url = std::move(cached_picture_url)] {
+                job_startup_refresh(startup_started, cached_picture_url);
+            });
+            return;
+        }
+        if (snapshot || cached_avatar) {
+            store.clear();
+            LOGI("main", "Startup: discarded unusable startup cache");
+        }
+    } else {
+        storage::StartupCacheStore store(storage_);
+        store.clear();
+        LOGI("main", "Startup: no saved session; cleared startup cache and showing sign-in");
+    }
+
     if (!sign_in_.has_session()) {
         {
             std::lock_guard<std::mutex> lock(m_);
@@ -292,37 +676,23 @@ void App::job_home() {
         }
         set_busy("Loading your profile", "");
     }
-    if (!have_profile) {
-        set_failure_title("Couldn\xE2\x80\x99t load your profile");
-        auto restored = sign_in_.restore();
-        if (!restored) {
-            if (restored.error().code == "rejected") {
+    const bool needs_profile = !have_profile;
+    set_failure_title("Couldn\xE2\x80\x99t load your profile");
+    if (needs_profile) {
+        auto session = sign_in_.restore_session();
+        if (!session) {
+            if (session.error().code == "rejected") {
                 rejected_ = true;
                 return;
             }
             throw std::runtime_error("Couldn\xE2\x80\x99t load your profile. Check your connection and try again.");
         }
-        p = *restored;
     }
-#if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
-    application::apply_preview_identity(p);
-#endif
-    std::string pic;
-    if (!p.picture_url.empty()) {
-        ports::HttpRequest request;
-        request.method = "GET";
-        request.url = p.picture_url + (p.picture_url.find('?') == std::string::npos ? "?" : "&") +
-                      "w=208&h=208&format=png";
-        request.headers["Accept"] = "image/*";
-        auto r = http_.send(request);
-        if (r && r->ok()) pic = r->body;
-        else LOGW("main", "Gamerpic download failed (%ld)", r ? r->status : 0);
-    }
-    set_failure_title("Couldn\xE2\x80\x99t load cloud games");
     set_busy("Loading your profile", "Fetching consoles and cloud games");
     std::vector<Console> consoles;
     std::vector<Game> titles;
     std::string catalog_error;
+    const auto parallel_started = std::chrono::steady_clock::now();
     std::thread con_thread([this, &consoles] {
         try {
             auto result = catalog_.consoles();
@@ -332,57 +702,59 @@ void App::job_home() {
             LOGW("main", "Remote Play consoles unavailable: %s", e.what());
         }
     });
-    try {
-        auto loaded = catalog_.load_with_recent(CatalogOffering::GamePass, 25);
-        if (loaded) titles = *loaded;
-        else catalog_error = loaded.error().message_key;
-    } catch (const std::exception &e) {
-        catalog_error = e.what();
+    std::thread cat_thread([this, &titles, &catalog_error] {
+        try {
+            auto loaded = catalog_.load_home(25);
+            if (loaded) titles = std::move(*loaded);
+            else catalog_error = loaded.error().message_key;
+        } catch (const std::exception &e) {
+            catalog_error = e.what();
+        }
+    });
+    std::optional<DomainError> profile_error;
+    std::thread profile_thread;
+    if (needs_profile) {
+        profile_thread = std::thread([this, &p, &profile_error] {
+            auto restored = sign_in_.refresh_profile();
+            if (restored) p = *restored;
+            else profile_error = restored.error();
+        });
+        profile_thread.join();
+        if (profile_error) {
+            con_thread.join();
+            cat_thread.join();
+            if (profile_error->code == "rejected") {
+                rejected_ = true;
+                return;
+            }
+            throw std::runtime_error("Couldn\xE2\x80\x99t load your profile. Check your connection and try again.");
+        }
+    }
+    set_failure_title("Couldn\xE2\x80\x99t load cloud games");
+#if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
+    application::apply_preview_identity(p);
+#endif
+    if (!p.picture_url.empty()) {
+        std::string url = p.picture_url;
+        start_startup_background([this, url = std::move(url)] { job_fetch_avatar(url); });
     }
     con_thread.join();
+    cat_thread.join();
+    const auto parallel_ms = elapsed_ms(parallel_started);
 #if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
     application::apply_preview_identity(consoles);
 #endif
     size_t recent_count = 0;
     for (const auto &t : titles) if (t.recent) recent_count++;
-    if (catalog_error.empty() && !titles.empty()) {
-        // Prefetch Store display metadata for the first visible Home/Library tiles so the first
-        // paint already shows real game titles (not opaque IDs).
-        std::vector<std::string> ids;
-        auto push_pid = [&](const std::string &pid) {
-            if (pid.empty() || ids.size() >= 18) return;
-            if (std::find(ids.begin(), ids.end(), pid) == ids.end()) ids.push_back(pid);
-        };
-        std::vector<const Game *> recent;
-        for (const auto &t : titles)
-            if (t.recent) recent.push_back(&t);
-        std::sort(recent.begin(), recent.end(),
-                  [](const Game *a, const Game *b) { return a->recent_rank < b->recent_rank; });
-        for (size_t i = 0; i < recent.size() && i < static_cast<size_t>(screens::kJumpPerPage); i++)
-            push_pid(recent[i]->product_id);
-        size_t library_prefetch = 0;
-        for (const auto &t : titles) {
-            if (library_prefetch >= 10) break;
-            push_pid(t.product_id);
-            library_prefetch++;
-        }
-        auto pre = art_.prefetch_meta(ids);
-        if (!pre.empty()) {
-            std::unordered_map<std::string, std::string> names;
-            for (const auto &u : pre)
-                if (!u.meta.name.empty()) names[u.product_id] = u.meta.name;
-            for (auto &t : titles) {
-                auto it = names.find(t.product_id);
-                if (it != names.end()) {
-                    t.name = it->second;
-                    t.meta_loaded = true;
-                }
-            }
-        }
-    }
     for (const auto &c : consoles)
         LOGD("main", "Console: %s (%s) status %d", c.name.c_str(), c.type.c_str(), static_cast<int>(c.status));
-    if (!catalog_error.empty()) throw std::runtime_error(catalog_error);
+    if (!catalog_error.empty()) {
+        if (!sign_in_.has_session()) {
+            rejected_ = true;
+            return;
+        }
+        throw std::runtime_error(catalog_error);
+    }
     for (size_t i = 0; i < titles.size() && i < 8; i++)
         LOGD("main", "Title: %s (%s)", titles[i].name.c_str(), titles[i].id.c_str());
     LOGI("main", "Cloud catalog: %zu titles, %zu recent, %zu consoles", titles.size(), recent_count,
@@ -391,50 +763,17 @@ void App::job_home() {
     if (diagnostics_)
         diagnostics_->add_private_terms({p.gamertag, p.display_name, p.real_name});
 #endif
-    std::lock_guard<std::mutex> lock(m_);
-    if (cancel_) throw Stream::Cancelled();
-    shell_ = [&] {
-        screens::Shell sh;
-        sh.gamertag = p.gamertag;
-        sh.display_name = p.display_name;
-        sh.real_name = p.real_name;
-        return sh;
-    }();
-    shell_.header_cursor = screens::shell_focus::kHome;
-    home_ = {};
-    library_ = {};
-    consoles_view_ = {};
-    home_.saved_jump_focus = 1;
-    home_.lower_focus = 0;
-    library_.filters = catalog_filter::kAll;
-    library_.filter_cursor = 0;
-    library_.query.clear();
-    library_.keyboard_open = false;
-    library_.key_focus = 0;
-    library_.saved_focus = 1;
-    library_.scroll_row = 0;
-    set_titles(titles);
-    set_consoles(consoles);
-    if (home_.titles.empty())
-        home_.focus = (!home_.consoles.empty() || !home_.featured.empty()) ? -4 : -2;
-    else
-        home_.focus = 1;
-    library_.focus = library_titles_.empty() ? screens::kLibraryFocusFilters : 1;
-    consoles_view_.focus = 0;
-    consoles_view_.saved_focus = 0;
-    shell_.overlay = screens::Overlay::None;
-    shell_.confirm = screens::kConfirmNone;
-    shell_.dialog_focus = 1;
-    settings_focus_ = 0;
-    settings_category_ = 0;
-    settings_category_focus_ = false;
-    refresh_settings_rows();
-    sync_settings_selection_locked();
-    last_refresh_ms_ = clock_.monotonic_ms();
-    avatar_bytes_ = pic;
-    avatar_dirty_ = true;
-    screen_ = Screen::Home;
-    normalize_shell_focus_locked();
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        if (cancel_) throw Stream::Cancelled();
+        publish_home_locked(p, titles, consoles, true, nullptr);
+    }
+    wake_ui();
+    save_startup_cache(p, titles, consoles);
+    LOGI("main",
+         "Startup: fresh Home published in %lld ms (cache read %lld ms, parallel load %lld ms, %zu titles, "
+         "%zu consoles)",
+         elapsed_ms(startup_started), cache_read_ms, parallel_ms, titles.size(), consoles.size());
 }
 
 // Worker-side cleanup after a start that succeeded but cannot be published (cancel/error).

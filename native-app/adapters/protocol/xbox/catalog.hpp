@@ -16,6 +16,7 @@ public:
     Result<RecentlyPlayed> recently_played(int max) override;
     Result<std::vector<Console>> list_consoles() override;
     Result<std::string> wait_text(const GameId &game_id) override;
+    ports::HomeCatalogData home_catalog(int recent_limit) override;
 
 private:
     ports::HttpPort &http_;

@@ -98,10 +98,13 @@ private:
     void save();
     std::string refresh_msa();                 // returns MSA access token, rotates refresh token
     std::string xbl_user_token(const std::string &msa_access_token);
+    std::string gssv_xsts_token(const std::string &xbl_user_token);
     void fetch_cloud(const std::string &msa_access_token);
     void fetch_cloud_with_user_token(const std::string &xbl_user_token);
+    void fetch_cloud_with_xsts(const std::string &xsts_token);
     void fetch_xhome(const std::string &msa_access_token);
     void fetch_xhome_with_user_token(const std::string &xbl_user_token);
+    void fetch_xhome_with_xsts(const std::string &xsts_token);
     bool login_offering(const std::string &offering, const std::string &xsts_token, CloudToken &out,
                         std::string &err);
 
@@ -109,6 +112,12 @@ private:
     ports::StoragePort &storage_;
     std::string token_key_;
     std::string refresh_token_;
+    std::string msa_access_;
+    double msa_access_expires_ = 0;
+    std::string xbl_user_token_;
+    double xbl_user_token_expires_ = 0;
+    std::string gssv_xsts_;
+    double gssv_xsts_expires_ = 0;
     std::vector<CloudToken> cloud_;
     XhomeToken xhome_;
     std::vector<std::string> regions_;  // xCloud region names discovered from offering login

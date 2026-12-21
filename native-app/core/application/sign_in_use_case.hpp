@@ -26,15 +26,25 @@ public:
         return profile_;
     }
 
-    Result<PlayerProfile> restore() {
+    Result<AuthSession> restore_session() {
         auto session = auth_.restore_session();
-        if (!session) return Result<PlayerProfile>::failure(session.error());
+        if (!session) return Result<AuthSession>::failure(session.error());
         session_ = *session;
         signed_in_ = true;
+        return session_;
+    }
+
+    Result<PlayerProfile> refresh_profile() {
         auto profile = auth_.profile();
         if (!profile) return Result<PlayerProfile>::failure(profile.error());
         profile_ = *profile;
         return profile_;
+    }
+
+    Result<PlayerProfile> restore() {
+        auto session = restore_session();
+        if (!session) return Result<PlayerProfile>::failure(session.error());
+        return refresh_profile();
     }
 
     void sign_out() {

@@ -62,6 +62,7 @@ app/{webos,host,preview}           composition roots and loops
 | Cloud/console session lifecycle | `SessionUseCase` over `SessionPort` on `StreamSessionAdapter`; `Stream` owns signaling, WebRTC, keyframes, bitrate/keepalive loops and session DELETE |
 | Background/PiP | `SessionUseCase` and `TransportPort` flags gate media, RTCP, recovery and bitrate loops; `Ss4sSink` gates decode/feed; live PiP moves the NDL plane via `set_display_area` |
 | Settings | `FileStorage : StoragePort` and `settings_store` |
+| Warm start snapshot | `StartupCacheStore : StoragePort` (`cache/startup.json`, `cache/startup-avatar.bin`); pure validation/decisions in `core/application/startup_cache.*`; loaded/saved off the main thread |
 | Window/gamepad hint | `SdlWindow : WindowPort`; `cloudgame_active` only on webOS >= 8.3 while streaming |
 | Media | `Ss4sSink : MediaSinkPort` with `AudioDecoder : AudioDecoderPort`; H.264 to SS4S/NDL, Opus to PCM |
 | Artwork | `ArtService` over `XboxArtworkClient : ArtworkPort` and `CurlHttpClient` |
@@ -87,7 +88,7 @@ Known partial boundaries:
 | Target | Depends on | Notes |
 |---|---|---|
 | `xc_core` | stdlib | pure domain/application; include path only `core/`; runs boundary check |
-| `xc_storage_file` | `xc_core` | atomic file storage, settings JSON; JSON include internal |
+| `xc_storage_file` | `xc_core` | atomic file storage, settings JSON, versioned startup snapshot cache; JSON include internal |
 | `xc_protocol_xbox` | `xc_core`, curl, Threads | wire parsers/clients; owns JSON include path |
 | `xc_update` | `xc_core`, curl | fixed channel manifest fetch/parser; no account data |
 | `xc_transport_webrtc` | `xc_core`, `xc_protocol_xbox`, libdatachannel, Opus | allowed wire-helper edge; peer, RTP, audio, session bridge |
@@ -137,6 +138,9 @@ linked into shipped binaries.
 - `PlayerProfile` never contains the account email. Preview builds substitute placeholder
   profile text and console names while retaining the real avatar URL; publication still
   requires PII masking per `docs/DIAGNOSTICS.md`.
+- Cached startup account data is never serialized with tokens and is published only while a
+  refresh-token session exists; sign-out, auth rejection or unusable/corrupt cache versions
+  clear or ignore it and fall back to sign-in or the cold network path.
 - Errors use `DomainError { code, message_key }` / `Result<T>`; raw HTTP or errno text never
   enters core.
 
