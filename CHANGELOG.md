@@ -106,12 +106,14 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   stream dormant and the app unresponsive. A quit confirmed by controller, remote, pointer or
   virtual input is checked before the main loop waits and after input and frame processing,
   so the app never enters a blocking stream wait before shutdown.
-- Controller releases now take priority on gameplay input: V2 sends a frame that clears a held
-  button, trigger or deflected stick immediately instead of waiting for the 8 ms motion cadence,
-  gives release frames a longer bounded fast retry burst and ramps idle latest-state refreshes
-  through 32/64/100 ms. Ack-silent lost-release recovery drops from 180 ms to 160 ms worst-case,
-  legacy/co-op button releases skip the 50 ms edge dwell, and periodic controller scans no longer
-  reopen unchanged non-gamepad input devices while still rescanning recreated nodes.
+- Gameplay controller input keeps V2 on the plain changed-frame path: every edge updates the
+  cumulative transition counters/state at the 8 ms change cadence, the newest unacknowledged
+  frame retries every 16 ms until acknowledged or replaced, and a small bounded SCTP send queue
+  is accepted instead of skipping every non-empty buffer. Release-only timers and multi-stage
+  retry backoff are removed so rapid L1/LB presses and camera releases are delivered without
+  artificial delays or collapsed edges; legacy/co-op button releases keep the 50 ms edge-dwell
+  bypass, and periodic controller scans no longer reopen unchanged non-gamepad input devices
+  while rescanning recreated nodes.
 - Gameplay streaming no longer runs shell housekeeping on the main loop. The shell sleeps
   while a session is active and closed (no draw/SDL present, no toast/log/HUD/art/update/
   catalog locks or copies) and wakes only for explicit events: a Guide/Home 650 ms long hold,
