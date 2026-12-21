@@ -100,6 +100,11 @@ private:
     bool release_in_order_locked(Clock::time_point now, const application::RecoveryTiming &wait,
                                  rtc::message_vector &out);
     void tick_locked(int64_t now_ms, const rtc::message_callback &send);
+    enum class HoldEnd : uint8_t { Recovered, WaitExpired, NackExhausted };
+    void start_hold_locked(int64_t seq, Clock::time_point first);
+    void finish_hold_locked(Clock::time_point now, HoldEnd end);
+    void cancel_hold_locked();
+    static HoldEnd hold_end_reason(const Missing &missing, const application::RecoveryTiming &wait);
 
     Config config_;
     mutable std::mutex mutex_;
@@ -119,6 +124,10 @@ private:
     bool paused_ = false;           // guarded by mutex_
     std::atomic<int> rtt_ms_{-1};
     application::StreamMetricsEstimator metrics_;
+    RecoveryHoldStats hold_stats_;
+    bool hold_active_ = false;
+    int64_t hold_seq_ = 0;
+    Clock::time_point hold_start_{};
 };
 
 }  // namespace xs

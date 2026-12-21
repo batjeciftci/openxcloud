@@ -39,11 +39,51 @@ struct WindowMetrics {
     uint32_t loss_permille = 0;  // lost / (delivered + lost), per mille
 };
 
+// In-order recovery hold episodes: video packets buffered behind a missing sequence gap.
+struct RecoveryHoldStats {
+    uint64_t holds = 0;           // completed hold episodes
+    uint64_t recovered = 0;       // missing packet arrived before the wait expired
+    uint64_t wait_expired = 0;    // wait elapsed before NACK retries were exhausted
+    uint64_t nack_exhausted = 0;  // all NACK retries were used before the wait expired
+    uint32_t max_hold_ms = 0;
+    uint32_t last_hold_ms = 0;
+};
+
 struct RecoverySnapshot {
     RecoveryCounters counters;
+    RecoveryHoldStats holds;
     WindowMetrics window;
     uint32_t reorder_buffer = 0;   // packets held waiting for an earlier sequence number
     uint32_t pending_missing = 0;  // sequence gaps still tracked for NACK/RTX
+};
+
+// Input sender diagnostics mirrored from the negotiated InputTransport.
+struct InputMetrics {
+    bool modern = false;
+    uint64_t metadata_sent = 0;
+    uint64_t gamepad_changed_sent = 0;
+    uint64_t reports_sent = 0;
+    uint64_t reports_acked = 0;
+    uint64_t retransmits = 0;
+    uint64_t frames_built = 0;
+    uint64_t backpressure_skips = 0;
+    int64_t last_sample_to_send_us = -1;
+    int64_t max_sample_to_send_us = 0;
+    uint64_t sample_send_spikes = 0;
+    int64_t last_ack_rtt_us = -1;
+    int64_t max_ack_rtt_us = 0;
+    uint64_t ack_rtt_spikes = 0;
+    bool pending_unacked = false;
+    int64_t pending_since_us = 0;
+    uint32_t pending_unacked_ms = 0;
+};
+
+// NDL feed call timings (video/audio), measured around the existing SS4S feed calls.
+struct FeedTimingStats {
+    uint64_t calls = 0;
+    uint64_t slow_calls = 0;
+    int64_t last_us = -1;
+    int64_t max_us = 0;
 };
 
 struct StreamStats {
@@ -69,7 +109,11 @@ struct StreamStats {
     uint32_t delivered_height = 0;
 
     RecoveryCounters recovery;  // cumulative
+    RecoveryHoldStats recovery_holds;
     WindowMetrics window;       // latest estimator window
+    InputMetrics input;
+    FeedTimingStats video_feed;
+    FeedTimingStats audio_feed;
 
     // Queue / keyframe state.
     uint32_t reorder_buffer = 0;

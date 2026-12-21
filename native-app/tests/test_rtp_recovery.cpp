@@ -146,6 +146,12 @@ void test_silence_watchdog_retries_and_expires() {
     const RecoverySnapshot snap = recovery.snapshot(now_ms + 70);
     CHECK_EQ(snap.reorder_buffer, uint32_t(0));
     CHECK_EQ(snap.pending_missing, uint32_t(0));
+    CHECK_EQ(snap.holds.holds, uint64_t(1));
+    CHECK_EQ(snap.holds.recovered, uint64_t(0));
+    CHECK_EQ(snap.holds.wait_expired, uint64_t(0));
+    CHECK_EQ(snap.holds.nack_exhausted, uint64_t(1));
+    CHECK(snap.holds.last_hold_ms >= 60u);
+    CHECK_EQ(snap.holds.max_hold_ms, snap.holds.last_hold_ms);
 
     // Idle after expiry: tick is a no-op, no duplicate PLI/NACK and no busy deadline.
     recovery.tick(now_ms + 5000);
@@ -201,6 +207,60 @@ void test_watchdog_respects_max_nacks_and_pause() {
     auto resumed = feed(paused, paused_send, make_rtp(10, 99));
     CHECK_EQ(resumed.size(), 1u);
     CHECK_EQ(rtp_seq(resumed[0]), 10u);
+}
+
+void test_recovery_hold_metrics() {
+    // Recovered gap: hold duration ends when the missing packet arrives.
+    {
+        RtpRecovery::Config cfg;
+        cfg.max_wait = std::chrono::milliseconds(500);
+        cfg.nack_retry = std::chrono::milliseconds(100);
+        cfg.max_nacks = 3;
+        cfg.max_queue_packets = 8;
+        cfg.max_missing_packets = 16;
+        RtpRecovery recovery(cfg);
+        SentCapture sent;
+        const rtc::message_callback send = sent.callback();
+        feed(recovery, send, make_rtp(10, 99));
+        CHECK(feed(recovery, send, make_rtp(12, 99)).empty());
+        const RecoverySnapshot held = recovery.snapshot(steady_now_ms());
+        CHECK_EQ(held.holds.holds, uint64_t(0));
+        CHECK_EQ(held.reorder_buffer, uint32_t(1));
+        auto late = feed(recovery, send, make_rtp(11, 99));
+        CHECK_EQ(late.size(), 2u);
+        const RecoverySnapshot snap = recovery.snapshot(steady_now_ms());
+        CHECK_EQ(snap.holds.holds, uint64_t(1));
+        CHECK_EQ(snap.holds.recovered, uint64_t(1));
+        CHECK_EQ(snap.holds.wait_expired, uint64_t(0));
+        CHECK_EQ(snap.holds.nack_exhausted, uint64_t(0));
+        CHECK_EQ(snap.holds.max_hold_ms, snap.holds.last_hold_ms);
+    }
+    // Wait expired before NACK retries were exhausted.
+    {
+        RtpRecovery::Config cfg;
+        cfg.max_wait = std::chrono::milliseconds(60);
+        cfg.nack_retry = std::chrono::milliseconds(50);
+        cfg.max_nacks = 3;
+        cfg.max_queue_packets = 8;
+        cfg.max_missing_packets = 16;
+        RtpRecovery recovery(cfg);
+        int losses = 0;
+        recovery.on_loss([&] { losses++; });
+        SentCapture sent;
+        const rtc::message_callback send = sent.callback();
+        feed(recovery, send, make_rtp(10, 99));
+        CHECK(feed(recovery, send, make_rtp(12, 99)).empty());
+        const int64_t now_ms = steady_now_ms();
+        recovery.tick(now_ms + 70);
+        CHECK_EQ(losses, 1);
+        CHECK_EQ(recovery.stats().lost.load(), uint64_t(1));
+        const RecoverySnapshot snap = recovery.snapshot(now_ms + 70);
+        CHECK_EQ(snap.holds.holds, uint64_t(1));
+        CHECK_EQ(snap.holds.recovered, uint64_t(0));
+        CHECK_EQ(snap.holds.wait_expired, uint64_t(1));
+        CHECK_EQ(snap.holds.nack_exhausted, uint64_t(0));
+        CHECK(snap.holds.last_hold_ms >= 60u);
+    }
 }
 
 void test_reordering_rtx_and_wrap() {
@@ -276,6 +336,7 @@ void test_reordering_rtx_and_wrap() {
 int main() {
     test_silence_watchdog_retries_and_expires();
     test_watchdog_respects_max_nacks_and_pause();
+    test_recovery_hold_metrics();
     test_reordering_rtx_and_wrap();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

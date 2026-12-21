@@ -79,6 +79,26 @@ int main() {
     check(paused.video_latency_us() == -1, "unavailable SS4S video latency reports -1");
     check(paused.video_backend() == "fake-module", "video backend comes from the SS4S module name");
 
+    xs::FeedTimingCounter timing;
+    xs::FeedTimingStats ts = timing.snapshot();
+    check(ts.calls == 0 && ts.slow_calls == 0 && ts.last_us == -1 && ts.max_us == 0,
+          "feed timing starts empty");
+    timing.record_us(1000);
+    timing.record_us(5000);
+    timing.record_us(20000);
+    timing.record_us(-5);
+    ts = timing.snapshot();
+    check(ts.calls == 4, "feed timing counts every call");
+    check(ts.slow_calls == 2, "feed calls at or above the slow threshold are counted");
+    check(ts.last_us == 0, "negative feed durations clamp to zero");
+    check(ts.max_us == 20000, "feed timing tracks the maximum duration");
+    timing.reset();
+    ts = timing.snapshot();
+    check(ts.calls == 0 && ts.slow_calls == 0 && ts.last_us == -1 && ts.max_us == 0,
+          "feed timing reset clears counters");
+    check(paused.video_feed_timing().calls == 0 && paused.audio_feed_timing().calls == 0,
+          "sink exposes empty feed timing before feeds");
+
     FakeDecoder decoder3;
     xs::Ss4sSink resumed_audio(nullptr, decoder3);
     resumed_audio.set_background(true);

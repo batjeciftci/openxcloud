@@ -6,6 +6,7 @@
 #include "adapters/transport/webrtc/stream_pause_control.hpp"
 #include "core/application/hud_format.hpp"
 #include "core/application/network_policy.hpp"
+#include "core/application/stream_debug_format.hpp"
 #include "core/application/stream_metrics.hpp"
 #include "core/domain/stats.hpp"
 
@@ -661,6 +662,80 @@ static void test_hud_format() {
     CHECK(dl[1].find("(requested") == std::string::npos);
 }
 
+static void test_stream_debug_format() {
+    CHECK_EQ(pending_unacked_age_ms(false, 1000000, 9999999), 0u);
+    CHECK_EQ(pending_unacked_age_ms(true, 0, 9999999), 0u);
+    CHECK_EQ(pending_unacked_age_ms(true, 1000000, 1000000), 0u);
+    CHECK_EQ(pending_unacked_age_ms(true, 1000000, 9456000), 8456u);
+    CHECK_EQ(pending_unacked_age_ms(true, 1, 0x7fffffffffffffffLL), 0xffffffffu);
+
+    StreamStats s;
+    s.video_frames = 100;
+    s.keyframes = 3;
+    s.audio_packets = 50;
+    s.effective_cap_kbps = 15000;
+    s.input.modern = true;
+    s.input.metadata_sent = 1;
+    s.input.gamepad_changed_sent = 2;
+    s.input.frames_built = 10;
+    s.input.reports_sent = 12;
+    s.input.reports_acked = 11;
+    s.input.retransmits = 2;
+    s.input.backpressure_skips = 3;
+    s.input.last_sample_to_send_us = 12000;
+    s.input.max_sample_to_send_us = 68000;
+    s.input.sample_send_spikes = 1;
+    s.input.last_ack_rtt_us = 45000;
+    s.input.max_ack_rtt_us = 260000;
+    s.input.ack_rtt_spikes = 2;
+    s.input.pending_unacked = true;
+    s.input.pending_unacked_ms = 89;
+    s.recovery_holds.holds = 4;
+    s.recovery_holds.recovered = 2;
+    s.recovery_holds.wait_expired = 1;
+    s.recovery_holds.nack_exhausted = 1;
+    s.recovery_holds.max_hold_ms = 150;
+    s.recovery_holds.last_hold_ms = 120;
+    s.recovery.packets = 500;
+    s.recovery.missing = 4;
+    s.recovery.recovered = 2;
+    s.recovery.lost = 2;
+    s.recovery.nacks = 7;
+    s.recovery.plis = 1;
+    s.reorder_buffer = 1;
+    s.pending_missing = 2;
+    s.video_feed.calls = 100;
+    s.video_feed.slow_calls = 2;
+    s.video_feed.last_us = 1500;
+    s.video_feed.max_us = 12300;
+    s.audio_feed.calls = 50;
+    s.audio_feed.slow_calls = 0;
+    s.audio_feed.last_us = -1;
+    s.audio_feed.max_us = 4000;
+    StreamDebugInterval iv;
+    iv.window_ms = 1000;
+    iv.fps_tenths = 599;
+    iv.kbps = 12345;
+    const std::string line = format_stream_debug_stats(s, iv);
+    CHECK(line.find("stream win=1000ms fps=59.9 kbit=12345 cap=15000 frames=100 key=3 audio=50") !=
+          std::string::npos);
+    CHECK(line.find("| input=v2 meta=1 reg=2 built=10 sent=12 acked=11 retx=2 bp=3") != std::string::npos);
+    CHECK(line.find("s2s=12/68ms sp=1 ack=45/260ms asp=2 pend=89ms") != std::string::npos);
+    CHECK(line.find("| rtp hold=4 rec=2 wait=1 nackx=1 max=150ms last=120ms") != std::string::npos);
+    CHECK(line.find("pkt=500 missing=4 recovered=2 lost=2 nack=7 pli=1 q=1/2") != std::string::npos);
+    CHECK(line.find("feed video calls=100 slow=2 last=1/max=12ms") != std::string::npos);
+    CHECK(line.find("audio calls=50 slow=0 last=-/max=4ms") != std::string::npos);
+    CHECK(line.find('\n') == std::string::npos);
+    CHECK(line.size() < 512u);
+
+    StreamStats empty;
+    const std::string blank = format_stream_debug_stats(empty, StreamDebugInterval{});
+    CHECK(blank.find("input=legacy") != std::string::npos);
+    CHECK(blank.find("s2s=-/0ms sp=0 ack=-/0ms asp=0 pend=-") != std::string::npos);
+    CHECK(blank.find("feed video calls=0 slow=0 last=-/max=0ms audio calls=0 slow=0 last=-/max=0ms") !=
+          std::string::npos);
+}
+
 static void test_sustained_trouble_window() {
     int consecutive = 0;
     CHECK(!sustained_trouble_window(consecutive, true));
@@ -681,6 +756,7 @@ int main() {
     test_network_policy();
     test_sustained_trouble_window();
     test_hud_format();
+    test_stream_debug_format();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

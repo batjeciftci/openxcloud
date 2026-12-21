@@ -55,6 +55,12 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   measured delivered throughput. Recovered or reordered RTP gaps no longer count as loss;
   only unrecovered packets trigger the loss cut, while delivery stalls remain covered by the
   gap guard. Settings adds manual 3, 2 and 1 Mbit/s caps.
+- Streaming debug logging now emits a compact 1 s stats line while media is active, independent
+  of shell overlays and skipped while paused/backgrounded: stream fps/bitrate, input sender
+  sample-to-send delay, ack RTT, retransmits, frames sent/acked, backpressure and pending age,
+  RTP recovery hold durations with recovery/wait-expiry/NACK-exhausted reasons, and NDL
+  video/audio feed-call durations with slow-call counts. The existing detailed debug stats log
+  includes the same fields.
 - Auto streaming now follows the observed Xbox web profile ceilings instead of a 40 Mbit/s
   client target: 1080p60 allows up to 21 Mbit/s (Wi-Fi starts at 12 Mbit/s) and the opt-in 1440p
   profile allows up to 30 Mbit/s (Wi-Fi starts at 20 Mbit/s), both ramping in 25% clean-link
