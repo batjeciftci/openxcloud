@@ -265,6 +265,9 @@ def check_full_description_assets():
     assert "<html" in html.lower()
     assert "not affiliated with, endorsed by or sponsored by" in html.lower()
     assert "\u2014" not in html
+    root_copy = NATIVE_APP.parent / "homebrew" / "full_description.html"
+    assert root_copy.is_file()
+    assert root_copy.read_text(encoding="utf-8").strip() == html
     preview_path = NATIVE_APP / "homebrew" / "preview_full_description.html"
     assert preview_path.is_file()
     preview = preview_path.read_text(encoding="utf-8").strip()
