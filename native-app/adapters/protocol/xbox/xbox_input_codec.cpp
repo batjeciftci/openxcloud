@@ -138,35 +138,6 @@ bool parse_modern_input_ack(const uint8_t *data, size_t size, uint32_t &frame_id
     return true;
 }
 
-bool modern_frame_releases_input(const ModernInputFrame &before, const ModernInputFrame &after) {
-    auto pad_releases = [](const ModernInputPad &b, const ModernInputPad &a) {
-        if (((b.physicality & 0xffffu) & ~(a.physicality & 0xffffu)) != 0) return true;
-        if (b.left_trigger && !a.left_trigger) return true;
-        if (b.right_trigger && !a.right_trigger) return true;
-        if ((b.left_x || b.left_y) && !(a.left_x || a.left_y)) return true;
-        if ((b.right_x || b.right_y) && !(a.right_x || a.right_y)) return true;
-        return false;
-    };
-    for (uint8_t bi = 0; bi < before.pad_count; bi++) {
-        const ModernInputPad &b = before.pads[bi];
-        const ModernInputPad *matched = nullptr;
-        for (uint8_t ai = 0; ai < after.pad_count; ai++) {
-            if (after.pads[ai].index == b.index) {
-                matched = &after.pads[ai];
-                break;
-            }
-        }
-        if (!matched) {
-            if ((b.physicality & 0xffffu) || b.left_trigger || b.right_trigger || b.left_x || b.left_y ||
-                b.right_x || b.right_y)
-                return true;
-            continue;
-        }
-        if (pad_releases(b, *matched)) return true;
-    }
-    return false;
-}
-
 InputOfferConfig resolve_input_offer(const InputOfferConfig &server_config, bool allow_modern) {
     InputOfferConfig out = server_config;
     out.use_unreliable = server_config.use_unreliable && allow_modern;

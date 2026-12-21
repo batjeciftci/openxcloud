@@ -108,10 +108,11 @@ InputSendDisposition Stream::send_input_bytes(InputChannel channel, const uint8_
         case InputChannel::UnreliableInput: dc = unreliable_input_; break;
     }
     if (!dc || !dc->isOpen() || !data || size == 0) return InputSendDisposition::Closed;
-    // Keep the local send queue empty so a stalled channel coalesces to the newest state instead of
-    // accumulating stale snapshots. One queued input message is the most libdatachannel can buffer;
-    // onBufferedAmountLow wakes the loop as soon as SCTP drains it.
-    if (dc->bufferedAmount() != 0) return InputSendDisposition::Backpressured;
+    // Accept a small queued backlog so transient SCTP buffering does not turn rapid button edges
+    // into 8 ms backpressure retries; once the cap is reached, backpressure so a long stall
+    // coalesces to the newest state instead of accumulating stale snapshots.
+    if (datachannel_send_backpressured(dc->bufferedAmount(), size))
+        return InputSendDisposition::Backpressured;
     bool sent = false;
     try {
         if (channel == InputChannel::Control) {
@@ -292,22 +293,20 @@ void Stream::input_loop() {
             const long long rtt_ms = stats.last_ack_rtt_us >= 0 ? stats.last_ack_rtt_us / 1000 : -1;
             const bool no_ack_feedback = ack_packets == 0 && stats.reports_acked == 0;
             if (no_ack_feedback) {
-                // A service that never sends V2 ack packets is an expected deployment mode; cap
-                // and report once instead of logging the same warning forever. Malformed,
-                // mismatched or previously-working acks still repeat through the branch below.
+                // A service that never sends V2 ack packets is an expected deployment mode; report
+                // once instead of logging the same warning forever. Malformed, mismatched or
+                // previously-working acks still repeat through the branch below.
                 if (!logged_ack_absent_) {
                     logged_ack_absent_ = true;
                     last_unacked_log_us_ = now_us;
                     LOGW("input",
-                         "Modern input frame %u unacknowledged for %lld ms; no V2 ack feedback received, "
-                         "retransmits capped and backed off to %lld ms (last ack rtt %lld ms, acks rx 0, "
-                         "matched 0, malformed %llu, feedback rx %llu, retransmits %llu, backed off %llu)",
-                         input_transport_->modern_pending_frame_id(), static_cast<long long>(unacked_ms),
-                         static_cast<long long>(InputTransport::kSlowRetransmitIntervalUs / 1000), rtt_ms,
+                         "Modern input frame %u unacknowledged for %lld ms; no V2 ack feedback received "
+                         "(last ack rtt %lld ms, acks rx 0, matched 0, malformed %llu, feedback rx %llu, "
+                         "retransmits %llu)",
+                         input_transport_->modern_pending_frame_id(), static_cast<long long>(unacked_ms), rtt_ms,
                          static_cast<unsigned long long>(input_malformed_ack_packets_.load(std::memory_order_relaxed)),
                          static_cast<unsigned long long>(input_feedback_packets_.load(std::memory_order_relaxed)),
-                         static_cast<unsigned long long>(stats.retransmits),
-                         static_cast<unsigned long long>(stats.retransmits_backed_off));
+                         static_cast<unsigned long long>(stats.retransmits));
                 }
             } else if (now_us - last_unacked_log_us_ >= 2000000) {
                 last_unacked_log_us_ = now_us;

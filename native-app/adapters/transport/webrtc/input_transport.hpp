@@ -41,10 +41,22 @@ struct InputTransportChannels {
 
 using InputSendFn = std::function<InputSendDisposition(InputChannel, const uint8_t *, size_t)>;
 
+// libdatachannel reports a nonzero bufferedAmount while SCTP transiently backpressures a send.
+// Rejecting every queued send turns that transient into an 8 ms input backpressure retry and can
+// coalesce rapid button press/release edges, so accept a small bounded queued backlog and
+// backpressure only when stale input history would otherwise grow. 1 KiB holds a 6-press LB
+// burst (12 V2 single-pad frames of ~61 B, ~732 B) plus a small transient backlog while capping
+// stale queued history at roughly 16 V2 frames (~128 ms at the 125 Hz change cadence).
+inline constexpr size_t kMaxBufferedInputBytes = 1024;
+inline bool datachannel_send_backpressured(size_t buffered_before, size_t message_size,
+                                           size_t limit = kMaxBufferedInputBytes) {
+    return buffered_before >= limit || message_size > limit - buffered_before;
+}
+
 // rtc::DataChannel::send(binary) returns false when the message was queued behind a full SCTP
 // send buffer (bufferedAmount grew) or dropped because SCTP is not connected; closed channels
-// throw. Callers drain the local queue first, so a nonzero buffered amount after false identifies
-// the accepted/queued case.
+// throw. Callers gate with datachannel_send_backpressured, so a nonzero buffered amount after
+// false identifies the accepted/queued case.
 inline bool datachannel_send_accepted(bool send_result, bool channel_open, bool channel_closed,
                                       size_t buffered_after) {
     if (send_result) return true;
@@ -60,20 +72,9 @@ public:
     static constexpr int64_t kLegacy60FpsDwellUs = 40000;    // 60 fps stream: >2x 60 fps, >1x 30 Hz UI frame
     static constexpr int64_t kLegacyStallCoalesceUs = 100000;  // backpressure duration that counts as a stall
     static constexpr int64_t kLegacyStallRecentUs = 100000;    // keep only recent edges when recovering from a stall
-    // Ack-silent / no-known-RTT fast burst is 5 x 16 ms (8 x 16 ms for a frame that releases
-    // an active button, trigger or stick), then 32/64/100 ms latest-state refreshes. Worst-case
-    // recovery after a whole fast burst is lost is 112 ms for ordinary state and 160 ms for a
-    // release (<= 200 ms), bounded at 100 ms idle refresh afterwards. With a known ack RTT the
-    // burst scales to 2x RTT capped at 500 ms / 32 retries, then the same 32/64/100 ms ramp:
-    // worst-case recovery after the whole fast burst is lost is 32 * 16 + 32 = 544 ms.
-    static constexpr int64_t kRetransmitIntervalUs = 16000;  // 16 ms V2 fast retry until acked
-    static constexpr uint32_t kInitialFastRetransmits = 5;   // 16 ms retries without a known ack RTT
-    static constexpr uint32_t kReleaseFastRetransmits = 8;   // release frames get a longer fast burst
-    static constexpr uint32_t kMaxFastRetransmits = 32;      // cap for RTT-scaled fast retry burst
-    static constexpr int64_t kMaxFastRetransmitWindowUs = 500000;  // cap for RTT-scaled fast retries
-    static constexpr int64_t kSlowRampShortUs = 32000;       // first post-burst latest-state refresh
-    static constexpr int64_t kSlowRampMidUs = 64000;         // second post-burst latest-state refresh
-    static constexpr int64_t kSlowRetransmitIntervalUs = 100000;  // steady 10 Hz idle refresh
+    // V2 pacing: every changed frame (including releases) uses the 8 ms change cadence, and the
+    // newest unacknowledged frame is retried every 16 ms until acknowledged or superseded.
+    static constexpr int64_t kRetransmitIntervalUs = 16000;
     static constexpr int64_t kMetadataSettleUs = 8000;       // metadata must precede first report
     static constexpr int64_t kBackpressureRetryUs = 8000;
     static constexpr int64_t kClosedRetryUs = 50000;
@@ -87,10 +88,7 @@ public:
         uint64_t reports_sent = 0;
         uint64_t reports_acked = 0;
         uint64_t retransmits = 0;
-        uint64_t retransmits_backed_off = 0;
         uint64_t frames_built = 0;
-        uint64_t release_frames = 0;
-        uint64_t release_immediate_sends = 0;
         uint64_t legacy_reports_sent = 0;
         uint64_t backpressure_skips = 0;
         int64_t last_sample_to_send_us = -1;  // capture -> accepted report, latest sample
@@ -170,9 +168,6 @@ private:
     void clear_pending_frames();
     void push_pending_frame(uint32_t frame_id);
     bool mark_pending_frame_sent(uint32_t frame_id, int64_t now_us);
-    uint32_t fast_retransmit_limit() const;
-    uint32_t frame_fast_retransmit_limit() const;
-    int64_t retransmit_interval_us() const;
     void build_modern_frame();
     bool legacy_selected_releases(const GamepadState pads[4], uint8_t mask) const;
 
@@ -200,17 +195,11 @@ private:
     ModernInputFrame latest_frame_{};
     bool has_latest_frame_ = false;
     bool pending_unacked_ = false;
-    uint32_t latest_frame_retransmits_ = 0;
-    uint32_t latest_frame_slow_retransmits_ = 0;
-    bool latest_frame_release_ = false;
     bool modern_dirty_ = false;
-    bool modern_pending_release_ = false;
     bool modern_needs_sync_ = true;
     bool metadata_sent_ = false;
     int64_t metadata_sent_us_ = 0;
     bool have_sent_report_ = false;
-    bool have_sent_frame_ = false;
-    ModernInputFrame last_sent_frame_{};
     uint32_t last_sent_frame_id_ = 0;
     int64_t last_sent_us_ = 0;
     int64_t metadata_retry_at_us_ = 0;

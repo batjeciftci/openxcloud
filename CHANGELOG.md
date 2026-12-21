@@ -106,12 +106,14 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   stream dormant and the app unresponsive. A quit confirmed by controller, remote, pointer or
   virtual input is checked before the main loop waits and after input and frame processing,
   so the app never enters a blocking stream wait before shutdown.
-- Controller releases now take priority on gameplay input: V2 sends a frame that clears a held
-  button, trigger or deflected stick immediately instead of waiting for the 8 ms motion cadence,
-  gives release frames a longer bounded fast retry burst and ramps idle latest-state refreshes
-  through 32/64/100 ms. Ack-silent lost-release recovery drops from 180 ms to 160 ms worst-case,
-  legacy/co-op button releases skip the 50 ms edge dwell, and periodic controller scans no longer
-  reopen unchanged non-gamepad input devices while still rescanning recreated nodes.
+- Gameplay controller input keeps V2 on the plain changed-frame path: every edge updates the
+  cumulative transition counters/state at the 8 ms change cadence, the newest unacknowledged
+  frame retries every 16 ms until acknowledged or replaced, and a small bounded SCTP send queue
+  is accepted instead of skipping every non-empty buffer. Release-only timers and multi-stage
+  retry backoff are removed so rapid L1/LB presses and camera releases are delivered without
+  artificial delays or collapsed edges; legacy/co-op button releases keep the 50 ms edge-dwell
+  bypass, and periodic controller scans no longer reopen unchanged non-gamepad input devices
+  while rescanning recreated nodes.
 - Gameplay streaming no longer runs shell housekeeping on the main loop. The shell sleeps
   while a session is active and closed (no draw/SDL present, no toast/log/HUD/art/update/
   catalog locks or copies) and wakes only for explicit events: a Guide/Home 650 ms long hold,
@@ -123,12 +125,11 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   The shell controller wake is signal-first and bounded to 8 ms while shell input is active
   (without polling during gameplay, background or idle streaming), and pointer motion only
   redraws when the hover hit target, pointer visibility or active state changes.
-- V2 input on a service that sends no ack feedback now bounds its 16 ms retries and backs off to
-  a 100 ms latest-state refresh instead of retransmitting the same frame every 16 ms forever. New
-  button, trigger and stick changes still send at the 8 ms change cadence with cumulative
-  transition counters, the pending frame history stays bounded, and the unacknowledged-frame
-  warning is logged once when no ack feedback exists while malformed, mismatched or
-  previously-working acks keep reporting every 2 seconds.
+- V2 input on a service that sends no ack feedback keeps retrying the newest unacknowledged
+  frame every 16 ms, and the unacknowledged-frame warning is logged once when no ack feedback
+  exists while malformed, mismatched or previously-working acks keep reporting every 2 seconds.
+  New button, trigger and stick changes send at the 8 ms change cadence with cumulative
+  transition counters, and the pending frame history stays bounded.
 - Controller D-pad and button navigation on Guide, Settings and other menus now wakes the
   UI thread directly instead of relying only on SDL's cross-thread Wayland wakeup roundtrip,
   so rapid presses keep every edge, render individually and land in order instead of pausing
