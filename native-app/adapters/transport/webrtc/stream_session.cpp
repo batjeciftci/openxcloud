@@ -656,10 +656,6 @@ void Stream::negotiate() {
     input_config_.reliable_version = selected_input.reliable_version;
     input_config_.aggregate_pads = selected_input.modern;
     modern_input_selected_.store(selected_input.modern, std::memory_order_release);
-    // 60 fps streams keep rapid taps visible with a shorter legacy edge dwell; 30 fps keeps
-    // the validated 50 ms margin.
-    input_config_.legacy_edge_dwell_us =
-        options_.max_fps >= 60 ? InputTransport::kLegacy60FpsDwellUs : InputTransport::kLegacyStateDwellUs;
     const char *input_mode = input_config_.modern ? "modern V2" : "legacy";
     const char *aggregation =
         input_config_.modern && input_config_.aggregate_pads ? "shared_slot0 (all controllers folded to wire slot 0)"

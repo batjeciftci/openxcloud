@@ -1,6 +1,6 @@
 // xCloud streaming session: cloud session lifecycle (play -> poll state -> LPT /connect ->
 // configuration -> SDP/ICE exchange -> keepalive -> DELETE) + libdatachannel WebRTC + the
-// data-channel handshake and coalesced input reports with a legacy 33 ms heartbeat fallback.
+// data-channel handshake and coalesced ordered input reports.
 // Forked from xbStreamTV's xHome stream.
 // Protocol: PROTOCOL.md §2-§4.
 #pragma once

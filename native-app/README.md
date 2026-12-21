@@ -160,7 +160,8 @@ webosbrew/SDL-webOS 2.30.12-webos.5, stb, Nayuki qrcodegen v1.8.0.
   `authorizationRequest`/`gamepadChanged`, and system UI/install/orientation/touch/capability/
   dimension envelopes. V2 input sends metadata on `reliableinput` and change-driven,
   transition-counted frames on `unreliableinput` with server frame acks (8 ms change, 16 ms
-  retry). Legacy `input` is the ordered, change-driven fallback with a 500 ms refresh.
+  retry). Legacy `input` is the ordered, change-driven fallback that sends changed per-pad
+  snapshots in arrival order.
 - Input: raw `/dev/input/eventN` only; capability-based discovery, up to four pads, hotplug,
   ghost-pad filtering, `SYN_DROPPED` resync, trigger/deadzone calibration, webOS 4 HID remap,
   remote scancodes to semantic actions and PlayStation prompt detection.

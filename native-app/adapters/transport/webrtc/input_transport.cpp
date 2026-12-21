@@ -88,10 +88,6 @@ void InputTransport::reset_modern_state() {
 void InputTransport::reset_legacy_cache() {
     legacy_have_sent_ = false;
     legacy_last_sent_mask_ = 0;
-    legacy_last_sent_us_ = 0;
-    legacy_edge_sent_ = false;
-    legacy_last_edge_sent_us_ = 0;
-    legacy_backpressure_since_us_ = 0;
     report_retry_at_us_ = 0;
     pending_change_us_ = 0;
     for (auto &pad : legacy_last_sent_) pad = {};
@@ -189,66 +185,9 @@ void InputTransport::set_input(const GamepadState pads[4], uint8_t mask, int64_t
         }
         return;
     }
-    // Legacy reports are state snapshots. Keep every button/mask/trigger edge in order so a
-    // quick press+release pair arriving before the next input wake cannot collapse to neutral.
+    // Legacy reports are ordered state snapshots. Keep every changed state in arrival order so
+    // quick press/release pairs reach the ordered channel without collapsing to neutral.
     enqueue_legacy_state(pads_, input_mask_, captured_us);
-}
-
-bool InputTransport::legacy_edge_changed(const GamepadState pads[4], uint8_t mask, uint8_t previous_mask) const {
-    if (mask != previous_mask) return true;
-    for (int i = 0; i < 4; i++) {
-        if (!(mask & (1u << i))) continue;
-        const GamepadState &prev = legacy_last_sent_[i];
-        const GamepadState &next = pads[i];
-        if (next.buttons != prev.buttons) return true;
-        if ((next.lt != 0) != (prev.lt != 0)) return true;
-        if ((next.rt != 0) != (prev.rt != 0)) return true;
-    }
-    return false;
-}
-
-GamepadState InputTransport::legacy_wire_pad(const GamepadState &state, int index) const {
-    GamepadState p = state;
-    const uint8_t bit = static_cast<uint8_t>(1u << index);
-    if (!(input_mask_ & bit)) return p;
-    const GamepadState &latest = pads_[index];
-    p.lx = latest.lx;
-    p.ly = latest.ly;
-    p.rx = latest.rx;
-    p.ry = latest.ry;
-    if ((p.lt != 0) == (latest.lt != 0)) p.lt = latest.lt;
-    if ((p.rt != 0) == (latest.rt != 0)) p.rt = latest.rt;
-    return p;
-}
-
-size_t InputTransport::legacy_held_analog_entries(LegacyGamepadEntry out[4]) const {
-    size_t count = 0;
-    for (int i = 0; i < 4; i++) {
-        const uint8_t bit = static_cast<uint8_t>(1u << i);
-        if (!(legacy_last_sent_mask_ & bit)) continue;
-        const GamepadState wire = legacy_wire_pad(legacy_last_sent_[i], i);
-        if (!gamepad_equal(wire, legacy_last_sent_[i])) out[count++] = {static_cast<uint8_t>(i), wire};
-    }
-    return count;
-}
-
-bool InputTransport::legacy_next_wire_state(LegacyQueuedState &selected, uint8_t &previous_mask) const {
-    uint8_t mask = legacy_last_sent_mask_;
-    for (const auto &candidate : legacy_queue_) {
-        bool wire_change = false;
-        for (int i = 0; i < 4 && !wire_change; i++) {
-            const uint8_t bit = static_cast<uint8_t>(1u << i);
-            if (!(candidate.mask & bit)) continue;
-            if (!(mask & bit) || !gamepad_equal(legacy_last_sent_[i], candidate.pads[i])) wire_change = true;
-        }
-        if (wire_change) {
-            selected = candidate;
-            previous_mask = mask;
-            return true;
-        }
-        mask = candidate.mask;
-    }
-    return false;
 }
 
 bool InputTransport::same_legacy_edge_key(const LegacyQueuedState &state, const GamepadState pads[4],
@@ -277,35 +216,6 @@ void InputTransport::enqueue_legacy_state(const GamepadState pads[4], uint8_t ma
     }
     if (legacy_queue_.size() >= kMaxLegacyQueue) legacy_queue_.pop_front();
     legacy_queue_.push_back(next);
-}
-
-bool InputTransport::legacy_state_has_discrete_input(const GamepadState pads[4], uint8_t mask) const {
-    for (int i = 0; i < 4; i++) {
-        if (!(mask & (1u << i))) continue;
-        if (pads[i].buttons || pads[i].lt || pads[i].rt) return true;
-    }
-    return false;
-}
-
-int64_t InputTransport::legacy_edge_dwell_us() const {
-    return std::max<int64_t>(kMinSendIntervalUs, config_.legacy_edge_dwell_us);
-}
-
-void InputTransport::note_legacy_backpressure(int64_t now_us) {
-    if (legacy_backpressure_since_us_ == 0) legacy_backpressure_since_us_ = now_us;
-}
-
-// A long transport stall leaves stale snapshots queued. Drop old history on recovery so only
-// recent button/mask edges and the newest analog state reach the wire; normal edge pacing stays
-// intact because it never sets legacy_backpressure_since_us_.
-void InputTransport::trim_legacy_stalled_queue(int64_t now_us) {
-    if (legacy_backpressure_since_us_ == 0) return;
-    if (now_us - legacy_backpressure_since_us_ < kLegacyStallCoalesceUs) return;
-    while (legacy_queue_.size() > 1) {
-        const int64_t captured = legacy_queue_.front().captured_us;
-        if (captured > 0 && now_us >= captured && now_us - captured < kLegacyStallRecentUs) break;
-        legacy_queue_.pop_front();
-    }
 }
 
 void InputTransport::sync_modern_slots() {
@@ -415,31 +325,6 @@ bool InputTransport::flush_registration(int64_t now_us) {
     }
     registration_retry_at_us_ = 0;
     return true;
-}
-
-bool InputTransport::legacy_selected_releases(const GamepadState pads[4], uint8_t mask) const {
-    if (!legacy_have_sent_) return false;
-    for (int i = 0; i < 4; i++) {
-        const uint8_t bit = static_cast<uint8_t>(1u << i);
-        if (!(legacy_last_sent_mask_ & bit)) continue;
-        if (!(mask & bit)) {
-            if (gamepad_has_active_input(legacy_last_sent_[i])) return true;
-        } else if (gamepad_releases_active_input(legacy_last_sent_[i], pads[i])) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool InputTransport::legacy_dirty() const {
-    if (!legacy_queue_.empty()) return true;
-    for (int i = 0; i < 4; i++) {
-        if (!(input_mask_ & (1u << i))) continue;
-        const uint8_t bit = static_cast<uint8_t>(1u << i);
-        if (!(legacy_last_sent_mask_ & bit)) return true;
-        if (!gamepad_equal(legacy_last_sent_[i], pads_[i])) return true;
-    }
-    return false;
 }
 
 void InputTransport::tick(int64_t now_us) {
@@ -556,129 +441,78 @@ void InputTransport::tick(int64_t now_us) {
         if (registration_diff(diff) && !flush_registration(now_us)) return;
     }
 
-    const bool dirty = legacy_dirty();
-    const bool heartbeat_due = !legacy_have_sent_ || now_us >= legacy_last_sent_us_ + kLegacyHeartbeatUs;
-    if (!dirty && !heartbeat_due) return;
     if (report_retry_at_us_ != 0 && now_us < report_retry_at_us_) return;
-    trim_legacy_stalled_queue(now_us);
 
-    LegacyQueuedState selected;
-    bool have_selected = false;
-    while (!legacy_queue_.empty()) {
-        const LegacyQueuedState candidate = legacy_queue_.front();
-        bool wire_change = false;
-        for (int i = 0; i < 4 && !wire_change; i++) {
-            const uint8_t bit = static_cast<uint8_t>(1u << i);
-            if (!(candidate.mask & bit)) continue;
-            if (!(legacy_last_sent_mask_ & bit) || !gamepad_equal(legacy_last_sent_[i], candidate.pads[i]))
-                wire_change = true;
-        }
-        if (wire_change) {
-            selected = candidate;
-            have_selected = true;
-            break;
-        }
-        // Only removals or duplicates already represented on the wire: drop them without a report.
-        legacy_last_sent_mask_ = candidate.mask;
-        legacy_queue_.pop_front();
-    }
-    if (!have_selected && !heartbeat_due) {
-        if (legacy_queue_.empty()) legacy_backpressure_since_us_ = 0;
-        return;
-    }
-
-    const bool selected_release = have_selected && legacy_selected_releases(selected.pads, selected.mask);
-    if (legacy_have_sent_ && dirty && !heartbeat_due && !selected_release &&
-        now_us < legacy_last_sent_us_ + kMinSendIntervalUs)
-        return;
-
-    bool selected_edge = false;
-    const int64_t dwell_us = legacy_edge_dwell_us();
-    if (have_selected) {
-        selected_edge = legacy_edge_changed(selected.pads, selected.mask, legacy_last_sent_mask_);
-        if (!selected_release && selected_edge && legacy_edge_sent_ &&
-            now_us < legacy_last_edge_sent_us_ + dwell_us) {
-            // Keep the previous discrete state visible while continuous analog updates still
-            // flow at the normal cadence.
-            LegacyGamepadEntry held[4];
-            const size_t held_count = legacy_held_analog_entries(held);
-            if (held_count == 0) return;
-            const auto report = make_legacy_input_report(config_.version, next_token(),
-                                                         timestamp_ms_from_us(now_us), held, held_count);
-            if (report.empty()) return;
-            const auto disposition = send_(InputChannel::Input, report.data(), report.size());
-            if (disposition == InputSendDisposition::Accepted) {
-                stats_.reports_sent++;
-                stats_.legacy_reports_sent++;
-                legacy_have_sent_ = true;
-                legacy_last_sent_us_ = now_us;
-                legacy_backpressure_since_us_ = 0;
-                report_retry_at_us_ = 0;
-                if (selected.captured_us > 0 && now_us >= selected.captured_us)
-                    record_sample_delay(now_us - selected.captured_us);
-                for (size_t i = 0; i < held_count; i++) legacy_last_sent_[held[i].index] = held[i].state;
-            } else if (disposition == InputSendDisposition::Backpressured) {
-                stats_.backpressure_skips++;
-                note_legacy_backpressure(now_us);
-                report_retry_at_us_ = now_us + kBackpressureRetryUs;
-            } else {
-                report_retry_at_us_ = now_us + kClosedRetryUs;
+    // Drain queued snapshots in arrival order on the ordered reliable channel. Discrete edges
+    // are never held back for pacing; stop only when the transport backpressures or closes.
+    while (true) {
+        LegacyQueuedState selected;
+        bool have_selected = false;
+        while (!legacy_queue_.empty()) {
+            const LegacyQueuedState candidate = legacy_queue_.front();
+            bool wire_change = false;
+            for (int i = 0; i < 4 && !wire_change; i++) {
+                const uint8_t bit = static_cast<uint8_t>(1u << i);
+                if (!(candidate.mask & bit)) continue;
+                if (!(legacy_last_sent_mask_ & bit) ||
+                    !gamepad_equal(legacy_last_sent_[i], candidate.pads[i]))
+                    wire_change = true;
             }
-            return;
-        }
-    }
-
-    LegacyGamepadEntry entries[4];
-    size_t count = 0;
-    if (have_selected) {
-        for (int i = 0; i < 4; i++) {
-            const uint8_t bit = static_cast<uint8_t>(1u << i);
-            if (!(selected.mask & bit)) continue;
-            if (!(legacy_last_sent_mask_ & bit) || !gamepad_equal(legacy_last_sent_[i], selected.pads[i])) {
-                const GamepadState state =
-                    selected_edge ? legacy_wire_pad(selected.pads[i], i) : selected.pads[i];
-                entries[count++] = {static_cast<uint8_t>(i), state};
+            if (wire_change) {
+                selected = candidate;
+                have_selected = true;
+                break;
             }
-        }
-    } else {
-        for (int i = 0; i < 4; i++) {
-            if (!(input_mask_ & (1u << i))) continue;
-            entries[count++] = {static_cast<uint8_t>(i), pads_[i]};
-        }
-    }
-    if (count == 0) return;
-    const auto report = make_legacy_input_report(config_.version, next_token(), timestamp_ms_from_us(now_us),
-                                                 entries, count);
-    if (report.empty()) return;
-    const auto disposition = send_(InputChannel::Input, report.data(), report.size());
-    if (disposition == InputSendDisposition::Accepted) {
-        const bool had_sent = legacy_have_sent_;
-        stats_.reports_sent++;
-        stats_.legacy_reports_sent++;
-        if (have_selected) {
-            if (selected.captured_us > 0 && now_us >= selected.captured_us)
-                record_sample_delay(now_us - selected.captured_us);
+            // Only removals or duplicates already represented on the wire: drop them without a report.
+            legacy_last_sent_mask_ = candidate.mask;
             legacy_queue_.pop_front();
-            legacy_last_sent_mask_ = selected.mask;
-            if (selected_edge &&
-                (had_sent || legacy_state_has_discrete_input(selected.pads, selected.mask))) {
-                legacy_edge_sent_ = true;
-                legacy_last_edge_sent_us_ = now_us;
+        }
+        if (!have_selected && legacy_have_sent_) break;
+
+        LegacyGamepadEntry entries[4];
+        size_t count = 0;
+        if (have_selected) {
+            for (int i = 0; i < 4; i++) {
+                const uint8_t bit = static_cast<uint8_t>(1u << i);
+                if (!(selected.mask & bit)) continue;
+                if (!(legacy_last_sent_mask_ & bit) ||
+                    !gamepad_equal(legacy_last_sent_[i], selected.pads[i]))
+                    entries[count++] = {static_cast<uint8_t>(i), selected.pads[i]};
             }
         } else {
-            legacy_last_sent_mask_ = input_mask_;
+            for (int i = 0; i < 4; i++) {
+                if (!(input_mask_ & (1u << i))) continue;
+                entries[count++] = {static_cast<uint8_t>(i), pads_[i]};
+            }
         }
-        legacy_have_sent_ = true;
-        legacy_last_sent_us_ = now_us;
-        legacy_backpressure_since_us_ = 0;
-        report_retry_at_us_ = 0;
-        for (size_t i = 0; i < count; i++) legacy_last_sent_[entries[i].index] = entries[i].state;
-    } else if (disposition == InputSendDisposition::Backpressured) {
-        stats_.backpressure_skips++;
-        note_legacy_backpressure(now_us);
-        report_retry_at_us_ = now_us + kBackpressureRetryUs;
-    } else {
-        report_retry_at_us_ = now_us + kClosedRetryUs;
+        if (count == 0) break;
+        const auto report = make_legacy_input_report(config_.version, next_token(),
+                                                     timestamp_ms_from_us(now_us), entries, count);
+        if (report.empty()) break;
+        const auto disposition = send_(InputChannel::Input, report.data(), report.size());
+        if (disposition == InputSendDisposition::Accepted) {
+            stats_.reports_sent++;
+            if (have_selected) {
+                if (selected.captured_us > 0 && now_us >= selected.captured_us)
+                    record_sample_delay(now_us - selected.captured_us);
+                legacy_queue_.pop_front();
+                legacy_last_sent_mask_ = selected.mask;
+            } else {
+                legacy_last_sent_mask_ = input_mask_;
+            }
+            legacy_have_sent_ = true;
+            report_retry_at_us_ = 0;
+            for (size_t i = 0; i < count; i++)
+                legacy_last_sent_[entries[i].index] = entries[i].state;
+            continue;
+        }
+        if (disposition == InputSendDisposition::Backpressured) {
+            stats_.backpressure_skips++;
+            report_retry_at_us_ = now_us + kBackpressureRetryUs;
+        } else {
+            report_retry_at_us_ = now_us + kClosedRetryUs;
+        }
+        return;
     }
 }
 
@@ -746,41 +580,11 @@ int64_t InputTransport::next_wake_us(int64_t now_us) const {
             return best;
         }
     }
-    const uint8_t removed = static_cast<uint8_t>(legacy_last_sent_mask_ & ~input_mask_);
-    const bool dirty = legacy_dirty();
-    if (removed && !dirty) {
-        consider(now_us);
-        return best;
-    }
-    int64_t due = now_us;
-    if (!dirty) {
-        if (legacy_have_sent_) due = legacy_last_sent_us_ + kLegacyHeartbeatUs;
+    if (!legacy_have_sent_ || !legacy_queue_.empty()) {
+        int64_t due = now_us;
         if (report_retry_at_us_ > due) due = report_retry_at_us_;
-        if (due < now_us) due = now_us;
         consider(due);
-        return best;
     }
-    due = legacy_have_sent_ ? legacy_last_sent_us_ + kMinSendIntervalUs : now_us;
-    if (legacy_have_sent_) {
-        LegacyQueuedState selected;
-        uint8_t previous_mask = 0;
-        if (legacy_next_wire_state(selected, previous_mask)) {
-            if (legacy_selected_releases(selected.pads, selected.mask)) {
-                due = now_us;  // release bypasses cadence/dwell
-            } else if (legacy_edge_sent_ &&
-                       legacy_edge_changed(selected.pads, selected.mask, previous_mask)) {
-                const int64_t edge_due = legacy_last_edge_sent_us_ + legacy_edge_dwell_us();
-                if (now_us < edge_due) {
-                    LegacyGamepadEntry held[4];
-                    due = legacy_held_analog_entries(held) != 0 ? legacy_last_sent_us_ + kMinSendIntervalUs
-                                                                : edge_due;
-                }
-            }
-        }
-    }
-    if (report_retry_at_us_ > due) due = report_retry_at_us_;
-    if (due < now_us) due = now_us;
-    consider(due);
     return best;
 }
 
