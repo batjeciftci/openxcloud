@@ -581,8 +581,9 @@ void App::on_stream_created(Stream *stream) {
     }
     if (stream) {
         startup_bg_cancel_.store(true, std::memory_order_release);
-        game_input_.set_stream_sink([stream](const GamepadState pads[4], uint8_t mask) {
-            stream->set_input_state(pads, mask);
+        ports::GamepadInputPort *gamepad_input = static_cast<ports::GamepadInputPort *>(stream);
+        game_input_.set_stream_sink([gamepad_input](const GamepadState pads[4], uint8_t mask) {
+            gamepad_input->set_input_state(pads, mask);
         });
     } else {
         game_input_.set_stream_sink({});

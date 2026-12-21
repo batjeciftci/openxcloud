@@ -9,12 +9,14 @@
 
 #include "adapters/input/controller/controller_input_router.hpp"
 #include "adapters/input/evdev/evdev_mapping.hpp"
+#include "adapters/input/evdev/evdev_scan_cache.hpp"
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "adapters/transport/webrtc/input_handoff.hpp"
 #include "adapters/transport/webrtc/input_transport.hpp"
 #include "core/application/controller_input.hpp"
 #include "core/application/input_queue.hpp"
 #include "core/application/remote_pad.hpp"
+#include "core/ports/input_port.hpp"
 
 using namespace xs;
 
@@ -2758,6 +2760,82 @@ static void test_release_priority_deadzone_and_handoff() {
     CHECK_EQ(transport.stats().frames_built, uint64_t(4));
 }
 
+static void test_evdev_scan_cache_and_input_port_sink() {
+    // Rejected non-gamepad event nodes are skipped only while the same node identity remains.
+    std::vector<evdev::RejectedNode> rejected;
+    evdev::DeviceNodeIdentity remote_node;
+    remote_node.rdev = 13;
+    remote_node.inode = 100;
+    remote_node.ctime_sec = 1700000000;
+    remote_node.ctime_nsec = 12345;
+    remote_node.valid = true;
+    evdev::remember_rejected_node(rejected, "/dev/input/event9", remote_node);
+    CHECK(evdev::rejected_node_matches(rejected, "/dev/input/event9", remote_node));
+    CHECK_EQ(rejected.size(), 1u);
+
+    // Same path and rdev with a recreated node (new inode or ctime) is rescanned, so a
+    // gamepad that reuses the node path and device number is never skipped permanently.
+    evdev::DeviceNodeIdentity recreated_inode = remote_node;
+    recreated_inode.inode = 101;
+    CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event9", recreated_inode));
+    evdev::DeviceNodeIdentity recreated_ctime = remote_node;
+    recreated_ctime.ctime_nsec = 12346;
+    CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event9", recreated_ctime));
+    evdev::DeviceNodeIdentity recreated_sec = remote_node;
+    recreated_sec.ctime_sec = 1700000001;
+    CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event9", recreated_sec));
+    CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event10", remote_node));
+
+    // A different device number at the same path is also rescanned, and recording the new node
+    // replaces the old entry for that path instead of growing stale entries.
+    evdev::DeviceNodeIdentity replaced = remote_node;
+    replaced.rdev = 14;
+    CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event9", replaced));
+    evdev::remember_rejected_node(rejected, "/dev/input/event9", replaced);
+    CHECK_EQ(rejected.size(), 1u);
+    CHECK(evdev::rejected_node_matches(rejected, "/dev/input/event9", replaced));
+    CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event9", remote_node));
+
+    // Invalid identity never proves the node unchanged and is not recorded; the cache is bounded.
+    evdev::DeviceNodeIdentity invalid;
+    CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event9", invalid));
+    evdev::remember_rejected_node(rejected, "/dev/input/event9", invalid);
+    CHECK_EQ(rejected.size(), 1u);
+    std::vector<evdev::RejectedNode> bounded;
+    for (int i = 0; i < 70; i++) {
+        evdev::DeviceNodeIdentity id = remote_node;
+        id.rdev = static_cast<uint64_t>(100 + i);
+        evdev::remember_rejected_node(bounded, "/dev/input/event" + std::to_string(i), id, 64);
+    }
+    CHECK_EQ(bounded.size(), 64u);
+
+    // Router stream sink reaches gameplay through the GamepadInputPort boundary without shell
+    // UI actions or concrete transport coupling.
+    struct RecordingPort : ports::GamepadInputPort {
+        GamepadState pads[4] = {};
+        uint8_t mask = 0;
+        int calls = 0;
+        void set_input_state(const GamepadState p[4], uint8_t m) override {
+            calls++;
+            mask = m;
+            for (int i = 0; i < 4; i++) pads[i] = p[i];
+        }
+    } port;
+    ControllerInputRouter router(0, 4);
+    ports::GamepadInputPort *sink = &port;
+    router.set_stream_sink([sink](const GamepadState pads[4], uint8_t mask) {
+        sink->set_input_state(pads, mask);
+    });
+    CHECK_EQ(port.calls, 1);  // initial neutral snapshot
+    router.set_live(true);
+    const auto update = router.update_pad(0, pad_with_buttons(GamepadButton::kA), true, "DualSense", true, false);
+    CHECK(update.ui_actions.empty());
+    CHECK(!router.has_ui_actions());
+    CHECK_EQ(port.calls, 2);
+    CHECK_EQ(port.mask, uint8_t(1));
+    CHECK_EQ(port.pads[0].buttons, uint16_t(GamepadButton::kA));
+}
+
 int main() {
     test_evdev_axis_mapping();
     test_controller_input_state_and_router();
@@ -2784,6 +2862,7 @@ int main() {
     test_input_latency_metrics_and_send_failures();
     test_queued_input_overflow();
     test_release_priority_deadzone_and_handoff();
+    test_evdev_scan_cache_and_input_port_sink();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

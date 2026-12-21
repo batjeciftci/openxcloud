@@ -1,5 +1,6 @@
 #include "adapters/input/evdev/input_evdev.hpp"
 #include "adapters/input/evdev/evdev_mapping.hpp"
+#include "adapters/input/evdev/evdev_scan_cache.hpp"
 #include "adapters/input/evdev/gamepad_discovery.hpp"
 
 #include <dirent.h>
@@ -71,13 +72,6 @@ struct DeviceInfo {
     evdev::ButtonLayout buttons = evdev::ButtonLayout::Standard;
 };
 
-// Non-gamepad event nodes stay non-gamepads until their device number changes. Caching them
-// avoids reopening/ioctl-ing every remote, touch, keyboard and power node on each hotplug scan.
-struct RejectedNode {
-    std::string path;
-    dev_t rdev = 0;
-};
-
 struct Slot {
     int index = 0;
     int fd = -1;
@@ -125,7 +119,7 @@ bool evdev_gamepad_caps(int fd, const std::string &name, evdev::ButtonLayout *la
     return gamepad;
 }
 
-std::vector<DeviceInfo> scan_gamepads(std::vector<RejectedNode> *rejected = nullptr) {
+std::vector<DeviceInfo> scan_gamepads(std::vector<evdev::RejectedNode> *rejected = nullptr) {
     std::vector<DeviceInfo> out;
     // Enumerate /dev/input directly: Developer Mode jails do not always expose /sys/class/input.
     DIR *d = opendir("/dev/input");
@@ -139,16 +133,17 @@ std::vector<DeviceInfo> scan_gamepads(std::vector<RejectedNode> *rejected = null
     std::sort(events.begin(), events.end());
     for (const auto &ev : events) {
         std::string path = "/dev/input/" + ev;
-        struct stat st {};
-        const bool have_stat = rejected && stat(path.c_str(), &st) == 0;
-        if (have_stat) {
-            bool cached = false;
-            for (const auto &entry : *rejected)
-                if (entry.path == path && entry.rdev == st.st_rdev) {
-                    cached = true;
-                    break;
-                }
-            if (cached) continue;
+        evdev::DeviceNodeIdentity identity;
+        if (rejected) {
+            struct stat st {};
+            if (stat(path.c_str(), &st) == 0) {
+                identity.rdev = static_cast<uint64_t>(st.st_rdev);
+                identity.inode = static_cast<uint64_t>(st.st_ino);
+                identity.ctime_sec = static_cast<int64_t>(st.st_ctim.tv_sec);
+                identity.ctime_nsec = static_cast<int64_t>(st.st_ctim.tv_nsec);
+                identity.valid = true;
+                if (evdev::rejected_node_matches(*rejected, path, identity)) continue;
+            }
         }
         int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) continue;
@@ -159,7 +154,7 @@ std::vector<DeviceInfo> scan_gamepads(std::vector<RejectedNode> *rejected = null
         bool gamepad = !is_remote_input_name(name) && evdev_gamepad_caps(fd, name, &buttons);
         close(fd);
         if (!gamepad) {
-            if (have_stat && rejected->size() < 64) rejected->push_back({path, st.st_rdev});
+            if (rejected) evdev::remember_rejected_node(*rejected, path, identity);
             continue;
         }
         out.push_back({path, name, buttons});
@@ -344,7 +339,7 @@ EvdevGamepad::~EvdevGamepad() { stop(); }
 void EvdevGamepad::loop() {
     using namespace std::chrono_literals;
     std::vector<Slot> slots;
-    std::vector<RejectedNode> rejected;
+    std::vector<evdev::RejectedNode> rejected;
     auto next_scan = std::chrono::steady_clock::now();
     auto discover = [&]() {
         if (slots.size() >= 4) return;
