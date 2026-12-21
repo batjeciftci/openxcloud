@@ -350,6 +350,10 @@ void InputTransport::tick(int64_t now_us) {
                 LOGI("input", "V2 client metadata sent (version %d, aggregation=%s)", config_.version,
                      config_.aggregate_pads ? "shared_slot0" : "per_controller_slots");
                 return;  // let metadata reach reliableinput before any unreliable report
+            } else if (disposition == InputSendDisposition::Backpressured) {
+                stats_.backpressure_skips++;
+                metadata_retry_at_us_ = now_us + kBackpressureRetryUs;
+                return;
             } else {
                 metadata_retry_at_us_ = now_us + kClosedRetryUs;
                 return;

@@ -27,7 +27,7 @@ enum class InputChannel : uint8_t { Input, ReliableInput, UnreliableInput, Contr
 
 enum class InputSendDisposition : uint8_t {
     Accepted,       // handed to libdatachannel/usrsctp or queued for delivery
-    Backpressured,  // caller-requested retry without consuming the frame; retry soon
+    Backpressured,  // bounded channel queue is above the input cap; retry soon
     Closed,         // channel missing/closed or send rejected
 };
 
@@ -40,10 +40,24 @@ struct InputTransportChannels {
 
 using InputSendFn = std::function<InputSendDisposition(InputChannel, const uint8_t *, size_t)>;
 
+// Legacy input, reliable metadata and control keep a bounded queued backlog so a long stall
+// coalesces instead of accumulating stale history. V2 unreliable gamepad reports bypass this
+// gate and rely on libdatachannel/SCTP queuing like the official browser client.
+inline constexpr size_t kMaxBufferedInputBytes = 1024;
+inline bool datachannel_send_backpressured(size_t buffered_before, size_t message_size,
+                                           size_t limit = kMaxBufferedInputBytes) {
+    return buffered_before >= limit || message_size > limit - buffered_before;
+}
+
+inline bool input_send_backpressured(InputChannel channel, size_t buffered_before,
+                                     size_t message_size) {
+    return channel != InputChannel::UnreliableInput &&
+           datachannel_send_backpressured(buffered_before, message_size);
+}
+
 // rtc::DataChannel::send(binary) returns false when the message was queued behind a full SCTP
 // send buffer (bufferedAmount grew) or dropped because SCTP is not connected; closed channels
-// throw. The official client has no application-level bufferedAmount gate, so a nonzero
-// buffered amount after false identifies the accepted/queued case.
+// throw. A nonzero buffered amount after false identifies the accepted/queued case.
 inline bool datachannel_send_accepted(bool send_result, bool channel_open, bool channel_closed,
                                       size_t buffered_after) {
     if (send_result) return true;

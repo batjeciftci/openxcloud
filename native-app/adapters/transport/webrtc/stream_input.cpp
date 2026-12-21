@@ -108,8 +108,11 @@ InputSendDisposition Stream::send_input_bytes(InputChannel channel, const uint8_
         case InputChannel::UnreliableInput: dc = unreliable_input_; break;
     }
     if (!dc || !dc->isOpen() || !data || size == 0) return InputSendDisposition::Closed;
-    // Match the official client: keep no application-level bufferedAmount gate and let
-    // libdatachannel/SCTP queue the frame; only a closed or throwing channel is retried.
+    // V2 unreliable gamepad reports bypass the client buffer gate to match the official client
+    // (libdatachannel/SCTP queues them); legacy input, reliable metadata and control keep the
+    // bounded queued backlog.
+    if (input_send_backpressured(channel, dc->bufferedAmount(), size))
+        return InputSendDisposition::Backpressured;
     bool sent = false;
     try {
         if (channel == InputChannel::Control) {
@@ -189,6 +192,8 @@ void Stream::input_loop() {
                     control_resolution_retry_us_ = 0;
                     LOGI("input", "Preferred resolution update queued (alias=%s)",
                          options_.resolution_alias.c_str());
+                } else if (disposition == InputSendDisposition::Backpressured) {
+                    control_resolution_retry_us_ = now_us + InputTransport::kBackpressureRetryUs;
                 } else {
                     control_resolution_retry_us_ = now_us + InputTransport::kClosedRetryUs;
                 }
@@ -201,6 +206,8 @@ void Stream::input_loop() {
                     control_bootstrap_.mark_authorization_sent();
                     control_auth_retry_us = 0;
                     LOGI("input", "Control authorization queued");
+                } else if (disposition == InputSendDisposition::Backpressured) {
+                    control_auth_retry_us = now_us + InputTransport::kBackpressureRetryUs;
                 } else {
                     control_auth_retry_us = now_us + InputTransport::kClosedRetryUs;
                 }

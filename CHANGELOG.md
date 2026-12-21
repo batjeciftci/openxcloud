@@ -62,8 +62,11 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 - Input now negotiates Xbox's V2 transport (`unreliableinput` + `reliableinput` 2.0) by
   default when Local co-op is off, sending transition-counted frames immediately on an
   unordered, zero-retransmit channel with server frame acknowledgements (immediate changed
-  frames, unchanged newest frame retried at 16 ms, no client-side bufferedAmount gate). This
-  avoids ordered SCTP head-of-line stalls and stale input queuing under packet loss. All active
+  frames, unchanged newest frame retried at 16 ms). V2 unreliable gamepad reports have no
+  client-side bufferedAmount gate and rely on libdatachannel/native queuing like the browser
+  under very long stalls, while legacy `input`, reliable metadata and `control` keep the
+  bounded 1 KiB queued backlog with backpressure retries. This avoids ordered SCTP
+  head-of-line stalls and stale input queuing under packet loss. All active
   physical controllers aggregate deterministically into V2 wire slot 0 (buttons OR, triggers
   max, sticks sum clamped, releases recomputed; a sole pad at any local slot maps to slot 0),
   and two or more pads show a shared-Player-1 notice explaining how to enable Local co-op.
@@ -115,12 +118,14 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 - Gameplay controller input keeps V2 on the plain changed-frame path: every changed edge
   updates the cumulative transition counters/state and sends immediately on the next input
   tick, the unchanged newest unacknowledged frame retries every 16 ms until acknowledged or
-  replaced, and the client has no bufferedAmount gate so libdatachannel/SCTP queue and drain
-  frames instead of skipping them. Release-only timers and multi-stage retry backoff are
-  removed so rapid L1/LB presses and camera releases are delivered without artificial delays
-  or collapsed edges; legacy/co-op snapshots use the same immediate ordered path, and periodic
-  controller scans no longer reopen unchanged non-gamepad input devices while rescanning
-  recreated nodes.
+  replaced, and V2 unreliable gamepad reports bypass the client buffer gate so
+  libdatachannel/SCTP queue frames like the browser (accepted residual: a very long stall relies
+  on the native queue to drain). Legacy `input`, reliable metadata and `control` keep the
+  bounded 1 KiB queued backlog with backpressure retries instead of skipping every non-empty
+  buffer. Release-only timers and multi-stage retry backoff are removed so rapid L1/LB presses
+  and camera releases are delivered without artificial delays or collapsed edges; legacy/co-op
+  snapshots use the same immediate ordered path, and periodic controller scans no longer reopen
+  unchanged non-gamepad input devices while rescanning recreated nodes.
 - Gameplay streaming no longer runs shell housekeeping on the main loop. The shell sleeps
   while a session is active and closed (no draw/SDL present, no toast/log/HUD/art/update/
   catalog locks or copies) and wakes only for explicit events: a Guide/Home 650 ms long hold,

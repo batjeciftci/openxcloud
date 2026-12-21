@@ -1274,10 +1274,10 @@ static void test_registration_and_backpressure() {
     CHECK_EQ(fake.count(InputChannel::Control), 3u);
     CHECK(fake.last(InputChannel::Control) == to_bytes(make_gamepad_changed_message(1, false)));
 
-    // A closed metadata send retries at the closed interval without duplicating metadata or
-    // sending a report before the metadata settle window.
+    // Reliable metadata backpressure retries at the bounded-gate interval without duplicating
+    // metadata or sending a report before the metadata settle window.
     FakeSend meta_fake;
-    meta_fake.reliable = InputSendDisposition::Closed;
+    meta_fake.reliable = InputSendDisposition::Backpressured;
     InputTransport meta_transport(cfg,
                                   [&](InputChannel ch, const uint8_t *d, size_t n) { return meta_fake(ch, d, n); });
     meta_transport.set_input(pads, 1);
@@ -1286,10 +1286,11 @@ static void test_registration_and_backpressure() {
     CHECK_EQ(meta_fake.count(InputChannel::ReliableInput), 0u);
     CHECK_EQ(meta_fake.count(InputChannel::UnreliableInput), 0u);
     meta_fake.reliable = InputSendDisposition::Accepted;
-    meta_transport.tick(1000 + InputTransport::kClosedRetryUs);
+    meta_transport.tick(1000 + InputTransport::kBackpressureRetryUs);
     CHECK_EQ(meta_fake.count(InputChannel::ReliableInput), 1u);
     CHECK_EQ(meta_fake.count(InputChannel::UnreliableInput), 0u);
-    meta_transport.tick(1000 + InputTransport::kClosedRetryUs + InputTransport::kMetadataSettleUs);
+    CHECK_EQ(meta_transport.stats().backpressure_skips, uint64_t(1));
+    meta_transport.tick(1000 + InputTransport::kBackpressureRetryUs + InputTransport::kMetadataSettleUs);
     CHECK_EQ(meta_fake.count(InputChannel::UnreliableInput), 1u);
 }
 
@@ -1368,6 +1369,32 @@ static void test_media_ready_and_bootstrap_order() {
     legacy.tick(5000);
     CHECK_EQ(legacy_fake.count(InputChannel::Control), 1u);
     CHECK_EQ(legacy_fake.count(InputChannel::Input), 2u);
+}
+
+static void test_datachannel_send_gate_by_channel() {
+    CHECK_EQ(kMaxBufferedInputBytes, size_t(1024));
+    CHECK(!datachannel_send_backpressured(0, 61));
+    CHECK(!datachannel_send_backpressured(kMaxBufferedInputBytes - 61, 61));
+    CHECK(datachannel_send_backpressured(kMaxBufferedInputBytes - 60, 61));
+    CHECK(datachannel_send_backpressured(kMaxBufferedInputBytes, 0));
+    CHECK(datachannel_send_backpressured(0, kMaxBufferedInputBytes + 1));
+
+    // V2 unreliable gamepad reports bypass the client buffer gate at any bufferedAmount.
+    CHECK(!input_send_backpressured(InputChannel::UnreliableInput, 0, 61));
+    CHECK(!input_send_backpressured(InputChannel::UnreliableInput, kMaxBufferedInputBytes, 61));
+    CHECK(!input_send_backpressured(InputChannel::UnreliableInput, kMaxBufferedInputBytes * 100,
+                                    4096));
+
+    // Legacy input, reliable metadata and control keep the bounded gate.
+    const InputChannel gated[] = {InputChannel::Input, InputChannel::ReliableInput,
+                                  InputChannel::Control};
+    for (InputChannel ch : gated) {
+        CHECK(!input_send_backpressured(ch, 0, 61));
+        CHECK(!input_send_backpressured(ch, kMaxBufferedInputBytes - 61, 61));
+        CHECK(input_send_backpressured(ch, kMaxBufferedInputBytes - 60, 61));
+        CHECK(input_send_backpressured(ch, kMaxBufferedInputBytes, 0));
+        CHECK(input_send_backpressured(ch, 0, kMaxBufferedInputBytes + 1));
+    }
 }
 
 static void test_input_latency_metrics_and_send_failures() {
@@ -2630,7 +2657,8 @@ static void test_v2_camera_release_transient_buffer_loss_reorder() {
     cfg.reliable_version = 10;
 
     // Camera motion and release are handed to libdatachannel/SCTP even while bufferedAmount is
-    // above the removed 1 KiB client gate; a lost release retries at 16 ms.
+    // above the legacy/control/reliable 1 KiB gate (V2 unreliable reports bypass it); a lost
+    // release retries at 16 ms.
     {
         size_t buffered = 1024;
         size_t dropped = 0;
@@ -2770,8 +2798,9 @@ static void test_v2_lb_burst_sends_immediately_with_queued_datachannel() {
     cfg.version = 10;
     cfg.reliable_version = 10;
 
-    // Six rapid LB press/release pairs 2 ms apart with bufferedAmount already above the removed
-    // 1 KiB client gate: every changed edge sends immediately in order with cumulative counters.
+    // Six rapid LB press/release pairs 2 ms apart with bufferedAmount already above the
+    // legacy/control/reliable 1 KiB gate (V2 unreliable reports bypass it): every changed edge
+    // sends immediately in order with cumulative counters.
     {
         size_t buffered = 1024;
         std::vector<std::vector<uint8_t>> frames;
@@ -2968,6 +2997,7 @@ int main() {
     test_repeated_dpad_burst_transports();
     test_registration_and_backpressure();
     test_media_ready_and_bootstrap_order();
+    test_datachannel_send_gate_by_channel();
     test_input_latency_metrics_and_send_failures();
     test_queued_input_overflow();
     test_deadzone_handoff_and_v2_immediate_changes();
