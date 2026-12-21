@@ -267,6 +267,8 @@ private:
     std::thread background_, keepalive_thread_, input_thread_;
     mutable std::mutex stats_mutex_;
     StreamStats stats_;
+    mutable std::mutex input_stats_mutex_;
+    InputMetrics input_stats_;
     bool auth_pinned_ = false;
 };
 

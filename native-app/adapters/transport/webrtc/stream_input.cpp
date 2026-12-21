@@ -249,6 +249,27 @@ void Stream::input_loop() {
         const int64_t unacked_ms = (pending_unacked && pending_since > 0 && now_us > pending_since)
                                        ? (now_us - pending_since) / 1000
                                        : 0;
+        {
+            InputMetrics snapshot;
+            snapshot.modern = modern;
+            snapshot.metadata_sent = stats.metadata_sent;
+            snapshot.gamepad_changed_sent = stats.gamepad_changed_sent;
+            snapshot.reports_sent = stats.reports_sent;
+            snapshot.reports_acked = stats.reports_acked;
+            snapshot.retransmits = stats.retransmits;
+            snapshot.frames_built = stats.frames_built;
+            snapshot.backpressure_skips = stats.backpressure_skips;
+            snapshot.last_sample_to_send_us = stats.last_sample_to_send_us;
+            snapshot.max_sample_to_send_us = stats.max_sample_to_send_us;
+            snapshot.sample_send_spikes = stats.sample_send_spikes;
+            snapshot.last_ack_rtt_us = stats.last_ack_rtt_us;
+            snapshot.max_ack_rtt_us = stats.max_ack_rtt_us;
+            snapshot.ack_rtt_spikes = stats.ack_rtt_spikes;
+            snapshot.pending_unacked = pending_unacked;
+            snapshot.pending_since_us = pending_since;
+            std::lock_guard<std::mutex> lock(input_stats_mutex_);
+            input_stats_ = snapshot;
+        }
         if (now_us - last_input_stall_log_us_ >= 1000000) {
             const bool backpressure = stats.backpressure_skips > logged_input_backpressure_;
             const bool sample_spike = stats.sample_send_spikes > logged_input_sample_spikes_;

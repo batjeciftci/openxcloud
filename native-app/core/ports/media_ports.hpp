@@ -7,6 +7,8 @@
 #include <string>
 #include <utility>
 
+#include "domain/stats.hpp"
+
 namespace xs {
 
 // Callback boundary used by the transport to feed media sinks.
@@ -21,6 +23,9 @@ public:
     virtual bool video_flowing() const { return true; }
     // Decoder-side keyframe need; transport-owned media thread services it without shell help.
     virtual bool take_keyframe_request() { return false; }
+    // Feed-call timing diagnostics populated by media sinks (empty by default).
+    virtual FeedTimingStats video_feed_timing() const { return {}; }
+    virtual FeedTimingStats audio_feed_timing() const { return {}; }
 };
 
 namespace ports {

@@ -11,6 +11,7 @@
 
 #include "core/application/media_policy.hpp"
 #include "core/ports/log_port.hpp"
+#include "adapters/platform/webos/feed_timing.hpp"
 #include "core/ports/media_ports.hpp"
 #include "ss4s.h"
 
@@ -189,8 +190,10 @@ public:
         if (await_keyframe_.load() && !keyframe) return;
         int flags = SS4S_VIDEO_FEED_DATA_FRAME_START | SS4S_VIDEO_FEED_DATA_FRAME_END;
         if (keyframe) flags |= SS4S_VIDEO_FEED_DATA_KEYFRAME;
-        auto rc = SS4S_PlayerVideoFeed(player_, reinterpret_cast<const unsigned char *>(data), size,
-                                       static_cast<SS4S_VideoFeedFlags>(flags));
+        auto rc = timed_feed_call(video_feed_timing_, [&] {
+            return SS4S_PlayerVideoFeed(player_, reinterpret_cast<const unsigned char *>(data), size,
+                                        static_cast<SS4S_VideoFeedFlags>(flags));
+        });
         if (rc == SS4S_VIDEO_FEED_OK) {
             fed_++;
             await_keyframe_ = false;
@@ -231,7 +234,9 @@ public:
                 audio_dropped_ += samples;
                 return;
             }
-            auto rc = SS4S_PlayerAudioFeed(player_, reinterpret_cast<const unsigned char *>(pcm), bytes);
+            auto rc = timed_feed_call(audio_feed_timing_, [&] {
+                return SS4S_PlayerAudioFeed(player_, reinterpret_cast<const unsigned char *>(pcm), bytes);
+            });
             if (rc == SS4S_AUDIO_FEED_OK) {
                 audio_fed_ += samples;
             } else if (rc == SS4S_AUDIO_FEED_ERROR) {
@@ -276,6 +281,8 @@ public:
         latency_warmup_until_ = {};
         high_latency_checks_ = 0;
         audio_fallback_done_ = false;
+        video_feed_timing_.reset();
+        audio_feed_timing_.reset();
         take_buffer_range();
     }
     const ports::AudioDecoderPort &audio() const { return audio_; }
@@ -319,6 +326,8 @@ public:
     }
     // Last SS4S-reported video lag cached by the video feeder thread (never queries off-thread).
     int64_t video_latency_us() const override { return latency_us_.load(); }
+    FeedTimingStats video_feed_timing() const override { return video_feed_timing_.snapshot(); }
+    FeedTimingStats audio_feed_timing() const override { return audio_feed_timing_.snapshot(); }
 
 private:
     bool open_audio_if_needed() {
@@ -434,6 +443,8 @@ private:
     std::chrono::steady_clock::time_point latency_warmup_until_{};
     int high_latency_checks_ = 0;
     bool audio_fallback_done_ = false;
+    FeedTimingCounter video_feed_timing_;
+    FeedTimingCounter audio_feed_timing_;
 };
 
 }  // namespace xs

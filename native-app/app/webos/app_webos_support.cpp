@@ -92,6 +92,36 @@ void log_stats(ports::TransportPort &transport, ports::MediaSinkPort &sink) {
          (unsigned long long) s.recovery.recovered, (unsigned long long) s.recovery.rtx,
          (unsigned long long) s.recovery.lost, (unsigned long long) s.recovery.nacks,
          (unsigned long long) s.recovery.plis, s.reorder_buffer, s.pending_missing, s.frame_queue);
+    const long long sample_last_ms =
+        s.input.last_sample_to_send_us >= 0 ? s.input.last_sample_to_send_us / 1000 : -1;
+    const long long ack_last_ms = s.input.last_ack_rtt_us >= 0 ? s.input.last_ack_rtt_us / 1000 : -1;
+    const long long video_feed_last_ms = s.video_feed.last_us >= 0 ? s.video_feed.last_us / 1000 : -1;
+    const long long audio_feed_last_ms = s.audio_feed.last_us >= 0 ? s.audio_feed.last_us / 1000 : -1;
+    LOGD("stats", "input: %s metadata %llu, registration %llu, frames built %llu, sent %llu, acked %llu, "
+                  "retransmits %llu, backpressure %llu; sample->send last/max %lld/%lld ms spikes %llu; "
+                  "ack RTT last/max %lld/%lld ms spikes %llu; pending unacked %u ms%s",
+         s.input.modern ? "v2" : "legacy", (unsigned long long) s.input.metadata_sent,
+         (unsigned long long) s.input.gamepad_changed_sent, (unsigned long long) s.input.frames_built,
+         (unsigned long long) s.input.reports_sent, (unsigned long long) s.input.reports_acked,
+         (unsigned long long) s.input.retransmits, (unsigned long long) s.input.backpressure_skips,
+         sample_last_ms, (long long) s.input.max_sample_to_send_us / 1000,
+         (unsigned long long) s.input.sample_send_spikes, ack_last_ms,
+         (long long) s.input.max_ack_rtt_us / 1000, (unsigned long long) s.input.ack_rtt_spikes,
+         s.input.pending_unacked_ms, s.input.pending_unacked ? "" : " (none)");
+    LOGD("stats", "rtp hold: %llu total (recovered %llu, wait expired %llu, NACK exhausted %llu, "
+                  "memory bound %llu, overdue %llu), last/max %u/%u ms; "
+                  "feed video calls %llu slow %llu last/max %lld/%lld ms; "
+                  "audio calls %llu slow %llu last/max %lld/%lld ms",
+         (unsigned long long) s.recovery_holds.holds, (unsigned long long) s.recovery_holds.recovered,
+         (unsigned long long) s.recovery_holds.wait_expired,
+         (unsigned long long) s.recovery_holds.nack_exhausted,
+         (unsigned long long) s.recovery_holds.memory_bound,
+         (unsigned long long) s.recovery_holds.overdue, s.recovery_holds.last_hold_ms,
+         s.recovery_holds.max_hold_ms, (unsigned long long) s.video_feed.calls,
+         (unsigned long long) s.video_feed.slow_calls, video_feed_last_ms,
+         (long long) s.video_feed.max_us / 1000, (unsigned long long) s.audio_feed.calls,
+         (unsigned long long) s.audio_feed.slow_calls, audio_feed_last_ms,
+         (long long) s.audio_feed.max_us / 1000);
 }
 
 

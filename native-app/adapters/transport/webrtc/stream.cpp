@@ -15,6 +15,7 @@
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "adapters/transport/webrtc/rtp_recovery.hpp"
 #include "adapters/transport/webrtc/stream_clock.hpp"
+#include "core/application/stream_debug_format.hpp"
 #include "core/ports/log_port.hpp"
 
 namespace xs {
@@ -84,10 +85,19 @@ StreamStats Stream::stats() const {
     if (auto recovery = recovery_shared()) {
         RecoverySnapshot rs = recovery->snapshot(steady_ms());
         out.recovery = rs.counters;
+        out.recovery_holds = rs.holds;
         out.window = rs.window;
         out.reorder_buffer = rs.reorder_buffer;
         out.pending_missing = rs.pending_missing;
     }
+    {
+        std::lock_guard<std::mutex> lock(input_stats_mutex_);
+        out.input = input_stats_;
+    }
+    out.input.pending_unacked_ms = application::pending_unacked_age_ms(
+        out.input.pending_unacked, out.input.pending_since_us, stream_detail::steady_us());
+    out.video_feed = sink_.video_feed_timing();
+    out.audio_feed = sink_.audio_feed_timing();
     // Legacy video/input metadata frame queue was removed; keep the HUD field neutral rather
     // than reporting the coalescing input queue under a decode-queue label.
     out.frame_queue = 0;
@@ -261,6 +271,15 @@ void Stream::background_loop() {
     uint64_t last_media_bytes = 0;
     if (auto recovery = recovery_shared()) last_media_bytes = recovery->media_bytes();
     else last_media_bytes = video_bytes_.load();
+    auto last_stats_at = std::chrono::steady_clock::now();
+    uint64_t last_stats_frames = 0, last_stats_bytes = 0;
+    bool stats_baseline_valid = false;
+    if (ports::log_debug_enabled()) {
+        const StreamStats initial = stats();
+        last_stats_frames = initial.video_frames;
+        last_stats_bytes = initial.video_bytes;
+        stats_baseline_valid = true;
+    }
     while (running_ && !ended_) {
         try {
             auto wait_until = last_bitrate + 1s;
@@ -296,6 +315,10 @@ void Stream::background_loop() {
                 if (auto recovery = recovery_shared()) last_media_bytes = recovery->media_bytes();
                 else last_media_bytes = video_bytes_.load();
                 trouble_windows_ = 0;
+                if (ports::log_debug_enabled()) {
+                    last_stats_at = now;
+                    stats_baseline_valid = false;
+                }
             } else {
                 if (auto recovery = recovery_shared()) recovery->tick(steady_ms());
                 if (keyframe_wanted_.exchange(false)) keyframe_retry_pending = true;
@@ -377,6 +400,43 @@ void Stream::background_loop() {
                         }
                     } else if (cap_wanted) {
                         cap_retry_at = now + std::chrono::milliseconds(250);
+                    }
+                }
+                if (ports::log_debug_enabled()) {
+                    if (!stats_baseline_valid) {
+                        const StreamStats snap = stats();
+                        last_stats_frames = snap.video_frames;
+                        last_stats_bytes = snap.video_bytes;
+                        last_stats_at = now;
+                        stats_baseline_valid = true;
+                    } else if (now - last_stats_at >= 1s) {
+                        const StreamStats snap = stats();
+                        const auto elapsed = now - last_stats_at;
+                        const double dt = std::chrono::duration<double>(elapsed).count();
+                        const uint64_t df = snap.video_frames >= last_stats_frames
+                                                ? snap.video_frames - last_stats_frames
+                                                : 0;
+                        const uint64_t db = snap.video_bytes >= last_stats_bytes
+                                                ? snap.video_bytes - last_stats_bytes
+                                                : 0;
+                        application::StreamDebugInterval iv;
+                        const auto elapsed_ms =
+                            std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+                        iv.window_ms = elapsed_ms <= 0
+                                           ? 0
+                                           : elapsed_ms > static_cast<int64_t>(UINT32_MAX)
+                                                 ? UINT32_MAX
+                                                 : static_cast<uint32_t>(elapsed_ms);
+                        iv.fps_tenths =
+                            dt > 0.0 ? static_cast<uint32_t>(std::min(6000.0, df / dt * 10.0 + 0.5)) : 0;
+                        iv.kbps = dt > 0.0
+                                      ? static_cast<uint32_t>(
+                                            std::min(1000000.0, static_cast<double>(db) * 8.0 / dt / 1000.0 + 0.5))
+                                      : 0;
+                        last_stats_at = now;
+                        last_stats_frames = snap.video_frames;
+                        last_stats_bytes = snap.video_bytes;
+                        LOGD("stats", "%s", application::format_stream_debug_stats(snap, iv).c_str());
                     }
                 }
             }
