@@ -2,11 +2,26 @@
 // keyframes, the decoder stays open across delta frames (no latency catch-up reopen), and
 // debug-gated timing wires are skipped when debug logging is off. SS4S symbols are stubbed
 // because the background path must not touch the hardware decoder.
+#include <chrono>
 #include <cstdio>
 #include <cstddef>
 #include <cstdint>
 
 #include "adapters/platform/webos/ss4s_media_sink.hpp"
+
+namespace {
+int64_t g_now_ns = 10'000'000'000LL;
+}
+
+// Test-local fake monotonic clock so the removed latency warmup/poll/cooldown path would be
+// exercised deterministically without adding a production clock hook.
+namespace std::chrono {
+inline namespace _V2 {
+steady_clock::time_point steady_clock::now() noexcept {
+    return steady_clock::time_point(std::chrono::nanoseconds(g_now_ns));
+}
+}
+}
 
 namespace {
 bool g_video_open_ok = false;
@@ -15,7 +30,9 @@ bool g_audio_open_ok = false;
 bool g_audio_feed_ok = false;
 int g_video_open_calls = 0;
 int g_video_close_calls = 0;
+int g_video_latency_queries = 0;
 int g_ndl_audio_buffered_calls = 0;
+alignas(8) unsigned char g_fake_player[8];
 }  // namespace
 
 extern "C" {
@@ -23,6 +40,11 @@ const char *SS4S_GetVideoModuleName() { return "fake-module"; }
 bool SS4S_GetVideoCapabilities(SS4S_VideoCapabilities *caps) {
     if (caps) *caps = {};
     return false;
+}
+bool SS4S_PlayerGetVideoLatency(SS4S_Player *, int, int *latency_us) {
+    g_video_latency_queries++;
+    if (latency_us) *latency_us = 400000;
+    return true;
 }
 SS4S_VideoOpenResult SS4S_PlayerVideoOpen(SS4S_Player *, const SS4S_VideoInfo *) {
     g_video_open_calls++;
@@ -104,13 +126,16 @@ int main() {
     check(!resumed.take_keyframe_request(), "resume keyframe request is consumed once");
     check(paused.video_backend() == "fake-module", "video backend comes from the SS4S module name");
 
-    // The decoder opens on the first keyframe and stays open across delta frames; no latency
-    // catch-up close/reopen path remains.
+    // The decoder opens on the first keyframe and stays open across delta frames. Advance the
+    // fake clock past the removed 1.5 s warmup, 500 ms poll interval and 5 s reopen cooldown:
+    // old latency catch-up would query latency and close/reopen the decoder here.
     g_video_open_ok = g_video_feed_ok = true;
-    g_video_open_calls = g_video_close_calls = 0;
+    g_video_open_calls = g_video_close_calls = g_video_latency_queries = 0;
+    g_now_ns = 10'000'000'000LL;
     {
         FakeDecoder open_decoder;
-        xs::Ss4sSink open_sink(nullptr, open_decoder);
+        SS4S_Player *player = reinterpret_cast<SS4S_Player *>(g_fake_player);
+        xs::Ss4sSink open_sink(player, open_decoder);
         open_sink.video_frame(frame, 0, false, 0);
         check(g_video_open_calls == 0, "delta before open waits for a keyframe");
         open_sink.video_frame(frame, 0, true, 0);
@@ -118,6 +143,13 @@ int main() {
         for (int i = 0; i < 6; ++i) open_sink.video_frame(frame, 0, false, 0);
         check(g_video_open_calls == 1 && g_video_close_calls == 0,
               "delta frames keep the opened decoder without reopening");
+        g_now_ns += 2'000'000'000LL;
+        open_sink.video_frame(frame, 0, false, 0);
+        g_now_ns += 3'100'000'000LL;
+        open_sink.video_frame(frame, 0, false, 0);
+        check(g_video_latency_queries == 0, "video frames never poll SS4S video latency");
+        check(g_video_open_calls == 1 && g_video_close_calls == 0,
+              "advanced frames keep the opened decoder without latency reopen");
         open_sink.close();
         check(g_video_close_calls == 1, "close releases an opened decoder");
     }
