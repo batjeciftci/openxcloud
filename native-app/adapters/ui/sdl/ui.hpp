@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "adapters/ui/sdl/bounded_lru.hpp"
+#include "adapters/ui/sdl/layer_cache_state.hpp"
 
 namespace xs::ui {
 
@@ -193,10 +194,8 @@ private:
     SDL_Texture *glow_tex_ = nullptr;
     SDL_Texture *spinner_tex_ = nullptr;
     SDL_Texture *layer_tex_ = nullptr;
-    uint64_t layer_key_ = 0;
+    LayerCacheState layer_state_;
     int layer_w_ = 0, layer_h_ = 0;
-    bool layer_valid_ = false;
-    bool layer_capturing_ = false;
     Cached &render(const std::string &s, int size, Weight w, int tracking_px = 0);
 
     SDL_Renderer *ren_;

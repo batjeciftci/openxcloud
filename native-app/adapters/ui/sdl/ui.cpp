@@ -228,7 +228,7 @@ bool Ui::cached_layer_supported() const {
 }
 
 bool Ui::draw_cached_layer(uint64_t key) {
-    if (!layer_tex_ || !layer_valid_ || layer_capturing_ || layer_key_ != key) return false;
+    if (!layer_tex_ || !layer_state_.matches(key)) return false;
     if (layer_w_ != out_w_ || layer_h_ != out_h_) return false;
     SDL_SetTextureBlendMode(layer_tex_, SDL_BLENDMODE_NONE);
     SDL_FRect dst{0.0f, 0.0f, static_cast<float>(logical_w_), static_cast<float>(logical_h_)};
@@ -238,13 +238,13 @@ bool Ui::draw_cached_layer(uint64_t key) {
 }
 
 bool Ui::begin_cached_layer(uint64_t key) {
-    if (layer_capturing_ || !cached_layer_supported()) return false;
+    if (layer_state_.capturing || !cached_layer_supported()) return false;
     if (!layer_tex_ || layer_w_ != out_w_ || layer_h_ != out_h_) {
         if (layer_tex_) SDL_DestroyTexture(layer_tex_);
+        layer_state_.release();
         layer_tex_ = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, out_w_, out_h_);
         layer_w_ = layer_tex_ ? out_w_ : 0;
         layer_h_ = layer_tex_ ? out_h_ : 0;
-        layer_valid_ = false;
         if (!layer_tex_) return false;
         SDL_SetTextureBlendMode(layer_tex_, SDL_BLENDMODE_NONE);
         SDL_SetTextureScaleMode(layer_tex_, SDL_ScaleModeNearest);
@@ -259,28 +259,25 @@ bool Ui::begin_cached_layer(uint64_t key) {
     // the output-resolution target fully covered requires the logical canvas rect.
     const SDL_Rect logical_viewport{0, 0, logical_w_, logical_h_};
     SDL_RenderSetViewport(ren_, &logical_viewport);
-    layer_key_ = key;
-    layer_valid_ = false;
-    layer_capturing_ = true;
+    if (!layer_state_.begin_capture(key)) return false;
     return true;
 }
 
 void Ui::end_cached_layer() {
-    if (!layer_capturing_) return;
+    if (!layer_state_.capturing) return;
     SDL_SetRenderTarget(ren_, nullptr);
     SDL_RenderSetLogicalSize(ren_, logical_w_, logical_h_);
-    layer_capturing_ = false;
-    layer_valid_ = true;
+    layer_state_.finish_capture();
 }
 
 void Ui::release_cached_layer() {
-    if (layer_capturing_) return;  // screen draw helpers may clear the active capture target
+    if (layer_state_.capturing) return;  // screen draw helpers may clear the active capture target
     if (layer_tex_) {
         SDL_DestroyTexture(layer_tex_);
         layer_tex_ = nullptr;
     }
     layer_w_ = layer_h_ = 0;
-    layer_valid_ = false;
+    layer_state_.release();
 }
 
 // Rasterise at the TV's real pixel density, with a gentle TV-size/density boost: 4K-class UI

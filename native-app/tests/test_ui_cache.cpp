@@ -2,13 +2,16 @@
 // visibility gating.
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <set>
 #include <string>
 #include <vector>
 
 #include "adapters/ui/sdl/art_visibility.hpp"
 #include "adapters/ui/sdl/bounded_lru.hpp"
+#include "adapters/ui/sdl/layer_cache_state.hpp"
 #include "adapters/ui/sdl/rounded_rect_mask.hpp"
+#include "adapters/ui/sdl/wrap_cache.hpp"
 
 static int g_fail = 0, g_checks = 0;
 
@@ -116,6 +119,95 @@ static void test_rounded_mask_cache_rules() {
     }
 }
 
+static void test_layer_cache_state() {
+    using xs::ui::LayerCacheState;
+    LayerCacheState state;
+    CHECK(!state.resident());
+    CHECK(!state.matches(7));
+    CHECK(state.begin_capture(7));
+    CHECK(state.capturing);
+    CHECK(!state.matches(7));
+    state.release();  // release is ignored while a capture target is active
+    CHECK(state.capturing);
+    CHECK(!state.resident());
+    state.finish_capture();
+    CHECK(!state.capturing);
+    CHECK(state.resident());
+    CHECK(state.matches(7));
+    CHECK(!state.matches(8));
+    state.release();
+    CHECK(!state.resident());
+    CHECK(!state.matches(7));
+    CHECK(state.begin_capture(7));  // recreated lazily after release
+    state.finish_capture();
+    CHECK(state.matches(7));
+
+    LayerCacheState busy;
+    CHECK(busy.begin_capture(1));
+    CHECK(!busy.begin_capture(2));
+    busy.finish_capture();
+    CHECK(busy.matches(1));
+}
+
+static void test_wrap_cache() {
+    using xs::ui::WrappedLineCache;
+    using xs::ui::WrappedLines;
+    auto lines = [](std::initializer_list<const char *> items) {
+        auto out = std::make_shared<std::vector<std::string>>();
+        for (const char *s : items) out->push_back(s);
+        return WrappedLines(out);
+    };
+
+    const WrappedLines l1 = lines({"aa"});
+    const WrappedLines l2 = lines({"bb"});
+    const WrappedLines l3 = lines({"cc"});
+    const size_t b1 = WrappedLineCache::entry_bytes("k1", *l1);
+    const size_t b2 = WrappedLineCache::entry_bytes("k2", *l2);
+    const size_t b3 = WrappedLineCache::entry_bytes("k3", *l3);
+
+    // Count-bound LRU evicts the least recently used key.
+    {
+        WrappedLineCache cache(2, 1024, 64);
+        CHECK(cache.find("k1") == nullptr);
+        CHECK(cache.insert("k1", l1, 2) == l1);
+        CHECK(cache.insert("k2", l2, 2) == l2);
+        CHECK(cache.find("k1") == l1);  // k1 becomes MRU; k2 is LRU
+        CHECK(cache.insert("k3", l3, 2) == l3);
+        CHECK(cache.find("k1") == l1);
+        CHECK(cache.find("k2") == nullptr);
+        CHECK(cache.find("k3") == l3);
+        CHECK_EQ(cache.size(), size_t(2));
+        CHECK_EQ(cache.bytes(), b1 + b3);
+    }
+    // Byte-bound eviction drops the oldest entries to admit a new one.
+    {
+        WrappedLineCache cache(8, b1 + b2, 64);
+        CHECK(cache.insert("k1", l1, 2) == l1);
+        CHECK(cache.insert("k2", l2, 2) == l2);
+        CHECK(cache.insert("k3", l3, 2) == l3);
+        CHECK(cache.find("k1") == nullptr);
+        CHECK(cache.find("k2") == l2);
+        CHECK(cache.find("k3") == l3);
+        CHECK_EQ(cache.size(), size_t(2));
+        CHECK(cache.bytes() <= cache.max_bytes());
+    }
+    // Oversized inputs are rejected without touching existing entries or byte accounting.
+    {
+        WrappedLineCache cache(4, b1 + 2, 8);
+        CHECK(cache.insert("k1", l1, 2) == l1);
+        CHECK(cache.insert("long", l2, 9) == nullptr);  // over input-text cap
+        CHECK(cache.find("long") == nullptr);
+        CHECK_EQ(cache.size(), size_t(1));
+        CHECK_EQ(cache.bytes(), b1);
+        const WrappedLines big = lines({"01234567890123456789"});
+        CHECK(WrappedLineCache::entry_bytes("big", *big) > cache.max_bytes());
+        CHECK(cache.insert("big", big, 20) == nullptr);  // over byte budget
+        CHECK(cache.find("big") == nullptr);
+        CHECK(cache.find("k1") == l1);
+        CHECK_EQ(cache.bytes(), b1);
+    }
+}
+
 static void test_art_visibility() {
     using namespace xs::webos::art;
     ViewState base;
@@ -172,6 +264,8 @@ static void test_art_visibility() {
 int main() {
     test_bounded_lru();
     test_rounded_mask_cache_rules();
+    test_layer_cache_state();
+    test_wrap_cache();
     test_art_visibility();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

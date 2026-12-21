@@ -4,10 +4,10 @@
 #include <algorithm>
 #include <cstring>
 #include <string>
-#include <unordered_map>
 #include <vector>
 
 #include "adapters/ui/sdl/i18n.hpp"
+#include "adapters/ui/sdl/wrap_cache.hpp"
 #include "core/application/text_wrap.hpp"
 
 #ifndef XC_APP_VERSION
@@ -83,8 +83,8 @@ int draw_wrapped(Ui &ui, const std::string &text, int x, int y, int size, int ma
 }
 
 namespace {
-std::unordered_map<std::string, WrappedLines> &wrap_cache() {
-    static std::unordered_map<std::string, WrappedLines> cache;
+WrappedLineCache &wrap_cache() {
+    static WrappedLineCache cache;
     return cache;
 }
 
@@ -104,13 +104,16 @@ std::string wrap_key(Ui &ui, const std::string &text, int size, int max_w, Weigh
 }  // namespace
 
 WrappedLines wrap_lines(Ui &ui, const std::string &text, int size, int max_w, Weight w) {
+    auto make_lines = [&]() {
+        return std::make_shared<const std::vector<std::string>>(application::wrap_text_lines(
+            text, max_w, [&](const std::string &cand) { return ui.measure_raw(cand, size, w); }));
+    };
+    if (text.size() > WrappedLineCache::kMaxInputTextBytes) return make_lines();
     std::string key = wrap_key(ui, text, size, max_w, w);
     auto &cache = wrap_cache();
-    if (auto it = cache.find(key); it != cache.end()) return it->second;
-    auto lines = std::make_shared<const std::vector<std::string>>(application::wrap_text_lines(
-        text, max_w, [&](const std::string &cand) { return ui.measure_raw(cand, size, w); }));
-    if (cache.size() >= 256) cache.clear();
-    cache.emplace(std::move(key), lines);
+    if (WrappedLines hit = cache.find(key)) return hit;
+    WrappedLines lines = make_lines();
+    if (WrappedLines stored = cache.insert(key, lines, text.size())) return stored;
     return lines;
 }
 

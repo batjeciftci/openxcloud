@@ -208,6 +208,7 @@ bool App::tick(double t) {
         screen = screen_;
         animating = shell_animating_locked(screen);
     }
+    if (screen == Screen::Streaming) ui_.release_cached_layer();
     const bool dirty = ui_dirty_.exchange(false, std::memory_order_acq_rel);
     const bool draw_now = screen == Screen::Streaming || dirty || animating || pending_ui_screenshot_ ||
                           rejected_.load() || (after_cancel_.load() && job_finished_.load());
@@ -253,6 +254,7 @@ void App::set_app_background(bool background) {
         }
         window_.set_gamepad_exclusive(false);
         cloudgame_on_ = false;
+        ui_.release_cached_layer();
         if (pause_session) {
             sink_.set_background(true);
             session_use_case_.set_background(true);
