@@ -73,19 +73,21 @@ void Stream::set_input_state(const GamepadState pads[4], uint8_t mask) {
         if (p.buttons || p.lx || p.ly || p.rx || p.ry || p.lt || p.rt) active = true;
     }
     if (active) idle_kick_at_ms_.store(0);
-    std::lock_guard<std::mutex> lock(input_wake_mutex_);
     InputSample sample;
     for (int i = 0; i < 4; i++) sample.pads[i] = pads[i];
     sample.mask = mask;
     sample.captured_us = steady_us();
     // Coalesce analog tail updates, compact analog-only history under backlog, and preserve
     // every button/mask edge up to the bounded hard edge capacity.
-    const auto enqueued = application::enqueue_queued_input_sample(pending_input_, sample);
+    const auto enqueued = input_handoff_.push(sample);
     if (enqueued == application::InputEnqueueResult::DroppedOldestEdge) {
         dropped_input_samples_.fetch_add(1, std::memory_order_relaxed);
         dropped_edge_input_samples_.fetch_add(1, std::memory_order_relaxed);
     }
-    input_wake_pending_ = true;
+    {
+        std::lock_guard<std::mutex> lock(input_wake_mutex_);
+        input_wake_pending_ = true;
+    }
     input_wake_cv_.notify_one();
 }
 
@@ -133,8 +135,8 @@ void Stream::input_loop() {
     int64_t next_deadline_us = InputTransport::kNoDeadline;
     int64_t control_auth_retry_us = 0;
     control_bootstrap_.configure(!options_.resolution_alias.empty());
-    std::vector<InputSample> samples;
-    std::vector<PendingAck> acks;
+    std::deque<InputSample> samples;
+    std::deque<PendingAck> acks;
     while (true) {
         samples.clear();
         acks.clear();
@@ -159,14 +161,8 @@ void Stream::input_loop() {
             channels.reliable_input = reliable_channel_open_.load(std::memory_order_acquire);
             channels.unreliable_input = unreliable_channel_open_.load(std::memory_order_acquire);
             media_ready = media_ready_.load(std::memory_order_acquire);
-            while (!pending_input_.empty()) {
-                samples.push_back(pending_input_.front());
-                pending_input_.pop_front();
-            }
-            while (!pending_acks_.empty()) {
-                acks.push_back(pending_acks_.front());
-                pending_acks_.pop_front();
-            }
+            input_handoff_.drain(samples);
+            acks.swap(pending_acks_);
         }
         if (!input_transport_) break;
         input_transport_->set_ready(handshake, channels, media_ready);

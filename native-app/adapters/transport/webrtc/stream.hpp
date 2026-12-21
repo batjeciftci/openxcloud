@@ -23,11 +23,13 @@
 
 #include "adapters/protocol/xbox/http.hpp"
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
+#include "adapters/transport/webrtc/input_handoff.hpp"
 #include "adapters/transport/webrtc/input_transport.hpp"
 #include "core/application/control_bootstrap.hpp"
 #include "core/application/input_queue.hpp"
 #include "core/application/media_policy.hpp"
 #include "core/application/network_policy.hpp"
+#include "core/ports/input_port.hpp"
 #include "core/ports/session_auth_port.hpp"
 #include "adapters/transport/webrtc/rtp_recovery.hpp"
 #include "adapters/transport/webrtc/stream_pause_control.hpp"
@@ -73,7 +75,7 @@ struct StreamOptions {
     std::function<void()> on_wake;
 };
 
-class Stream {
+class Stream : public ports::GamepadInputPort {
 public:
     Stream(ports::SessionAuthPort &auth, MediaSink &sink, StreamOptions options = {});
     ~Stream();
@@ -121,7 +123,7 @@ public:
 
     // Single input update path from the controller router to the negotiated input transport.
     // The router already gates paused/menu/PiP states to neutral and resumes live state directly.
-    void set_input_state(const GamepadState pads[4], uint8_t mask);
+    void set_input_state(const GamepadState pads[4], uint8_t mask) override;
 
     StreamStats stats() const;
     const RecoveryStats *recovery_stats() const;
@@ -192,12 +194,12 @@ private:
     mutable std::mutex input_wake_mutex_;
     std::condition_variable input_wake_cv_;
     bool input_wake_pending_ = false;
-    using InputSample = application::QueuedInputSample;
+    using InputSample = InputHandoff::Sample;
     struct PendingAck {
         uint32_t frame_id = 0;
         int64_t received_us = 0;
     };
-    std::deque<InputSample> pending_input_;
+    InputHandoff input_handoff_;
     std::deque<PendingAck> pending_acks_;
     application::ControlBootstrapState control_bootstrap_;
     int64_t control_resolution_retry_us_ = 0;
