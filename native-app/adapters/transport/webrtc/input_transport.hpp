@@ -60,10 +60,15 @@ public:
     static constexpr int64_t kLegacy60FpsDwellUs = 40000;    // 60 fps stream: >2x 60 fps, >1x 30 Hz UI frame
     static constexpr int64_t kLegacyStallCoalesceUs = 100000;  // backpressure duration that counts as a stall
     static constexpr int64_t kLegacyStallRecentUs = 100000;    // keep only recent edges when recovering from a stall
+    // Ack-silent / no-known-RTT fast burst is 5 x 16 ms plus one 100 ms refresh: worst-case
+    // lost-release recovery is 180 ms (asserted <= 200 ms). With a known ack RTT the burst
+    // scales to 2x RTT capped at 500 ms and 32 retries, so worst-case recovery for a release
+    // whose entire fast burst is lost is 32 * 16 ms + 100 ms = 612 ms after its first send.
     static constexpr int64_t kRetransmitIntervalUs = 16000;  // 16 ms V2 fast retry until acked
-    static constexpr uint32_t kInitialFastRetransmits = 5;   // 16 ms retries before ack-silence backoff
+    static constexpr uint32_t kInitialFastRetransmits = 5;   // 16 ms retries without a known ack RTT
+    static constexpr uint32_t kMaxFastRetransmits = 32;      // cap for RTT-scaled fast retry burst
     static constexpr int64_t kMaxFastRetransmitWindowUs = 500000;  // cap for RTT-scaled fast retries
-    static constexpr int64_t kSlowRetransmitIntervalUs = 100000;  // 10 Hz latest-state refresh; lost release recovers <=200 ms
+    static constexpr int64_t kSlowRetransmitIntervalUs = 100000;  // 10 Hz latest-state refresh after fast retries
     static constexpr int64_t kMetadataSettleUs = 8000;       // metadata must precede first report
     static constexpr int64_t kBackpressureRetryUs = 8000;
     static constexpr int64_t kClosedRetryUs = 50000;

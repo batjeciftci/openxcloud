@@ -2108,8 +2108,10 @@ static void test_v2_ack_silence_backoff_and_edges() {
     CHECK_EQ(rd32(fake.last(InputChannel::UnreliableInput), 14), 3u);
     sends++;
 
-    // A late ack retires the latest frame and stops retries; its measured RTT expands the fast
-    // retry window so a high-RTT acking link keeps 16 ms recovery longer than the initial burst.
+    // A late ack retires the latest frame and stops retries. Known-RTT path: 235 ms ack RTT
+    // scales the fast burst to 30 x 16 ms retries (480 ms) before the 100 ms refresh, so a lost
+    // release can take up to 580 ms after its first send (known-RTT bound, not the 180 ms
+    // ack-silent/no-known-RTT bound).
     CHECK(transport.acknowledge(3u, release_at + 235000));
     CHECK(!transport.modern_pending_unacked());
     CHECK_EQ(transport.next_wake_us(release_at + 235000), InputTransport::kNoDeadline);
@@ -2127,8 +2129,8 @@ static void test_v2_ack_silence_backoff_and_edges() {
         adaptive_last = due;
         transport.tick(adaptive_last);
     }
-    CHECK(fast_retries > InputTransport::kInitialFastRetransmits);
-    CHECK(fast_retries <= 32u);
+    CHECK_EQ(fast_retries, 30u);
+    CHECK_EQ(adaptive_last - adaptive_at, 30 * InputTransport::kRetransmitIntervalUs);
     CHECK_EQ(rd32(fake.last(InputChannel::UnreliableInput), 14), 4u);
     CHECK_EQ(transport.next_wake_us(adaptive_last), adaptive_last + InputTransport::kSlowRetransmitIntervalUs);
     const uint64_t backoff_before = transport.stats().retransmits_backed_off;
@@ -2261,9 +2263,9 @@ static void test_v2_injected_loss_recovery() {
         CHECK_EQ(rd32(frame, 48), uint32_t(1u << 12));
     }
 
-    // Dropped release frame survives loss of the fast burst: the bounded slow keepalive must
-    // recover it within the documented latency, and a later lost keepalive recovers in one
-    // slow interval.
+    // Ack-silent / no-known-RTT path: a dropped release frame through all 5 fast 16 ms retries
+    // recovers on the 100 ms refresh at 5 * 16 + 100 = 180 ms (asserted <= 200 ms), and a later
+    // lost keepalive recovers in one 100 ms slow interval.
     {
         FakeSend fake;
         InputTransport transport(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
@@ -2299,7 +2301,8 @@ static void test_v2_injected_loss_recovery() {
 
         const int64_t slow_due = transport.next_wake_us(t);
         CHECK_EQ(slow_due, t + InputTransport::kSlowRetransmitIntervalUs);
-        // Absolute bound: the old 500 ms backoff recovered this lost release only at ~580 ms.
+        // Ack-silent/no-known-RTT bound is exactly 180 ms; the old 500 ms backoff took ~580 ms.
+        CHECK_EQ(slow_due - release_at, int64_t(180000));
         CHECK(slow_due - release_at <= 200000);
         transport.tick(slow_due);
         CHECK_EQ(fake.count(InputChannel::UnreliableInput), delivered + 1);
@@ -2412,6 +2415,62 @@ static void test_v2_injected_loss_recovery() {
     }
 }
 
+static void test_v2_known_rtt_retry_bound() {
+    InputTransportConfig cfg;
+    cfg.modern = true;
+    cfg.version = 10;
+    cfg.reliable_version = 10;
+    auto run_case = [&](int64_t ack_rtt_us, uint32_t expected_retries, int64_t expected_recovery_us) {
+        FakeSend fake;
+        InputTransport transport(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
+        GamepadState pads[4] = {};
+        transport.set_input(pads, 1);
+        transport.set_ready(true, all_channels());
+        transport.tick(1000);
+        const int64_t t0 = 1000 + InputTransport::kMetadataSettleUs;
+        transport.tick(t0);
+        CHECK(transport.acknowledge(1u, t0 + ack_rtt_us));
+        CHECK_EQ(transport.stats().last_ack_rtt_us, ack_rtt_us);
+        const int64_t press_at = t0 + ack_rtt_us + 100000;
+        pads[0] = pad_with_buttons(GamepadButton::kA);
+        transport.set_input(pads, 1, press_at);
+        transport.tick(press_at);
+        const size_t delivered = fake.count(InputChannel::UnreliableInput);
+        CHECK_EQ(delivered, 2u);
+
+        const int64_t release_at = press_at + 100000;
+        pads[0] = GamepadState{};
+        fake.drop_unreliable = 1 + static_cast<int>(expected_retries);
+        transport.set_input(pads, 1, release_at);
+        transport.tick(release_at);
+        CHECK_EQ(fake.count(InputChannel::UnreliableInput), delivered);
+        int64_t t = release_at;
+        for (uint32_t i = 0; i < expected_retries; i++) {
+            const int64_t due = transport.next_wake_us(t);
+            CHECK_EQ(due, t + InputTransport::kRetransmitIntervalUs);
+            t = due;
+            transport.tick(t);
+        }
+        CHECK_EQ(fake.count(InputChannel::UnreliableInput), delivered);
+        CHECK_EQ(fake.drop_unreliable, 0);
+        const int64_t recover_due = transport.next_wake_us(t);
+        CHECK_EQ(recover_due, t + InputTransport::kSlowRetransmitIntervalUs);
+        CHECK_EQ(recover_due - release_at, expected_recovery_us);
+        transport.tick(recover_due);
+        CHECK_EQ(fake.count(InputChannel::UnreliableInput), delivered + 1);
+        const auto frame = fake.last(InputChannel::UnreliableInput);
+        CHECK_EQ(rd32(frame, 14), 3u);
+        CHECK_EQ(frame[20 + 12], uint8_t(2));
+        CHECK_EQ(rd32(frame, 48), uint32_t(0));
+    };
+
+    // Known-RTT bound: 2x RTT, capped at 500 ms, rounded up to 16 ms intervals and capped at
+    // 32 retries. 235 ms RTT -> 30 retries -> 30 * 16 + 100 = 580 ms after release.
+    run_case(235000, 30u, 580000);
+    // >= 250 ms RTT hits the 500 ms burst cap -> 32 retries -> 32 * 16 + 100 = 612 ms.
+    run_case(300000, 32u, 612000);
+}
+
 static void test_repeated_dpad_burst_transports() {
     const uint16_t expected[12] = {
         GamepadButton::kDown, 0, GamepadButton::kDown, 0, GamepadButton::kDown, 0,
@@ -2497,6 +2556,7 @@ int main() {
     test_modern_backpressure_keeps_latest_state_and_edges();
     test_v2_ack_silence_backoff_and_edges();
     test_v2_injected_loss_recovery();
+    test_v2_known_rtt_retry_bound();
     test_repeated_dpad_burst_transports();
     test_registration_and_backpressure();
     test_media_ready_and_bootstrap_order();

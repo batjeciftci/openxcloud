@@ -66,10 +66,11 @@ bool InputTransport::mark_pending_frame_sent(uint32_t frame_id, int64_t now_us) 
     return false;
 }
 
-// Keep fast 16 ms retries long enough to cover a known ack RTT, then back off to a bounded
-// 100 ms latest-state refresh: low idle traffic while a lost final release still recovers fast.
+// Known-RTT fast burst: 2x last ack RTT capped at 500 ms, rounded up to 16 ms intervals and
+// capped at 32 retries. A lost release whose whole fast burst is lost recovers at
+// 32 * 16 + 100 = 612 ms after its first send (e.g. 235 ms RTT -> 30 retries -> 580 ms).
+// Ack-silent / no-known-RTT path: 5 fast retries + 100 ms refresh -> 180 ms worst-case recovery.
 uint32_t InputTransport::fast_retransmit_limit() const {
-    constexpr uint32_t kMaxFastRetransmits = 32;
     if (stats_.reports_acked == 0 || stats_.last_ack_rtt_us <= 0) return kInitialFastRetransmits;
     const int64_t target_us = std::min<int64_t>(
         kMaxFastRetransmitWindowUs,
