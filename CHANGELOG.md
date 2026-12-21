@@ -57,8 +57,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   gap guard. Settings adds manual 3, 2 and 1 Mbit/s caps.
 - Streaming debug logging now emits a compact 1 s stats line while media is active, independent
   of shell overlays and skipped while paused/backgrounded: stream fps/bitrate, input sender
-  sample-to-send delay, ack RTT, retransmits, frames sent/acked, backpressure and pending age,
-  RTP recovery hold durations with recovery/wait-expiry/NACK-exhausted/memory-bound/overdue reasons, and NDL
+  sample-to-send delay, ack RTT, retransmits, frames sent/acked and pending age, RTP recovery
+  hold durations with recovery/wait-expiry/NACK-exhausted/memory-bound/overdue reasons, and NDL
   video/audio feed-call durations with slow-call counts. The existing detailed debug stats log
   includes the same fields.
 - Auto streaming now follows the observed Xbox web profile ceilings instead of a 40 Mbit/s
@@ -68,11 +68,11 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 - Input now negotiates Xbox's V2 transport (`unreliableinput` + `reliableinput` 2.0) by
   default when Local co-op is off, sending transition-counted frames immediately on an
   unordered, zero-retransmit channel with server frame acknowledgements (immediate changed
-  frames, unchanged newest frame retried at 16 ms). V2 unreliable gamepad reports have no
-  client-side bufferedAmount gate and rely on libdatachannel/native queuing like the browser
-  under very long stalls, while legacy `input`, reliable metadata and `control` keep the
-  bounded 1 KiB queued backlog with backpressure retries. This avoids ordered SCTP
-  head-of-line stalls and stale input queuing under packet loss. All active
+  frames, unchanged newest frame retried at 16 ms). No input channel applies a client-side
+  bufferedAmount gate: legacy `input`, reliable metadata, `control` and V2 unreliable reports
+  send while open and rely on libdatachannel/SCTP queuing like the browser under very long
+  stalls; failed or closed sends use the existing closed-channel retry. This avoids ordered
+  SCTP head-of-line stalls and stale input queuing under packet loss. All active
   physical controllers aggregate deterministically into V2 wire slot 0 (buttons OR, triggers
   max, sticks sum clamped, releases recomputed; a sole pad at any local slot maps to slot 0),
   and two or more pads show a shared-Player-1 notice explaining how to enable Local co-op.
@@ -119,16 +119,16 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 - Legacy/co-op ordered input is now event-driven: changed per-pad snapshots (up to four
   physical slots) drain in arrival order immediately without 40/50 ms edge dwell, release
   priority, 8 ms analog cadence, 100 ms stall trim or 500 ms heartbeat timers. Same-edge
-  analog updates coalesce to the newest snapshot, history stays bounded at 64 snapshots, and
-  backpressure retries the pending ordered edge without replaying stale state.
+  analog updates coalesce to the newest snapshot, history stays bounded at 64 snapshots, and a
+  closed-channel send failure retries the pending ordered edge at the existing closed interval
+  without replaying stale state.
 - Gameplay controller input keeps V2 on the plain changed-frame path: every changed edge
   updates the cumulative transition counters/state and sends immediately on the next input
   tick, the unchanged newest unacknowledged frame retries every 16 ms until acknowledged or
-  replaced, and V2 unreliable gamepad reports bypass the client buffer gate so
-  libdatachannel/SCTP queue frames like the browser (accepted residual: a very long stall relies
-  on the native queue to drain). Legacy `input`, reliable metadata and `control` keep the
-  bounded 1 KiB queued backlog with backpressure retries instead of skipping every non-empty
-  buffer. Release-only timers and multi-stage retry backoff are removed so rapid L1/LB presses
+  replaced, and no input channel applies a client-side bufferedAmount gate or bounded 1 KiB
+  queued backlog: open channels always hand messages to libdatachannel/SCTP, which queue
+  frames like the browser (accepted residual: a very long stall relies on the native queue to
+  drain). Release-only timers and multi-stage retry backoff are removed so rapid L1/LB presses
   and camera releases are delivered without artificial delays or collapsed edges; legacy/co-op
   snapshots use the same immediate ordered path, and periodic controller scans no longer reopen
   unchanged non-gamepad input devices while rescanning recreated nodes.
@@ -189,7 +189,7 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   with Local co-op on, streams select legacy per-controller slots. Legacy input now queues
   every button, trigger, and pad-mask edge so quick menu taps cannot collapse to neutral before
   the next input wake; queued snapshots drain in arrival order with bounded history and
-  backpressure retries the pending edge without stale replay.
+  closed-channel retries preserve the pending edge without stale replay.
 
 - Cloud playability is now conservative: static Game Pass membership no longer marks a title as
   streamable on Xbox Cloud Gaming. Titles require an explicit cloud availability flag or account
