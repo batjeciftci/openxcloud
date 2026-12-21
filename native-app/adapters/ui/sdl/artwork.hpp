@@ -55,8 +55,6 @@ public:
     // Allow a key to be requested again (after texture eviction / sign-out).
     void release_image(const std::string &key);
     void clear_images();
-    // Blocking metadata prefetch for the first visible page (real titles before first paint).
-    std::vector<MetaUpdate> prefetch_meta(const std::vector<std::string> &product_ids);
 
     // Main-thread polling helpers.
     std::vector<MetaUpdate> take_meta_updates();
@@ -95,6 +93,8 @@ private:
     std::deque<std::pair<std::string, std::string>> image_queue_;
     std::vector<MetaUpdate> meta_updates_;
     std::vector<ImageResult> image_results_;
+    std::atomic<bool> cache_load_started_{false};
+    bool cache_loaded_ = false;
     bool cache_dirty_ = false;
 };
 

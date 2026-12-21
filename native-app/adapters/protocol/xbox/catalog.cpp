@@ -1,6 +1,8 @@
 #include "adapters/protocol/xbox/catalog.hpp"
 
+#include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
@@ -109,6 +111,60 @@ Result<std::vector<Console>> XboxCatalogClient::list_consoles() {
         LOGW("catalog", "Console list unavailable: %s", e.what());
         return Result<std::vector<Console>>::failure({"catalog.consoles", "catalog.consoles_failed"});
     }
+}
+
+ports::HomeCatalogData XboxCatalogClient::home_catalog(int recent_limit) {
+    ports::HomeCatalogData data;
+    std::optional<Result<std::vector<Game>>> game_pass;
+    std::optional<Result<std::vector<Game>>> owned;
+    std::optional<Result<RecentlyPlayed>> recent;
+    auto failed = [](const std::string &detail) {
+        return Result<std::vector<Game>>::failure(
+            {"catalog.failed", detail.empty() ? "Cloud catalog request failed" : detail});
+    };
+    std::thread game_pass_thread([&] {
+        try {
+            game_pass = list_games(CatalogOffering::GamePass);
+        } catch (const std::exception &e) {
+            game_pass = failed(e.what());
+        } catch (...) {
+            game_pass = failed("Cloud catalog request failed");
+        }
+    });
+    std::thread owned_thread([&] {
+        try {
+            owned = list_games(CatalogOffering::OwnedAndFree);
+        } catch (const std::exception &e) {
+            owned = failed(e.what());
+        } catch (...) {
+            owned = failed("Cloud catalog request failed");
+        }
+    });
+    std::thread recent_thread([&] {
+        try {
+            recent = recently_played(recent_limit);
+        } catch (const std::exception &) {
+            recent = Result<RecentlyPlayed>::failure({"catalog.recent", "catalog.recent_failed"});
+        } catch (...) {
+            recent = Result<RecentlyPlayed>::failure({"catalog.recent", "catalog.recent_failed"});
+        }
+    });
+    game_pass_thread.join();
+    owned_thread.join();
+    recent_thread.join();
+    if (!game_pass || !*game_pass) {
+        data.game_pass_error =
+            game_pass ? game_pass->error() : DomainError{"catalog.failed", "Cloud catalog request failed"};
+        return data;
+    }
+    data.game_pass_ok = true;
+    data.game_pass = **game_pass;
+    if (owned && *owned) {
+        data.owned_and_free_ok = true;
+        data.owned_and_free = **owned;
+    }
+    if (recent && *recent) data.recent = (**recent).entries;
+    return data;
 }
 
 Result<std::string> XboxCatalogClient::wait_text(const GameId &game_id) {

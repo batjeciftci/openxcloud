@@ -45,8 +45,6 @@ ArtService::ArtService(ports::ArtworkPort &artwork, std::string cache_path, size
     : artwork_(artwork), cache_path_(std::move(cache_path)), image_cache_bytes_(image_cache_bytes) {
     size_t slash = cache_path_.find_last_of('/');
     image_dir_ = (slash == std::string::npos ? std::string(".") : cache_path_.substr(0, slash)) + "/art-cache";
-    ensure_dirs(image_dir_);
-    load_cache();
 }
 
 ArtService::~ArtService() { stop(); }
@@ -63,31 +61,44 @@ void ArtService::stop() {
             if (t.joinable()) t.join();
         threads_.clear();
     }
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (cache_dirty_) save_cache_locked();
 }
 
 void ArtService::load_cache() {
+    std::map<std::string, TitleMeta> loaded;
     std::ifstream f(cache_path_);
-    if (!f) return;
-    json j = json::parse(f, nullptr, false);
-    if (!j.is_object()) return;
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (auto it = j.begin(); it != j.end(); ++it) {
-        if (!it.value().is_object()) continue;
-        TitleMeta m;
-        m.product_id = it.key();
-        m.name = it.value().value("n", "");
-        m.tile_url = it.value().value("t", "");
-        m.hero_url = it.value().value("h", "");
-        const bool stale_art = m.tile_url.find("w=480&h=360") != std::string::npos ||
-                               m.hero_url.find("w=500&h=750") != std::string::npos;
-        if (!stale_art && (!m.name.empty() || !m.tile_url.empty())) {
-            cache_[m.product_id] = std::move(m);
-            attempted_meta_.insert(it.key());
+    if (f) {
+        json j = json::parse(f, nullptr, false);
+        if (j.is_object()) {
+            for (auto it = j.begin(); it != j.end(); ++it) {
+                if (!it.value().is_object()) continue;
+                TitleMeta m;
+                m.product_id = it.key();
+                m.name = it.value().value("n", "");
+                m.tile_url = it.value().value("t", "");
+                m.hero_url = it.value().value("h", "");
+                const bool stale_art = m.tile_url.find("w=480&h=360") != std::string::npos ||
+                                       m.hero_url.find("w=500&h=750") != std::string::npos;
+                if (!stale_art && (!m.name.empty() || !m.tile_url.empty()))
+                    loaded[m.product_id] = std::move(m);
+            }
         }
     }
-    LOGI("art", "Loaded %zu cached title metadata entries", cache_.size());
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (auto &[pid, meta] : loaded) {
+        auto existing = cache_.find(pid);
+        if (existing != cache_.end()) continue;
+        cache_[pid] = meta;
+        attempted_meta_.insert(pid);
+        meta_updates_.push_back({pid, std::move(meta)});
+    }
+    // Visible requests queued before the disk cache finished loading are already satisfied.
+    if (!loaded.empty()) {
+        meta_queue_.erase(std::remove_if(meta_queue_.begin(), meta_queue_.end(),
+                                         [&](const std::string &pid) { return cache_.count(pid) != 0; }),
+                          meta_queue_.end());
+    }
+    cache_loaded_ = true;
+    LOGI("art", "Loaded %zu cached title metadata entries", loaded.size());
 }
 
 void ArtService::save_cache_locked() {
@@ -144,36 +155,6 @@ void ArtService::clear_images() {
     image_results_.clear();
 }
 
-std::vector<MetaUpdate> ArtService::prefetch_meta(const std::vector<std::string> &product_ids) {
-    std::vector<MetaUpdate> out;
-    std::vector<std::string> todo;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (const auto &pid : product_ids) {
-            if (pid.empty()) continue;
-            auto cached = cache_.find(pid);
-            if (cached != cache_.end()) {
-                attempted_meta_.insert(pid);
-                out.push_back({pid, cached->second});
-                continue;
-            }
-            if (attempted_meta_.count(pid)) continue;
-            attempted_meta_.insert(pid);
-            todo.push_back(pid);
-        }
-    }
-    if (!todo.empty()) {
-        auto fetched = fetch_meta_for(todo);
-        std::lock_guard<std::mutex> lock(mutex_);
-        for (auto &mu : fetched) {
-            cache_[mu.product_id] = mu.meta;
-            cache_dirty_ = true;
-            out.push_back(std::move(mu));
-        }
-    }
-    return out;
-}
-
 std::vector<MetaUpdate> ArtService::take_meta_updates() {
     std::lock_guard<std::mutex> lock(mutex_);
     std::vector<MetaUpdate> out;
@@ -206,6 +187,13 @@ bool ArtService::did_attempt_meta(const std::string &product_id) const {
 
 void ArtService::loop() {
     using namespace std::chrono_literals;
+    if (!cache_load_started_.exchange(true)) {
+        load_cache();
+        cv_.notify_all();
+    } else {
+        std::unique_lock<std::mutex> lock(mutex_);
+        cv_.wait(lock, [this] { return cache_loaded_ || !running_; });
+    }
     auto last_save = std::chrono::steady_clock::now();
     while (running_) {
         std::vector<std::string> meta_batch;
@@ -234,10 +222,12 @@ void ArtService::loop() {
         auto now = std::chrono::steady_clock::now();
         if (now - last_save > 30s) {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (cache_dirty_) save_cache_locked();
+            if (cache_dirty_ && cache_loaded_) save_cache_locked();
             last_save = now;
         }
     }
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (cache_dirty_ && cache_loaded_) save_cache_locked();
 }
 
 std::vector<MetaUpdate> ArtService::fetch_meta_for(const std::vector<std::string> &ids) {

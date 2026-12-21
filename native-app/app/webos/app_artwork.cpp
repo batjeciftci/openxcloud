@@ -272,11 +272,21 @@ void App::request_visible_art_locked(bool force) {
 }
 
 void App::update_art() {
+    apply_pending_home_refresh();
     auto metas = art_.take_meta_updates();
     auto images = art_.take_image_results();
     if (!images.empty()) {
+        std::set<std::string> visible;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            visible = visible_art_keys_locked();
+        }
         std::lock_guard<std::mutex> lock(art_decode_mutex_);
         for (auto &im : images) {
+            if (!visible.count(im.key)) {
+                art_.release_image(im.key);
+                continue;
+            }
             if (art_decode_in_.size() >= 64) {
                 art_.release_image(art_decode_in_.front().key);
                 art_decode_in_.pop_front();
@@ -355,8 +365,8 @@ void App::update_art() {
         evict_art_locked();
         refresh_art_pointers_locked();
     }
-    request_visible_art_locked(meta_changed);
-    if (decoded || meta_changed) mark_ui_dirty();
+    request_visible_art_locked(meta_changed || !metas.empty());
+    if (decoded || meta_changed || !metas.empty()) mark_ui_dirty();
 }
 
 }  // namespace xs::webos::app_detail

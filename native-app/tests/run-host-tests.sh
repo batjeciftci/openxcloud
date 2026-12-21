@@ -28,6 +28,13 @@ compile application -I . -I core \
     tests/test_application.cpp \
     core/application/catalog_use_case.cpp \
     adapters/ui/sdl/i18n.cpp
+compile startup-cache -I . -I core -pthread \
+    -I third_party/libdatachannel/deps/json/include \
+    tests/test_startup_cache.cpp \
+    core/application/catalog_use_case.cpp \
+    core/application/startup_cache.cpp \
+    adapters/storage/file/startup_cache_store.cpp \
+    adapters/ui/sdl/artwork.cpp
 compile media-sink -I . -I core -I third_party/ss4s/include \
     tests/test_media_sink.cpp
 compile network -I . -I core \
@@ -91,6 +98,7 @@ run_test() {
 }
 run_test model
 run_test application
+run_test startup-cache
 run_test media-sink
 run_test network
 run_test update

@@ -22,7 +22,7 @@ ports::DiagnosticState App::build_diagnostics_state() {
     };
     st.screen = screen_name(screen_);
     st.busy = screen_ == Screen::Busy;
-    st.loading = st.busy;
+    st.loading = st.busy || startup_refreshing_;
     if (st.busy) {
         st.busy_title = busy_title_;
         st.busy_detail = busy_detail_;

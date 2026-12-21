@@ -68,6 +68,7 @@
 #include "core/application/stream_profile.hpp"
 #include "core/application/settings.hpp"
 #include "core/application/sign_in_use_case.hpp"
+#include "core/application/startup_cache.hpp"
 #include "core/application/toast.hpp"
 #include "core/application/ui_automation.hpp"
 #include "core/application/update_check.hpp"
@@ -246,6 +247,19 @@ private:
     std::string effective_locale() const;
     StreamOptions make_stream_options(bool console);
     void job_home();
+    void job_startup_refresh(std::chrono::steady_clock::time_point startup_started, std::string cached_picture_url);
+    void job_fetch_avatar(std::string picture_url);
+    std::string fetch_gamerpic(const std::string &picture_url);
+    void publish_home_locked(const PlayerProfile &p, const std::vector<Game> &titles,
+                             const std::vector<Console> &consoles, bool initial,
+                             const std::string *avatar);
+    void clear_account_state_locked();
+    void save_startup_cache(const PlayerProfile &p, const std::vector<Game> &titles,
+                            const std::vector<Console> &consoles);
+    void handle_startup_refresh_failure(application::StartupRefreshOutcome outcome, bool cached_home_visible);
+    void apply_pending_home_refresh();
+    void start_startup_background(std::function<void()> task);
+    void stop_startup_background();
     void abort_started_session();
     void finish_stream_start(bool cloud, const ConsoleId &console_id, const std::string &desc);
     void job_connect_cloud(const Game &t);
@@ -281,6 +295,18 @@ private:
     std::string platform_release_;
     std::string current_version_;
     std::thread worker_;
+    std::thread startup_bg_thread_;
+    std::mutex startup_bg_mutex_;
+    std::atomic<bool> startup_bg_cancel_{false};
+    struct PendingHomeRefresh {
+        PlayerProfile profile;
+        std::vector<Game> titles;
+        std::vector<Console> consoles;
+        bool valid = false;
+    };
+    std::mutex startup_pending_mutex_;
+    PendingHomeRefresh startup_pending_;
+    bool startup_refreshing_ = false;
     std::atomic<bool> job_finished_{true};
     std::atomic<bool> ui_dirty_{true};
     std::thread update_thread_;

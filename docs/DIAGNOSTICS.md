@@ -78,6 +78,8 @@ the webOS capture service for `--mode full`; a `.bmp` path keeps the raw readbac
 - `screen`: `signin`, `busy`, `home`, `library`, `consoles`, `settings`, `pair`, `streaming`,
   `error`; `modal`: `none`, `home_quit`, `guide`, `profile`, `profile_sign_out`,
   `settings_sign_out`, `settings_restore_defaults`, update dialogs, pair/stream dialogs.
+  `loading` is true while Busy or while a warm-start cached Home is refreshing in the
+  background.
 - `focus`: `{path, kind, id, label}` for header, cards, filters, search/keyboard, rows,
   categories, menu/dialog buttons. Header paths are `<screen>/header/<id>`; Library paths use
   `library/search/...`, `library/filters/filter:<slug>`, `library/grid/title:<gameId>`.

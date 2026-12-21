@@ -315,6 +315,7 @@ void App::shutdown() {
         if (stream_) stream_->cancel();
     }
     finish_worker();
+    stop_startup_background();
     update_port_.cancel();
     if (update_thread_.joinable()) update_thread_.join();
     stop_stream();
