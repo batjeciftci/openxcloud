@@ -15,14 +15,17 @@ void App::art_decode_loop() {
         if (!job.ok || job.bytes.empty()) continue;
         ui::DecodedImage im = ui::decode_image(job.bytes);
         if (im.rgba.empty()) continue;
-        std::lock_guard<std::mutex> lock(art_decode_mutex_);
-        // Main thread uploads one texture per frame; bound the decoded backlog on legacy TVs.
-        if (art_decode_out_.size() >= 12) {
-            art_.release_image(art_decode_out_.front().key);
-            art_decode_out_.pop_front();
-            art_req_dirty_ = true;
+        {
+            std::lock_guard<std::mutex> lock(art_decode_mutex_);
+            // Main thread uploads one texture per frame; bound the decoded backlog on legacy TVs.
+            if (art_decode_out_.size() >= 12) {
+                art_.release_image(art_decode_out_.front().key);
+                art_decode_out_.pop_front();
+                art_req_dirty_ = true;
+            }
+            art_decode_out_.push_back({job.key, im.width, im.height, std::move(im.rgba)});
         }
-        art_decode_out_.push_back({job.key, im.width, im.height, std::move(im.rgba)});
+        wake_ui();
     }
 }
 
@@ -353,6 +356,7 @@ void App::update_art() {
         refresh_art_pointers_locked();
     }
     request_visible_art_locked(meta_changed);
+    if (decoded || meta_changed) mark_ui_dirty();
 }
 
 }  // namespace xs::webos::app_detail

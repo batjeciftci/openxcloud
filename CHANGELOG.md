@@ -79,6 +79,13 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Fixed
 
+- Shell screens, Guide/Profile overlays, confirm/update dialogs, toasts and PiP now repaint
+  only when visible state changes or an animation is active (spinners, sign-in countdown,
+  stream HUD/log refresh, toast expiry); input still wakes the main loop immediately and idle
+  polling drops to 10 Hz. Rounded rectangles, pills and cards now use cached corner masks with
+  solid fills instead of allocating and uploading a full-size coverage texture per shape size,
+  removing Guide-open and focus-change texture stalls while preserving anti-aliasing and exact
+  720p/1080p preview output.
 - Xbox 360/XInput receivers handled by xpad now map `BTN_NORTH`/`BTN_WEST`
   (`BTN_X`/`BTN_Y`) to X/Y instead of the positional PlayStation/Nintendo order; the layout is
   selected from evdev capabilities and axis ranges, so hid-generic pads and PlayStation

@@ -45,7 +45,9 @@ bool App::toast_visible_locked() const {
 
 void App::update_toast_clock() {
     std::lock_guard<std::mutex> lock(m_);
+    const size_t before = toasts_.entries().size();
     toasts_.advance(clock_.monotonic_ms(), toast_visible_locked());
+    if (toasts_.entries().size() != before) mark_ui_dirty();
 }
 
 void App::close_update_dialog_locked() {
@@ -99,10 +101,13 @@ void App::start_update_check(bool automatic) {
             result.error_code = "update.exception";
             result.info.current_version = current_version_;
         }
-        std::lock_guard<std::mutex> lock(update_mutex_);
-        update_result_ = result;
-        update_result_auto_ = automatic;
-        update_result_ready_ = true;
+        {
+            std::lock_guard<std::mutex> lock(update_mutex_);
+            update_result_ = result;
+            update_result_auto_ = automatic;
+            update_result_ready_ = true;
+        }
+        wake_ui();
     });
 }
 
@@ -117,6 +122,7 @@ void App::start_manual_update_check() {
         update_dialog_url_.clear();
         running = update_check_running_.load();
     }
+    mark_ui_dirty();
     if (!running) start_update_check(false);
 }
 
@@ -143,13 +149,17 @@ void App::poll_update_check() {
     std::lock_guard<std::mutex> lock(m_);
     if (manual_check_pending_) {
         manual_check_pending_ = false;
-        if (screen_ == Screen::Settings) apply_update_result_dialog_locked(result);
+        if (screen_ == Screen::Settings) {
+            apply_update_result_dialog_locked(result);
+            mark_ui_dirty();
+        }
         return;
     }
     if (auto_origin && result.available() && auto_notified_version_ != result.info.latest_version) {
         auto_notified_version_ = result.info.latest_version;
         const std::string text = i18n::tr_format("Update {version} available", result.info.latest_version);
         toasts_.push("update:" + result.info.latest_version, text, clock_.monotonic_ms());
+        mark_ui_dirty();
     }
 }
 

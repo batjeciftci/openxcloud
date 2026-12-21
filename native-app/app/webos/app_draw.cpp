@@ -55,12 +55,12 @@ void App::draw(App::Screen screen, double t) {
         return;
     }
     drew_stream_menu_ = false;
-    ui_.begin_frame();
     if (screen == Screen::Streaming) {
         // Transparent: the hardware video plane is underneath. Only needs drawing once.
         int idle = stream_ ? stream_->idle_kick_seconds() : 0;
         if (idle) {
             if (idle != drew_idle_ || pending_ui_screenshot_) {
+                ui_.begin_frame();
                 screens::idle_warning(ui_, idle);
                 screens::preview_watermark(ui_);
                 capture_pending_ui_screenshot(screen);
@@ -87,6 +87,7 @@ void App::draw(App::Screen screen, double t) {
             bool stall_hint = !active_hint && stall_hint_shown_ && now < stall_hint_until_;
             if (active_hint || stall_hint) {
                 if (!drew_stream_hint_ || drew_stall_hint_ != stall_hint || pending_ui_screenshot_) {
+                    ui_.begin_frame();
                     ui_.clear({0, 0, 0, 0});
                     screens::stream_hint(ui_, stall_hint
                                                   ? i18n::tr("Connection stalls detected. Try a lower bitrate in Settings.")
@@ -101,6 +102,7 @@ void App::draw(App::Screen screen, double t) {
                 return;
             }
             if (drew_stream_hint_) {
+                ui_.begin_frame();
                 ui_.clear({0, 0, 0, 0});
                 screens::preview_watermark(ui_);
                 capture_pending_ui_screenshot(screen);
@@ -111,6 +113,7 @@ void App::draw(App::Screen screen, double t) {
                 return;
             }
             if (drew_hud_ || drew_log_) {
+                ui_.begin_frame();
                 ui_.clear({0, 0, 0, 0});
                 screens::preview_watermark(ui_);
                 capture_pending_ui_screenshot(screen);
@@ -122,6 +125,7 @@ void App::draw(App::Screen screen, double t) {
                 return;
             }
             if (pending_ui_screenshot_) {
+                ui_.begin_frame();
                 ui_.clear({0, 0, 0, 0});
                 screens::preview_watermark(ui_);
                 capture_pending_ui_screenshot(screen);
@@ -132,6 +136,7 @@ void App::draw(App::Screen screen, double t) {
                 return;
             }
             if (!drew_transparent_) {
+                ui_.begin_frame();
                 ui_.clear({0, 0, 0, 0});
                 screens::preview_watermark(ui_);
                 SDL_RenderPresent(ui_.renderer());
@@ -157,6 +162,7 @@ void App::draw(App::Screen screen, double t) {
         bool logs_changed = want_logs && logs != drawn_log_lines_;
         bool clearing = drew_stream_hint_ || (drew_hud_ && !want_hud) || (drew_log_ && !want_logs);
         if (hud_changed || logs_changed || clearing || (!drew_hud_ && !drew_log_) || pending_ui_screenshot_) {
+            ui_.begin_frame();
             ui_.clear({0, 0, 0, 0});
             if (want_hud && !hud_lines_.empty()) screens::hud(ui_, hud_lines_);
             if (want_logs && !logs.empty()) screens::log_overlay(ui_, logs);
@@ -173,6 +179,7 @@ void App::draw(App::Screen screen, double t) {
         return;
     }
     drew_transparent_ = false;
+    ui_.begin_frame();
     std::unique_lock<std::mutex> lock(m_);
     bool pip_active = session_overlay_ && stream_ != nullptr;
     bool pip_live = pip_live_;

@@ -70,18 +70,30 @@ int main(int argc, char *argv[]) {
             if (app_ptr) app_ptr->panic();
         };
         hooks.inject = [vi](const application::UiAct &act) -> bool {
+            bool queued = false;
             switch (act.kind) {
                 case application::UiActKind::Tab:
-                    return vi->enqueue_semantic_click(screens::hit::kTabBase + act.index);
+                    queued = vi->enqueue_semantic_click(screens::hit::kTabBase + act.index);
+                    break;
                 case application::UiActKind::Filter:
-                    return vi->enqueue_semantic_click(screens::hit::kFilterBase + act.index);
+                    queued = vi->enqueue_semantic_click(screens::hit::kFilterBase + act.index);
+                    break;
                 case application::UiActKind::PointerMove:
-                    return vi->enqueue_pointer_move(act.x, act.y);
+                    queued = vi->enqueue_pointer_move(act.x, act.y);
+                    break;
                 case application::UiActKind::PointerClick:
-                    return vi->enqueue_pointer_click(act.x, act.y);
+                    queued = vi->enqueue_pointer_click(act.x, act.y);
+                    break;
                 default:
-                    return vi->enqueue_remote(application::to_ui_action(act.kind));
+                    queued = vi->enqueue_remote(application::to_ui_action(act.kind));
+                    break;
             }
+            if (queued) {
+                SDL_Event wake{};
+                wake.type = SDL_USEREVENT;
+                SDL_PushEvent(&wake);
+            }
+            return queued;
         };
         hooks.clear_input = [vi]() { vi->clear(); };
         diagnostics = std::make_unique<diagnostics::LocalDiagnostics>(std::move(opts), std::move(hooks));

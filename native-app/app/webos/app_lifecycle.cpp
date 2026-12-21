@@ -1,5 +1,7 @@
 #include "app/webos/app_webos.hpp"
 
+#include "core/application/frame_policy.hpp"
+
 namespace xs::webos::app_detail {
 
 App::App(ports::AuthPort &auth, ports::ConsoleControlPort &console_control, application::SignInUseCase &sign_in, application::CatalogUseCase &catalog, application::SessionUseCase &session_use_case, StreamSessionAdapter &stream_adapter, ports::StoragePort &storage, ports::ClockPort &clock, ports::WindowPort &window, ports::HttpPort &http, ports::ArtworkPort &artwork, ports::MediaSinkPort &sink, ports::UpdatePort &update_port, ui::Ui &ui, diagnostics::LocalDiagnostics *diagnostics, VirtualInputSource *virtual_input, std::string platform_release, std::string current_version)
@@ -46,6 +48,36 @@ const char *App::screen_id(App::Screen s) {
     return "unknown";
 }
 
+void App::wake_ui() {
+    mark_ui_dirty();
+    SDL_Event wake{};
+    wake.type = SDL_USEREVENT;
+    SDL_PushEvent(&wake);
+}
+
+bool App::shell_animating_locked(Screen s) const {
+    switch (s) {
+        case Screen::SignIn:
+            // Spinner while requesting/confirming the code; a code + error is fully static.
+            return signin_.error.empty() || signin_.code.empty();
+        case Screen::Busy:
+            return true;
+        case Screen::Pair:
+            return pair_state_.scanning || pair_state_.busy;
+        case Screen::Settings:
+            return update_dialog_ == screens::update_dialog::kChecking;
+        default:
+            return false;
+    }
+}
+
+int64_t App::toast_remaining_ms_locked() const {
+    if (!toast_visible_locked() || toasts_.empty()) return -1;
+    int64_t remaining = toasts_.entries().front().remaining_ms;
+    for (const auto &entry : toasts_.entries()) remaining = std::min(remaining, entry.remaining_ms);
+    return std::max<int64_t>(0, remaining);
+}
+
 // Sign in if needed, then load the profile and consoles and show the start screen.
 void App::load_home() {
     run([this] { job_home(); }, sign_in_.has_session() ? "Loading your profile" : "");
@@ -71,24 +103,38 @@ void App::panic() {
     }
     if (diagnostics_) diagnostics_->record_event({"marker", "panic", "released input and stopped active session"});
     LOGW("main", "Diagnostics panic: automation stopped");
+    wake_ui();
 }
 
 // One pass of the main loop: input, stream housekeeping, drawing. False when the app should exit.
 bool App::tick(double t) {
     if (diagnostics_) diagnostics_->poll();
-    bool streaming_screen = current() == Screen::Streaming;
-    if (streaming_screen != cloudgame_on_) {
-        window_.set_gamepad_exclusive(streaming_screen);
-        cloudgame_on_ = streaming_screen;
+    const Screen screen_before_wait = current();
+    const bool streaming_before_wait = screen_before_wait == Screen::Streaming;
+    if (streaming_before_wait != cloudgame_on_) {
+        window_.set_gamepad_exclusive(streaming_before_wait);
+        cloudgame_on_ = streaming_before_wait;
     }
     const auto wait_started = std::chrono::steady_clock::now();
-    const bool menu_overlay = streaming_screen && menu_open_;
-    const bool fast_tick = !app_backgrounded_ &&
-                           ((streaming_screen && !menu_overlay) || remote_pad_.pending() ||
-                            (virtual_input_ && virtual_input_->pending() != 0));
-    const int wait_ms = app_backgrounded_ ? 100 : (fast_tick ? 4 : 16);
+    application::FrameWaitInputs wait_inputs;
+    wait_inputs.backgrounded = app_backgrounded_;
+    wait_inputs.dirty = ui_dirty_.load(std::memory_order_acquire) || pending_ui_screenshot_ ||
+                        rejected_.load() || (after_cancel_.load() && job_finished_.load());
+    wait_inputs.streaming = streaming_before_wait;
+    wait_inputs.pending_input = remote_pad_.pending() || (virtual_input_ && virtual_input_->pending() != 0);
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        wait_inputs.stream_menu_open = screen_ == Screen::Streaming && menu_open_;
+        wait_inputs.session_overlay = screen_ != Screen::Streaming && session_overlay_ && stream_ != nullptr;
+        wait_inputs.animating = shell_animating_locked(screen_);
+        wait_inputs.toast_remaining_ms = toast_remaining_ms_locked();
+    }
+    {
+        std::lock_guard<std::mutex> lock(art_decode_mutex_);
+        if (!art_decode_out_.empty()) wait_inputs.animating = true;
+    }
     SDL_Event e;
-    const int wait_result = SDL_WaitEventTimeout(&e, wait_ms);
+    const int wait_result = SDL_WaitEventTimeout(&e, application::frame_wait_ms(wait_inputs));
     t += std::chrono::duration<double>(std::chrono::steady_clock::now() - wait_started).count();
     if (wait_result > 0 && !handle_sdl_event(e)) return false;
     while (SDL_PollEvent(&e))
@@ -106,9 +152,11 @@ bool App::tick(double t) {
         pip_live_ = false;
         sink_.set_background(true);
         session_use_case_.set_background(true);
+        mark_ui_dirty();
         LOGW("main", "NDL video plane cannot resize; pausing stream while browsing");
     }
-    bool in_stream = current() == Screen::Streaming;
+    const Screen in_stream_screen = current();
+    bool in_stream = in_stream_screen == Screen::Streaming;
     bool over_session = !in_stream && session_overlay_ && stream_;
     if (in_stream || over_session) {
         if (in_stream) flush_releases();
@@ -121,7 +169,17 @@ bool App::tick(double t) {
     update_toast_clock();
     if (current() != Screen::Streaming) update_art();
     refresh_input_live();
-    draw(current(), t);
+    Screen screen = Screen::Busy;
+    bool animating = false;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        screen = screen_;
+        animating = shell_animating_locked(screen);
+    }
+    const bool dirty = ui_dirty_.exchange(false, std::memory_order_acq_rel);
+    const bool draw_now = screen == Screen::Streaming || dirty || animating || pending_ui_screenshot_ ||
+                          rejected_.load() || (after_cancel_.load() && job_finished_.load());
+    if (draw_now) draw(screen, t);
     if (diagnostics_) {
         Screen cur = current();
         std::string sid = screen_id(cur);
@@ -167,6 +225,7 @@ void App::set_app_background(bool background) {
             sink_.set_background(true);
             session_use_case_.set_background(true);
         }
+        mark_ui_dirty();
         LOGI("main", "App entered background");
         return;
     }
@@ -188,6 +247,7 @@ void App::set_app_background(bool background) {
         sink_.set_background(false);
         session_use_case_.set_background(false);
     }
+    mark_ui_dirty();
     LOGI("main", "App entered foreground");
 }
 
@@ -209,6 +269,7 @@ void App::on_stream_created(Stream *stream) {
         input_router_.set_stream_sink({});
     }
     refresh_input_live();
+    wake_ui();
 }
 
 void App::request_refresh() { last_refresh_ms_ = clock_.monotonic_ms() - 60000; }
@@ -222,16 +283,16 @@ void App::start_gamepads() {
         if (update.presence_changed) {
             LOGI("input", "Gamepad %d %s (%s)", index, present ? "connected" : "disconnected", name.c_str());
         }
-        if (!update.ui_actions.empty()) {
-            // evdev callbacks run off the main thread; wake SDL_WaitEventTimeout so menu
-            // navigation is processed on the next vsync instead of waiting for a poll tick.
-            SDL_Event wake{};
-            wake.type = SDL_USEREVENT;
-            SDL_PushEvent(&wake);
-        }
+        bool wake = !update.ui_actions.empty() || update.presence_changed;
         if (present && (raw.buttons || raw.lx || raw.ly || raw.rx || raw.ry || raw.lt || raw.rt)) {
-            last_input_pad_.store(true);
-            last_input_ps_.store(ps);
+            const bool was_pad = last_input_pad_.exchange(true);
+            const bool was_ps = last_input_ps_.exchange(ps);
+            if (!was_pad || was_ps != ps) wake = true;
+        }
+        if (wake) {
+            // evdev callbacks run off the main thread; wake SDL_WaitEventTimeout so menu,
+            // pointer hints and presence changes are processed on the next vsync.
+            wake_ui();
         }
     });
 }
@@ -280,6 +341,7 @@ bool App::handle_sdl_event(const SDL_Event &e) {
         if (cursor_shown_) {
             SDL_ShowCursor(SDL_DISABLE);
             cursor_shown_ = false;
+            mark_ui_dirty();
         }
         return true;
     }
@@ -300,7 +362,7 @@ bool App::handle_sdl_event(const SDL_Event &e) {
     }
     if (e.type != SDL_KEYDOWN) return true;
     clear_pointer_hover();
-    last_input_pad_ = false;
+    if (last_input_pad_.exchange(false)) mark_ui_dirty();
     last_input_ps_ = false;
     LOGI("input", "Key scancode %d", e.key.keysym.scancode);
     on_key(remote::classify(e.key));
@@ -313,9 +375,12 @@ App::Screen App::current() {
 }
 
 void App::set_screen(App::Screen s) {
-    std::lock_guard<std::mutex> lock(m_);
-    screen_ = s;
-    normalize_shell_focus_locked();
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        screen_ = s;
+        normalize_shell_focus_locked();
+    }
+    wake_ui();
 }
 
 // Starts `job` on the worker thread (after the previous one), showing a busy screen titled
@@ -334,6 +399,7 @@ void App::run(std::function<void()> job, const std::string &busy_title, bool sto
         }
     }
     job_finished_ = false;
+    wake_ui();
     worker_ = std::thread([this, job = std::move(job)] {
         try {
             job();
@@ -349,10 +415,12 @@ void App::run(std::function<void()> job, const std::string &busy_title, bool sto
             show_error(title, e.what());
         }
         job_finished_ = true;
+        wake_ui();
     });
 }
 
 void App::on_key(UiAction k) {
+    mark_ui_dirty();
     switch (current()) {
         case Screen::SignIn:
             if (k == UiAction::Back || k == UiAction::Exit) quit_ = true;
@@ -466,6 +534,7 @@ void App::stream_key(const SDL_KeyboardEvent &k, bool down) {
         stream_confirm_ = 0;
         stream_dialog_focus_ = 1;
         refresh_input_live_locked();
+        mark_ui_dirty();
         return;
     }
     uint16_t bit = remote::pad_button(k.keysym.scancode);
@@ -555,6 +624,7 @@ void App::maybe_refresh() {
             LOGW("main", "Cloud catalog refresh failed: %s", catalog_error.c_str());
         }
         job_finished_ = true;
+        wake_ui();
     });
 }
 
@@ -567,6 +637,7 @@ void App::show_error(const std::string &title, const std::string &msg, const cha
         err_show_log_ = busy_show_log_;
         screen_ = Screen::Error;
     }
+    wake_ui();
     if (diagnostics_) diagnostics_->record_event({"error", title, msg});
 }
 
@@ -576,10 +647,13 @@ void App::set_failure_title(const std::string &title) {
 }
 
 void App::set_busy(const std::string &title, const std::string &detail) {
-    std::lock_guard<std::mutex> lock(m_);
-    busy_title_ = title;
-    busy_detail_ = detail;
-    screen_ = Screen::Busy;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        busy_title_ = title;
+        busy_detail_ = detail;
+        screen_ = Screen::Busy;
+    }
+    wake_ui();
 }
 
 void App::finish_worker() {

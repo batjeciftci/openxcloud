@@ -34,6 +34,7 @@ void App::enter_pip_browse() {
     screens::PipRect r = screens::pip_rect(ui_);
     lock.unlock();
     set_ndl_display_rect(r);
+    wake_ui();
     LOGI("main", "Session moved to PiP %dx%d at %d,%d; browsing UI", r.w, r.h, r.x, r.y);
 }
 
@@ -76,6 +77,7 @@ void App::resume_session() {
     } else {
         LOGI("main", "Resumed background session");
     }
+    wake_ui();
 }
 
 // Same-target requests resume the live session without a Busy screen, worker or new backend
@@ -255,6 +257,7 @@ void App::job_home() {
             signin_ = {};
             screen_ = Screen::SignIn;
         }
+        wake_ui();
         while (!sign_in_.has_session()) {
             auto signed_in = sign_in_.sign_in(
                 [this](const SignInRequest &request) {
@@ -470,6 +473,7 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
             refresh_input_live_locked();
         }
     }
+    wake_ui();
     if (cancelled) {
         abort_started_session();
         throw Stream::Cancelled();
@@ -605,6 +609,7 @@ void App::maybe_controller_menu() {
         stream_confirm_ = 0;
         stream_dialog_focus_ = 1;
         refresh_input_live_locked();
+        mark_ui_dirty();
         LOGI("input", "Controller Guide long-press: opening native stream menu");
     }
 }
@@ -689,6 +694,7 @@ void App::stop_stream() {
     app_paused_stream_ = false;
     session_use_case_.stop();
     sink_.close();
+    wake_ui();
 }
 
 }  // namespace xs::webos::app_detail

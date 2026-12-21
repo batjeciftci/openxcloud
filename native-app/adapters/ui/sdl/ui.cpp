@@ -32,7 +32,7 @@ namespace xs::ui {
 
 namespace {
 constexpr size_t kCacheMax = 256;    // rendered strings kept as textures
-constexpr size_t kShapeMax = 220;    // rounded rectangles / rings kept as textures
+constexpr size_t kCornerMax = 48;    // rounded-rect corner masks kept as textures
 constexpr size_t kGradientMax = 48;  // cached 1-D gradients
 
 inline std::string text_key(int size, Weight w, int tracking_px, const std::string &s) {
@@ -177,7 +177,8 @@ Ui::Ui(SDL_Renderer *renderer, const std::vector<std::string> &font_dirs) : ren_
 
 Ui::~Ui() {
     for (auto &[key, c] : cache_) SDL_DestroyTexture(c.tex);
-    for (auto &[key, e] : shapes_) SDL_DestroyTexture(e.tex);
+    for (auto &[key, e] : corners_)
+        for (SDL_Texture *t : e.tex) SDL_DestroyTexture(t);
     for (auto &[key, t] : glyphs_) SDL_DestroyTexture(t);
     for (auto &[key, t] : icons_) SDL_DestroyTexture(t);
     for (auto &[key, t] : gradients_) SDL_DestroyTexture(t);
@@ -219,35 +220,51 @@ void Ui::fill_px(int px, int py, int pw, int ph, Color c) {
     SDL_RenderFillRectF(ren_, &r);
 }
 
-// Anti-aliased white coverage mask, in output pixels: a rounded rect pw x ph with corner radius pr.
-SDL_Texture *Ui::shape(int pw, int ph, int pr) {
-    uint64_t key = (uint64_t(pw & 0xFFFF) << 48) | (uint64_t(ph & 0xFFFF) << 32) |
-                   (uint64_t(pr & 0xFFFF) << 16);
-    if (auto it = shapes_.find(key); it != shapes_.end()) {
-        shape_lru_.splice(shape_lru_.begin(), shape_lru_, it->second.lru);
-        return it->second.tex;
+// Anti-aliased corner coverage mask cached by effective radius (in half-pixel units). Only the
+// corner box is rasterised; straight edges and the interior are solid fills in rounded().
+Ui::CornerEntry *Ui::corner_entry(double radius_px, int extent) {
+    const int key = static_cast<int>(std::lround(radius_px * 2.0));
+    if (auto it = corners_.find(key); it != corners_.end()) {
+        corner_lru_.splice(corner_lru_.begin(), corner_lru_, it->second.lru);
+        return &it->second;
     }
-    if (shapes_.size() >= kShapeMax && !shape_lru_.empty()) {
-        auto old = shapes_.find(shape_lru_.back());
-        if (old != shapes_.end()) {
-            SDL_DestroyTexture(old->second.tex);
-            shapes_.erase(old);
+    if (corners_.size() >= kCornerMax && !corner_lru_.empty()) {
+        auto old = corners_.find(corner_lru_.back());
+        if (old != corners_.end()) {
+            for (SDL_Texture *t : old->second.tex) SDL_DestroyTexture(t);
+            corners_.erase(old);
         }
-        shape_lru_.pop_back();
+        corner_lru_.pop_back();
     }
-    const int W = pw, H = ph;
-    std::vector<uint32_t> px(static_cast<size_t>(W) * H);
-    fill_rounded_rect_mask(px.data(), W, H, pr);
-    SDL_Texture *t = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, W, H);
-    if (!t) return nullptr;
-    if (SDL_UpdateTexture(t, nullptr, px.data(), W * 4) != 0) {
-        SDL_DestroyTexture(t);
+    const size_t count = static_cast<size_t>(extent) * extent;
+    std::vector<uint32_t> corner(count), px(count);
+    fill_rounded_corner_mask(corner.data(), extent, radius_px);
+    CornerEntry entry;
+    bool ok = true;
+    for (int which = 0; which < 4 && ok; which++) {
+        for (int y = 0; y < extent; y++)
+            for (int x = 0; x < extent; x++) {
+                const int sx = (which & 1) ? extent - 1 - x : x;
+                const int sy = (which & 2) ? extent - 1 - y : y;
+                px[static_cast<size_t>(y) * extent + x] = corner[static_cast<size_t>(sy) * extent + sx];
+            }
+        SDL_Texture *t = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, extent, extent);
+        if (!t || SDL_UpdateTexture(t, nullptr, px.data(), extent * 4) != 0) {
+            if (t) SDL_DestroyTexture(t);
+            ok = false;
+            break;
+        }
+        SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+        entry.tex[which] = t;
+    }
+    if (!ok) {
+        for (SDL_Texture *t : entry.tex) SDL_DestroyTexture(t);
         return nullptr;
     }
-    SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
-    shape_lru_.push_front(key);
-    shapes_[key] = ShapeEntry{t, shape_lru_.begin()};
-    return t;
+    corner_lru_.push_front(key);
+    CornerEntry &stored = corners_.emplace(key, entry).first->second;
+    stored.lru = corner_lru_.begin();
+    return &stored;
 }
 
 void Ui::draw_shape(SDL_Texture *t, const SDL_FRect &dst, Color c) {
@@ -367,9 +384,38 @@ void Ui::glyph(Glyph g, int cx, int cy, int size, Color c) {
 void Ui::rounded(int x, int y, int w, int h, int r, Color c) {
     SDL_FRect d = snap(x, y, w, h);
     float sc = k();
-    int pw = static_cast<int>(std::lround(d.w * sc)), ph = static_cast<int>(std::lround(d.h * sc));
+    const int pw = static_cast<int>(std::lround(d.w * sc)), ph = static_cast<int>(std::lround(d.h * sc));
     if (pw <= 0 || ph <= 0) return;
-    draw_shape(shape(pw, ph, static_cast<int>(std::lround(r * sc))), d, c);
+    const int px0 = static_cast<int>(std::lround(d.x * sc)), py0 = static_cast<int>(std::lround(d.y * sc));
+    const int pr = static_cast<int>(std::lround(r * sc));
+    const double radius = rounded_effective_radius(pw, ph, pr);
+    const int extent = rounded_corner_extent(pw, ph, pr);
+    if (extent <= 0) {
+        fill_px(px0, py0, pw, ph, c);
+        return;
+    }
+    CornerEntry *entry = corner_entry(radius, extent);
+    if (entry) {
+        const float inv = 1.0f / sc;
+        const SDL_FRect tl{px0 * inv, py0 * inv, extent * inv, extent * inv};
+        const SDL_FRect tr{(px0 + pw - extent) * inv, py0 * inv, extent * inv, extent * inv};
+        const SDL_FRect bl{px0 * inv, (py0 + ph - extent) * inv, extent * inv, extent * inv};
+        const SDL_FRect br{(px0 + pw - extent) * inv, (py0 + ph - extent) * inv, extent * inv, extent * inv};
+        draw_shape(entry->tex[0], tl, c);
+        draw_shape(entry->tex[1], tr, c);
+        draw_shape(entry->tex[2], bl, c);
+        draw_shape(entry->tex[3], br, c);
+    }
+    const int mid_w = pw - 2 * extent, mid_h = ph - 2 * extent;
+    if (mid_w > 0) {
+        fill_px(px0 + extent, py0, mid_w, extent, c);
+        fill_px(px0 + extent, py0 + ph - extent, mid_w, extent, c);
+    }
+    if (mid_h > 0) {
+        fill_px(px0, py0 + extent, extent, mid_h, c);
+        fill_px(px0 + pw - extent, py0 + extent, extent, mid_h, c);
+    }
+    if (mid_w > 0 && mid_h > 0) fill_px(px0 + extent, py0 + extent, mid_w, mid_h, c);
 }
 
 DecodedImage decode_image(const std::string &bytes) {
