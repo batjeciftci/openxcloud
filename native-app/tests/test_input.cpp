@@ -10,6 +10,7 @@
 #include "adapters/input/controller/controller_input_router.hpp"
 #include "adapters/input/evdev/evdev_mapping.hpp"
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
+#include "adapters/transport/webrtc/input_handoff.hpp"
 #include "adapters/transport/webrtc/input_transport.hpp"
 #include "core/application/controller_input.hpp"
 #include "core/application/input_queue.hpp"
@@ -1629,11 +1630,12 @@ static void test_legacy_edge_queue() {
     transport.tick(200000);
     CHECK_EQ(fake.count(InputChannel::Input), 3u);
     CHECK_EQ(rd16(fake.last(InputChannel::Input), 16), uint16_t(GamepadButton::kA));
+    // The release edge bypasses the legacy dwell so the button does not stay held on the wire.
     transport.tick(200000 + InputTransport::kLegacyStateDwellUs - 1000);
-    CHECK_EQ(fake.count(InputChannel::Input), 3u);
-    transport.tick(200000 + InputTransport::kLegacyStateDwellUs);
     CHECK_EQ(fake.count(InputChannel::Input), 4u);
     CHECK_EQ(rd16(fake.last(InputChannel::Input), 16), uint16_t(0));
+    transport.tick(200000 + InputTransport::kLegacyStateDwellUs);
+    CHECK_EQ(fake.count(InputChannel::Input), 4u);
 
     // Analog-only updates between wakes still coalesce to the newest snapshot.
     pads[0].lx = 1000;
@@ -1702,8 +1704,8 @@ static void test_legacy_edge_dwell_keeps_analog_cadence() {
     CHECK_EQ(fake.count(InputChannel::Input), 7u);
     CHECK_EQ(static_cast<int16_t>(rd16(fake.last(InputChannel::Input), 18)), int16_t(4000));
 
-    // A queued release edge waits for the Down dwell, but an analog change during that wait
-    // still transmits with the held Down state.
+    // A release edge is prioritized over the Down dwell: the button clears immediately at the
+    // next cadence even inside the dwell window, with the newest analog state included.
     GamepadState release;
     release.lx = 5000;
     pads[0] = release;
@@ -1711,20 +1713,17 @@ static void test_legacy_edge_dwell_keeps_analog_cadence() {
     transport.tick(174000);
     CHECK_EQ(fake.count(InputChannel::Input), 8u);
     report = fake.last(InputChannel::Input);
-    CHECK_EQ(rd16(report, 16), uint16_t(GamepadButton::kDown));
+    CHECK_EQ(rd16(report, 16), uint16_t(0));
     CHECK_EQ(static_cast<int16_t>(rd16(report, 18)), int16_t(5000));
     transport.tick(190000);
     CHECK_EQ(fake.count(InputChannel::Input), 8u);
     transport.tick(200000);
-    CHECK_EQ(fake.count(InputChannel::Input), 9u);
-    report = fake.last(InputChannel::Input);
-    CHECK_EQ(rd16(report, 16), uint16_t(0));
-    CHECK_EQ(static_cast<int16_t>(rd16(report, 18)), int16_t(5000));
+    CHECK_EQ(fake.count(InputChannel::Input), 8u);
 
     pads[0].lx = 6000;
     transport.set_input(pads, 1, 201000);
     transport.tick(208000);
-    CHECK_EQ(fake.count(InputChannel::Input), 10u);
+    CHECK_EQ(fake.count(InputChannel::Input), 9u);
     CHECK_EQ(static_cast<int16_t>(rd16(fake.last(InputChannel::Input), 18)), int16_t(6000));
 }
 
@@ -1749,14 +1748,20 @@ static void test_legacy_first_edge_and_adaptive_dwell() {
     CHECK_EQ(fake.count(InputChannel::Input), 3u);
     CHECK_EQ(rd16(fake.last(InputChannel::Input), 16), uint16_t(GamepadButton::kDown));
 
-    // A 60 fps stream uses the shorter configured edge dwell while keeping the release visible.
+    // Releases bypass the configured dwell; rapid follow-up presses still keep the dwell
+    // window so alternating edges stay visible on a 60 fps stream.
     pads[0] = GamepadState{};
     transport.set_input(pads, 1, 108001);
-    transport.tick(108000 + InputTransport::kLegacy60FpsDwellUs - 1000);
-    CHECK_EQ(fake.count(InputChannel::Input), 3u);
-    transport.tick(108000 + InputTransport::kLegacy60FpsDwellUs);
+    transport.tick(108000 + InputTransport::kMinSendIntervalUs);
     CHECK_EQ(fake.count(InputChannel::Input), 4u);
     CHECK_EQ(rd16(fake.last(InputChannel::Input), 16), uint16_t(0));
+    pads[0] = pad_with_buttons(GamepadButton::kDown);
+    transport.set_input(pads, 1, 116008);
+    transport.tick(116008 + InputTransport::kMinSendIntervalUs);
+    CHECK_EQ(fake.count(InputChannel::Input), 4u);  // dwell holds the rapid re-press
+    transport.tick(116008 + InputTransport::kLegacy60FpsDwellUs);
+    CHECK_EQ(fake.count(InputChannel::Input), 5u);
+    CHECK_EQ(rd16(fake.last(InputChannel::Input), 16), uint16_t(GamepadButton::kDown));
 }
 
 static void test_legacy_stall_recovery_drops_stale_history() {
@@ -2037,7 +2042,8 @@ static void test_v2_ack_silence_backoff_and_edges() {
     CHECK_EQ(fake.count(InputChannel::UnreliableInput), 1u);
     CHECK_EQ(rd32(fake.last(InputChannel::UnreliableInput), 14), 1u);
 
-    // Ack silence: the latest frame gets bounded 16 ms retries, then a 10 Hz state refresh.
+    // Ack silence: the latest frame gets bounded 16 ms retries, then 32 ms -> 64 ms -> 100 ms
+    // latest-state refreshes so a lost state recovers promptly before settling to 10 Hz.
     int64_t last_send = t0;
     size_t sends = 1;
     for (uint32_t i = 0; i < InputTransport::kInitialFastRetransmits; i++) {
@@ -2051,12 +2057,15 @@ static void test_v2_ack_silence_backoff_and_edges() {
     CHECK_EQ(transport.stats().retransmits, uint64_t(InputTransport::kInitialFastRetransmits));
     CHECK_EQ(transport.stats().retransmits_backed_off, uint64_t(0));
 
-    CHECK_EQ(transport.next_wake_us(last_send), last_send + InputTransport::kSlowRetransmitIntervalUs);
+    CHECK_EQ(transport.next_wake_us(last_send), last_send + InputTransport::kSlowRampShortUs);
     transport.tick(last_send + InputTransport::kRetransmitIntervalUs);
-    CHECK_EQ(fake.count(InputChannel::UnreliableInput), sends);  // no 16 ms retry after backoff
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), sends);  // no 16 ms retry after burst
     for (int i = 0; i < 30; i++) {
+        const int64_t interval = i == 0 ? InputTransport::kSlowRampShortUs
+                                        : (i == 1 ? InputTransport::kSlowRampMidUs
+                                                  : InputTransport::kSlowRetransmitIntervalUs);
         const int64_t due = transport.next_wake_us(last_send);
-        CHECK_EQ(due, last_send + InputTransport::kSlowRetransmitIntervalUs);
+        CHECK_EQ(due, last_send + interval);
         last_send = due;
         transport.tick(last_send);
         sends++;
@@ -2109,9 +2118,9 @@ static void test_v2_ack_silence_backoff_and_edges() {
     sends++;
 
     // A late ack retires the latest frame and stops retries. Known-RTT path: 235 ms ack RTT
-    // scales the fast burst to 30 x 16 ms retries (480 ms) before the 100 ms refresh, so a lost
-    // release can take up to 580 ms after its first send (known-RTT bound, not the 180 ms
-    // ack-silent/no-known-RTT bound).
+    // scales the fast burst to 30 x 16 ms retries (480 ms) before the 32/64/100 ms ramp, so a
+    // lost release can take up to 480 + 32 = 512 ms after its first send (known-RTT bound,
+    // not the 160 ms ack-silent/no-known-RTT release bound).
     CHECK(transport.acknowledge(3u, release_at + 235000));
     CHECK(!transport.modern_pending_unacked());
     CHECK_EQ(transport.next_wake_us(release_at + 235000), InputTransport::kNoDeadline);
@@ -2132,9 +2141,9 @@ static void test_v2_ack_silence_backoff_and_edges() {
     CHECK_EQ(fast_retries, 30u);
     CHECK_EQ(adaptive_last - adaptive_at, 30 * InputTransport::kRetransmitIntervalUs);
     CHECK_EQ(rd32(fake.last(InputChannel::UnreliableInput), 14), 4u);
-    CHECK_EQ(transport.next_wake_us(adaptive_last), adaptive_last + InputTransport::kSlowRetransmitIntervalUs);
+    CHECK_EQ(transport.next_wake_us(adaptive_last), adaptive_last + InputTransport::kSlowRampShortUs);
     const uint64_t backoff_before = transport.stats().retransmits_backed_off;
-    transport.tick(adaptive_last + InputTransport::kSlowRetransmitIntervalUs);
+    transport.tick(adaptive_last + InputTransport::kSlowRampShortUs);
     CHECK_EQ(transport.stats().retransmits_backed_off, backoff_before + 1);
 
     // Rapid alternating D-pad taps during ack silence coalesce into one cumulative frame and
@@ -2263,9 +2272,9 @@ static void test_v2_injected_loss_recovery() {
         CHECK_EQ(rd32(frame, 48), uint32_t(1u << 12));
     }
 
-    // Ack-silent / no-known-RTT path: a dropped release frame through all 5 fast 16 ms retries
-    // recovers on the 100 ms refresh at 5 * 16 + 100 = 180 ms (asserted <= 200 ms), and a later
-    // lost keepalive recovers in one 100 ms slow interval.
+    // Ack-silent / no-known-RTT path: a release frame gets 8 fast 16 ms retries, then a 32 ms
+    // refresh: losing the whole fast burst recovers at 8 * 16 + 32 = 160 ms (<= 200 ms), and a
+    // later lost keepalive walks 64 ms then the steady 100 ms refresh.
     {
         FakeSend fake;
         InputTransport transport(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
@@ -2285,12 +2294,12 @@ static void test_v2_injected_loss_recovery() {
 
         const int64_t release_at = press_at + 100000;
         pads[0] = GamepadState{};
-        fake.drop_unreliable = 1 + static_cast<int>(InputTransport::kInitialFastRetransmits);
+        fake.drop_unreliable = 1 + static_cast<int>(InputTransport::kReleaseFastRetransmits);
         transport.set_input(pads, 1, release_at);
         transport.tick(release_at);
         CHECK_EQ(fake.count(InputChannel::UnreliableInput), delivered);
         int64_t t = release_at;
-        for (uint32_t i = 0; i < InputTransport::kInitialFastRetransmits; i++) {
+        for (uint32_t i = 0; i < InputTransport::kReleaseFastRetransmits; i++) {
             const int64_t due = transport.next_wake_us(t);
             CHECK_EQ(due, t + InputTransport::kRetransmitIntervalUs);
             t = due;
@@ -2300,9 +2309,9 @@ static void test_v2_injected_loss_recovery() {
         CHECK_EQ(fake.drop_unreliable, 0);
 
         const int64_t slow_due = transport.next_wake_us(t);
-        CHECK_EQ(slow_due, t + InputTransport::kSlowRetransmitIntervalUs);
-        // Ack-silent/no-known-RTT bound is exactly 180 ms; the old 500 ms backoff took ~580 ms.
-        CHECK_EQ(slow_due - release_at, int64_t(180000));
+        CHECK_EQ(slow_due, t + InputTransport::kSlowRampShortUs);
+        // Ack-silent/no-known-RTT release bound is exactly 160 ms (<= 200 ms).
+        CHECK_EQ(slow_due - release_at, int64_t(160000));
         CHECK(slow_due - release_at <= 200000);
         transport.tick(slow_due);
         CHECK_EQ(fake.count(InputChannel::UnreliableInput), delivered + 1);
@@ -2313,7 +2322,7 @@ static void test_v2_injected_loss_recovery() {
 
         fake.drop_unreliable = 1;
         const int64_t lost_at = transport.next_wake_us(slow_due);
-        CHECK_EQ(lost_at, slow_due + InputTransport::kSlowRetransmitIntervalUs);
+        CHECK_EQ(lost_at, slow_due + InputTransport::kSlowRampMidUs);
         transport.tick(lost_at);
         CHECK_EQ(fake.count(InputChannel::UnreliableInput), delivered + 1);
         CHECK_EQ(transport.next_wake_us(lost_at), lost_at + InputTransport::kSlowRetransmitIntervalUs);
@@ -2454,7 +2463,7 @@ static void test_v2_known_rtt_retry_bound() {
         CHECK_EQ(fake.count(InputChannel::UnreliableInput), delivered);
         CHECK_EQ(fake.drop_unreliable, 0);
         const int64_t recover_due = transport.next_wake_us(t);
-        CHECK_EQ(recover_due, t + InputTransport::kSlowRetransmitIntervalUs);
+        CHECK_EQ(recover_due, t + InputTransport::kSlowRampShortUs);
         CHECK_EQ(recover_due - release_at, expected_recovery_us);
         transport.tick(recover_due);
         CHECK_EQ(fake.count(InputChannel::UnreliableInput), delivered + 1);
@@ -2465,10 +2474,10 @@ static void test_v2_known_rtt_retry_bound() {
     };
 
     // Known-RTT bound: 2x RTT, capped at 500 ms, rounded up to 16 ms intervals and capped at
-    // 32 retries. 235 ms RTT -> 30 retries -> 30 * 16 + 100 = 580 ms after release.
-    run_case(235000, 30u, 580000);
-    // >= 250 ms RTT hits the 500 ms burst cap -> 32 retries -> 32 * 16 + 100 = 612 ms.
-    run_case(300000, 32u, 612000);
+    // 32 retries, then the 32 ms first slow refresh. 235 ms RTT -> 30 retries -> 30 * 16 + 32
+    // = 512 ms after release; >= 250 ms RTT hits 32 retries -> 32 * 16 + 32 = 544 ms.
+    run_case(235000, 30u, 512000);
+    run_case(300000, 32u, 544000);
 }
 
 static void test_repeated_dpad_burst_transports() {
@@ -2538,6 +2547,152 @@ static void test_repeated_dpad_burst_transports() {
     CHECK_EQ(rd32(frame, 48), uint32_t(0));  // final neutral physicality
 }
 
+
+static void test_release_priority_deadzone_and_handoff() {
+    // Domain release semantics: clears any active button/trigger/stick, not ordinary motion.
+    GamepadState active;
+    active.buttons = GamepadButton::kA;
+    active.lt = 1000;
+    active.rx = 20000;
+    CHECK(gamepad_has_active_input(active));
+    GamepadState neutral;
+    CHECK(!gamepad_has_active_input(neutral));
+    CHECK(gamepad_releases_active_input(active, neutral));
+    GamepadState button_hold = active;
+    button_hold.rx = 1000;
+    CHECK(!gamepad_releases_active_input(active, button_hold));
+    GamepadState stick_release = active;
+    stick_release.rx = 0;
+    stick_release.ry = 0;
+    CHECK(gamepad_releases_active_input(active, stick_release));
+    GamepadState trigger_release = active;
+    trigger_release.lt = 0;
+    CHECK(gamepad_releases_active_input(active, trigger_release));
+    GamepadState new_press;
+    new_press.buttons = GamepadButton::kA;
+    CHECK(!gamepad_releases_active_input(neutral, new_press));
+
+    // DualSense/generic 0..255 centre values: center is exact 0 and small return noise is
+    // inside the default 4% radial deadzone; a deflected stick returns to exact neutral.
+    const evdev::AxisSpec centred = evdev::make_axis_spec(0, 255, 128);
+    CHECK_EQ(evdev::normalize_stick(centred, 128), int16_t(0));
+    GamepadState returned;
+    returned.rx = evdev::normalize_stick(centred, 130);
+    returned.ry = evdev::normalize_stick(centred, 126);
+    CHECK(!gamepad_equal(returned, neutral));
+    GamepadState filtered = apply_deadzone(returned, 4);
+    CHECK_EQ(filtered.rx, int16_t(0));
+    CHECK_EQ(filtered.ry, int16_t(0));
+    CHECK(gamepad_equal(filtered, neutral));
+
+    // V2 wire release detection: clears button physicality, triggers, sticks or a vanished pad.
+    ModernInputFrame before{};
+    before.pad_count = 2;
+    before.pads[0].index = 0;
+    before.pads[0].physicality = (1u << 12) | (1u << 20) | (1u << 21);
+    before.pads[0].right_x = 30000;
+    before.pads[0].left_trigger = 5000;
+    before.pads[1].index = 1;
+    before.pads[1].physicality = 1u << 13;
+    ModernInputFrame after = before;
+    after.pads[0].right_x = 1000;
+    CHECK(!modern_frame_releases_input(before, after));
+    after.pads[0].right_x = 0;
+    CHECK(modern_frame_releases_input(before, after));
+    after = before;
+    after.pads[0].physicality &= ~(1u << 12);
+    CHECK(modern_frame_releases_input(before, after));
+    after = before;
+    after.pads[0].left_trigger = 0;
+    CHECK(modern_frame_releases_input(before, after));
+    after = before;
+    after.pads[1].index = 1;
+    after.pad_count = 1;
+    CHECK(modern_frame_releases_input(before, after));
+
+    // Minimal-lock handoff coalesces analog tail updates, preserves button edges and swaps the
+    // whole queue out in one bounded step.
+    InputHandoff handoff;
+    application::QueuedInputSample analog;
+    analog.captured_us = 10;
+    analog.pads[0].rx = 10000;
+    CHECK(handoff.push(analog) == application::InputEnqueueResult::Enqueued);
+    analog.pads[0].rx = 20000;
+    analog.captured_us = 20;
+    CHECK(handoff.push(analog) == application::InputEnqueueResult::ReplacedTail);
+    CHECK_EQ(handoff.size(), 1u);
+    application::QueuedInputSample press;
+    press.captured_us = 30;
+    press.pads[0].buttons = GamepadButton::kA;
+    CHECK(handoff.push(press) == application::InputEnqueueResult::Enqueued);
+    CHECK_EQ(handoff.size(), 2u);
+    std::deque<application::QueuedInputSample> drained;
+    handoff.drain(drained);
+    CHECK_EQ(handoff.size(), 0u);
+    CHECK_EQ(drained.size(), 2u);
+    CHECK_EQ(drained[0].pads[0].rx, int16_t(20000));
+    CHECK_EQ(drained[0].captured_us, int64_t(10));
+    CHECK_EQ(drained[1].pads[0].buttons, uint16_t(GamepadButton::kA));
+
+    // V2 release priority: a release frame bypasses the 8 ms change cadence and carries the
+    // neutral state immediately. Ordinary motion still paces at 8 ms and builds no phantom
+    // frame IDs while the cadence blocks sends.
+    FakeSend fake;
+    InputTransportConfig cfg;
+    cfg.modern = true;
+    cfg.version = 10;
+    cfg.reliable_version = 10;
+    InputTransport transport(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
+    GamepadState pads[4] = {};
+    transport.set_input(pads, 1);
+    transport.set_ready(true, all_channels());
+    transport.tick(1000);
+    const int64_t t0 = 1000 + InputTransport::kMetadataSettleUs;
+    transport.tick(t0);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 1u);
+    CHECK(transport.acknowledge(1u, t0 + 1000));
+
+    const int64_t press_at = t0 + 100000;
+    pads[0].rx = 26000;
+    transport.set_input(pads, 1, press_at);
+    transport.tick(press_at);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 2u);
+    CHECK_EQ(rd32(fake.last(InputChannel::UnreliableInput), 14), 2u);
+
+    const int64_t release_at = press_at + 2000;  // 2 ms later, inside the 8 ms cadence
+    pads[0] = {};
+    transport.set_input(pads, 1, release_at);
+    transport.tick(release_at);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 3u);
+    const auto release_frame = fake.last(InputChannel::UnreliableInput);
+    CHECK_EQ(rd32(release_frame, 14), 3u);
+    CHECK_EQ(rd16(release_frame, 44), uint16_t(0));
+    CHECK_EQ(rd16(release_frame, 46), uint16_t(0));
+    CHECK_EQ(rd32(release_frame, 48), uint32_t(0));
+    CHECK_EQ(transport.stats().release_frames, uint64_t(1));
+    CHECK_EQ(transport.stats().release_immediate_sends, uint64_t(1));
+
+    // A normal stick movement right after release is not urgent and waits for the cadence.
+    const int64_t move_at = release_at + 2000;
+    pads[0].rx = 12000;
+    transport.set_input(pads, 1, move_at);
+    const size_t sends_before_move = fake.count(InputChannel::UnreliableInput);
+    transport.tick(move_at);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), sends_before_move);  // no phantom build
+    pads[0].rx = 18000;
+    transport.set_input(pads, 1, move_at + 1000);
+    transport.tick(move_at + 1000);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), sends_before_move);
+    const int64_t due = transport.next_wake_us(move_at + 1000);
+    CHECK_EQ(due, release_at + InputTransport::kMinSendIntervalUs);
+    transport.tick(due);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), sends_before_move + 1u);
+    const auto move_frame = fake.last(InputChannel::UnreliableInput);
+    CHECK_EQ(rd32(move_frame, 14), 4u);  // one frame ID for the whole coalesced cadence window
+    CHECK_EQ(rd16(move_frame, 44), uint16_t(18000));
+    CHECK_EQ(transport.stats().frames_built, uint64_t(4));
+}
+
 int main() {
     test_evdev_axis_mapping();
     test_controller_input_state_and_router();
@@ -2562,6 +2717,7 @@ int main() {
     test_media_ready_and_bootstrap_order();
     test_input_latency_metrics_and_send_failures();
     test_queued_input_overflow();
+    test_release_priority_deadzone_and_handoff();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

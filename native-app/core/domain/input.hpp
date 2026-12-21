@@ -89,6 +89,23 @@ inline bool gamepad_equal(const GamepadState &a, const GamepadState &b) {
            a.lt == b.lt && a.rt == b.rt;
 }
 
+// True when the state carries any held button, trigger or deflected stick.
+inline bool gamepad_has_active_input(const GamepadState &p) {
+    return p.buttons || p.lx || p.ly || p.rx || p.ry || p.lt || p.rt;
+}
+
+// True when next releases a control that was active in `before`: a button edge released,
+// either trigger dropped to rest, or either stick returned to neutral. Used to prioritize
+// stop/release frames ahead of continuous motion; ordinary motion returns false.
+inline bool gamepad_releases_active_input(const GamepadState &before, const GamepadState &after) {
+    if ((before.buttons & ~after.buttons) != 0) return true;
+    if (before.lt && !after.lt) return true;
+    if (before.rt && !after.rt) return true;
+    if ((before.lx || before.ly) && !(after.lx || after.ly)) return true;
+    if ((before.rx || before.ry) && !(after.rx || after.ry)) return true;
+    return false;
+}
+
 enum class UiAction { None, Confirm, Back, Exit, Up, Down, Left, Right, PageUp, PageDown, Menu };
 
 }  // namespace xs

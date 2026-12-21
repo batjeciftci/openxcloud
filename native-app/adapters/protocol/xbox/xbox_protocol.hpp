@@ -166,6 +166,10 @@ std::vector<uint8_t> make_modern_input_report(int version, uint32_t input_token,
                                               const ModernInputFrame &frame);
 bool parse_modern_input_ack(const uint8_t *data, size_t size, uint32_t &frame_id);
 
+// True when `after` clears any button, trigger or stick axis that was active in `before`,
+// including a pad that disappeared from the frame. Used to prioritize release frames.
+bool modern_frame_releases_input(const ModernInputFrame &before, const ModernInputFrame &after);
+
 // Negotiated input transport: V2 when both 9..10 channels are offered, otherwise legacy `input`.
 struct InputModeSelection {
     bool modern = false;

@@ -102,6 +102,12 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Fixed
 
+- Controller releases now take priority on gameplay input: V2 sends a frame that clears a held
+  button, trigger or deflected stick immediately instead of waiting for the 8 ms motion cadence,
+  gives release frames a longer bounded fast retry burst and ramps idle latest-state refreshes
+  through 32/64/100 ms. Ack-silent lost-release recovery drops from 180 ms to 160 ms worst-case,
+  legacy/co-op button releases skip the 50 ms edge dwell, and periodic controller scans no longer
+  reopen unchanged non-gamepad input devices.
 - V2 input on a service that sends no ack feedback now bounds its 16 ms retries and backs off to
   a 100 ms latest-state refresh instead of retransmitting the same frame every 16 ms forever. New
   button, trigger and stick changes still send at the 8 ms change cadence with cumulative
