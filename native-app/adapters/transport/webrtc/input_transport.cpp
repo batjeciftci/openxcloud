@@ -66,11 +66,30 @@ bool InputTransport::mark_pending_frame_sent(uint32_t frame_id, int64_t now_us) 
     return false;
 }
 
+// Keep fast 16 ms retries long enough to cover a known ack RTT, then back off to a 2 Hz
+// latest-state refresh so silent or ack-less services do not get flooded forever.
+uint32_t InputTransport::fast_retransmit_limit() const {
+    constexpr uint32_t kMaxFastRetransmits = 32;
+    if (stats_.reports_acked == 0 || stats_.last_ack_rtt_us <= 0) return kInitialFastRetransmits;
+    const int64_t target_us = std::min<int64_t>(
+        kMaxFastRetransmitWindowUs,
+        std::max<int64_t>(stats_.last_ack_rtt_us * 2,
+                          static_cast<int64_t>(kInitialFastRetransmits) * kRetransmitIntervalUs));
+    const int64_t retries = (target_us + kRetransmitIntervalUs - 1) / kRetransmitIntervalUs;
+    return static_cast<uint32_t>(std::min<int64_t>(retries, kMaxFastRetransmits));
+}
+
+int64_t InputTransport::retransmit_interval_us() const {
+    return latest_frame_retransmits_ >= fast_retransmit_limit() ? kSlowRetransmitIntervalUs
+                                                                : kRetransmitIntervalUs;
+}
+
 void InputTransport::reset_modern_state() {
     for (auto &slot : slots_) slot.detach();
     has_latest_frame_ = false;
     latest_frame_ = {};
     pending_unacked_ = false;
+    latest_frame_retransmits_ = 0;
     modern_dirty_ = false;
     modern_needs_sync_ = true;
     // Keep frame_id_counter_ monotonic across channel reconnects: a late ack from the old
@@ -355,6 +374,7 @@ bool InputTransport::acknowledge(uint32_t frame_id, int64_t now_us) {
     stats_.reports_acked++;
     if (acked_latest) {
         pending_unacked_ = false;
+        latest_frame_retransmits_ = 0;
         report_retry_at_us_ = 0;
         pending_since_us_ = 0;
     }
@@ -459,6 +479,7 @@ void InputTransport::tick(int64_t now_us) {
             latest_frame_ = frame;
             has_latest_frame_ = true;
             pending_unacked_ = true;
+            latest_frame_retransmits_ = 0;
             pending_since_us_ = 0;
             modern_dirty_ = false;
             latest_frame_change_us_ = pending_change_us_;
@@ -469,7 +490,7 @@ void InputTransport::tick(int64_t now_us) {
         if (!pending_unacked_ || !has_latest_frame_) return;
         if (report_retry_at_us_ != 0 && now_us < report_retry_at_us_) return;
         const bool retransmit = have_sent_report_ && latest_frame_.frame_id == last_sent_frame_id_;
-        const int64_t interval = retransmit ? kRetransmitIntervalUs : kMinSendIntervalUs;
+        const int64_t interval = retransmit ? retransmit_interval_us() : kMinSendIntervalUs;
         if (have_sent_report_ && now_us < last_sent_us_ + interval) return;
         const auto report = make_modern_input_report(config_.version, next_token(), timestamp_ms_from_us(now_us),
                                                      latest_frame_);
@@ -480,7 +501,11 @@ void InputTransport::tick(int64_t now_us) {
                 LOGI("input", "V2 report stream started: %u logical pad slot(s) per frame, aggregation=%s",
                      latest_frame_.pad_count, config_.aggregate_pads ? "shared_slot0" : "per_controller_slots");
             stats_.reports_sent++;
-            if (retransmit) stats_.retransmits++;
+            if (retransmit) {
+                stats_.retransmits++;
+                if (latest_frame_retransmits_ >= fast_retransmit_limit()) stats_.retransmits_backed_off++;
+                if (latest_frame_retransmits_ != UINT32_MAX) latest_frame_retransmits_++;
+            }
             const bool first_send = mark_pending_frame_sent(latest_frame_.frame_id, now_us);
             if (first_send && latest_frame_change_us_ > 0) {
                 record_sample_delay(now_us - latest_frame_change_us_);
@@ -685,7 +710,7 @@ int64_t InputTransport::next_wake_us(int64_t now_us) const {
             int64_t due = report_ready_us;
             if (have_sent_report_) {
                 const bool retransmit = latest_frame_.frame_id == last_sent_frame_id_;
-                due = std::max(due, last_sent_us_ + (retransmit ? kRetransmitIntervalUs : kMinSendIntervalUs));
+                due = std::max(due, last_sent_us_ + (retransmit ? retransmit_interval_us() : kMinSendIntervalUs));
             }
             if (report_retry_at_us_ > due) due = report_retry_at_us_;
             if (due < now_us) due = now_us;
