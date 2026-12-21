@@ -535,6 +535,11 @@ void Stream::setup_peer() {
         }
         if (first) LOGI("stream", "First video frame (%zu bytes, key=%d)", data.size(), key);
         sink_.video_frame(data.data(), data.size(), key, info.timestamp);
+        if (sink_.take_keyframe_request()) {
+            // Game/session side services decoder keyframe needs; the shell loop never polls.
+            keyframe_wanted_.store(true, std::memory_order_release);
+            cv_.notify_all();
+        }
         if (cap_send_wanted_.load(std::memory_order_acquire) &&
             !cap_wake_.exchange(true, std::memory_order_acq_rel))
             cv_.notify_all();
@@ -818,6 +823,7 @@ void Stream::on_message_channel(const std::string &msg) {
             idle_warned_at_ms_ = steady_ms();
             idle_kick_at_ms_ = steady_ms() + event.seconds_until_kick * 1000LL;
             send_text(message_, make_transaction_complete_message(event.id, "\"\""));
+            notify_wake();
             break;
         case ControlEvent::Kind::Disconnect:
             LOGW("message", "Cloud session disconnect: %s", event.content.c_str());

@@ -26,7 +26,7 @@ void App::draw(App::Screen screen, double t) {
         const bool hud = settings_.hud != 0;
         const bool logs = settings_.logs != 0;
         const bool coop = settings_.local_coop != 0;
-        const bool coop_pending = stream_ && (coop != stream_local_coop_);
+        const bool coop_pending = stream_live_.load(std::memory_order_acquire) && (coop != stream_local_coop_);
         const bool changed = !drew_stream_menu_ || drawn_menu_focus_ != menu_focus_ ||
                              drawn_menu_hud_ != hud || drawn_menu_logs_ != logs || drawn_menu_coop_ != coop ||
                              drawn_menu_coop_pending_ != coop_pending ||
@@ -53,6 +53,8 @@ void App::draw(App::Screen screen, double t) {
             drawn_menu_confirm_focus_ = stream_dialog_focus_;
             drawn_menu_pointer_revision_ = pointer_revision_;
             drew_transparent_ = false;
+            drew_stream_hint_ = false;
+            drew_stall_hint_ = false;
             drew_hud_ = false;
             drew_log_ = false;
             drew_idle_ = 0;
@@ -62,17 +64,12 @@ void App::draw(App::Screen screen, double t) {
     }
     drew_stream_menu_ = false;
     if (screen == Screen::Streaming) {
-        // Transparent: the hardware video plane is underneath. Only needs drawing once.
-        std::vector<std::string> toast_messages;
-        {
-            std::lock_guard<std::mutex> lock(m_);
-            if (toast_visible_locked()) {
-                for (const auto &entry : toasts_.entries()) toast_messages.push_back(entry.text);
-            }
-        }
+        // Transparent/shell overlay over the hardware video plane. Toast overlay state is
+        // cached by the shell event path, so this path never locks m_ or copies vectors per tick.
+        const std::vector<std::string> &toast_messages = stream_toast_lines_;
         const bool have_toasts = !toast_messages.empty();
         const bool toast_changed = toast_messages != drawn_toast_lines_;
-        int idle = stream_ ? stream_->idle_kick_seconds() : 0;
+        int idle = stream_idle_kick_;
         if (idle) {
             if (idle != drew_idle_ || pending_ui_screenshot_ || toast_changed) {
                 ui_.begin_frame();
@@ -172,24 +169,26 @@ void App::draw(App::Screen screen, double t) {
             update_hud();
             last_hud_ = now;
         }
-        std::vector<std::string> logs;
+        std::vector<std::string> fresh_logs;
+        const std::vector<std::string> *logs = &drawn_log_lines_;
+        bool logs_refreshed = false;
         if (want_logs) {
             if (!drew_log_ || now - last_logs_ > std::chrono::milliseconds(200)) {
-                logs = log_tail(9);
+                fresh_logs = log_tail(9);
                 last_logs_ = now;
-            } else {
-                logs = drawn_log_lines_;
+                logs = &fresh_logs;
+                logs_refreshed = true;
             }
         }
         bool hud_changed = want_hud && hud_lines_ != drawn_hud_lines_;
-        bool logs_changed = want_logs && logs != drawn_log_lines_;
+        bool logs_changed = want_logs && logs_refreshed && fresh_logs != drawn_log_lines_;
         bool clearing = drew_stream_hint_ || (drew_hud_ && !want_hud) || (drew_log_ && !want_logs);
         bool first_overlay = !drew_transparent_ || ((want_hud || want_logs) && !drew_hud_ && !drew_log_);
         if (hud_changed || logs_changed || toast_changed || clearing || first_overlay || pending_ui_screenshot_) {
             ui_.begin_frame();
             ui_.clear({0, 0, 0, 0});
             if (want_hud && !hud_lines_.empty()) screens::hud(ui_, hud_lines_);
-            if (want_logs && !logs.empty()) screens::log_overlay(ui_, logs);
+            if (want_logs && !logs->empty()) screens::log_overlay(ui_, *logs);
             if (have_toasts) screens::toast_overlay(ui_, toast_messages, false);
             screens::preview_watermark(ui_);
             capture_pending_ui_screenshot(screen);
@@ -199,7 +198,7 @@ void App::draw(App::Screen screen, double t) {
             drew_hud_ = want_hud;
             drew_log_ = want_logs;
             drawn_hud_lines_ = want_hud ? hud_lines_ : std::vector<std::string>{};
-            drawn_log_lines_ = want_logs ? logs : std::vector<std::string>{};
+            drawn_log_lines_ = want_logs ? *logs : std::vector<std::string>{};
             drawn_toast_lines_ = toast_messages;
         }
         return;
@@ -238,7 +237,7 @@ void App::draw(App::Screen screen, double t) {
         }
     }
     shell_.avatar = avatar_;
-    const auto pad_draw_snapshot = input_router_.snapshot();
+    const auto pad_draw_snapshot = active_input_snapshot();
     shell_.pad_present = pad_draw_snapshot.pad_present;
     shell_.pad_name = pad_draw_snapshot.pad_name;
     shell_.hint_pad = last_input_pad_.load() && pad_draw_snapshot.pad_present;

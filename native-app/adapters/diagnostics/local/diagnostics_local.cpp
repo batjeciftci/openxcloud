@@ -234,6 +234,8 @@ struct LocalDiagnostics::Impl {
 
     std::mutex main_mutex_;
     std::deque<std::shared_ptr<MainTask>> main_queue_;
+    std::atomic<bool> main_pending_{false};
+    std::function<void()> main_wake_;
 
     std::atomic<bool> running_{false};
     std::atomic<bool> stopping_{false};
@@ -318,15 +320,18 @@ struct LocalDiagnostics::Impl {
         {
             std::lock_guard<std::mutex> lock(main_mutex_);
             pending.swap(main_queue_);
+            main_pending_.store(false, std::memory_order_release);
         }
         for (auto &task : pending) task->complete_error("stopped", "diagnostics bridge stopped");
     }
 
     void poll_main() {
+        if (!main_pending_.load(std::memory_order_acquire)) return;
         std::deque<std::shared_ptr<MainTask>> batch;
         {
             std::lock_guard<std::mutex> lock(main_mutex_);
             batch.swap(main_queue_);
+            main_pending_.store(false, std::memory_order_release);
         }
         for (auto &task : batch) {
             try {
@@ -380,6 +385,7 @@ struct LocalDiagnostics::Impl {
         auto task = std::make_shared<MainTask>();
         task->kind = kind;
         task->id = id;
+        bool queued = false;
         {
             std::lock_guard<std::mutex> lock(main_mutex_);
             if (main_queue_.size() >= kMaxMainQueue) {
@@ -387,6 +393,14 @@ struct LocalDiagnostics::Impl {
                 return task;
             }
             main_queue_.push_back(task);
+            main_pending_.store(true, std::memory_order_release);
+            queued = true;
+        }
+        if (queued && main_wake_) {
+            try {
+                main_wake_();
+            } catch (...) {
+            }
         }
         return task;
     }
@@ -395,6 +409,8 @@ struct LocalDiagnostics::Impl {
         std::lock_guard<std::mutex> lock(terms_mutex_);
         return private_terms_;
     }
+
+    void set_wake(std::function<void()> cb) { main_wake_ = std::move(cb); }
 
     void add_terms_impl(const std::vector<std::string> &terms) {
         std::lock_guard<std::mutex> lock(terms_mutex_);
@@ -846,6 +862,8 @@ void LocalDiagnostics::stop() { impl_->stop(); }
 bool LocalDiagnostics::running() const { return impl_->running_.load(); }
 
 void LocalDiagnostics::poll() { impl_->poll_main(); }
+
+void LocalDiagnostics::set_wake_callback(std::function<void()> cb) { impl_->set_wake(std::move(cb)); }
 
 void LocalDiagnostics::record_log(ports::LogLevel level, const char *tag, const std::string &message) {
     impl_->record_log_impl(level, tag, message);

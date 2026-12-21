@@ -88,6 +88,7 @@ void App::start_update_check(bool automatic) {
         std::lock_guard<std::mutex> lock(update_mutex_);
         update_result_ready_ = false;
     }
+    update_result_pending_.store(false, std::memory_order_release);
     LOGI("main", "Update check started (%s)", automatic ? "automatic" : "manual");
     update_thread_ = std::thread([this, automatic] {
         application::UpdateCheckResult result;
@@ -109,6 +110,7 @@ void App::start_update_check(bool automatic) {
             update_result_auto_ = automatic;
             update_result_ready_ = true;
         }
+        update_result_pending_.store(true, std::memory_order_release);
         wake_ui();
     });
 }
@@ -129,12 +131,14 @@ void App::start_manual_update_check() {
 }
 
 void App::poll_update_check() {
+    if (!update_result_pending_.load(std::memory_order_acquire)) return;
     application::UpdateCheckResult result;
     bool auto_origin = false;
     {
         std::lock_guard<std::mutex> lock(update_mutex_);
         if (!update_result_ready_) return;
         update_result_ready_ = false;
+        update_result_pending_.store(false, std::memory_order_release);
         result = update_result_;
         auto_origin = update_result_auto_;
     }
