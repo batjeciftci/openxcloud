@@ -108,10 +108,10 @@ InputSendDisposition Stream::send_input_bytes(InputChannel channel, const uint8_
         case InputChannel::UnreliableInput: dc = unreliable_input_; break;
     }
     if (!dc || !dc->isOpen() || !data || size == 0) return InputSendDisposition::Closed;
-    // Accept a small queued backlog so transient SCTP buffering does not turn rapid button edges
-    // into 8 ms backpressure retries; once the cap is reached, backpressure so a long stall
-    // coalesces to the newest state instead of accumulating stale snapshots.
-    if (datachannel_send_backpressured(dc->bufferedAmount(), size))
+    // V2 unreliable gamepad reports bypass the client buffer gate to match the official client
+    // (libdatachannel/SCTP queues them); legacy input, reliable metadata and control keep the
+    // bounded queued backlog.
+    if (input_send_backpressured(channel, dc->bufferedAmount(), size))
         return InputSendDisposition::Backpressured;
     bool sent = false;
     try {

@@ -60,9 +60,13 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   profile allows up to 30 Mbit/s (Wi-Fi starts at 20 Mbit/s), both ramping in 25% clean-link
   steps below 75% of the ceiling. The service still decides the actual bitrate.
 - Input now negotiates Xbox's V2 transport (`unreliableinput` + `reliableinput` 2.0) by
-  default when Local co-op is off, sending transition-counted frames on an unordered,
-  zero-retransmit channel with server frame acknowledgements (8 ms change / 16 ms retry). This
-  avoids ordered SCTP head-of-line stalls and stale input queuing under packet loss. All active
+  default when Local co-op is off, sending transition-counted frames immediately on an
+  unordered, zero-retransmit channel with server frame acknowledgements (immediate changed
+  frames, unchanged newest frame retried at 16 ms). V2 unreliable gamepad reports have no
+  client-side bufferedAmount gate and rely on libdatachannel/native queuing like the browser
+  under very long stalls, while legacy `input`, reliable metadata and `control` keep the
+  bounded 1 KiB queued backlog with backpressure retries. This avoids ordered SCTP
+  head-of-line stalls and stale input queuing under packet loss. All active
   physical controllers aggregate deterministically into V2 wire slot 0 (buttons OR, triggers
   max, sticks sum clamped, releases recomputed; a sole pad at any local slot maps to slot 0),
   and two or more pads show a shared-Player-1 notice explaining how to enable Local co-op.
@@ -111,14 +115,17 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   priority, 8 ms analog cadence, 100 ms stall trim or 500 ms heartbeat timers. Same-edge
   analog updates coalesce to the newest snapshot, history stays bounded at 64 snapshots, and
   backpressure retries the pending ordered edge without replaying stale state.
-- Gameplay controller input keeps V2 on the plain changed-frame path: every edge updates the
-  cumulative transition counters/state at the 8 ms change cadence, the newest unacknowledged
-  frame retries every 16 ms until acknowledged or replaced, and a small bounded SCTP send queue
-  is accepted instead of skipping every non-empty buffer. Release-only timers and multi-stage
-  retry backoff are removed so rapid L1/LB presses and camera releases are delivered without
-  artificial delays or collapsed edges; legacy/co-op snapshots use the same immediate ordered
-  path, and periodic controller scans no longer reopen unchanged non-gamepad input devices
-  while rescanning recreated nodes.
+- Gameplay controller input keeps V2 on the plain changed-frame path: every changed edge
+  updates the cumulative transition counters/state and sends immediately on the next input
+  tick, the unchanged newest unacknowledged frame retries every 16 ms until acknowledged or
+  replaced, and V2 unreliable gamepad reports bypass the client buffer gate so
+  libdatachannel/SCTP queue frames like the browser (accepted residual: a very long stall relies
+  on the native queue to drain). Legacy `input`, reliable metadata and `control` keep the
+  bounded 1 KiB queued backlog with backpressure retries instead of skipping every non-empty
+  buffer. Release-only timers and multi-stage retry backoff are removed so rapid L1/LB presses
+  and camera releases are delivered without artificial delays or collapsed edges; legacy/co-op
+  snapshots use the same immediate ordered path, and periodic controller scans no longer reopen
+  unchanged non-gamepad input devices while rescanning recreated nodes.
 - Gameplay streaming no longer runs shell housekeeping on the main loop. The shell sleeps
   while a session is active and closed (no draw/SDL present, no toast/log/HUD/art/update/
   catalog locks or copies) and wakes only for explicit events: a Guide/Home 650 ms long hold,
@@ -133,8 +140,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 - V2 input on a service that sends no ack feedback keeps retrying the newest unacknowledged
   frame every 16 ms, and the unacknowledged-frame warning is logged once when no ack feedback
   exists while malformed, mismatched or previously-working acks keep reporting every 2 seconds.
-  New button, trigger and stick changes send at the 8 ms change cadence with cumulative
-  transition counters, and the pending frame history stays bounded.
+  New button, trigger and stick changes send immediately with cumulative transition counters,
+  and the pending frame history stays bounded.
 - Controller D-pad and button navigation on Guide, Settings and other menus now wakes the
   UI thread directly instead of relying only on SDL's cross-thread Wayland wakeup roundtrip,
   so rapid presses keep every edge, render individually and land in order instead of pausing

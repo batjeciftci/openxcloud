@@ -367,7 +367,6 @@ void InputTransport::tick(int64_t now_us) {
         }
         if (modern_needs_sync_) sync_modern_slots();
         if (modern_dirty_) {
-            if (have_sent_report_ && now_us < last_sent_us_ + kMinSendIntervalUs) return;
             if (report_retry_at_us_ != 0 && now_us < report_retry_at_us_) return;
             build_modern_frame();
         } else {
@@ -375,7 +374,6 @@ void InputTransport::tick(int64_t now_us) {
             if (report_retry_at_us_ != 0 && now_us < report_retry_at_us_) return;
             const bool retransmit = have_sent_report_ && latest_frame_.frame_id == last_sent_frame_id_;
             if (retransmit && now_us < last_sent_us_ + kRetransmitIntervalUs) return;
-            if (!retransmit && have_sent_report_ && now_us < last_sent_us_ + kMinSendIntervalUs) return;
         }
         if (!pending_unacked_ || !has_latest_frame_) return;
         const bool retransmit = have_sent_report_ && latest_frame_.frame_id == last_sent_frame_id_;
@@ -401,9 +399,6 @@ void InputTransport::tick(int64_t now_us) {
             last_sent_us_ = now_us;
             report_retry_at_us_ = 0;
             if (pending_since_us_ == 0) pending_since_us_ = now_us;
-        } else if (disposition == InputSendDisposition::Backpressured) {
-            stats_.backpressure_skips++;
-            report_retry_at_us_ = now_us + kBackpressureRetryUs;
         } else {
             report_retry_at_us_ = now_us + kClosedRetryUs;
         }
@@ -543,16 +538,13 @@ int64_t InputTransport::next_wake_us(int64_t now_us) const {
         }
         if (modern_needs_sync_ || modern_dirty_) {
             int64_t due = report_ready_us;
-            if (have_sent_report_) due = std::max(due, last_sent_us_ + kMinSendIntervalUs);
             if (report_retry_at_us_ > due) due = report_retry_at_us_;
             if (due < now_us) due = now_us;
             consider(due);
         } else if (pending_unacked_) {
             int64_t due = report_ready_us;
-            if (have_sent_report_) {
-                const bool retransmit = latest_frame_.frame_id == last_sent_frame_id_;
-                due = std::max(due, last_sent_us_ + (retransmit ? kRetransmitIntervalUs : kMinSendIntervalUs));
-            }
+            if (have_sent_report_ && latest_frame_.frame_id == last_sent_frame_id_)
+                due = std::max(due, last_sent_us_ + kRetransmitIntervalUs);
             if (report_retry_at_us_ > due) due = report_retry_at_us_;
             if (due < now_us) due = now_us;
             consider(due);

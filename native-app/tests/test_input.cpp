@@ -925,7 +925,7 @@ static void test_modern_input_transport() {
     CHECK_EQ(frame1[19], uint8_t(0));  // index 0
     CHECK_EQ(rd32(frame1, 48), uint32_t(0));  // physicality neutral
 
-    // Press A: new frame 48... sent immediately when cadence has elapsed.
+    // Press A: the newly built changed frame sends immediately on this tick.
     GamepadState pressed = pad_with_buttons(GamepadButton::kA);
     pads[0] = pressed;
     transport.set_input(pads, 1);
@@ -964,8 +964,8 @@ static void test_modern_input_transport() {
     CHECK_EQ(rd32(frame3, 48), uint32_t(0));
     CHECK(transport.acknowledge(3u));
 
-    // Two state changes inside one cadence window coalesce into the newest frame; an old ack must
-    // not clear the newer pending frame.
+    // A changed state 2 ms after the previous frame sends immediately; an old ack must not
+    // clear the newer pending frame.
     pads[0] = pad_with_buttons(GamepadButton::kB);
     transport.set_input(pads, 1);
     transport.tick(3000000);
@@ -974,9 +974,7 @@ static void test_modern_input_transport() {
     const size_t before = fake.count(InputChannel::UnreliableInput);
     pads[0] = pad_with_buttons(GamepadButton::kB | GamepadButton::kX);
     transport.set_input(pads, 1);
-    transport.tick(3002000);  // new frame built, cadence blocks send
-    CHECK_EQ(fake.count(InputChannel::UnreliableInput), before);
-    transport.tick(3008000);
+    transport.tick(3002000);  // changed frame sent with no change cadence wait
     CHECK_EQ(fake.count(InputChannel::UnreliableInput), before + 1);
     const auto frame5 = fake.last(InputChannel::UnreliableInput);
     CHECK_EQ(rd32(frame5, 14), 5u);
@@ -985,20 +983,21 @@ static void test_modern_input_transport() {
     CHECK(transport.acknowledge(4u));       // older ack retires frame 4, keeps frame 5 pending
     CHECK(transport.stats().last_ack_frame_id == 4u);
     CHECK(transport.modern_pending_unacked());
+    CHECK_EQ(transport.next_wake_us(3002000), 3002000 + InputTransport::kRetransmitIntervalUs);
     CHECK(transport.acknowledge(5u));
     CHECK(!transport.modern_pending_unacked());
+    CHECK_EQ(transport.next_wake_us(3002000), InputTransport::kNoDeadline);
 
-    // Backpressure does not mark a frame sent and retries without losing the latest frame.
+    // A closed channel does not mark the frame sent and retries at the closed interval.
     GamepadState pads2[4] = {};
     pads2[0] = pad_with_buttons(GamepadButton::kY);
     transport.set_input(pads2, 1);
-    fake.unreliable = InputSendDisposition::Backpressured;
+    fake.unreliable = InputSendDisposition::Closed;
     transport.tick(4000000);
     CHECK_EQ(fake.count(InputChannel::UnreliableInput), before + 1);
-    CHECK(transport.stats().backpressure_skips > 0);
     CHECK(!transport.acknowledge(6u));  // built but unsent: stale ack must not settle it
     CHECK(transport.modern_pending_unacked());
-    CHECK(transport.next_wake_us(4000000) == 4000000 + InputTransport::kBackpressureRetryUs);
+    CHECK(transport.next_wake_us(4000000) == 4000000 + InputTransport::kClosedRetryUs);
     fake.unreliable = InputSendDisposition::Accepted;
     const int64_t retry = transport.next_wake_us(4000000);
     transport.tick(retry);
@@ -1034,22 +1033,25 @@ static void test_fast_press_release_transition_counters() {
     transport.tick(1000);
     CHECK_EQ(fake.count(InputChannel::ReliableInput), 1u);
     CHECK_EQ(fake.count(InputChannel::UnreliableInput), 0u);
-    transport.tick(1000 + InputTransport::kMetadataSettleUs);
+    const int64_t t0 = 1000 + InputTransport::kMetadataSettleUs;
+    transport.tick(t0);
     CHECK_EQ(fake.count(InputChannel::UnreliableInput), 1u);  // neutral initial frame
     CHECK(transport.acknowledge(1u));
 
-    // A press and release inside one 8 ms send cadence still carry both transitions.
+    // A press and release arriving before the same input wake carry both transitions in one
+    // changed frame sent immediately on that wake.
     pads[0] = pad_with_buttons(GamepadButton::kA);
     transport.set_input(pads, 1);
     pads[0] = GamepadState{};
     transport.set_input(pads, 1);
-    transport.tick(1000 + InputTransport::kMetadataSettleUs + InputTransport::kMinSendIntervalUs);
+    transport.tick(t0 + 1000);
     const auto frame = fake.last(InputChannel::UnreliableInput);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 2u);
     CHECK_EQ(rd32(frame, 14), 2u);
     CHECK_EQ(frame[20 + 12], uint8_t(2));  // A transition counter, released final state
     CHECK_EQ(rd32(frame, 48), uint32_t(0));
 
-    // Two quick LB taps inside one cadence window still encode all four edges cumulatively.
+    // Two quick LB taps arriving before one wake still encode all four edges cumulatively.
     CHECK(transport.acknowledge(2u));
     for (int i = 0; i < 2; i++) {
         pads[0] = pad_with_buttons(GamepadButton::kLB);
@@ -1057,8 +1059,9 @@ static void test_fast_press_release_transition_counters() {
         pads[0] = GamepadState{};
         transport.set_input(pads, 1);
     }
-    transport.tick(1000 + InputTransport::kMetadataSettleUs + 2 * InputTransport::kMinSendIntervalUs);
+    transport.tick(t0 + 2000);
     const auto lb_frame = fake.last(InputChannel::UnreliableInput);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 3u);
     CHECK_EQ(rd32(lb_frame, 14), 3u);
     CHECK_EQ(lb_frame[20 + 8], uint8_t(4));   // LB press+release twice
     CHECK_EQ(lb_frame[20 + 12], uint8_t(2));  // A counter unchanged
@@ -1102,7 +1105,7 @@ static void test_v2_aggregated_transport_frames() {
     CHECK_EQ(pads[0].buttons, uint16_t(GamepadButton::kA | GamepadButton::kB));
     for (int i = 0; i < 4; i++) wire[i] = pads[static_cast<size_t>(i)];
     transport.set_input(wire, mask);
-    transport.tick(1000 + InputTransport::kMetadataSettleUs + InputTransport::kMinSendIntervalUs);
+    transport.tick(1000 + InputTransport::kMetadataSettleUs + 1000);
     auto frame2 = fake.last(InputChannel::UnreliableInput);
     CHECK_EQ(rd32(frame2, 14), 2u);
     CHECK_EQ(frame2[18], uint8_t(1));
@@ -1119,7 +1122,7 @@ static void test_v2_aggregated_transport_frames() {
     CHECK_EQ(pads[0].buttons, uint16_t(GamepadButton::kB));
     for (int i = 0; i < 4; i++) wire[i] = pads[static_cast<size_t>(i)];
     transport.set_input(wire, mask);
-    transport.tick(1000 + InputTransport::kMetadataSettleUs + 2 * InputTransport::kMinSendIntervalUs);
+    transport.tick(1000 + InputTransport::kMetadataSettleUs + 2000);
     auto frame3 = fake.last(InputChannel::UnreliableInput);
     CHECK_EQ(rd32(frame3, 14), 3u);
     CHECK_EQ(frame3[18], uint8_t(1));
@@ -1134,7 +1137,7 @@ static void test_v2_aggregated_transport_frames() {
     CHECK_EQ(pads[0].buttons, uint16_t(0));
     for (int i = 0; i < 4; i++) wire[i] = pads[static_cast<size_t>(i)];
     transport.set_input(wire, mask);
-    transport.tick(1000 + InputTransport::kMetadataSettleUs + 3 * InputTransport::kMinSendIntervalUs);
+    transport.tick(1000 + InputTransport::kMetadataSettleUs + 3000);
     auto frame4 = fake.last(InputChannel::UnreliableInput);
     CHECK_EQ(rd32(frame4, 14), 4u);
     CHECK_EQ(frame4[18], uint8_t(1));
@@ -1271,7 +1274,8 @@ static void test_registration_and_backpressure() {
     CHECK_EQ(fake.count(InputChannel::Control), 3u);
     CHECK(fake.last(InputChannel::Control) == to_bytes(make_gamepad_changed_message(1, false)));
 
-    // Metadata backpressure retries without duplicating metadata or sending a report early.
+    // Reliable metadata backpressure retries at the bounded-gate interval without duplicating
+    // metadata or sending a report before the metadata settle window.
     FakeSend meta_fake;
     meta_fake.reliable = InputSendDisposition::Backpressured;
     InputTransport meta_transport(cfg,
@@ -1285,6 +1289,7 @@ static void test_registration_and_backpressure() {
     meta_transport.tick(1000 + InputTransport::kBackpressureRetryUs);
     CHECK_EQ(meta_fake.count(InputChannel::ReliableInput), 1u);
     CHECK_EQ(meta_fake.count(InputChannel::UnreliableInput), 0u);
+    CHECK_EQ(meta_transport.stats().backpressure_skips, uint64_t(1));
     meta_transport.tick(1000 + InputTransport::kBackpressureRetryUs + InputTransport::kMetadataSettleUs);
     CHECK_EQ(meta_fake.count(InputChannel::UnreliableInput), 1u);
 }
@@ -1366,6 +1371,32 @@ static void test_media_ready_and_bootstrap_order() {
     CHECK_EQ(legacy_fake.count(InputChannel::Input), 2u);
 }
 
+static void test_datachannel_send_gate_by_channel() {
+    CHECK_EQ(kMaxBufferedInputBytes, size_t(1024));
+    CHECK(!datachannel_send_backpressured(0, 61));
+    CHECK(!datachannel_send_backpressured(kMaxBufferedInputBytes - 61, 61));
+    CHECK(datachannel_send_backpressured(kMaxBufferedInputBytes - 60, 61));
+    CHECK(datachannel_send_backpressured(kMaxBufferedInputBytes, 0));
+    CHECK(datachannel_send_backpressured(0, kMaxBufferedInputBytes + 1));
+
+    // V2 unreliable gamepad reports bypass the client buffer gate at any bufferedAmount.
+    CHECK(!input_send_backpressured(InputChannel::UnreliableInput, 0, 61));
+    CHECK(!input_send_backpressured(InputChannel::UnreliableInput, kMaxBufferedInputBytes, 61));
+    CHECK(!input_send_backpressured(InputChannel::UnreliableInput, kMaxBufferedInputBytes * 100,
+                                    4096));
+
+    // Legacy input, reliable metadata and control keep the bounded gate.
+    const InputChannel gated[] = {InputChannel::Input, InputChannel::ReliableInput,
+                                  InputChannel::Control};
+    for (InputChannel ch : gated) {
+        CHECK(!input_send_backpressured(ch, 0, 61));
+        CHECK(!input_send_backpressured(ch, kMaxBufferedInputBytes - 61, 61));
+        CHECK(input_send_backpressured(ch, kMaxBufferedInputBytes - 60, 61));
+        CHECK(input_send_backpressured(ch, kMaxBufferedInputBytes, 0));
+        CHECK(input_send_backpressured(ch, 0, kMaxBufferedInputBytes + 1));
+    }
+}
+
 static void test_input_latency_metrics_and_send_failures() {
     CHECK(datachannel_send_accepted(true, true, false, 0));
     CHECK(datachannel_send_accepted(false, true, false, 64));
@@ -1378,8 +1409,8 @@ static void test_input_latency_metrics_and_send_failures() {
     cfg.version = 10;
     cfg.reliable_version = 10;
 
-    // Sample->send delay includes capture wait + backpressure; ack RTT is measured from the
-    // accepted send and spikes are counted at the documented thresholds.
+    // Sample->send delay measures capture wait; ack RTT is measured from the accepted send and
+    // spikes are counted at the documented thresholds.
     {
         FakeSend fake;
         InputTransport transport(cfg,
@@ -1401,12 +1432,8 @@ static void test_input_latency_metrics_and_send_failures() {
 
         pads[0] = pad_with_buttons(GamepadButton::kA);
         transport.set_input(pads, 1, 2000000);
-        fake.unreliable = InputSendDisposition::Backpressured;
-        transport.tick(2010000);
+        transport.tick(2018000);
         CHECK(transport.modern_pending_unacked());
-        CHECK_EQ(transport.stats().last_sample_to_send_us, int64_t(-1));
-        fake.unreliable = InputSendDisposition::Accepted;
-        transport.tick(2010000 + InputTransport::kBackpressureRetryUs);
         CHECK_EQ(fake.count(InputChannel::UnreliableInput), 2u);
         CHECK_EQ(transport.stats().last_sample_to_send_us, int64_t(18000));
         CHECK_EQ(transport.stats().max_sample_to_send_us, int64_t(18000));
@@ -1418,10 +1445,7 @@ static void test_input_latency_metrics_and_send_failures() {
 
         pads[0] = pad_with_buttons(GamepadButton::kB);
         transport.set_input(pads, 1, 3000000);
-        fake.unreliable = InputSendDisposition::Backpressured;
-        transport.tick(3060000);
-        fake.unreliable = InputSendDisposition::Accepted;
-        transport.tick(3060000 + InputTransport::kBackpressureRetryUs);
+        transport.tick(3068000);
         CHECK_EQ(transport.stats().last_sample_to_send_us, int64_t(68000));
         CHECK_EQ(transport.stats().max_sample_to_send_us, int64_t(68000));
         CHECK_EQ(transport.stats().sample_send_spikes, uint64_t(1));
@@ -1661,7 +1685,7 @@ static void test_legacy_edge_queue() {
     CHECK_EQ(transport.next_wake_us(200000), InputTransport::kNoDeadline);
 
     // Untouched ticks stay quiet; no duplicate reports or heartbeat.
-    transport.tick(200000 + InputTransport::kMinSendIntervalUs);
+    transport.tick(208000);
     CHECK_EQ(fake.count(InputChannel::Input), 4u);
 
     // Analog-only updates between wakes still coalesce to the newest snapshot.
@@ -2053,53 +2077,6 @@ static void test_controller_runtime_input_isolation() {
     CHECK_EQ(delivered[0].buttons & GamepadButton::kB, uint16_t(GamepadButton::kB));
 }
 
-static void test_modern_backpressure_keeps_latest_state_and_edges() {
-    FakeSend fake;
-    InputTransportConfig cfg;
-    cfg.modern = true;
-    cfg.version = 10;
-    cfg.reliable_version = 10;
-    InputTransport transport(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
-    GamepadState pads[4] = {};
-    transport.set_ready(true, all_channels());
-    transport.tick(1000);
-    transport.tick(1000 + InputTransport::kMetadataSettleUs);
-    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 1u);
-    CHECK(transport.acknowledge(1u));
-
-    // While the unreliable channel is backpressured, a rapid turn plus press/release keeps every
-    // transition counter and only the newest absolute stick state; nothing stale is replayed.
-    fake.unreliable = InputSendDisposition::Backpressured;
-    pads[0] = pad_with_buttons(GamepadButton::kA);
-    pads[0].lx = 12000;
-    transport.set_input(pads, 1, 2000000);
-    transport.tick(2000000);
-    pads[0].lx = 24000;
-    transport.set_input(pads, 1, 2001000);
-    transport.tick(2008000);
-    pads[0] = GamepadState{};
-    pads[0].lx = 32767;
-    transport.set_input(pads, 1, 2009000);
-    transport.tick(2016000);
-    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 1u);
-    CHECK(transport.stats().backpressure_skips >= 2u);
-    CHECK(transport.modern_pending_unacked());
-    const int64_t retry = transport.next_wake_us(2016000);
-    CHECK_EQ(retry, int64_t(2016000 + InputTransport::kBackpressureRetryUs));
-    CHECK(!transport.acknowledge(3u));  // built while backpressured but never transmitted
-
-    fake.unreliable = InputSendDisposition::Accepted;
-    transport.tick(retry);
-    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 2u);
-    const auto frame = fake.last(InputChannel::UnreliableInput);
-    CHECK_EQ(rd32(frame, 14), 4u);
-    CHECK_EQ(frame[20 + 12], uint8_t(2));  // A press and release both counted across retries
-    CHECK_EQ(rd16(frame, 40), uint16_t(32767));
-    CHECK_EQ(rd32(frame, 48), uint32_t(1u << 18) | (1u << 19));  // left stick physicality only
-    CHECK(transport.acknowledge(4u));
-    CHECK(!transport.modern_pending_unacked());
-}
-
 static void test_v2_ack_silence_retries_and_edges() {
     FakeSend fake;
     InputTransportConfig cfg;
@@ -2130,8 +2107,8 @@ static void test_v2_ack_silence_retries_and_edges() {
     }
     CHECK_EQ(transport.stats().retransmits, uint64_t(10));
 
-    // A newer input replaces the unacked frame at the 8 ms change cadence and its retries stay
-    // on the same unconditional 16 ms interval.
+    // A newer input replaces the unacked frame immediately and its retries stay on the same
+    // unconditional 16 ms interval.
     const int64_t press_at = last_send + 100000;
     pads[0] = pad_with_buttons(GamepadButton::kA);
     transport.set_input(pads, 1, press_at);
@@ -2146,7 +2123,8 @@ static void test_v2_ack_silence_retries_and_edges() {
     CHECK_EQ(fake.count(InputChannel::UnreliableInput), sends + 2);
     CHECK_EQ(rd32(fake.last(InputChannel::UnreliableInput), 14), 2u);
 
-    // Release after an unacked press still carries both transition counters and neutral state.
+    // Release after an unacked press still carries both transition counters and neutral state,
+    // sending immediately without waiting on any change cadence.
     const int64_t release_at = press_at + 3 * InputTransport::kRetransmitIntervalUs;
     pads[0] = GamepadState{};
     transport.set_input(pads, 1, release_at);
@@ -2157,21 +2135,7 @@ static void test_v2_ack_silence_retries_and_edges() {
     CHECK_EQ(release_frame[20 + 12], uint8_t(2));
     CHECK_EQ(rd32(release_frame, 48), uint32_t(0));
     sends += 3;
-
-    // Backpressure during an ack-silent retry neither counts as a retransmit nor blocks retry.
-    const int64_t bp_due = release_at + InputTransport::kRetransmitIntervalUs;
-    fake.unreliable = InputSendDisposition::Backpressured;
-    transport.tick(bp_due);
-    CHECK_EQ(fake.count(InputChannel::UnreliableInput), sends);
-    CHECK(transport.stats().backpressure_skips > 0u);
-    CHECK_EQ(transport.next_wake_us(bp_due), bp_due + InputTransport::kBackpressureRetryUs);
-    fake.unreliable = InputSendDisposition::Accepted;
-    const uint64_t retransmits_before = transport.stats().retransmits;
-    transport.tick(bp_due + InputTransport::kBackpressureRetryUs);
-    CHECK_EQ(fake.count(InputChannel::UnreliableInput), sends + 1);
-    CHECK_EQ(transport.stats().retransmits, retransmits_before + 1);
-    CHECK_EQ(rd32(fake.last(InputChannel::UnreliableInput), 14), 3u);
-    sends++;
+    CHECK_EQ(transport.next_wake_us(release_at), release_at + InputTransport::kRetransmitIntervalUs);
 
     // A late ack retires the latest frame, stops retries and leaves no pending state.
     CHECK(transport.acknowledge(3u, release_at + 235000));
@@ -2195,8 +2159,8 @@ static void test_v2_ack_silence_retries_and_edges() {
     CHECK(transport.acknowledge(4u, adaptive_last + 1000));
     CHECK_EQ(transport.next_wake_us(adaptive_last + 1000), InputTransport::kNoDeadline);
 
-    // Rapid alternating D-pad taps during ack silence coalesce into one cumulative frame and
-    // stay bounded instead of producing a duplicate/backlog flood.
+    // Rapid alternating D-pad taps during ack silence coalesce into one cumulative frame sent
+    // immediately on the wake and stay bounded instead of producing a duplicate/backlog flood.
     FakeSend burst_fake;
     InputTransport burst(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return burst_fake(ch, d, n); });
     GamepadState burst_pads[4] = {};
@@ -2213,7 +2177,7 @@ static void test_v2_ack_silence_retries_and_edges() {
         burst_pads[0] = pad_with_buttons(buttons);
         burst.set_input(burst_pads, 1, 1000 + InputTransport::kMetadataSettleUs);
     }
-    const int64_t burst_send_at = 1000 + InputTransport::kMetadataSettleUs + InputTransport::kMinSendIntervalUs;
+    const int64_t burst_send_at = 1000 + InputTransport::kMetadataSettleUs + 1000;
     burst.tick(burst_send_at);
     CHECK_EQ(burst_fake.count(InputChannel::UnreliableInput), 2u);
     const auto burst_frame = burst_fake.last(InputChannel::UnreliableInput);
@@ -2285,7 +2249,7 @@ static void test_v2_injected_loss_recovery() {
         CHECK_EQ(fake.unreliable_attempts, delivered + 1);
         CHECK_EQ(fake.count(InputChannel::UnreliableInput), delivered);
         pads[0] = GamepadState{};
-        const int64_t release_at = press_at + 2 * InputTransport::kMinSendIntervalUs;
+        const int64_t release_at = press_at + 2000;
         transport.set_input(pads, 1, release_at);
         transport.tick(release_at);
         CHECK_EQ(fake.count(InputChannel::UnreliableInput), delivered + 1);
@@ -2381,8 +2345,8 @@ static void test_v2_injected_loss_recovery() {
         CHECK_EQ(rd32(frame, 48), uint32_t(0));
     }
 
-    // Backpressure does not consume a simulated drop; the following lost retry still recovers
-    // with the same state and counters.
+    // A closed channel during a retry does not consume a simulated drop; the following lost retry
+    // still recovers with the same state and counters.
     {
         FakeSend fake;
         InputTransport transport(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
@@ -2401,22 +2365,22 @@ static void test_v2_injected_loss_recovery() {
         const uint64_t retransmits_before = transport.stats().retransmits;
 
         fake.drop_unreliable = 1;
-        fake.unreliable = InputSendDisposition::Backpressured;
+        fake.unreliable = InputSendDisposition::Closed;
         const int64_t due = transport.next_wake_us(press_at);
         CHECK_EQ(due, press_at + InputTransport::kRetransmitIntervalUs);
         transport.tick(due);
         CHECK_EQ(fake.drop_unreliable, 1);
         CHECK_EQ(fake.count(InputChannel::UnreliableInput), delivered);
         CHECK_EQ(transport.stats().retransmits, retransmits_before);
-        const int64_t bp_retry = transport.next_wake_us(due);
-        CHECK_EQ(bp_retry, due + InputTransport::kBackpressureRetryUs);
+        const int64_t closed_retry = transport.next_wake_us(due);
+        CHECK_EQ(closed_retry, due + InputTransport::kClosedRetryUs);
         fake.unreliable = InputSendDisposition::Accepted;
-        transport.tick(bp_retry);
+        transport.tick(closed_retry);
         CHECK_EQ(fake.drop_unreliable, 0);
         CHECK_EQ(fake.count(InputChannel::UnreliableInput), delivered);
         CHECK_EQ(transport.stats().retransmits, retransmits_before + 1);
-        const int64_t retry = transport.next_wake_us(bp_retry);
-        CHECK_EQ(retry, bp_retry + InputTransport::kRetransmitIntervalUs);
+        const int64_t retry = transport.next_wake_us(closed_retry);
+        CHECK_EQ(retry, closed_retry + InputTransport::kRetransmitIntervalUs);
         transport.tick(retry);
         CHECK_EQ(fake.count(InputChannel::UnreliableInput), delivered + 1);
         const auto frame = fake.last(InputChannel::UnreliableInput);
@@ -2445,7 +2409,7 @@ static void test_v2_injected_loss_recovery() {
             pads[0] = pad_with_buttons(buttons);
             transport.set_input(pads, 1, t0);
         }
-        const int64_t send_at = t0 + InputTransport::kMinSendIntervalUs;
+        const int64_t send_at = t0 + 1000;
         fake.drop_unreliable = 3;
         transport.tick(send_at);
         CHECK_EQ(fake.count(InputChannel::UnreliableInput), 1u);
@@ -2558,8 +2522,8 @@ static void test_repeated_dpad_burst_transports() {
     CHECK_EQ(wire.size(), 12u);
     for (size_t i = 0; i < wire.size() && i < 12; i++) CHECK_EQ(wire[i], uint16_t(expected[i]));
 
-    // Modern V2 counters retain every press/release inside one frame even when the frame is
-    // built after the whole burst.
+    // Modern V2 counters retain every press/release inside one changed frame sent immediately on
+    // the wake after the whole burst.
     FakeSend modern_fake;
     InputTransportConfig modern_cfg;
     modern_cfg.modern = true;
@@ -2580,7 +2544,7 @@ static void test_repeated_dpad_burst_transports() {
         pads[0] = pad_with_buttons(buttons);
         modern.set_input(pads, 1, 1000 + InputTransport::kMetadataSettleUs);
     }
-    modern.tick(2000 + InputTransport::kMetadataSettleUs + InputTransport::kMinSendIntervalUs);
+    modern.tick(1000 + InputTransport::kMetadataSettleUs + 1000);
     const auto frame = modern_fake.last(InputChannel::UnreliableInput);
     CHECK_EQ(rd32(frame, 14), 2u);
     CHECK_EQ(frame[20], uint8_t(6));       // Up press+release transitions
@@ -2589,7 +2553,7 @@ static void test_repeated_dpad_burst_transports() {
 }
 
 
-static void test_deadzone_handoff_and_v2_cadence() {
+static void test_deadzone_handoff_and_v2_immediate_changes() {
     // DualSense/generic 0..255 centre values: center is exact 0 and small return noise is
     // inside the default 4% radial deadzone; a deflected stick returns to exact neutral.
     const evdev::AxisSpec centred = evdev::make_axis_spec(0, 255, 128);
@@ -2628,8 +2592,8 @@ static void test_deadzone_handoff_and_v2_cadence() {
     CHECK_EQ(drained[0].captured_us, int64_t(10));
     CHECK_EQ(drained[1].pads[0].buttons, uint16_t(GamepadButton::kA));
 
-    // V2 cadence: every changed state, including a release, uses the 8 ms change cadence and
-    // builds no phantom frame IDs while the cadence blocks sends.
+    // V2 changed frames send immediately on the input tick; no 8 ms change cadence or phantom
+    // frame IDs while a previous frame waits for an ack.
     FakeSend fake;
     InputTransportConfig cfg;
     cfg.modern = true;
@@ -2652,43 +2616,38 @@ static void test_deadzone_handoff_and_v2_cadence() {
     CHECK_EQ(fake.count(InputChannel::UnreliableInput), 2u);
     CHECK_EQ(rd32(fake.last(InputChannel::UnreliableInput), 14), 2u);
 
-    // Every changed frame, including a release, uses the same 8 ms change cadence.
-    const int64_t release_at = press_at + 2000;  // 2 ms later, inside the 8 ms cadence
+    // A release 2 ms after the press sends immediately instead of waiting on a change cadence.
+    const int64_t release_at = press_at + 2000;
     pads[0] = {};
     transport.set_input(pads, 1, release_at);
     transport.tick(release_at);
-    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 2u);
-    CHECK_EQ(transport.next_wake_us(release_at), press_at + InputTransport::kMinSendIntervalUs);
-    const int64_t release_due = press_at + InputTransport::kMinSendIntervalUs;
-    transport.tick(release_due);
     CHECK_EQ(fake.count(InputChannel::UnreliableInput), 3u);
     const auto release_frame = fake.last(InputChannel::UnreliableInput);
     CHECK_EQ(rd32(release_frame, 14), 3u);
     CHECK_EQ(rd16(release_frame, 44), uint16_t(0));
     CHECK_EQ(rd16(release_frame, 46), uint16_t(0));
     CHECK_EQ(rd32(release_frame, 48), uint32_t(0));
-    CHECK(transport.acknowledge(3u, release_due + 1000));
-    CHECK_EQ(transport.next_wake_us(release_due + 1000), InputTransport::kNoDeadline);
+    CHECK(transport.acknowledge(3u, release_at + 1000));
+    CHECK_EQ(transport.next_wake_us(release_at + 1000), InputTransport::kNoDeadline);
 
-    // A normal stick movement right after release coalesces within the same cadence window.
-    const int64_t move_at = release_due + 1000;
+    // Back-to-back stick movements each send on their own tick with no cadence hold.
+    const int64_t move_at = release_at + 1000;
     pads[0].rx = 12000;
     transport.set_input(pads, 1, move_at);
     const size_t sends_before_move = fake.count(InputChannel::UnreliableInput);
     transport.tick(move_at);
-    CHECK_EQ(fake.count(InputChannel::UnreliableInput), sends_before_move);  // no phantom build
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), sends_before_move + 1u);
+    const auto move_frame = fake.last(InputChannel::UnreliableInput);
+    CHECK_EQ(rd32(move_frame, 14), 4u);
+    CHECK_EQ(rd16(move_frame, 44), uint16_t(12000));
     pads[0].rx = 18000;
     transport.set_input(pads, 1, move_at + 1000);
     transport.tick(move_at + 1000);
-    CHECK_EQ(fake.count(InputChannel::UnreliableInput), sends_before_move);
-    const int64_t due = transport.next_wake_us(move_at + 1000);
-    CHECK_EQ(due, release_due + InputTransport::kMinSendIntervalUs);
-    transport.tick(due);
-    CHECK_EQ(fake.count(InputChannel::UnreliableInput), sends_before_move + 1u);
-    const auto move_frame = fake.last(InputChannel::UnreliableInput);
-    CHECK_EQ(rd32(move_frame, 14), 4u);  // one frame ID for the whole coalesced cadence window
-    CHECK_EQ(rd16(move_frame, 44), uint16_t(18000));
-    CHECK_EQ(transport.stats().frames_built, uint64_t(4));
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), sends_before_move + 2u);
+    const auto second_move_frame = fake.last(InputChannel::UnreliableInput);
+    CHECK_EQ(rd32(second_move_frame, 14), 5u);
+    CHECK_EQ(rd16(second_move_frame, 44), uint16_t(18000));
+    CHECK_EQ(transport.stats().frames_built, uint64_t(5));
 }
 
 static void test_v2_camera_release_transient_buffer_loss_reorder() {
@@ -2697,25 +2656,22 @@ static void test_v2_camera_release_transient_buffer_loss_reorder() {
     cfg.version = 10;
     cfg.reliable_version = 10;
 
-    // Camera motion and release pass through a transient libdatachannel queue without the 8 ms
-    // backpressure skip; a lost release retries at 16 ms.
+    // Camera motion and release are handed to libdatachannel/SCTP even while bufferedAmount is
+    // above the legacy/control/reliable 1 KiB gate (V2 unreliable reports bypass it); a lost
+    // release retries at 16 ms.
     {
-        size_t buffered = 128;
-        size_t backpressured = 0;
+        size_t buffered = 1024;
         size_t dropped = 0;
         std::vector<std::vector<uint8_t>> frames;
         auto send = [&](InputChannel ch, const uint8_t *d, size_t n) {
             if (ch != InputChannel::UnreliableInput) return InputSendDisposition::Accepted;
-            if (datachannel_send_backpressured(buffered, n)) {
-                backpressured++;
-                return InputSendDisposition::Backpressured;
-            }
             if (dropped > 0) {  // simulate network loss after local acceptance
                 dropped--;
                 return InputSendDisposition::Accepted;
             }
             buffered += n;
             frames.emplace_back(d, d + n);
+            // libdatachannel queued the message: send() returns false with bufferedAmount > 0.
             return datachannel_send_accepted(false, true, false, buffered) ? InputSendDisposition::Accepted
                                                                            : InputSendDisposition::Closed;
         };
@@ -2739,37 +2695,42 @@ static void test_v2_camera_release_transient_buffer_loss_reorder() {
         CHECK(rd32(frames.back(), 48) != 0u);
         CHECK(transport.acknowledge(2u, deflect_at + 1000));
 
-        // Release inside the 8 ms cadence still emits neutral on the next cadence tick.
+        // Release 2 ms after the motion sends immediately through the queued channel.
         const int64_t release_at = deflect_at + 2000;
         pads[0] = GamepadState{};
         transport.set_input(pads, 1, release_at);
         transport.tick(release_at);
-        CHECK_EQ(frames.size(), 2u);
-        const int64_t release_due = deflect_at + InputTransport::kMinSendIntervalUs;
-        CHECK_EQ(transport.next_wake_us(release_at), release_due);
-        dropped = 1;  // release frame lost on the wire
-        transport.tick(release_due);
-        CHECK_EQ(frames.size(), 2u);
-        CHECK_EQ(backpressured, size_t(0));
-        CHECK(transport.modern_pending_unacked());
-
-        // The same neutral frame retries after 16 ms.
-        const int64_t retry_due = transport.next_wake_us(release_due);
-        CHECK_EQ(retry_due, release_due + InputTransport::kRetransmitIntervalUs);
-        transport.tick(retry_due);
         CHECK_EQ(frames.size(), 3u);
         const auto release_frame = frames.back();
         CHECK_EQ(rd32(release_frame, 14), 3u);
         CHECK_EQ(rd32(release_frame, 48), uint32_t(0));
         CHECK_EQ(rd16(release_frame, 44), uint16_t(0));
         CHECK_EQ(rd16(release_frame, 46), uint16_t(0));
-        CHECK(transport.acknowledge(3u, retry_due + 1000));
+        CHECK(transport.modern_pending_unacked());
+
+        // The unchanged neutral frame retries after 16 ms; a locally lost attempt is retried
+        // again at the same interval until one copy is delivered and acknowledged.
+        const int64_t retry_due = transport.next_wake_us(release_at);
+        CHECK_EQ(retry_due, release_at + InputTransport::kRetransmitIntervalUs);
+        dropped = 1;
+        transport.tick(retry_due);
+        CHECK_EQ(frames.size(), 3u);
+        const int64_t recover_due = transport.next_wake_us(retry_due);
+        CHECK_EQ(recover_due, retry_due + InputTransport::kRetransmitIntervalUs);
+        transport.tick(recover_due);
+        CHECK_EQ(frames.size(), 4u);
+        const auto retried = frames.back();
+        CHECK_EQ(rd32(retried, 14), 3u);
+        CHECK_EQ(rd32(retried, 48), uint32_t(0));
+        CHECK_EQ(rd16(retried, 44), uint16_t(0));
+        CHECK_EQ(rd16(retried, 46), uint16_t(0));
+        CHECK(transport.acknowledge(3u, recover_due + 1000));
         CHECK(!transport.modern_pending_unacked());
-        CHECK_EQ(transport.next_wake_us(retry_due + 1000), InputTransport::kNoDeadline);
+        CHECK_EQ(transport.next_wake_us(recover_due + 1000), InputTransport::kNoDeadline);
         const size_t settled = frames.size();
-        transport.tick(retry_due + 1000000);
+        transport.tick(recover_due + 1000000);
         CHECK_EQ(frames.size(), settled);  // no extra traffic after the ack
-        CHECK(buffered < kMaxBufferedInputBytes);
+        CHECK(buffered > 1024u);
     }
 
     // Reordered/older ack does not retire the newer release frame; ack-silent retries stay at
@@ -2779,7 +2740,6 @@ static void test_v2_camera_release_transient_buffer_loss_reorder() {
         std::vector<std::vector<uint8_t>> frames;
         auto send = [&](InputChannel ch, const uint8_t *d, size_t n) {
             if (ch != InputChannel::UnreliableInput) return InputSendDisposition::Accepted;
-            if (datachannel_send_backpressured(buffered, n)) return InputSendDisposition::Backpressured;
             buffered += n;
             frames.emplace_back(d, d + n);
             return datachannel_send_accepted(false, true, false, buffered) ? InputSendDisposition::Accepted
@@ -2799,7 +2759,7 @@ static void test_v2_camera_release_transient_buffer_loss_reorder() {
         transport.set_input(pads, 1, deflect_at);
         transport.tick(deflect_at);
         CHECK_EQ(frames.size(), 2u);
-        const int64_t release_at = deflect_at + InputTransport::kMinSendIntervalUs;
+        const int64_t release_at = deflect_at + 2000;
         pads[0] = GamepadState{};
         transport.set_input(pads, 1, release_at);
         transport.tick(release_at);
@@ -2832,45 +2792,20 @@ static void test_v2_camera_release_transient_buffer_loss_reorder() {
     }
 }
 
-static void test_v2_lb_burst_send_queue_and_backpressure() {
-    // Bounded libdatachannel send queue: transient bufferedAmount is normal, but a long stall
-    // must backpressure before stale input history accumulates.
-    CHECK_EQ(kMaxBufferedInputBytes, size_t(1024));
-    CHECK(!datachannel_send_backpressured(0, 61));
-    CHECK(!datachannel_send_backpressured(61, 61));
-    CHECK(!datachannel_send_backpressured(kMaxBufferedInputBytes - 1, 1));
-    CHECK(!datachannel_send_backpressured(kMaxBufferedInputBytes - 61, 61));
-    CHECK(datachannel_send_backpressured(kMaxBufferedInputBytes - 60, 61));
-    CHECK(datachannel_send_backpressured(kMaxBufferedInputBytes, 0));
-    CHECK(datachannel_send_backpressured(0, kMaxBufferedInputBytes + 1));
-    size_t queued_bytes = 0;
-    size_t queued_frames = 0;
-    while (!datachannel_send_backpressured(queued_bytes, 61)) {
-        queued_bytes += 61;
-        queued_frames++;
-    }
-    CHECK_EQ(queued_frames, 16u);
-    CHECK_EQ(queued_bytes, size_t(16 * 61));
-    CHECK(datachannel_send_backpressured(queued_bytes, 61));
-
+static void test_v2_lb_burst_sends_immediately_with_queued_datachannel() {
     InputTransportConfig cfg;
     cfg.modern = true;
     cfg.version = 10;
     cfg.reliable_version = 10;
 
-    // Six rapid LB presses while libdatachannel transiently holds a small non-zero send queue:
-    // every pressed state and release reaches the wire as its own cumulative-counter frame
-    // instead of collapsing into an 8 ms backpressure window.
+    // Six rapid LB press/release pairs 2 ms apart with bufferedAmount already above the
+    // legacy/control/reliable 1 KiB gate (V2 unreliable reports bypass it): every changed edge
+    // sends immediately in order with cumulative counters.
     {
-        size_t buffered = 128;
-        size_t backpressured = 0;
+        size_t buffered = 1024;
         std::vector<std::vector<uint8_t>> frames;
         auto send = [&](InputChannel ch, const uint8_t *d, size_t n) {
             if (ch != InputChannel::UnreliableInput) return InputSendDisposition::Accepted;
-            if (datachannel_send_backpressured(buffered, n)) {
-                backpressured++;
-                return InputSendDisposition::Backpressured;
-            }
             buffered += n;
             frames.emplace_back(d, d + n);
             // libdatachannel queued the message: send() returns false with bufferedAmount > 0.
@@ -2901,34 +2836,32 @@ static void test_v2_lb_burst_send_queue_and_backpressure() {
             CHECK(transport.acknowledge(rd32(press, 14), t + 1000));
 
             pads[0] = GamepadState{};
-            transport.set_input(pads, 1, t + 10000);
-            transport.tick(t + 10000);
+            transport.set_input(pads, 1, t + 2000);
+            transport.tick(t + 2000);
             CHECK_EQ(frames.size(), static_cast<size_t>(3 + i * 2));
             const auto release = frames.back();
             CHECK_EQ(rd32(release, 14), static_cast<uint32_t>(3 + i * 2));
             CHECK_EQ(release[20 + 8], static_cast<uint8_t>(++counter));
             CHECK_EQ(rd32(release, 48), uint32_t(0));
-            CHECK(transport.acknowledge(rd32(release, 14), t + 11000));
-            t += 20000;
+            CHECK(transport.acknowledge(rd32(release, 14), t + 3000));
+            t += 4000;
         }
         CHECK_EQ(frames.size(), 13u);
         CHECK_EQ(frames.front().size(), 61u);
         CHECK_EQ(counter, uint8_t(12));
-        CHECK_EQ(backpressured, size_t(0));
         CHECK_EQ(transport.stats().frames_built, 13u);
         CHECK_EQ(transport.stats().backpressure_skips, uint64_t(0));
-        CHECK_EQ(buffered, 128u + 13u * 61u);
-        CHECK(buffered < kMaxBufferedInputBytes);
+        CHECK_EQ(buffered, 1024u + 13u * 61u);
+        CHECK(buffered > 1024u);
     }
 
     // Queued sends still follow the 16 ms retry/ack semantics: one lost ack retransmits the same
     // frame id, and the acknowledged frame retires it without replaying newer state.
     {
-        size_t buffered = 64;
+        size_t buffered = 1024;
         std::vector<std::vector<uint8_t>> frames;
         auto send = [&](InputChannel ch, const uint8_t *d, size_t n) {
             if (ch != InputChannel::UnreliableInput) return InputSendDisposition::Accepted;
-            if (datachannel_send_backpressured(buffered, n)) return InputSendDisposition::Backpressured;
             buffered += n;
             frames.emplace_back(d, d + n);
             return datachannel_send_accepted(false, true, false, buffered) ? InputSendDisposition::Accepted
@@ -2947,7 +2880,7 @@ static void test_v2_lb_burst_send_queue_and_backpressure() {
         transport.set_input(pads, 1, deflect_at);
         transport.tick(deflect_at);
         CHECK(transport.acknowledge(2u, deflect_at + 1000));
-        const int64_t release_at = deflect_at + 100000;
+        const int64_t release_at = deflect_at + 2000;
         pads[0] = GamepadState{};
         transport.set_input(pads, 1, release_at);
         transport.tick(release_at);
@@ -2963,67 +2896,7 @@ static void test_v2_lb_burst_send_queue_and_backpressure() {
         CHECK(transport.acknowledge(3u, retry_due + 1000));
         CHECK(!transport.modern_pending_unacked());
         CHECK_EQ(transport.next_wake_us(retry_due + 1000), InputTransport::kNoDeadline);
-        CHECK(buffered < kMaxBufferedInputBytes);
-    }
-
-    // Full queue (long stall): rapid LB edges coalesce to the newest cumulative frame instead
-    // of queuing one frame per edge, and recovery sends only that newest state.
-    {
-        size_t buffered = 0;
-        size_t backpressured = 0;
-        std::vector<std::vector<uint8_t>> frames;
-        auto send = [&](InputChannel ch, const uint8_t *d, size_t n) {
-            if (ch != InputChannel::UnreliableInput) return InputSendDisposition::Accepted;
-            if (datachannel_send_backpressured(buffered, n)) {
-                backpressured++;
-                return InputSendDisposition::Backpressured;
-            }
-            buffered += n;
-            frames.emplace_back(d, d + n);
-            return datachannel_send_accepted(false, true, false, buffered) ? InputSendDisposition::Accepted
-                                                                           : InputSendDisposition::Closed;
-        };
-        InputTransport transport(cfg, send);
-        GamepadState pads[4] = {};
-        transport.set_input(pads, 1);
-        transport.set_ready(true, all_channels());
-        transport.tick(1000);
-        const int64_t t0 = 1000 + InputTransport::kMetadataSettleUs;
-        transport.tick(t0);
-        CHECK(transport.acknowledge(1u, t0 + 1000));
-        frames.clear();
-        const uint64_t frames_built_base = transport.stats().frames_built;
-        buffered = kMaxBufferedInputBytes;  // SCTP stalled with a full libdatachannel queue
-
-        int64_t t = t0 + 100000;
-        for (int i = 0; i < 6; i++) {
-            pads[0] = pad_with_buttons(GamepadButton::kLB);
-            transport.set_input(pads, 1, t);
-            transport.tick(t);
-            if (i == 0) CHECK_EQ(transport.next_wake_us(t), t + InputTransport::kBackpressureRetryUs);
-            pads[0] = GamepadState{};
-            transport.set_input(pads, 1, t + 10000);
-            transport.tick(t + 10000);
-            t += 20000;
-        }
-        CHECK(frames.empty());
-        CHECK(transport.stats().backpressure_skips > 0u);
-        CHECK(backpressured > 0u);
-        CHECK(transport.stats().frames_built - frames_built_base <= 12u);  // bounded retry builds
-
-        buffered = 0;  // SCTP drains
-        const int64_t recover_due = transport.next_wake_us(t);
-        CHECK(recover_due <= t + InputTransport::kBackpressureRetryUs);
-        transport.tick(recover_due);
-        CHECK_EQ(frames.size(), 1u);
-        const auto recovered = frames.back();
-        CHECK_EQ(recovered[20 + 8], uint8_t(12));
-        CHECK_EQ(rd32(recovered, 48), uint32_t(0));
-        CHECK(transport.acknowledge(rd32(recovered, 14), recover_due + 1000));
-        CHECK(!transport.modern_pending_unacked());
-        CHECK_EQ(transport.next_wake_us(recover_due + 1000), InputTransport::kNoDeadline);
-        transport.tick(recover_due + 1000000);
-        CHECK_EQ(frames.size(), 1u);
+        CHECK(buffered > 1024u);
     }
 }
 
@@ -3118,18 +2991,18 @@ int main() {
     test_legacy_queue_bound_preserves_latest_edges();
     test_repeated_dpad_edges_and_remote_pad();
     test_controller_runtime_input_isolation();
-    test_modern_backpressure_keeps_latest_state_and_edges();
     test_v2_ack_silence_retries_and_edges();
     test_v2_injected_loss_recovery();
     test_v2_known_rtt_unconditional_retry();
     test_repeated_dpad_burst_transports();
     test_registration_and_backpressure();
     test_media_ready_and_bootstrap_order();
+    test_datachannel_send_gate_by_channel();
     test_input_latency_metrics_and_send_failures();
     test_queued_input_overflow();
-    test_deadzone_handoff_and_v2_cadence();
+    test_deadzone_handoff_and_v2_immediate_changes();
     test_v2_camera_release_transient_buffer_loss_reorder();
-    test_v2_lb_burst_send_queue_and_backpressure();
+    test_v2_lb_burst_sends_immediately_with_queued_datachannel();
     test_evdev_scan_cache_and_input_port_sink();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
