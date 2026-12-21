@@ -9,7 +9,7 @@ namespace xs::application {
 
 enum class ShellEvent : uint32_t {
     None = 0,
-    SessionEvent = 1u << 0,     // ended/failed, stall warning, idle warning or decoder failure
+    SessionEvent = 1u << 0,     // ended/failed, idle warning or decoder failure
     ShellOpenRequest = 1u << 1, // dedicated Guide/Home long-hold detector crossed 650 ms
     CoopEvent = 1u << 2,        // physical pad presence or local co-op mode changed
     StreamStarted = 1u << 3,    // session published; shell resets per-session notices

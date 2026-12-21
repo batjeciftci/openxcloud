@@ -55,11 +55,6 @@ bool RtpRecovery::metrics_enabled() const {
     return metrics_enabled_;
 }
 
-void RtpRecovery::reset_metrics_window(int64_t now_ms) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (metrics_enabled_) metrics_.start(now_ms, counters_snapshot());
-}
-
 void RtpRecovery::set_paused(bool paused, int64_t now_ms) {
     std::lock_guard<std::mutex> lock(mutex_);
     paused_ = paused;
@@ -418,7 +413,6 @@ void RtpRecovery::incoming(rtc::message_vector &messages, const rtc::message_cal
         if (seq < next_ || buffer_.count(seq)) continue;  // late or duplicate
 
         if (metrics_enabled_) metrics_.on_packet(arrival_ms, h->timestamp(), is_rtx);
-        stats_.media_bytes += msg->size();
         auto missing_it = missing_.find(seq);
         if (missing_it != missing_.end()) {
             if (hold_active_ && hold_seq_ == seq) {

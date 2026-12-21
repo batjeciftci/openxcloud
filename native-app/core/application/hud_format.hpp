@@ -108,11 +108,7 @@ inline std::vector<std::string> format_hud_lines(const HudInputs &in, TranslateF
     lines.push_back(std::move(header));
 
     // Video / cap / reason
-    const char *reason = s.cap_reason == CapReason::User
-                             ? "User"
-                             : s.cap_reason == CapReason::Loss
-                                   ? "Loss"
-                                   : s.cap_reason == CapReason::Gap ? "Gap" : "Auto";
+    const char *reason = s.cap_reason == CapReason::User ? "User" : "Auto";
     std::string cap = s.effective_cap_kbps ? format_mbps(s.effective_cap_kbps) + " " + tr("Mbit/s") : dash;
     const uint32_t requested_w = in.width > 0 ? static_cast<uint32_t>(in.width) : 0;
     const uint32_t requested_h = in.height > 0 ? static_cast<uint32_t>(in.height) : 0;

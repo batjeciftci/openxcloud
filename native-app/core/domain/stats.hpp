@@ -9,7 +9,7 @@ namespace xs {
 
 enum class LinkHint : uint8_t { Unknown = 0, Ethernet = 1, Wifi = 2 };
 
-enum class CapReason : uint8_t { Auto = 0, User = 1, Loss = 2, Gap = 3 };
+enum class CapReason : uint8_t { Auto = 0, User = 1 };
 
 // Cumulative receive-side RTP recovery counters (mirrors RtpRecovery::RecoveryStats).
 struct RecoveryCounters {
@@ -96,7 +96,7 @@ struct StreamStats {
     // Transport / session labels (plain, non-secret; formatter sanitizes before display).
     bool rtt_valid = false;             // SCTP data-channel SRTT (not RTP/ICMP RTT)
     uint32_t rtt_ms = 0;
-    uint32_t effective_cap_kbps = 0;    // current REMB cap after auto/user/adaptive policy
+    uint32_t effective_cap_kbps = 0;    // static Auto/user REMB cap
     CapReason cap_reason = CapReason::Auto;
     LinkHint link_hint = LinkHint::Unknown;
     std::string video_codec;            // e.g. "H.264 Main L4.2"; empty if not negotiated yet
@@ -126,8 +126,6 @@ struct StreamStats {
     uint32_t frame_queue = 0;
     bool keyframe_age_valid = false;
     uint32_t keyframe_age_ms = 0;
-
-    bool network_trouble = false;  // policy observed a loss or delivery-gap reduction
 };
 
 }  // namespace xs

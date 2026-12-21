@@ -50,11 +50,12 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   run at most once per app session after Home is idle with no active streaming/PiP session,
   busy screen, overlay or dialog, stay notify-only with a toast once per available version,
   and never download or install. Manual Check for updates checks the same channel manifest.
-- Adaptive bitrate now evaluates every second instead of every three seconds, cuts 35% on loss
-  or delivery stalls, lowers the Auto floor from 2.5 to 1 Mbit/s, and bounds reductions by the
-  measured delivered throughput. Recovered or reordered RTP gaps no longer count as loss;
-  only unrecovered packets trigger the loss cut, while delivery stalls remain covered by the
-  gap guard. Settings adds manual 3, 2 and 1 Mbit/s caps.
+- Auto bitrate is now a static cap matching the official web client: 1080p60 allows up to
+  21 Mbit/s, opt-in 1440p allows up to 30 Mbit/s (wired and Wi-Fi), and legacy 720p30 keeps
+  15 Mbit/s Ethernet/unknown and 12 Mbit/s Wi-Fi. Explicit user caps win, including the added
+  3, 2 and 1 Mbit/s caps; the service still decides the actual bitrate. Non-official
+  client-side adaptive REMB reductions, clean-link ramping and the "Connection stalls
+  detected" setting hint were removed.
 - Streaming debug logging now emits a compact 1 s stats line while media is active, independent
   of shell overlays and skipped while paused/backgrounded: stream fps/bitrate, input sender
   sample-to-send delay, ack RTT, retransmits, frames sent/acked and pending age, RTP recovery
@@ -63,10 +64,6 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   onFrame callbacks, H.264 access-unit inspection, NDL audio-buffer queries and SS4S video/audio
   feed calls with duration and slow-call counts. The existing detailed debug stats log includes
   the same feed timing fields.
-- Auto streaming now follows the observed Xbox web profile ceilings instead of a 40 Mbit/s
-  client target: 1080p60 allows up to 21 Mbit/s (Wi-Fi starts at 12 Mbit/s) and the opt-in 1440p
-  profile allows up to 30 Mbit/s (Wi-Fi starts at 20 Mbit/s), both ramping in 25% clean-link
-  steps below 75% of the ceiling. The service still decides the actual bitrate.
 - Input now negotiates Xbox's V2 transport (`unreliableinput` + `reliableinput` 2.0) by
   default when Local co-op is off, sending transition-counted frames immediately on an
   unordered, zero-retransmit channel with server frame acknowledgements (immediate changed
@@ -138,9 +135,9 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 - Gameplay streaming no longer runs shell housekeeping on the main loop. The shell sleeps
   while a session is active and closed (no draw/SDL present, no toast/log/HUD/art/update/
   catalog locks or copies) and wakes only for explicit events: a Guide/Home 650 ms long hold,
-  TV remote Exit/menu, stream ended/failed, sustained network trouble, idle warning or
-  visible overlay deadlines. Stream keyframe requests are serviced on the transport media
-  path. Gameplay and shell controller input use separate routers and locks: live gameplay
+  TV remote Exit/menu, stream ended/failed, idle warning or visible overlay deadlines.
+  Stream keyframe requests are serviced on the transport media path. Gameplay and shell
+  controller input use separate routers and locks: live gameplay
   goes straight to the stream sink without shell UI actions or neutral snapshots, shell open
   neutralizes input once, and closing resumes the current physical pad state immediately.
   The shell controller wake is signal-first and bounded to 8 ms while shell input is active
@@ -204,10 +201,6 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 - Connected controllers from the TV's Bluetooth settings now appear on the Controllers screen on
   modern TVs, merged with evdev controllers and deduplicated by name; the read-only connected list
   replaces the TV Settings card whenever a controller is connected.
-
-- The streaming stall hint now requires two consecutive degraded adaptive windows instead of one
-  transient drop and reads "Connection stalls detected. Try a lower bitrate in Settings." rather
-  than claiming Wi-Fi stalls on wired links.
 
 - Remote Play xHome now ends stale sessions when `POST /keepalive` returns 404,
   `SessionNotActive` or `SessionNotFound`, matching cloud-session expiry handling; healthy

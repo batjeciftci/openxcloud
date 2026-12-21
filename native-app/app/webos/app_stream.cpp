@@ -69,7 +69,6 @@ void App::resume_session() {
             drew_hud_ = false;
             drew_log_ = false;
             drew_stream_hint_ = false;
-            drew_stall_hint_ = false;
             stream_started_ = {};
             drawn_hud_lines_.clear();
             hud_lines_.clear();
@@ -827,10 +826,6 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
     stream_toast_lines_.clear();
     stream_toast_deadline_ms_ = -1;
     drew_stream_hint_ = false;
-    drew_stall_hint_ = false;
-    stall_hint_pending_ = false;
-    stall_hint_shown_ = false;
-    stall_hint_until_ = {};
     hud_lines_.clear();
     drawn_hud_lines_.clear();
     drawn_toast_lines_.clear();
@@ -990,13 +985,6 @@ void App::service_stream_events() {
         session_use_case_.set_background(true);
         mark_ui_dirty();
         LOGW("main", "NDL video plane cannot resize; pausing stream while browsing");
-    }
-    if (stream->network_trouble() && !stall_hint_pending_ && !stall_hint_shown_) {
-        stall_hint_pending_ = true;
-        if (streaming_screen_.load(std::memory_order_acquire))
-            mark_stream_dirty();
-        else
-            mark_ui_dirty();
     }
     const int idle = stream->idle_kick_seconds();
     if (idle != stream_idle_kick_) {
@@ -1163,11 +1151,7 @@ void App::stop_stream() {
     drew_log_ = false;
     drew_transparent_ = false;
     drew_stream_hint_ = false;
-    drew_stall_hint_ = false;
     drew_idle_ = 0;
-    stall_hint_pending_ = false;
-    stall_hint_shown_ = false;
-    stall_hint_until_ = {};
     last_hud_ = {};
     session_overlay_ = false;
     pip_live_ = false;

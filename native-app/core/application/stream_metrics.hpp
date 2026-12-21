@@ -1,6 +1,6 @@
 // Pure fixed-window stream metrics estimator (integer timestamps, no clocks/threads/atomics).
 // Fed by the transport adapter with media arrival timestamps; produces jitter, max/p95 delivery
-// gap and recovery counter deltas for the network policy and HUD.
+// gap and recovery counter deltas for HUD/debug diagnostics.
 #pragma once
 
 #include <algorithm>

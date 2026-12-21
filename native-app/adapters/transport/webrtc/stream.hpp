@@ -62,7 +62,7 @@ struct StreamOptions {
     // Local co-op off (default) offers service-advertised V2 and aggregates all controllers into
     // wire slot 0; local co-op on disables V2 to keep ordered legacy per-controller slots.
     bool allow_modern_input = true;
-    // Platform hints for the adaptive network policy and HUD (labels never contain secrets/IPs).
+    // Platform hints for the static network policy and HUD (labels never contain secrets/IPs).
     LinkHint link_hint = LinkHint::Unknown;
     std::string region;                 // region label only
     std::string backend;                // platform video module name
@@ -71,8 +71,8 @@ struct StreamOptions {
     std::function<void(int, int)> on_resolution_changed;
     // Session progress text for the UI (called from the worker thread while start() blocks).
     std::function<void(const std::string &)> on_status;
-    // Thread-safe event-only wake for session-visible state changes (ended, idle warning,
-    // sustained network trouble). Never called per frame or per input sample.
+    // Thread-safe event-only wake for session-visible state changes (ended, idle warning).
+    // Never called per frame or per input sample.
     std::function<void()> on_wake;
 };
 
@@ -115,7 +115,7 @@ public:
     bool modern_input() const { return modern_input_selected_.load(std::memory_order_acquire); }
     void request_keyframe();
     // Paused/background state: gates incoming media/RTCP before RTCP recovery/reception and
-    // suppresses keyframe requests, adaptive windows, REMB and audio decode/feed while keepalive
+    // suppresses keyframe requests, REMB cap sends and audio decode/feed while keepalive
     // and the session stay alive. Resume re-applies the cap once. Live PiP (picture_in_picture
     // without background) keeps media flowing.
     void set_background(bool enabled);
@@ -128,9 +128,8 @@ public:
 
     StreamStats stats() const;
     const RecoveryStats *recovery_stats() const;
-    // Current effective video bitrate cap in kbit/s (Auto ceiling, user cap or adaptive reduction).
+    // Current effective video bitrate cap in kbit/s (static Auto ceiling or user cap).
     unsigned bitrate_cap_kbps() const { return bitrate_cap_kbps_.load(); }
-    bool network_trouble() const { return network_trouble_.load(); }
     // Negotiated H.264 profile/level parsed from the SDP answer (e.g. "H.264 Main L4.2").
     std::string video_codec_info() const;
 
@@ -255,10 +254,8 @@ private:
     std::atomic<int64_t> last_keyframe_ms_{0};
     std::atomic<int64_t> last_keyframe_request_ms_{0};
     std::atomic<uint64_t> video_bytes_{0};
-    std::atomic<bool> network_trouble_{false};
     std::atomic<bool> cap_send_wanted_{false};
     std::atomic<bool> cap_wake_{false};
-    int trouble_windows_ = 0;
     mutable std::mutex codec_mutex_;
     std::string video_codec_info_;
     std::string end_detail_;

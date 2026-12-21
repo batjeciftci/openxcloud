@@ -337,10 +337,7 @@ void App::refresh_stream_wait(application::FrameWaitInputs &in) {
             stream_started_.time_since_epoch().count() != 0 && now - stream_started_ < kStreamStartHint;
         if (active_hint) {
             hint_remaining = remaining_ms(stream_started_ + kStreamStartHint, now);
-        } else if (stall_hint_shown_ && stall_hint_until_.time_since_epoch().count() != 0 &&
-                   now < stall_hint_until_) {
-            hint_remaining = remaining_ms(stall_hint_until_, now);
-        } else if (stall_hint_pending_ || drew_stream_hint_) {
+        } else if (drew_stream_hint_) {
             hint_remaining = 0;
         }
         in.stream_hint_remaining_ms = hint_remaining;
@@ -362,7 +359,7 @@ bool App::stream_shell_active() const {
     state.hud = settings_.hud != 0;
     state.logs = settings_.logs != 0;
     state.idle_warning = stream_idle_kick_ > 0;
-    state.hint_active = stall_hint_pending_ || stall_hint_shown_ || drew_stream_hint_;
+    state.hint_active = drew_stream_hint_;
     state.toasts = !stream_toast_lines_.empty() || !drawn_toast_lines_.empty();
     state.pending_screenshot = pending_ui_screenshot_ != nullptr;
     state.dirty = stream_dirty_.load(std::memory_order_acquire);
@@ -411,12 +408,7 @@ bool App::process_streaming_frame(double t) {
     if (!due) {
         const bool active_hint =
             stream_started_.time_since_epoch().count() != 0 && now - stream_started_ < kStreamStartHint;
-        const bool stall_hint = !active_hint && stall_hint_shown_ &&
-                                stall_hint_until_.time_since_epoch().count() != 0 && now < stall_hint_until_;
-        const bool want_hint = active_hint || stall_hint;
-        if (drew_stream_hint_ != want_hint || (want_hint && drew_stall_hint_ != stall_hint) ||
-            (stall_hint_pending_ && !stall_hint_shown_))
-            due = true;
+        if (drew_stream_hint_ != active_hint) due = true;
     }
     if (!due && settings_.hud != 0) {
         if (last_hud_.time_since_epoch().count() == 0 || now - last_hud_ > kHudRefresh) due = true;

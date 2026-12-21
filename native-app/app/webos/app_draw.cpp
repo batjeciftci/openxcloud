@@ -54,7 +54,6 @@ void App::draw(App::Screen screen, double t) {
             drawn_menu_pointer_revision_ = pointer_revision_;
             drew_transparent_ = false;
             drew_stream_hint_ = false;
-            drew_stall_hint_ = false;
             drew_hud_ = false;
             drew_log_ = false;
             drew_idle_ = 0;
@@ -93,26 +92,16 @@ void App::draw(App::Screen screen, double t) {
             auto now = std::chrono::steady_clock::now();
             bool active_hint = stream_started_.time_since_epoch().count() != 0 &&
                                now - stream_started_ < std::chrono::seconds(6);
-            if (!active_hint && stall_hint_pending_ && !stall_hint_shown_) {
-                stall_hint_pending_ = false;
-                stall_hint_shown_ = true;
-                stall_hint_until_ = now + std::chrono::seconds(6);
-            }
-            bool stall_hint = !active_hint && stall_hint_shown_ && now < stall_hint_until_;
-            if (active_hint || stall_hint) {
-                if (!drew_stream_hint_ || drew_stall_hint_ != stall_hint || pending_ui_screenshot_ ||
-                    !drawn_toast_lines_.empty()) {
+            if (active_hint) {
+                if (!drew_stream_hint_ || pending_ui_screenshot_ || !drawn_toast_lines_.empty()) {
                     ui_.begin_frame();
                     ui_.clear({0, 0, 0, 0});
-                    screens::stream_hint(ui_, stall_hint
-                                                  ? i18n::tr("Connection stalls detected. Try a lower bitrate in Settings.")
-                                                  : "EXIT / hold Guide: menu");
+                    screens::stream_hint(ui_, "EXIT / hold Guide: menu");
                     screens::preview_watermark(ui_);
                     capture_pending_ui_screenshot(screen);
                     SDL_RenderPresent(ui_.renderer());
                     drew_transparent_ = true;
                     drew_stream_hint_ = true;
-                    drew_stall_hint_ = stall_hint;
                     drawn_toast_lines_.clear();
                 }
                 return;
@@ -125,7 +114,6 @@ void App::draw(App::Screen screen, double t) {
                 SDL_RenderPresent(ui_.renderer());
                 drew_transparent_ = true;
                 drew_stream_hint_ = false;
-                drew_stall_hint_ = false;
                 drawn_toast_lines_.clear();
                 return;
             }

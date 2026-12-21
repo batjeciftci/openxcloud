@@ -53,7 +53,6 @@ public:
     void set_background(bool enabled) override;
     void set_picture_in_picture(bool enabled) override;
     StreamStats stats_snapshot() const override;
-    bool network_trouble() const override;
 
 private:
     Result<Session> start_session(bool console, const std::string &id);
