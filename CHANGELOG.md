@@ -49,8 +49,10 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   default for single-controller sessions, sending transition-counted frames on an unordered,
   zero-retransmit channel with server frame acknowledgements (8 ms change / 16 ms retry). This
   avoids ordered SCTP head-of-line stalls and stale input queuing under packet loss; local
-  co-op keeps the ordered legacy channel for per-controller slots, and legacy v1 reports remain
-  change-driven with a low-rate 500 ms state refresh as a fallback when V2 is not offered.
+  co-op keeps the ordered legacy channel for per-controller slots, extra controllers hot-plugged
+  into an active V2 session are ignored with an on-screen reconnect notice until the session is
+  restarted in legacy mode, and legacy v1 reports remain change-driven with a low-rate 500 ms
+  state refresh as a fallback when V2 is not offered.
 - Controller input now flows through one normalized router into the transport: evdev
   calibration selects stick/trigger roles from static kernel axis capabilities/range signs and
   the device layout hint (including Bluetooth Xbox/Android, webOS 4 generic HID and
@@ -105,10 +107,12 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   wait until the video sink is actually decoding, single-controller sessions offer the
   service-advertised V2 transport by default while local co-op keeps the ordered input channel
   for per-controller slots, and data channels are created in xbox.com order so SCTP stream IDs
-  match the web input model. Legacy input now queues every button, trigger, and pad-mask edge
-  so quick menu taps cannot collapse to neutral before the next input wake; after a transport
-  stall stale queued snapshots are trimmed, the newest state and recent edges are kept, and
-  60 fps streams use a shorter edge dwell while keeping the 8 ms analog cadence.
+  match the web input model. Extra controllers added during a V2 session stay out of the stream
+  and show a reconnect notice instead of silently failing in slot 0. Legacy input now queues
+  every button, trigger, and pad-mask edge so quick menu taps cannot collapse to neutral before
+  the next input wake; after a transport stall stale queued snapshots are trimmed, the newest
+  state and recent edges are kept, and 60 fps streams use a shorter edge dwell while keeping
+  the 8 ms analog cadence.
 
 - Cloud playability is now conservative: static Game Pass membership no longer marks a title as
   streamable on Xbox Cloud Gaming. Titles require an explicit cloud availability flag or account

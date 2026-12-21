@@ -234,10 +234,7 @@ StreamOptions App::make_stream_options(bool console) {
     opts.h264_profile = std::clamp(settings_.codec_profile, 0, 2);
     opts.prefer_ipv6 = settings_.prefer_ipv6 != 0;
     const auto pad_snapshot = input_router_.snapshot();
-    int controller_count = 0;
-    for (int i = 0; i < 4; i++)
-        if (pad_snapshot.pads_mask & (1u << i)) controller_count++;
-    opts.allow_modern_input = controller_count <= 1;
+    opts.allow_modern_input = application::modern_input_allowed_for_pads(pad_snapshot.pads_mask);
     opts.link_hint = detect_link_hint();
     opts.region = console ? auth_.selected_console_region() : auth_.selected_cloud_region();
     opts.backend = sink_.video_backend();
@@ -459,6 +456,7 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
     stall_hint_until_ = {};
     hud_lines_.clear();
     drawn_hud_lines_.clear();
+    drawn_toast_lines_.clear();
     last_hud_ = {};
     bool cancelled = false;
     {
@@ -471,6 +469,11 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
             session_overlay_ = false;
             pip_live_ = false;
             pip_paused_ = false;
+            stream_modern_input_ = stream_ != nullptr && stream_->modern_input();
+            stream_pad_mask_ = application::stream_pad_mask_for_modern_input(stream_modern_input_);
+            coop_extra_pad_active_ = false;
+            toasts_.dismiss("coop_reconnect");
+            input_router_.set_stream_pad_mask(stream_pad_mask_);
             screen_ = Screen::Streaming;
             refresh_input_live_locked();
         }
@@ -582,6 +585,31 @@ void App::watch_stream() {
     }
 }
 
+// V2 sessions are bound to the single pad slot chosen at start; hot-plugged extras are kept out
+// of the stream and the user is told to reconnect for local co-op.
+void App::check_coop_hotplug() {
+    std::lock_guard<std::mutex> lock(m_);
+    if (!stream_ || !stream_modern_input_) {
+        if (coop_extra_pad_active_) {
+            coop_extra_pad_active_ = false;
+            toasts_.dismiss("coop_reconnect");
+        }
+        return;
+    }
+    const bool extra_pad = application::stream_has_blocked_extra_pads(input_router_.pads_mask(), stream_pad_mask_);
+    if (extra_pad == coop_extra_pad_active_) return;
+    coop_extra_pad_active_ = extra_pad;
+    if (extra_pad) {
+        LOGW("input", "Extra controller ignored during V2 stream; reconnect in legacy mode for local co-op");
+        toasts_.push("coop_reconnect",
+                     i18n::tr("Local co-op needs a reconnect: extra controllers are ignored. Exit and start the "
+                              "session again with both controllers connected."),
+                     clock_.monotonic_ms(), 10000);
+    } else {
+        toasts_.dismiss("coop_reconnect");
+    }
+}
+
 void App::maybe_controller_menu() {
     const uint8_t guide_mask = input_router_.guide_held_mask();
     auto now = std::chrono::steady_clock::now();
@@ -662,7 +690,12 @@ void App::stop_stream() {
     {
         std::lock_guard<std::mutex> lock(m_);
         stream_ = nullptr;
+        stream_modern_input_ = false;
+        stream_pad_mask_ = 0x0f;
+        coop_extra_pad_active_ = false;
+        toasts_.dismiss("coop_reconnect");
         input_router_.set_stream_sink({});
+        input_router_.set_stream_pad_mask(0x0f);
         refresh_input_live_locked();
     }
     remote_pad_.clear();
@@ -678,6 +711,7 @@ void App::stop_stream() {
     hud_lines_.clear();
     drawn_hud_lines_.clear();
     drawn_log_lines_.clear();
+    drawn_toast_lines_.clear();
     drew_hud_ = false;
     drew_log_ = false;
     drew_transparent_ = false;

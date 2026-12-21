@@ -502,6 +502,99 @@ static void test_controller_input_state_and_router() {
     CHECK(queued.size() <= 64u);
 }
 
+static void test_v2_coop_hotplug_routing() {
+    // Offer policy: V2 for remote-only/single-pad starts, ordered legacy for co-op starts.
+    CHECK(application::modern_input_allowed_for_pads(0x0));
+    CHECK(application::modern_input_allowed_for_pads(0x1));
+    CHECK(application::modern_input_allowed_for_pads(0x2));
+    CHECK(!application::modern_input_allowed_for_pads(0x3));
+    CHECK(!application::modern_input_allowed_for_pads(0x5));
+    CHECK(!application::modern_input_allowed_for_pads(0x0f));
+
+    // Hot-plug detection at the pure decision layer: V2 limits the stream to slot 0; a second
+    // present pad is reported as blocked, while legacy allows all slots.
+    const uint8_t v2_mask = application::stream_pad_mask_for_modern_input(true);
+    const uint8_t legacy_mask = application::stream_pad_mask_for_modern_input(false);
+    CHECK_EQ(v2_mask, uint8_t(0x01));
+    CHECK_EQ(legacy_mask, uint8_t(0x0f));
+    CHECK(!application::stream_has_blocked_extra_pads(0x0, v2_mask));
+    CHECK(!application::stream_has_blocked_extra_pads(0x1, v2_mask));
+    CHECK(application::stream_has_blocked_extra_pads(0x3, v2_mask));
+    CHECK(application::stream_has_blocked_extra_pads(0x2, v2_mask));
+    CHECK(!application::stream_has_blocked_extra_pads(0x3, legacy_mask));
+
+    // Mid-stream hot-plug under V2: pad 1 is excluded from the stream while snapshots and UI
+    // keep seeing both pads; removing pad 0 does not route pad 1 into slot 0.
+    application::ControllerInputState state(0, 4);
+    state.set_live(true);
+    state.update_pad(0, pad_with_buttons(GamepadButton::kA), true, "Pad 0", false);
+    state.update_pad(1, pad_with_buttons(GamepadButton::kB), true, "Pad 1", false);
+    std::array<GamepadState, 4> pads{};
+    uint8_t mask = 1;
+    state.build_stream_state(pads, mask);
+    CHECK_EQ(mask, uint8_t(0x3));
+    CHECK(state.set_stream_pad_mask(v2_mask));
+    CHECK(!state.set_stream_pad_mask(v2_mask));  // idempotent
+    state.build_stream_state(pads, mask);
+    CHECK_EQ(mask, uint8_t(0x1));
+    CHECK_EQ(pads[0].buttons, uint16_t(GamepadButton::kA));
+    CHECK_EQ(pads[1].buttons, uint16_t(0));
+    CHECK_EQ(state.snapshot().pads_mask, uint8_t(0x3));
+    CHECK_EQ(state.pads_mask(), uint8_t(0x3));
+    auto extra_input = state.update_pad(1, pad_with_buttons(GamepadButton::kX), true, "Pad 1", false);
+    CHECK(!extra_input.stream_changed);  // ignored pad activity does not reach the stream
+    state.build_stream_state(pads, mask);
+    CHECK_EQ(mask, uint8_t(0x1));
+    CHECK_EQ(pads[1].buttons, uint16_t(0));
+    auto pad0_input = state.update_pad(0, pad_with_buttons(GamepadButton::kB), true, "Pad 0", false);
+    CHECK(pad0_input.stream_changed);
+    state.build_stream_state(pads, mask);
+    CHECK_EQ(mask, uint8_t(0x1));
+    CHECK_EQ(pads[0].buttons, uint16_t(GamepadButton::kB));
+    state.update_pad(0, GamepadState{}, false, "", false);
+    state.build_stream_state(pads, mask);
+    CHECK_EQ(mask, uint8_t(0x1));  // slot 0 stays neutral; excluded pad 1 is not routed
+    CHECK_EQ(pads[0].buttons, uint16_t(0));
+    CHECK_EQ(pads[1].buttons, uint16_t(0));
+    CHECK(state.set_stream_pad_mask(legacy_mask));
+    state.build_stream_state(pads, mask);
+    CHECK_EQ(mask, uint8_t(0x2));  // legacy reconnect/co-op restores all allowed pads
+    CHECK_EQ(pads[1].buttons, uint16_t(GamepadButton::kX));
+    CHECK(!state.set_stream_pad_mask(0));  // zero normalizes to all four slots
+    state.build_stream_state(pads, mask);
+    CHECK_EQ(mask, uint8_t(0x2));
+
+    // Router delivers only pad 0 when hot-plugged pad 1 is blocked, and restoring legacy routing
+    // delivers the full co-op state.
+    ControllerInputRouter router(0, 4);
+    std::vector<uint8_t> masks;
+    std::vector<uint8_t> secondary_buttons;
+    router.set_stream_sink([&](const GamepadState p[4], uint8_t m) {
+        masks.push_back(m);
+        secondary_buttons.push_back(p[1].buttons);
+    });
+    router.set_live(true);
+    router.update_pad(0, pad_with_buttons(GamepadButton::kA), true, "Pad 0", false);
+    router.update_pad(1, pad_with_buttons(GamepadButton::kB), true, "Pad 1", false);
+    CHECK_EQ(masks.back(), uint8_t(0x3));
+    const size_t before_restrict = masks.size();
+    router.set_stream_pad_mask(v2_mask);
+    CHECK_EQ(masks.size(), before_restrict + 1u);
+    CHECK_EQ(masks.back(), uint8_t(0x1));
+    const size_t restricted = masks.size();
+    router.update_pad(1, pad_with_buttons(GamepadButton::kX), true, "Pad 1", false);
+    CHECK_EQ(masks.size(), restricted);  // blocked pad updates do not reach the stream
+    router.update_pad(0, pad_with_buttons(GamepadButton::kY), true, "Pad 0", false);
+    CHECK_EQ(masks.size(), restricted + 1u);
+    CHECK_EQ(masks.back(), uint8_t(0x1));
+    CHECK_EQ(secondary_buttons.back(), uint16_t(0));
+    router.set_stream_pad_mask(legacy_mask);
+    CHECK_EQ(masks.size(), restricted + 2u);
+    CHECK_EQ(masks.back(), uint8_t(0x3));
+    CHECK_EQ(secondary_buttons.back(), uint16_t(GamepadButton::kX));
+    CHECK_EQ(router.pads_mask(), uint8_t(0x3));
+}
+
 static void test_input_mode_and_legacy_codec() {
     auto modern = select_input_mode(9, 10, 10);
     CHECK(modern.modern);
@@ -1716,6 +1809,7 @@ static void test_repeated_dpad_burst_transports() {
 int main() {
     test_evdev_axis_mapping();
     test_controller_input_state_and_router();
+    test_v2_coop_hotplug_routing();
     test_input_mode_and_legacy_codec();
     test_modern_input_transport();
     test_fast_press_release_transition_counters();

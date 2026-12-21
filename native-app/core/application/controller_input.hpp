@@ -22,6 +22,21 @@ struct ControllerInputUpdate {
     std::string name;
 };
 
+// V2 input only preserves single-controller sessions; local co-op needs the ordered legacy
+// channel for per-controller slots.
+inline bool modern_input_allowed_for_pads(uint8_t pads_mask) {
+    int count = 0;
+    for (int i = 0; i < 4; i++)
+        if (pads_mask & (1u << i)) count++;
+    return count <= 1;
+}
+
+inline uint8_t stream_pad_mask_for_modern_input(bool modern) { return modern ? 0x01 : 0x0f; }
+
+inline bool stream_has_blocked_extra_pads(uint8_t pads_mask, uint8_t stream_pad_mask) {
+    return (pads_mask & static_cast<uint8_t>(~stream_pad_mask & 0x0f)) != 0;
+}
+
 class ControllerInputState {
 public:
     struct Snapshot {
@@ -47,6 +62,16 @@ public:
         if (deadzone_ == deadzone_percent) return false;
         deadzone_ = deadzone_percent;
         renormalize_all();
+        return true;
+    }
+
+    // Limits which physical pad slots may reach the active stream transport; default all four.
+    // Local UI actions, diagnostics and snapshots still see every connected pad.
+    bool set_stream_pad_mask(uint8_t mask) {
+        mask &= 0x0f;
+        if (!mask) mask = 0x0f;
+        if (stream_pad_mask_ == mask) return false;
+        stream_pad_mask_ = mask;
         return true;
     }
 
@@ -132,16 +157,28 @@ public:
         uint8_t physical_mask = 0;
         for (int i = 0; i < 4; i++)
             if (pads_[static_cast<size_t>(i)].present) physical_mask |= static_cast<uint8_t>(1u << i);
-        if (physical_mask) {
-            mask = physical_mask;
+        const uint8_t active_mask = static_cast<uint8_t>(physical_mask & stream_pad_mask_);
+        if (active_mask) {
+            mask = active_mask;
             if (live_) {
                 for (int i = 0; i < 4; i++)
-                    if (physical_mask & (1u << i)) out[static_cast<size_t>(i)] = pads_[static_cast<size_t>(i)].normalized;
+                    if (active_mask & (1u << i)) out[static_cast<size_t>(i)] = pads_[static_cast<size_t>(i)].normalized;
             }
+        } else if (physical_mask) {
+            // Physical pad(s) exist but are excluded from the stream slot mask (e.g. an extra
+            // co-op controller during a V2 session): keep slot 0 neutral instead of routing it.
+            mask = 1;
         } else {
             mask = 1;
             if (live_) out[0] = gamepad_from_buttons(remote_buttons_);
         }
+    }
+
+    uint8_t pads_mask() const {
+        uint8_t mask = 0;
+        for (int i = 0; i < 4; i++)
+            if (pads_[static_cast<size_t>(i)].present) mask |= static_cast<uint8_t>(1u << i);
+        return mask;
     }
 
     Snapshot snapshot() const {
@@ -226,6 +263,7 @@ private:
     std::array<Pad, 4> pads_{};
     std::array<uint16_t, 4> prev_ui_buttons_{};
     uint16_t remote_buttons_ = 0;
+    uint8_t stream_pad_mask_ = 0x0f;
     int layout_ = 0;
     int deadzone_ = 4;
     bool live_ = false;

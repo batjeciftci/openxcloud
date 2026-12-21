@@ -648,6 +648,7 @@ void Stream::negotiate() {
     input_config_.modern = selected_input.modern;
     input_config_.version = selected_input.version;
     input_config_.reliable_version = selected_input.reliable_version;
+    modern_input_selected_.store(selected_input.modern, std::memory_order_release);
     // 60 fps streams keep rapid taps visible with a shorter legacy edge dwell; 30 fps keeps
     // the validated 50 ms margin.
     input_config_.legacy_edge_dwell_us =

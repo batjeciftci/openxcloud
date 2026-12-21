@@ -639,6 +639,10 @@ static void test_localization_selector_and_fallback() {
             CHECK(std::strcmp(i18n::tr("Clear"), "Clear") != 0);
             CHECK(std::strcmp(i18n::tr("Space"), "Space") != 0);
             CHECK(std::strcmp(i18n::tr("Del"), "Del") != 0);
+            const char *coop_notice =
+                "Local co-op needs a reconnect: extra controllers are ignored. Exit and start the session again "
+                "with both controllers connected.";
+            CHECK(std::strcmp(i18n::tr(coop_notice), coop_notice) != 0);
         }
     }
     struct CategoryExpectation {

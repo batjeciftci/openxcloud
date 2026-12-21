@@ -106,6 +106,7 @@ public:
     }
 
     bool running() const { return running_ && !ended_; }
+    bool modern_input() const { return modern_input_selected_.load(std::memory_order_acquire); }
     void request_keyframe();
     // Paused/background state: gates incoming media/RTCP before RTCP recovery/reception and
     // suppresses keyframe requests, adaptive windows, REMB and audio decode/feed while keepalive
@@ -178,6 +179,7 @@ private:
     std::shared_ptr<rtc::DataChannel> chat_, control_, input_, message_;
     std::shared_ptr<rtc::DataChannel> unreliable_input_, reliable_input_;
     InputTransportConfig input_config_;
+    std::atomic<bool> modern_input_selected_{false};
     InputOfferConfig input_offer_;
     std::unique_ptr<InputTransport> input_transport_;
 

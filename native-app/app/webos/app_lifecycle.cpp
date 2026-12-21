@@ -113,6 +113,7 @@ bool App::tick(double t) {
     if (in_stream || over_session) {
         if (in_stream) flush_releases();
         watch_stream();
+        if (stream_) check_coop_hotplug();
         if (in_stream && current() == Screen::Streaming) maybe_controller_menu();
     }
     if (current() == Screen::Home) maybe_refresh();

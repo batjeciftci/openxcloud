@@ -51,6 +51,7 @@ void App::draw(App::Screen screen, double t) {
             drew_hud_ = false;
             drew_log_ = false;
             drew_idle_ = 0;
+            drawn_toast_lines_.clear();
         }
         return;
     }
@@ -58,10 +59,20 @@ void App::draw(App::Screen screen, double t) {
     ui_.begin_frame();
     if (screen == Screen::Streaming) {
         // Transparent: the hardware video plane is underneath. Only needs drawing once.
+        std::vector<std::string> toast_messages;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            if (toast_visible_locked()) {
+                for (const auto &entry : toasts_.entries()) toast_messages.push_back(entry.text);
+            }
+        }
+        const bool have_toasts = !toast_messages.empty();
+        const bool toast_changed = toast_messages != drawn_toast_lines_;
         int idle = stream_ ? stream_->idle_kick_seconds() : 0;
         if (idle) {
-            if (idle != drew_idle_ || pending_ui_screenshot_) {
+            if (idle != drew_idle_ || pending_ui_screenshot_ || toast_changed) {
                 screens::idle_warning(ui_, idle);
+                if (have_toasts) screens::toast_overlay(ui_, toast_messages, false);
                 screens::preview_watermark(ui_);
                 capture_pending_ui_screenshot(screen);
                 SDL_RenderPresent(ui_.renderer());
@@ -69,13 +80,14 @@ void App::draw(App::Screen screen, double t) {
                 drew_transparent_ = false;
                 drew_hud_ = false;
                 drew_log_ = false;
+                drawn_toast_lines_ = toast_messages;
             }
             return;
         }
         drew_idle_ = 0;
         bool want_hud = settings_.hud != 0;
         bool want_logs = settings_.logs != 0;
-        if (!want_hud && !want_logs) {
+        if (!want_hud && !want_logs && !have_toasts) {
             auto now = std::chrono::steady_clock::now();
             bool active_hint = stream_started_.time_since_epoch().count() != 0 &&
                                now - stream_started_ < std::chrono::seconds(6);
@@ -86,7 +98,8 @@ void App::draw(App::Screen screen, double t) {
             }
             bool stall_hint = !active_hint && stall_hint_shown_ && now < stall_hint_until_;
             if (active_hint || stall_hint) {
-                if (!drew_stream_hint_ || drew_stall_hint_ != stall_hint || pending_ui_screenshot_) {
+                if (!drew_stream_hint_ || drew_stall_hint_ != stall_hint || pending_ui_screenshot_ ||
+                    !drawn_toast_lines_.empty()) {
                     ui_.clear({0, 0, 0, 0});
                     screens::stream_hint(ui_, stall_hint
                                                   ? i18n::tr("Connection stalls detected. Try a lower bitrate in Settings.")
@@ -97,6 +110,7 @@ void App::draw(App::Screen screen, double t) {
                     drew_transparent_ = true;
                     drew_stream_hint_ = true;
                     drew_stall_hint_ = stall_hint;
+                    drawn_toast_lines_.clear();
                 }
                 return;
             }
@@ -108,9 +122,10 @@ void App::draw(App::Screen screen, double t) {
                 drew_transparent_ = true;
                 drew_stream_hint_ = false;
                 drew_stall_hint_ = false;
+                drawn_toast_lines_.clear();
                 return;
             }
-            if (drew_hud_ || drew_log_) {
+            if (drew_hud_ || drew_log_ || !drawn_toast_lines_.empty()) {
                 ui_.clear({0, 0, 0, 0});
                 screens::preview_watermark(ui_);
                 capture_pending_ui_screenshot(screen);
@@ -119,6 +134,7 @@ void App::draw(App::Screen screen, double t) {
                 drew_hud_ = drew_log_ = false;
                 drawn_hud_lines_.clear();
                 drawn_log_lines_.clear();
+                drawn_toast_lines_.clear();
                 return;
             }
             if (pending_ui_screenshot_) {
@@ -129,6 +145,7 @@ void App::draw(App::Screen screen, double t) {
                 drew_transparent_ = true;
                 drew_stream_hint_ = false;
                 drew_hud_ = drew_log_ = false;
+                drawn_toast_lines_.clear();
                 return;
             }
             if (!drew_transparent_) {
@@ -136,6 +153,7 @@ void App::draw(App::Screen screen, double t) {
                 screens::preview_watermark(ui_);
                 SDL_RenderPresent(ui_.renderer());
                 drew_transparent_ = true;
+                drawn_toast_lines_.clear();
             }
             return;
         }
@@ -156,10 +174,12 @@ void App::draw(App::Screen screen, double t) {
         bool hud_changed = want_hud && hud_lines_ != drawn_hud_lines_;
         bool logs_changed = want_logs && logs != drawn_log_lines_;
         bool clearing = drew_stream_hint_ || (drew_hud_ && !want_hud) || (drew_log_ && !want_logs);
-        if (hud_changed || logs_changed || clearing || (!drew_hud_ && !drew_log_) || pending_ui_screenshot_) {
+        bool first_overlay = !drew_transparent_ || ((want_hud || want_logs) && !drew_hud_ && !drew_log_);
+        if (hud_changed || logs_changed || toast_changed || clearing || first_overlay || pending_ui_screenshot_) {
             ui_.clear({0, 0, 0, 0});
             if (want_hud && !hud_lines_.empty()) screens::hud(ui_, hud_lines_);
             if (want_logs && !logs.empty()) screens::log_overlay(ui_, logs);
+            if (have_toasts) screens::toast_overlay(ui_, toast_messages, false);
             screens::preview_watermark(ui_);
             capture_pending_ui_screenshot(screen);
             SDL_RenderPresent(ui_.renderer());
@@ -169,6 +189,7 @@ void App::draw(App::Screen screen, double t) {
             drew_log_ = want_logs;
             drawn_hud_lines_ = want_hud ? hud_lines_ : std::vector<std::string>{};
             drawn_log_lines_ = want_logs ? logs : std::vector<std::string>{};
+            drawn_toast_lines_ = toast_messages;
         }
         return;
     }

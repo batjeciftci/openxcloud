@@ -38,6 +38,8 @@ bool App::toast_visible_locked() const {
             return !library_.keyboard_open;
         case Screen::Settings:
             return settings_confirm_action_ == 0 && update_dialog_ == screens::update_dialog::kNone;
+        case Screen::Streaming:
+            return !menu_open_ && stream_confirm_ == 0;
         default:
             return false;
     }
