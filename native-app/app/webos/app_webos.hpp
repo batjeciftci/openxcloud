@@ -380,9 +380,7 @@ private:
     bool cursor_shown_ = true;
     std::chrono::steady_clock::time_point last_pointer_move_{};
     std::chrono::steady_clock::time_point stream_started_{};
-    bool drew_stream_hint_ = false, drew_stall_hint_ = false;
-    bool stall_hint_pending_ = false, stall_hint_shown_ = false;
-    std::chrono::steady_clock::time_point stall_hint_until_{};
+    bool drew_stream_hint_ = false;
     std::atomic<bool> last_input_pad_{false};
     std::atomic<bool> last_input_ps_{false};
     std::atomic<uint8_t> physical_pads_mask_{0};

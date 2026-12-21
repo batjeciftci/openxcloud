@@ -31,8 +31,6 @@ public:
     virtual void set_picture_in_picture(bool) {}
     // Snapshot of transport/stream metrics so UI and app code do not depend on a concrete Stream.
     virtual StreamStats stats_snapshot() const = 0;
-    // True once the adaptive policy has observed a loss/delivery-gap reduction this session.
-    virtual bool network_trouble() const { return false; }
 };
 
 }  // namespace xs::ports

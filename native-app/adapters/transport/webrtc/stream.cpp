@@ -111,7 +111,6 @@ StreamStats Stream::stats() const {
         out.keyframe_age_valid = true;
         out.keyframe_age_ms = age > 0 ? static_cast<uint32_t>(age) : 0;
     }
-    out.network_trouble = network_trouble_.load();
     return out;
 }
 
@@ -264,17 +263,14 @@ void Stream::set_background(bool enabled) {
 
 void Stream::set_picture_in_picture(bool enabled) { picture_in_picture_.store(enabled); }
 
-// Event-driven keyframe servicing and absolute-deadline 1 s adaptive REMB windows. Blocking
-// keepalive runs on its own thread so slow HTTP never delays adaptive or keyframe servicing.
-// Paused/background: adaptive windows stay idle; resume re-applies the cap once.
+// Event-driven keyframe servicing, static REMB cap retries and 1 s RTP diagnostics window
+// rotation. Blocking keepalive runs on its own thread so slow HTTP never delays them.
+// Paused/background: diagnostics rotation and cap sends stay idle; resume re-applies the cap once.
 void Stream::background_loop() {
-    auto last_bitrate = std::chrono::steady_clock::now();
+    auto last_window = std::chrono::steady_clock::now();
     auto keyframe_retry_at = std::chrono::steady_clock::time_point{};
     auto cap_retry_at = std::chrono::steady_clock::time_point{};
     bool keyframe_retry_pending = false;
-    uint64_t last_media_bytes = 0;
-    if (auto recovery = recovery_shared()) last_media_bytes = recovery->media_bytes();
-    else last_media_bytes = video_bytes_.load();
     auto last_stats_at = std::chrono::steady_clock::now();
     uint64_t last_stats_frames = 0, last_stats_bytes = 0;
     bool stats_baseline_valid = false;
@@ -286,7 +282,7 @@ void Stream::background_loop() {
     }
     while (running_ && !ended_) {
         try {
-            auto wait_until = last_bitrate + 1s;
+            auto wait_until = last_window + 1s;
             if (keyframe_retry_pending && keyframe_retry_at < wait_until) wait_until = keyframe_retry_at;
             if (cap_retry_at.time_since_epoch().count() != 0 && cap_retry_at < wait_until)
                 wait_until = cap_retry_at;
@@ -315,10 +311,7 @@ void Stream::background_loop() {
                 keyframe_retry_pending = false;
                 cap_retry_at = {};
                 cap_send_wanted_.store(false, std::memory_order_release);
-                last_bitrate = now;
-                if (auto recovery = recovery_shared()) last_media_bytes = recovery->media_bytes();
-                else last_media_bytes = video_bytes_.load();
-                trouble_windows_ = 0;
+                last_window = now;
                 if (ports::log_debug_enabled()) {
                     last_stats_at = now;
                     stats_baseline_valid = false;
@@ -339,71 +332,29 @@ void Stream::background_loop() {
                         keyframe_retry_at = now + 20ms;
                     }
                 }
-                const bool adaptive_due = now - last_bitrate >= 1s;
+                const bool window_due = now - last_window >= 1s;
                 const bool reapply = pause_control_.cap_reapply_pending();
                 const bool cap_wanted = reapply || cap_send_wanted_.load(std::memory_order_acquire);
-                if (adaptive_due || cap_wanted) {
+                if (window_due || cap_wanted) {
                     std::lock_guard<std::mutex> pause_lock(pause_mutex_);
                     if (pause_control_.media_allowed()) {
                         if (cap_wanted) {
                             if (send_bitrate_cap_locked()) {
                                 cap_send_wanted_.store(false, std::memory_order_release);
                                 cap_retry_at = {};
-                                last_bitrate = now;
-                                if (auto recovery = recovery_shared()) last_media_bytes = recovery->media_bytes();
-                                else last_media_bytes = video_bytes_.load();
                             } else {
                                 cap_send_wanted_.store(true, std::memory_order_release);
                                 cap_retry_at = now + std::chrono::milliseconds(250);
                             }
-                        } else if (adaptive_due) {
-                            double dt = std::chrono::duration<double>(now - last_bitrate).count();
-                            auto recovery = recovery_shared();
-                            const uint64_t bytes = recovery ? recovery->media_bytes() : video_bytes_.load();
-                            const uint64_t d_bytes = bytes >= last_media_bytes ? bytes - last_media_bytes : 0;
-                            last_media_bytes = bytes;
-                            const unsigned measured =
-                                dt > 0 ? static_cast<unsigned>(d_bytes * 8.0 / dt / 1000.0) : 0;
-                            if (recovery) {
-                                const WindowMetrics window = recovery->take_window_metrics(steady_ms());
-                                const application::CapDecision decision = network_policy_.observe(window, measured);
-                                const CapReason reason = cap_reason_.load();
-                                if (decision.effective_kbps != bitrate_cap_kbps_.load() || decision.reason != reason ||
-                                    decision.changed) {
-                                    bitrate_cap_kbps_ = decision.effective_kbps;
-                                    cap_reason_ = decision.reason;
-                                }
-                                const bool troubled = decision.loss_reduction || decision.gap_reduction;
-                                if (application::sustained_trouble_window(trouble_windows_, troubled)) {
-                                    if (!network_trouble_.exchange(true, std::memory_order_acq_rel))
-                                        notify_wake();
-                                }
-                                if (decision.loss_reduction) {
-                                    LOGI("stream",
-                                         "Adaptive bitrate: %u missing / %u RTP packets (gap max %u ms) -> cap %u "
-                                         "kbit/s (loss)",
-                                         window.missing, window.packets, window.max_gap_ms, decision.effective_kbps);
-                                } else if (decision.gap_reduction) {
-                                    LOGI("stream",
-                                         "Adaptive bitrate: delivery gap max %u / p95 %u ms -> cap %u kbit/s (gap, %u "
-                                         "RTP packets)",
-                                         window.max_gap_ms, window.p95_gap_ms, decision.effective_kbps, window.packets);
-                                } else if (decision.ramped) {
-                                    const char *cap_source = decision.reason == CapReason::User ? "user" : "auto";
-                                    LOGI("stream", "Adaptive bitrate: clean link -> cap %u kbit/s (%s)",
-                                         decision.effective_kbps, cap_source);
-                                }
-                            }
-                            if (send_bitrate_cap_locked()) {
-                                cap_retry_at = {};
-                            } else {
-                                cap_send_wanted_.store(true, std::memory_order_release);
-                                cap_retry_at = now + std::chrono::milliseconds(250);
-                            }
-                            last_bitrate = now;
                         }
-                    } else if (cap_wanted) {
-                        cap_retry_at = now + std::chrono::milliseconds(250);
+                        if (window_due) {
+                            if (auto recovery = recovery_shared())
+                                (void)recovery->take_window_metrics(steady_ms());
+                            last_window = now;
+                        }
+                    } else {
+                        if (cap_wanted) cap_retry_at = now + std::chrono::milliseconds(250);
+                        if (window_due) last_window = now;
                     }
                 }
                 if (ports::log_debug_enabled()) {

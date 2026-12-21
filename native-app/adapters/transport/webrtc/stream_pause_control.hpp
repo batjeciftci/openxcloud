@@ -1,5 +1,5 @@
 // Thread-safe paused/background state for Stream and its media gates. While paused, incoming
-// media/RTCP, keyframe requests, adaptive windows and REMB are suppressed; resuming arms exactly
+// media/RTCP, keyframe requests and REMB cap sends are suppressed; resuming arms exactly
 // one bitrate-cap re-application. Header-only so host tests exercise the transition rules.
 #pragma once
 
@@ -23,7 +23,7 @@ public:
     }
 
     bool paused() const { return paused_.load(); }
-    // Incoming RTP/RTCP gate and adaptive/keyframe/cap decisions are allowed only while active.
+    // Incoming RTP/RTCP gate and keyframe/cap decisions are allowed only while active.
     bool media_allowed() const { return !paused_.load(); }
     bool cap_reapply_pending() const { return !paused_.load() && cap_reapply_pending_.load(); }
     bool take_cap_reapply() {

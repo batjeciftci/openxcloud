@@ -63,8 +63,8 @@ app/{webos,host,preview}           composition roots and loops
 | Auth/profile/sign-out | `SignInUseCase` over `XboxAuthClient : AuthPort`; tokens via `StoragePort` |
 | Console restart | `XboxAuthClient : ConsoleControlPort` over `Auth::restart_console` and `xccs.xboxlive.com/commands` |
 | Catalog/consoles/wait time | `CatalogUseCase` over `XboxCatalogClient : CatalogPort` |
-| Cloud/console session lifecycle | `SessionUseCase` over `SessionPort` on `StreamSessionAdapter`; `Stream` owns signaling, WebRTC, keyframes, bitrate/keepalive loops and session DELETE |
-| Background/PiP | `SessionUseCase` and `TransportPort` flags gate media, RTCP, recovery and bitrate loops; `Ss4sSink` gates decode/feed; live PiP moves the NDL plane via `set_display_area` |
+| Cloud/console session lifecycle | `SessionUseCase` over `SessionPort` on `StreamSessionAdapter`; `Stream` owns signaling, WebRTC, keyframes, static bitrate-cap/keepalive loops and session DELETE |
+| Background/PiP | `SessionUseCase` and `TransportPort` flags gate media, RTCP, recovery and bitrate-cap sends; `Ss4sSink` gates decode/feed; live PiP moves the NDL plane via `set_display_area` |
 | Settings | `FileStorage : StoragePort` and `settings_store` |
 | Warm start snapshot | `StartupCacheStore : StoragePort` (`cache/startup.json`, `cache/startup-avatar.bin`); pure validation/decisions in `core/application/startup_cache.*`; loaded/saved off the main thread |
 | Window/gamepad hint | `SdlWindow : WindowPort`; `cloudgame_active` only on webOS >= 8.3 while streaming |
@@ -79,10 +79,10 @@ Known partial boundaries:
 - `InputSourcePort` has no production adapter. `EvdevGamepad` callbacks feed the app loop
   directly; only the debug `VirtualInputSource` implements the port.
 - `StreamSessionAdapter` is a partial port bridge. `SessionPort` start/stop,
-  `TransportPort` background/PiP flags, `request_keyframe`, `stats_snapshot` and
-  `network_trouble` are wired; signaling/keepalive/connect stubs return success/empty/failure
-  because `Stream` handles those internally. `SessionUseCase::negotiate` and `keep_alive`
-  are covered by fakes, not the webOS composition root.
+  `TransportPort` background/PiP flags, `request_keyframe` and `stats_snapshot` are wired;
+  signaling/keepalive/connect stubs return success/empty/failure because `Stream` handles
+  those internally. `SessionUseCase::negotiate` and `keep_alive` are covered by fakes, not the
+  webOS composition root.
 - `Stream::set_picture_in_picture` records a flag only; live PiP works through the app loop
   and `Ss4sSink::set_display_area`.
 - The debug bridge and diagnostics code are compiled in but inert without debug opt-in.

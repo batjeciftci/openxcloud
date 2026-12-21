@@ -115,8 +115,4 @@ StreamStats StreamSessionAdapter::stats_snapshot() const {
     return stream_ ? stream_->stats() : StreamStats{};
 }
 
-bool StreamSessionAdapter::network_trouble() const {
-    return stream_ && stream_->network_trouble();
-}
-
 }  // namespace xs

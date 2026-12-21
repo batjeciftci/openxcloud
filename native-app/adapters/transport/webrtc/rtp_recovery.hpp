@@ -32,7 +32,6 @@ struct RecoveryStats {
     std::atomic<uint64_t> lost{0};         // given up on (frame damaged, keyframe requested)
     std::atomic<uint64_t> nacks{0};        // NACK packets sent
     std::atomic<uint64_t> plis{0};         // keyframe requests sent
-    std::atomic<uint64_t> media_bytes{0};  // unique media payload bytes before reordering (no RTX)
 };
 
 class RtpRecovery : public rtc::MediaHandler {
@@ -63,14 +62,12 @@ public:
     void on_watchdog_needed(std::function<void()> cb);
 
     const RecoveryStats &stats() const { return stats_; }
-    uint64_t media_bytes() const { return stats_.media_bytes.load(); }
     // Called (from the network thread) when a packet was given up on.
     void on_loss(std::function<void()> cb) { on_loss_ = std::move(cb); }
 
     // Metrics are zero-cost when disabled: no estimator work or timestamp conversion in incoming().
     void set_metrics_enabled(bool enabled, int64_t now_ms);
     bool metrics_enabled() const;
-    void reset_metrics_window(int64_t now_ms);
     // Paused/background: drop media without NACK/PLI/recovery work and reset ordering state so
     // resuming starts cleanly from the next sequence number.
     void set_paused(bool paused, int64_t now_ms);
@@ -80,7 +77,7 @@ public:
     RecoveryCounters counters_snapshot() const;
     // Snapshot under lock for the HUD/transport; does not reset the estimator window.
     RecoverySnapshot snapshot(int64_t now_ms);
-    // Closes the fixed metrics window and returns its deltas (used by the adaptive policy).
+    // Closes the fixed metrics window and returns its deltas for per-second diagnostics.
     WindowMetrics take_window_metrics(int64_t now_ms);
 
 private:

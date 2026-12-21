@@ -640,7 +640,7 @@ void Stream::negotiate() {
     if (!local) throw std::runtime_error("No local description");
     std::string sdp = std::string(*local);
     LOGD("webrtc", "Local SDP:\n%s", sdp.c_str());
-    // Only an explicit user cap goes into the offer's b=AS; Auto/adaptive caps stay REMB-only.
+    // Only an explicit user cap goes into the offer's b=AS; Auto static caps stay REMB-only.
     std::string offer_sdp = patch_sdp_video_bitrate(sdp, options_.max_kbps);
 
     Response post = session_api("POST", endpoints::kSdp, make_sdp_offer_body(offer_sdp, input_offer_));
