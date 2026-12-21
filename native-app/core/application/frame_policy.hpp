@@ -7,7 +7,7 @@
 
 namespace xs::application {
 
-constexpr int kFrameWaitStreamMs = 4;     // live stream input/watch cadence
+constexpr int kFrameWaitStreamMs = 16;    // live stream housekeeping/watch cadence
 constexpr int kFrameWaitAnimatedMs = 16;  // spinner/countdown cadence
 constexpr int kFrameWaitIdleMs = 100;     // static screens: housekeeping poll only
 
@@ -18,21 +18,25 @@ struct FrameWaitInputs {
     bool stream_menu_open = false;
     bool session_overlay = false;   // PiP browsing over a background stream
     bool animating = false;         // spinner or countdown on the active screen
-    bool pending_input = false;     // queued remote/virtual input
-    int64_t toast_remaining_ms = -1;  // visible toast lifetime, <0 when none/expired state unknown
+    bool pending_input = false;     // queued controller/virtual input ready to drain now
+    int64_t toast_remaining_ms = -1;    // visible toast lifetime, <0 when none/expired state unknown
+    int64_t release_remaining_ms = -1;  // pending synthetic remote release, <0 when none
 };
 
 inline int frame_wait_ms(const FrameWaitInputs &in) {
     if (in.backgrounded) return kFrameWaitIdleMs;
-    if (in.dirty) return 0;
+    if (in.dirty || in.pending_input) return 0;
     int wait;
-    if ((in.streaming && !in.stream_menu_open) || in.pending_input) wait = kFrameWaitStreamMs;
+    if (in.streaming && !in.stream_menu_open) wait = kFrameWaitStreamMs;
     else if (in.stream_menu_open || in.session_overlay || in.animating) wait = kFrameWaitAnimatedMs;
     else wait = kFrameWaitIdleMs;
-    if (in.toast_remaining_ms >= 0) {
-        const int64_t deadline = std::max<int64_t>(1, in.toast_remaining_ms);
+    auto clamp_deadline = [&](int64_t remaining_ms) {
+        if (remaining_ms < 0) return;
+        const int64_t deadline = std::max<int64_t>(1, remaining_ms);
         wait = static_cast<int>(std::min<int64_t>(wait, deadline));
-    }
+    };
+    clamp_deadline(in.toast_remaining_ms);
+    clamp_deadline(in.release_remaining_ms);
     return wait;
 }
 

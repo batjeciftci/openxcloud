@@ -50,6 +50,22 @@ public:
     bool pending() const { return pending_release_ != 0; }
     uint16_t buttons() const { return buttons_; }
 
+    // Milliseconds until the earliest pending virtual release, -1 when none, 0 when due.
+    int64_t release_remaining_ms(int64_t now_us) const {
+        bool found = false;
+        int64_t earliest = 0;
+        for (int b = 0; b < 16; b++) {
+            if (!(pending_release_ & (1u << b))) continue;
+            if (!found || release_at_us_[b] < earliest) {
+                earliest = release_at_us_[b];
+                found = true;
+            }
+        }
+        if (!found) return -1;
+        if (earliest <= now_us) return 0;
+        return (earliest - now_us + 999) / 1000;
+    }
+
 private:
     uint16_t buttons_ = 0;
     uint16_t pending_release_ = 0;

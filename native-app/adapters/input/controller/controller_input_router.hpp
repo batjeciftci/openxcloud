@@ -33,6 +33,7 @@ public:
     void set_remote_buttons(uint16_t buttons);
 
     std::vector<UiAction> take_ui_actions();
+    bool has_ui_actions() const;
     application::ControllerInputState::Snapshot snapshot() const;
     uint8_t pads_mask() const;
     uint8_t guide_held_mask() const;
