@@ -62,7 +62,7 @@ struct StreamOptions {
     // Local co-op off (default) offers service-advertised V2 and aggregates all controllers into
     // wire slot 0; local co-op on disables V2 to keep ordered legacy per-controller slots.
     bool allow_modern_input = true;
-    // Platform hints for the static network policy and HUD (labels never contain secrets/IPs).
+    // Platform hints for the adaptive network policy and HUD (labels never contain secrets/IPs).
     LinkHint link_hint = LinkHint::Unknown;
     std::string region;                 // region label only
     std::string backend;                // platform video module name
@@ -115,9 +115,9 @@ public:
     bool modern_input() const { return modern_input_selected_.load(std::memory_order_acquire); }
     void request_keyframe();
     // Paused/background state: gates incoming media/RTCP before RTCP recovery/reception and
-    // suppresses keyframe requests, REMB cap sends and audio decode/feed while keepalive
-    // and the session stay alive. Resume re-applies the cap once. Live PiP (picture_in_picture
-    // without background) keeps media flowing.
+    // suppresses keyframe requests, adaptive windows, REMB cap sends and audio decode/feed while
+    // keepalive and the session stay alive. Resume realigns the adaptive window and re-applies
+    // the current cap once. Live PiP (picture_in_picture without background) keeps media flowing.
     void set_background(bool enabled);
     void set_picture_in_picture(bool enabled);
     bool background() const { return pause_control_.paused(); }
@@ -128,7 +128,7 @@ public:
 
     StreamStats stats() const;
     const RecoveryStats *recovery_stats() const;
-    // Current effective video bitrate cap in kbit/s (static Auto ceiling or user cap).
+    // Current effective video bitrate cap in kbit/s (Auto ceiling/user cap after feedback).
     unsigned bitrate_cap_kbps() const { return bitrate_cap_kbps_.load(); }
     // Negotiated H.264 profile/level parsed from the SDP answer (e.g. "H.264 Main L4.2").
     std::string video_codec_info() const;

@@ -153,11 +153,16 @@ webosbrew/SDL-webOS 2.30.12-webos.5, stb, Nayuki qrcodegen v1.8.0.
   background gate, Opus decoder to PCM, SS4S/NDL hardware decode. The decoder opens on the
   first keyframe and is closed or reloaded only for required platform fallback (audio-open
   fallback or stream end); it never polls or reopens for client-side latency catch-up.
-- Static bitrate caps: Auto uses the Xbox profile ceilings, 1080p60 up to 21 Mbit/s (wired and
-  Wi-Fi), opt-in 1440p up to 30 Mbit/s (wired and Wi-Fi), and legacy 720p30 15 Mbit/s
-  Ethernet/unknown or 12 Mbit/s Wi-Fi. Explicit user caps win and include 3/2/1 Mbit/s. Every
-  cap is sent as REMB; only an explicit user cap also patches `b=AS`. The service decides the
-  actual bitrate; there are no client-side adaptive reductions or ramps.
+- Adaptive bitrate feedback: Auto uses the Xbox profile ceilings, 1080p60 up to 21 Mbit/s
+  (wired and Wi-Fi, Wi-Fi starting at 12 Mbit/s), opt-in 1440p up to 30 Mbit/s (wired and
+  Wi-Fi, Wi-Fi starting at 15 Mbit/s), and legacy 720p30 15 Mbit/s Ethernet/unknown or
+  12 Mbit/s Wi-Fi. Active 1 s windows with at least 4 lost packets and 2% loss cut the cap
+  10%, delivery gaps above 100 ms max or 40 ms p95 cut 15%, and three clean windows ramp 10%
+  (minimum 250 kbit/s) toward the ceiling, bounded by a 4 Mbit/s floor (6 Mbit/s on
+  1080p60/1440p). Explicit user caps, including 3/2/1 Mbit/s, are a hard maximum: feedback may
+  lower below them but never above, and the floor is clamped to the manual cap so low caps are
+  never lifted. Every cap is sent as REMB; only an explicit user cap also patches `b=AS`. The
+  service decides the actual bitrate.
 - Data channels: message handshake (`Handshake`/`HandshakeAck`), control
   `authorizationRequest`/`gamepadChanged`, and system UI/install/orientation/touch/capability/
   dimension envelopes. V2 input sends metadata on `reliableinput` and change-driven,
@@ -172,7 +177,7 @@ webosbrew/SDL-webOS 2.30.12-webos.5, stb, Nayuki qrcodegen v1.8.0.
   remote scancodes to semantic actions and PlayStation prompt detection.
 - SS4S/NDL loads `ndl-webos4` or `ndl-webos5` at runtime. PiP moves the hardware plane via
   `NDL_DirectVideoSetArea`; fallback pauses the stream. Background pauses media/RTCP and
-  cap sends while keepalive continues; resume reapplies the static cap and requests one keyframe.
+  cap sends while keepalive continues; resume reapplies the current cap and requests one keyframe.
 
 ### UI, settings and platform rules
 

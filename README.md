@@ -59,7 +59,8 @@ OpenXCloud is an independent, non-commercial project.
 - **Native by design.** C++17, NDL/SS4S hardware H.264 decode, Opus audio and libdatachannel
   WebRTC. No Chromium, no Electron, no browser runtime.
 - **Cloud and console gaming.** Xbox Cloud Gaming and Remote Play over xHome, with linked
-  consoles, resolution and frame-rate controls, configurable bitrate caps and a performance HUD.
+  consoles, resolution and frame-rate controls, conservative adaptive bitrate and a performance
+  HUD.
 - **A real TV interface.** Home, Library, Consoles, Guide, Profile, Settings, floating PiP,
   remote and controller navigation, and ten languages.
 - **Library tools that keep up.** Merged catalog, instant search, multi-select filters,

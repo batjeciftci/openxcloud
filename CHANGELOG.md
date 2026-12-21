@@ -50,12 +50,15 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   run at most once per app session after Home is idle with no active streaming/PiP session,
   busy screen, overlay or dialog, stay notify-only with a toast once per available version,
   and never download or install. Manual Check for updates checks the same channel manifest.
-- Auto bitrate is now a static cap matching the official web client: 1080p60 allows up to
-  21 Mbit/s, opt-in 1440p allows up to 30 Mbit/s (wired and Wi-Fi), and legacy 720p30 keeps
-  15 Mbit/s Ethernet/unknown and 12 Mbit/s Wi-Fi. Explicit user caps win, including the added
-  3, 2 and 1 Mbit/s caps; the service still decides the actual bitrate. Non-official
-  client-side adaptive REMB reductions, clean-link ramping and the "Connection stalls
-  detected" setting hint were removed.
+- Auto bitrate now uses conservative native bandwidth feedback. Auto uses the Xbox profile
+  ceilings: 1080p60 up to 21 Mbit/s (Wi-Fi starts at 12 Mbit/s), opt-in 1440p up to 30 Mbit/s
+  (Wi-Fi starts at 15 Mbit/s), and legacy 720p30 15 Mbit/s Ethernet/unknown or 12 Mbit/s
+  Wi-Fi. Active 1 s windows cut the cap 10% on sustained loss (>= 4 lost packets and >= 2% of
+  packets) and 15% on delivery gaps (> 100 ms max or > 40 ms p95), never below a 4 Mbit/s floor
+  (6 Mbit/s on 1080p60/1440p), and three clean windows ramp 10% (minimum 250 kbit/s) back
+  toward the ceiling. Explicit user caps, including the added 3, 2 and 1 Mbit/s caps, are a
+  hard maximum: feedback may lower below them but never above, and the floor is clamped to the
+  cap so low manual caps are never lifted. The service still decides the actual bitrate.
 - Streaming debug logging now emits a compact 1 s stats line while media is active, independent
   of shell overlays and skipped while paused/backgrounded: stream fps/bitrate, input sender
   sample-to-send delay, ack RTT, retransmits, frames sent/acked and pending age, RTP recovery
