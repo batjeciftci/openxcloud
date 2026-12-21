@@ -376,6 +376,7 @@ static void test_settings_backward_compat() {
     SettingsState state;
     state.prefer_ipv6 = 1;
     state.logs = 1;
+    state.local_coop = 1;
     const std::string saved = storage::save_settings_text(state);
     CHECK(saved.find("auto_update_check") == std::string::npos);
 
@@ -383,6 +384,7 @@ static void test_settings_backward_compat() {
     storage::load_settings_text(saved, loaded);
     CHECK_EQ(loaded.prefer_ipv6, 1);
     CHECK_EQ(loaded.logs, 1);
+    CHECK_EQ(loaded.local_coop, 1);
 
     // Legacy settings JSON containing the removed auto_update_check key still loads every
     // remaining value; the obsolete key is ignored whether it was saved true or false.
@@ -398,6 +400,7 @@ static void test_settings_backward_compat() {
       "logs": true,
       "video_codec": "compat",
       "prefer_ipv6": true,
+      "local_coop": true,
       "auto_update_check": false,
       "cloud_region": "weu"
     })";
@@ -414,26 +417,32 @@ static void test_settings_backward_compat() {
     CHECK_EQ(old.logs, 1);
     CHECK_EQ(old.codec_profile, 1);
     CHECK_EQ(old.prefer_ipv6, 1);
+    CHECK_EQ(old.local_coop, 1);
     CHECK_EQ(old.region, std::string("weu"));
 
     SettingsState low_bitrate;
     storage::load_settings_text(R"({"max_kbps": 1000})", low_bitrate);
     CHECK_EQ(low_bitrate.bitrate, 8);
     CHECK_EQ(SettingsState::kBitrates[low_bitrate.bitrate], 1000u);
+    CHECK_EQ(low_bitrate.local_coop, 0);  // absent setting keeps Local co-op off
 
     SettingsState defaults;
     defaults.defaults();
     CHECK_EQ(defaults.prefer_ipv6, 0);
     CHECK_EQ(defaults.logs, 0);
+    CHECK_EQ(defaults.local_coop, 0);
     CHECK(storage::save_settings_text(defaults).find("auto_update_check") == std::string::npos);
 
     SettingsState high;
     high.resolution = 4;
+    high.local_coop = 1;
     const std::string high_saved = storage::save_settings_text(high);
     CHECK(high_saved.find("\"resolution\": \"1440p\"") != std::string::npos);
+    CHECK(high_saved.find("\"local_coop\": true") != std::string::npos);
     SettingsState high_loaded;
     storage::load_settings_text(high_saved, high_loaded);
     CHECK_EQ(high_loaded.resolution, 4);
+    CHECK_EQ(high_loaded.local_coop, 1);
 }
 
 static void test_update_translations() {

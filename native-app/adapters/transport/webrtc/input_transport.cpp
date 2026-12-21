@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <string>
 
+#include "core/ports/log_port.hpp"
+
 namespace xs {
 namespace {
 
@@ -429,6 +431,8 @@ void InputTransport::tick(int64_t now_us) {
                 metadata_retry_at_us_ = 0;
                 modern_needs_sync_ = true;
                 stats_.metadata_sent++;
+                LOGI("input", "V2 client metadata sent (version %d, aggregation=%s)", config_.version,
+                     config_.aggregate_pads ? "shared_slot0" : "per_controller_slots");
                 return;  // let metadata reach reliableinput before any unreliable report
             } else if (disposition == InputSendDisposition::Backpressured) {
                 stats_.backpressure_skips++;
@@ -451,6 +455,7 @@ void InputTransport::tick(int64_t now_us) {
             frame.frame_id = next_frame_id();
             for (int i = 0; i < 4; i++)
                 if (slots_[i].attached) frame.pads[frame.pad_count++] = slots_[i].snapshot(static_cast<uint8_t>(i));
+            stats_.last_report_pad_count = frame.pad_count;
             latest_frame_ = frame;
             has_latest_frame_ = true;
             pending_unacked_ = true;
@@ -471,6 +476,9 @@ void InputTransport::tick(int64_t now_us) {
         if (report.empty()) return;
         const auto disposition = send_(InputChannel::UnreliableInput, report.data(), report.size());
         if (disposition == InputSendDisposition::Accepted) {
+            if (stats_.reports_sent == 0)
+                LOGI("input", "V2 report stream started: %u logical pad slot(s) per frame, aggregation=%s",
+                     latest_frame_.pad_count, config_.aggregate_pads ? "shared_slot0" : "per_controller_slots");
             stats_.reports_sent++;
             if (retransmit) stats_.retransmits++;
             const bool first_send = mark_pending_frame_sent(latest_frame_.frame_id, now_us);

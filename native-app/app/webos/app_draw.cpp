@@ -25,16 +25,19 @@ void App::draw(App::Screen screen, double t) {
     if (screen == Screen::Streaming && menu_open_) {
         const bool hud = settings_.hud != 0;
         const bool logs = settings_.logs != 0;
+        const bool coop = settings_.local_coop != 0;
+        const bool coop_pending = stream_ && (coop != stream_local_coop_);
         const bool changed = !drew_stream_menu_ || drawn_menu_focus_ != menu_focus_ ||
-                             drawn_menu_hud_ != hud || drawn_menu_logs_ != logs ||
+                             drawn_menu_hud_ != hud || drawn_menu_logs_ != logs || drawn_menu_coop_ != coop ||
+                             drawn_menu_coop_pending_ != coop_pending ||
                              drawn_menu_title_ != stream_desc_ || drawn_menu_cloud_ != stream_kind_cloud_ ||
                              drawn_menu_confirm_ != stream_confirm_ ||
                              drawn_menu_confirm_focus_ != stream_dialog_focus_ ||
                              drawn_menu_pointer_revision_ != pointer_revision_ || pending_ui_screenshot_;
         if (changed) {
             ui_.begin_frame();
-            screens::stream_menu(ui_, menu_focus_, hud, logs, stream_desc_, stream_kind_cloud_, stream_confirm_,
-                                 stream_dialog_focus_);
+            screens::stream_menu(ui_, menu_focus_, hud, logs, coop, coop_pending, stream_desc_, stream_kind_cloud_,
+                                 stream_confirm_, stream_dialog_focus_);
             screens::preview_watermark(ui_);
             capture_pending_ui_screenshot(screen);
             SDL_RenderPresent(ui_.renderer());
@@ -42,6 +45,8 @@ void App::draw(App::Screen screen, double t) {
             drawn_menu_focus_ = menu_focus_;
             drawn_menu_hud_ = hud;
             drawn_menu_logs_ = logs;
+            drawn_menu_coop_ = coop;
+            drawn_menu_coop_pending_ = coop_pending;
             drawn_menu_title_ = stream_desc_;
             drawn_menu_cloud_ = stream_kind_cloud_;
             drawn_menu_confirm_ = stream_confirm_;

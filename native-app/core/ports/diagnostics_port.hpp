@@ -39,6 +39,7 @@ struct DiagnosticSettingsView {
     int logs = 0;
     int codec_profile = 0;
     int prefer_ipv6 = 0;
+    int local_coop = 0;
     std::string resolution_label;
     std::string fps_label;
     std::string bitrate_label;
@@ -97,6 +98,11 @@ struct DiagnosticInputView {
     std::vector<std::string> capabilities;
     bool physical_gamepad = false;
     std::string pad_name;
+    std::string transport = "idle";    // idle/v2/legacy
+    std::string aggregation = "none";  // none/shared_slot0/per_controller
+    int physical_pads = 0;
+    bool local_coop = false;         // persisted setting
+    bool local_coop_active = false;  // setting snapshot for the active session
     bool pointer_active = false;
     bool pointer_visible = false;
     int pointer_x = 0;

@@ -25,7 +25,7 @@ public:
     void set_stream_sink(StreamSink sink);
     void set_layout(int layout);
     void set_deadzone(int deadzone_percent);
-    void set_stream_pad_mask(uint8_t mask);
+    void set_stream_aggregate_pads(bool aggregate);
     void set_live(bool live);
 
     application::ControllerInputUpdate update_pad(int index, const GamepadState &raw, bool present,

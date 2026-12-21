@@ -425,7 +425,7 @@ void App::dispatch_pointer(int hit_id) {
                 }
                 return;
             }
-            const int menu_count = stream_kind_cloud_ ? 6 : 7;
+            const int menu_count = stream_kind_cloud_ ? 7 : 8;
             if (hit_id >= kStreamItemBase && hit_id < kStreamItemBase + menu_count) {
                 menu_focus_ = hit_id - kStreamItemBase;
                 lock.unlock();

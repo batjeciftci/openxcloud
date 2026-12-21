@@ -248,7 +248,7 @@ private:
     void job_restart_console(const ConsoleId &console_id);
     void job_connect_console(const Console &c);
     void watch_stream();
-    void check_coop_hotplug();
+    void check_coop_notice();
     void maybe_controller_menu();
     void update_hud();
     void mask_pixel_rect(std::vector<uint8_t> &pixels, int w, int h, int lx, int ly, int lw, int lh);
@@ -346,8 +346,8 @@ private:
     std::function<void()> on_error_ok_, on_error_back_;
     Stream *stream_ = nullptr;
     bool stream_modern_input_ = false;
-    uint8_t stream_pad_mask_ = 0x0f;
-    bool coop_extra_pad_active_ = false;
+    bool stream_local_coop_ = false;
+    bool coop_share_notice_active_ = false;
     std::atomic<bool> cancel_{false}, quit_{false}, after_cancel_{false}, rejected_{false};
     bool drew_transparent_ = false;
     int drew_idle_ = 0;
@@ -376,6 +376,7 @@ private:
     bool drew_stream_menu_ = false;
     int drawn_menu_focus_ = -1;
     bool drawn_menu_hud_ = false, drawn_menu_logs_ = false;
+    bool drawn_menu_coop_ = false, drawn_menu_coop_pending_ = false;
     std::string drawn_menu_title_;
     bool drawn_menu_cloud_ = true;
     int drawn_menu_confirm_ = 0, drawn_menu_confirm_focus_ = 0;

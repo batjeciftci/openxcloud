@@ -169,6 +169,12 @@ static void test_protocol() {
     st.update.release_url = "https://github.com/batjeciftci/openxcloud/releases/tag/v0.2.10";
     st.update.toast_visible = true;
     st.update.toast_text = "Update 0.2.10 available";
+    st.settings.local_coop = 1;
+    st.input.transport = "v2";
+    st.input.aggregation = "shared_slot0";
+    st.input.physical_pads = 2;
+    st.input.local_coop = true;
+    st.input.local_coop_active = false;
     std::string json = json_state(st);
     CHECK(json.find("\"screen\":\"home\"") != std::string::npos);
     CHECK(json.find("\"id\":\"title:1\"") != std::string::npos);
@@ -182,6 +188,11 @@ static void test_protocol() {
     CHECK(json.find("\"release_url\":\"https://github.com/batjeciftci/openxcloud/releases/tag/v0.2.10\"") !=
           std::string::npos);
     CHECK(json.find("\"toast_visible\":true") != std::string::npos);
+    CHECK(json.find("\"local_coop\":1") != std::string::npos);
+    CHECK(json.find("\"transport\":\"v2\"") != std::string::npos);
+    CHECK(json.find("\"aggregation\":\"shared_slot0\"") != std::string::npos);
+    CHECK(json.find("\"physical_pads\":2") != std::string::npos);
+    CHECK(json.find("\"local_coop_active\":false") != std::string::npos);
 }
 
 static void test_ring() {

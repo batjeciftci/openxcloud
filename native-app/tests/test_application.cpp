@@ -639,10 +639,22 @@ static void test_localization_selector_and_fallback() {
             CHECK(std::strcmp(i18n::tr("Clear"), "Clear") != 0);
             CHECK(std::strcmp(i18n::tr("Space"), "Space") != 0);
             CHECK(std::strcmp(i18n::tr("Del"), "Del") != 0);
-            const char *coop_notice =
-                "Local co-op needs a reconnect: extra controllers are ignored. Exit and start the session again "
-                "with both controllers connected.";
-            CHECK(std::strcmp(i18n::tr(coop_notice), coop_notice) != 0);
+            CHECK(std::strcmp(i18n::tr("Local co-op"), "Local co-op") != 0);
+            const char *coop_share =
+                "Controllers share Player 1 because Local co-op is off. Turn on Local co-op in Settings and restart "
+                "the session for separate players.";
+            CHECK(std::strcmp(i18n::tr(coop_share), coop_share) != 0);
+            const char *coop_restart =
+                "Local co-op changed. Restart the session to apply the new input mode.";
+            CHECK(std::strcmp(i18n::tr(coop_restart), coop_restart) != 0);
+            CHECK(std::strcmp(i18n::tr("Restart the session to apply Local co-op."),
+                              "Restart the session to apply Local co-op.") != 0);
+            CHECK(std::strcmp(i18n::tr("Local co-op applies on the next session."),
+                              "Local co-op applies on the next session.") != 0);
+            const char *coop_help =
+                "Off shares Player 1 across controllers over low-latency V2 input. On gives each controller its own "
+                "slot on ordered legacy input. Applies on the next session.";
+            CHECK(std::strcmp(i18n::tr(coop_help), coop_help) != 0);
         }
     }
     struct CategoryExpectation {
@@ -881,6 +893,7 @@ static void test_connected_controllers_merge() {
 
 static void test_settings_resolution_and_stream_profiles() {
     SettingsState s;
+    CHECK_EQ(s.local_coop, 0);  // default Off: V2 single-player aggregation
     CHECK_EQ(SettingsState::kResolutionCount, 5);
     CHECK_EQ(std::string(SettingsState::kResolutionCodes[4]), std::string("1440p"));
     CHECK_EQ(s.effective_resolution(true), 0);

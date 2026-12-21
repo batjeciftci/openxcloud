@@ -38,8 +38,8 @@ void idle_warning(Ui &ui, int seconds) {
         ui.rounded(track_x, track_y, std::max(track_h, track_w * pct / 100), track_h, track_h / 2, tc);
 }
 
-void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, const std::string &title, bool cloud,
-                 int confirm_dialog, int confirm_focus) {
+void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_on, bool local_coop_pending,
+                 const std::string &title, bool cloud, int confirm_dialog, int confirm_focus) {
     const int W = ui.width(), H = ui.height();
     ui.clear({0, 0, 0, 0});
     const bool modal = confirm_dialog != 0;
@@ -67,11 +67,11 @@ void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, const std::string
     ui.text(T("Streaming"), px + scaled(42), stream_y, stream_fs, kTextSoft, Weight::Regular);
 
     static const char *const items[] = {"Resume", "Browse while playing", "Performance HUD", "Session logs",
-                                        "End session", "Restart Xbox", "Quit app"};
-    static const Icon icons[] = {Icon::Play, Icon::PictureInPicture, Icon::Gauge, Icon::Info, Icon::Power,
-                                 Icon::Reset, Icon::Exit};
-    const int count = cloud ? 6 : 7;
-    auto item_at = [cloud](int i) { return cloud && i >= 5 ? i + 1 : i; };
+                                        "Local co-op", "End session", "Restart Xbox", "Quit app"};
+    static const Icon icons[] = {Icon::Play, Icon::PictureInPicture, Icon::Gauge, Icon::Info, Icon::Controller,
+                                 Icon::Power, Icon::Reset, Icon::Exit};
+    const int count = cloud ? 7 : 8;
+    auto item_at = [cloud](int i) { return cloud && i >= 6 ? i + 1 : i; };
     const int ix = px + pad, iw = pw - 2 * pad;
     const int ih = scaled(64), igap = scaled(8);
     const int iy0 = py + scaled(172);
@@ -81,15 +81,16 @@ void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, const std::string
         const int iy = iy0 + i * (ih + igap);
         const bool f = focus == i;
         const bool hov = ui.hover(hit::kStreamItemBase + i, ix, iy, iw, ih);
-        const bool danger = k == 4 || k == 6 || k == 5;
+        const bool danger = k == 5 || k == 6 || k == 7;
+        const bool toggle_row = k == 2 || k == 3 || k == 4;
         if (f || hov) ui.rounded(ix, iy, iw, ih, kRadiusMd, f ? kPill : kPillHover);
         const int icon = scaled(23), icon_x = ix + scaled(30), text_x = ix + scaled(62);
         ui.icon(icons[k], icon_x, iy + ih / 2, icon, danger ? kDangerText : (f || hov ? kText : kTextSoft));
         fit_text(ui, T(items[k]), text_x, vcenter(ui, iy, ih, item_fs, f ? Weight::Bold : Weight::Regular),
-                 item_fs, scaled(16), iw - scaled(62) - (k == 2 || k == 3 ? scaled(130) : scaled(24)),
+                 item_fs, scaled(16), iw - scaled(62) - (toggle_row ? scaled(130) : scaled(24)),
                  danger ? kDangerText : (f || hov ? kText : kTextSoft), f ? Weight::Bold : Weight::Regular);
-        if (k == 2 || k == 3) {
-            const bool on = k == 2 ? hud_on : logs_on;
+        if (toggle_row) {
+            const bool on = k == 2 ? hud_on : k == 3 ? logs_on : local_coop_on;
             const int sw = scaled(48), sh = scaled(28);
             const int toggle_x = ix + iw - scaled(24) - sw;
             draw_toggle(ui, toggle_x, iy + (ih - sh) / 2, on);
@@ -99,6 +100,14 @@ void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, const std::string
             ui.text(st, toggle_x - scaled(12) - sw_w, vcenter(ui, iy, ih, st_fs, Weight::Regular), st_fs,
                     on ? kTextSoft : kTextMuted, Weight::Regular);
         }
+    }
+
+    if (!modal) {
+        const char *note = local_coop_pending ? T("Restart the session to apply Local co-op.")
+                                              : T("Local co-op applies on the next session.");
+        const int note_y = iy0 + count * (ih + igap) + scaled(2);
+        fit_text(ui, note, px + pad, note_y, scaled(15), scaled(12), iw,
+                 local_coop_pending ? kWarning : kTextMuted, Weight::Regular);
     }
 
     if (modal) {

@@ -20,6 +20,7 @@ struct InputTransportConfig {
     bool modern = false;
     int version = 0;           // legacy input version or V2 unreliable/report/metadata version
     int reliable_version = 0;  // V2 reliable channel version
+    bool aggregate_pads = false;  // V2 single logical player: router folds all pads into slot 0
     int64_t legacy_edge_dwell_us = 50000;  // minimum wire dwell between discrete legacy edges
 };
 
@@ -83,6 +84,7 @@ public:
         int64_t max_ack_rtt_us = 0;
         uint64_t ack_rtt_spikes = 0;
         uint32_t last_ack_frame_id = 0;
+        uint8_t last_report_pad_count = 0;
     };
 
     InputTransport(InputTransportConfig config, InputSendFn send);

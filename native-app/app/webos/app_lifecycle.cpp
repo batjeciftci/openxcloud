@@ -113,7 +113,7 @@ bool App::tick(double t) {
     if (in_stream || over_session) {
         if (in_stream) flush_releases();
         watch_stream();
-        if (stream_) check_coop_hotplug();
+        if (stream_) check_coop_notice();
         if (in_stream && current() == Screen::Streaming) maybe_controller_menu();
     }
     if (current() == Screen::Home) maybe_refresh();
@@ -409,9 +409,9 @@ void App::on_key(UiAction k) {
                 }
                 break;
             }
-            const int menu_count = stream_kind_cloud_ ? 6 : 7;
-            const int quit_index = stream_kind_cloud_ ? 5 : 6;
-            const int restart_index = stream_kind_cloud_ ? -1 : 5;
+            const int menu_count = stream_kind_cloud_ ? 7 : 8;
+            const int quit_index = stream_kind_cloud_ ? 6 : 7;
+            const int restart_index = stream_kind_cloud_ ? -1 : 6;
             if (k == UiAction::Up) menu_focus_ = std::max(0, menu_focus_ - 1);
             else if (k == UiAction::Down) menu_focus_ = std::min(menu_count - 1, menu_focus_ + 1);
             else if (k == UiAction::Back || k == UiAction::Exit) {
@@ -437,6 +437,17 @@ void App::on_key(UiAction k) {
                     drawn_log_lines_.clear();
                     drew_log_ = false;
                 } else if (menu_focus_ == 4) {
+                    settings_.local_coop = (settings_.local_coop + 1) % 2;
+                    settings_.save(storage_);
+                    LOGI("input",
+                         "Local co-op preference changed to %s during active stream; restart required to apply "
+                         "input mode",
+                         settings_.local_coop ? "on" : "off");
+                    std::lock_guard<std::mutex> lock(m_);
+                    toasts_.push("coop_restart",
+                                 i18n::tr("Local co-op changed. Restart the session to apply the new input mode."),
+                                 clock_.monotonic_ms(), 10000);
+                } else if (menu_focus_ == 5) {
                     stream_confirm_ = 1;
                     stream_dialog_focus_ = 1;
                 } else if (menu_focus_ == restart_index) {

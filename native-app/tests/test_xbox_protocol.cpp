@@ -549,7 +549,7 @@ static void test_modern_input_protocol() {
     CHECK(!absent_override.use_unreliable);
     CHECK_EQ(absent_override.max_version, 10);
 
-    // Single-controller sessions keep service-offered V2; local co-op keeps ordered legacy.
+    // Local co-op off keeps service-offered V2; local co-op on keeps ordered legacy.
     const auto single_v2 = resolve_input_offer(server_override, true);
     CHECK(single_v2.use_unreliable);
     CHECK_EQ(single_v2.max_version, 9);

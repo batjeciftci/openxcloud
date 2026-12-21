@@ -502,97 +502,210 @@ static void test_controller_input_state_and_router() {
     CHECK(queued.size() <= 64u);
 }
 
-static void test_v2_coop_hotplug_routing() {
-    // Offer policy: V2 for remote-only/single-pad starts, ordered legacy for co-op starts.
-    CHECK(application::modern_input_allowed_for_pads(0x0));
-    CHECK(application::modern_input_allowed_for_pads(0x1));
-    CHECK(application::modern_input_allowed_for_pads(0x2));
-    CHECK(!application::modern_input_allowed_for_pads(0x3));
-    CHECK(!application::modern_input_allowed_for_pads(0x5));
-    CHECK(!application::modern_input_allowed_for_pads(0x0f));
+static void test_v2_aggregation_and_local_coop_policy() {
+    // Local co-op off prefers service-offered V2 for any pad count; on selects ordered legacy.
+    CHECK(application::modern_input_allowed(false));
+    CHECK(!application::modern_input_allowed(true));
+    CHECK_EQ(application::present_pad_count(0x0), 0);
+    CHECK_EQ(application::present_pad_count(0x1), 1);
+    CHECK_EQ(application::present_pad_count(0x6), 2);
+    CHECK_EQ(application::present_pad_count(0xf), 4);
 
-    // Hot-plug detection at the pure decision layer: V2 limits the stream to slot 0; a second
-    // present pad is reported as blocked, while legacy allows all slots.
-    const uint8_t v2_mask = application::stream_pad_mask_for_modern_input(true);
-    const uint8_t legacy_mask = application::stream_pad_mask_for_modern_input(false);
-    CHECK_EQ(v2_mask, uint8_t(0x01));
-    CHECK_EQ(legacy_mask, uint8_t(0x0f));
-    CHECK(!application::stream_has_blocked_extra_pads(0x0, v2_mask));
-    CHECK(!application::stream_has_blocked_extra_pads(0x1, v2_mask));
-    CHECK(application::stream_has_blocked_extra_pads(0x3, v2_mask));
-    CHECK(application::stream_has_blocked_extra_pads(0x2, v2_mask));
-    CHECK(!application::stream_has_blocked_extra_pads(0x3, legacy_mask));
+    // Shared Player 1 notice only applies when V2 won negotiation with 2+ active pads.
+    CHECK(!application::v2_pads_share_player_one(true, 0x0));
+    CHECK(!application::v2_pads_share_player_one(true, 0x1));
+    CHECK(!application::v2_pads_share_player_one(true, 0x2));
+    CHECK(application::v2_pads_share_player_one(true, 0x3));
+    CHECK(application::v2_pads_share_player_one(true, 0xa));
+    CHECK(!application::v2_pads_share_player_one(false, 0x3));
+    CHECK(!application::v2_pads_share_player_one(false, 0xf));
 
-    // Mid-stream hot-plug under V2: pad 1 is excluded from the stream while snapshots and UI
-    // keep seeing both pads; removing pad 0 does not route pad 1 into slot 0.
-    application::ControllerInputState state(0, 4);
-    state.set_live(true);
-    state.update_pad(0, pad_with_buttons(GamepadButton::kA), true, "Pad 0", false);
-    state.update_pad(1, pad_with_buttons(GamepadButton::kB), true, "Pad 1", false);
+    // Setting policy drives the wire offer: Off keeps service V2, On selects legacy; a service
+    // without V2 still falls back to legacy for either setting.
+    InputOfferConfig offered_v2;
+    offered_v2.use_unreliable = true;
+    offered_v2.max_version = 10;
+    CHECK(resolve_input_offer(offered_v2, application::modern_input_allowed(false)).use_unreliable);
+    CHECK(!resolve_input_offer(offered_v2, application::modern_input_allowed(true)).use_unreliable);
+    InputOfferConfig legacy_only = offered_v2;
+    legacy_only.use_unreliable = false;
+    CHECK(!resolve_input_offer(legacy_only, application::modern_input_allowed(false)).use_unreliable);
+
+    // Sole controller at any physical slot is accepted as the single V2 logical pad on wire slot 0;
+    // restoring legacy maps it back to its physical slot.
+    for (int slot = 0; slot < 4; slot++) {
+        const uint8_t bit = static_cast<uint8_t>(1u << slot);
+        application::ControllerInputState state(0, 0);
+        state.set_live(true);
+        CHECK(state.set_stream_aggregate_pads(true));
+        CHECK(!state.set_stream_aggregate_pads(true));
+        GamepadState selected = pad_with_buttons(GamepadButton::kA | GamepadButton::kLB);
+        selected.lx = 1234;
+        selected.ly = -2345;
+        selected.rx = 3456;
+        selected.ry = -4567;
+        selected.lt = 800;
+        selected.rt = 900;
+        state.update_pad(slot, selected, true, "Selected", false);
+        std::array<GamepadState, 4> pads{};
+        uint8_t mask = 1;
+        state.build_stream_state(pads, mask);
+        CHECK_EQ(mask, uint8_t(0x1));
+        CHECK(gamepad_equal(pads[0], selected));
+        CHECK_EQ(pads[1].buttons, uint16_t(0));
+        CHECK_EQ(pads[2].buttons, uint16_t(0));
+        CHECK_EQ(pads[3].buttons, uint16_t(0));
+        CHECK_EQ(state.snapshot().pads_mask, bit);
+        CHECK_EQ(state.pads_mask(), bit);
+        CHECK(!application::v2_pads_share_player_one(true, state.pads_mask()));
+        CHECK(state.set_stream_aggregate_pads(false));
+        state.build_stream_state(pads, mask);
+        CHECK_EQ(mask, bit);
+        CHECK(gamepad_equal(pads[static_cast<size_t>(slot)], selected));
+        for (int other = 0; other < 4; other++)
+            if (other != slot) CHECK_EQ(pads[static_cast<size_t>(other)].buttons, uint16_t(0));
+    }
+
+    // Multiple controllers aggregate deterministically into one wire slot: buttons OR, triggers
+    // max, sticks sum clamped, and unplug/release removes their contribution without stuck bits.
+    application::ControllerInputState agg(0, 0);
+    agg.set_live(true);
+    CHECK(agg.set_stream_aggregate_pads(true));
+    GamepadState left = pad_with_buttons(GamepadButton::kA);
+    left.lx = 20000;
+    left.ly = 10000;
+    left.rx = -30000;
+    left.lt = 12000;
+    GamepadState right = pad_with_buttons(GamepadButton::kB | GamepadButton::kUp);
+    right.lx = 20000;
+    right.ly = -25000;
+    right.rx = -30000;
+    right.rt = 40000;
+    agg.update_pad(0, left, true, "Pad 0", false);
     std::array<GamepadState, 4> pads{};
     uint8_t mask = 1;
-    state.build_stream_state(pads, mask);
-    CHECK_EQ(mask, uint8_t(0x3));
-    CHECK(state.set_stream_pad_mask(v2_mask));
-    CHECK(!state.set_stream_pad_mask(v2_mask));  // idempotent
-    state.build_stream_state(pads, mask);
+    agg.build_stream_state(pads, mask);
     CHECK_EQ(mask, uint8_t(0x1));
-    CHECK_EQ(pads[0].buttons, uint16_t(GamepadButton::kA));
-    CHECK_EQ(pads[1].buttons, uint16_t(0));
-    CHECK_EQ(state.snapshot().pads_mask, uint8_t(0x3));
-    CHECK_EQ(state.pads_mask(), uint8_t(0x3));
-    auto extra_input = state.update_pad(1, pad_with_buttons(GamepadButton::kX), true, "Pad 1", false);
-    CHECK(!extra_input.stream_changed);  // ignored pad activity does not reach the stream
-    state.build_stream_state(pads, mask);
+    CHECK(gamepad_equal(pads[0], left));
+    CHECK(!application::v2_pads_share_player_one(true, agg.pads_mask()));
+    auto hotplug = agg.update_pad(1, right, true, "Pad 1", false);
+    CHECK(hotplug.stream_changed);
+    agg.build_stream_state(pads, mask);
     CHECK_EQ(mask, uint8_t(0x1));
-    CHECK_EQ(pads[1].buttons, uint16_t(0));
-    auto pad0_input = state.update_pad(0, pad_with_buttons(GamepadButton::kB), true, "Pad 0", false);
-    CHECK(pad0_input.stream_changed);
-    state.build_stream_state(pads, mask);
+    CHECK_EQ(pads[0].buttons, uint16_t(GamepadButton::kA | GamepadButton::kB | GamepadButton::kUp));
+    CHECK_EQ(pads[0].lt, uint16_t(12000));
+    CHECK_EQ(pads[0].rt, uint16_t(40000));
+    CHECK_EQ(pads[0].lx, int16_t(PadAxis::kMax));
+    CHECK_EQ(pads[0].ly, int16_t(-15000));
+    CHECK_EQ(pads[0].rx, int16_t(PadAxis::kMin));
+    CHECK_EQ(pads[0].ry, int16_t(0));
+    for (int i = 1; i < 4; i++) CHECK_EQ(pads[static_cast<size_t>(i)].buttons, uint16_t(0));
+    CHECK_EQ(agg.snapshot().pads_mask, uint8_t(0x3));
+    CHECK_EQ(agg.pads_mask(), uint8_t(0x3));
+    CHECK(application::v2_pads_share_player_one(true, agg.pads_mask()));
+    auto release_pad0 = agg.update_pad(0, GamepadState{}, false, "", false);
+    CHECK(release_pad0.stream_changed);
+    agg.build_stream_state(pads, mask);
     CHECK_EQ(mask, uint8_t(0x1));
-    CHECK_EQ(pads[0].buttons, uint16_t(GamepadButton::kB));
-    state.update_pad(0, GamepadState{}, false, "", false);
-    state.build_stream_state(pads, mask);
-    CHECK_EQ(mask, uint8_t(0x1));  // slot 0 stays neutral; excluded pad 1 is not routed
-    CHECK_EQ(pads[0].buttons, uint16_t(0));
-    CHECK_EQ(pads[1].buttons, uint16_t(0));
-    CHECK(state.set_stream_pad_mask(legacy_mask));
-    state.build_stream_state(pads, mask);
-    CHECK_EQ(mask, uint8_t(0x2));  // legacy reconnect/co-op restores all allowed pads
-    CHECK_EQ(pads[1].buttons, uint16_t(GamepadButton::kX));
-    CHECK(!state.set_stream_pad_mask(0));  // zero normalizes to all four slots
-    state.build_stream_state(pads, mask);
-    CHECK_EQ(mask, uint8_t(0x2));
+    CHECK(gamepad_equal(pads[0], right));  // removed pad's A/axes/trigger no longer contribute
+    CHECK(!application::v2_pads_share_player_one(true, agg.pads_mask()));
+    auto release_pad1 = agg.update_pad(1, GamepadState{}, false, "", false);
+    CHECK(release_pad1.stream_changed);
+    agg.build_stream_state(pads, mask);
+    CHECK_EQ(mask, uint8_t(0x1));
+    CHECK(gamepad_equal(pads[0], GamepadState{}));  // no stuck button after last pad unplugs
+    CHECK_EQ(agg.pads_mask(), uint8_t(0x0));
 
-    // Router delivers only pad 0 when hot-plugged pad 1 is blocked, and restoring legacy routing
-    // delivers the full co-op state.
+    // Remote-only V2 start uses remote on slot 0; the first physical pad at any slot replaces it
+    // and disconnecting returns to remote fallback.
+    application::ControllerInputState waiting(0, 0);
+    waiting.set_live(true);
+    CHECK(waiting.set_stream_aggregate_pads(true));
+    waiting.set_remote_buttons(GamepadButton::kUp);
+    waiting.build_stream_state(pads, mask);
+    CHECK_EQ(mask, uint8_t(0x1));
+    CHECK_EQ(pads[0].buttons, uint16_t(GamepadButton::kUp));
+    waiting.update_pad(2, pad_with_buttons(GamepadButton::kX), true, "Pad 2", false);
+    waiting.build_stream_state(pads, mask);
+    CHECK_EQ(mask, uint8_t(0x1));
+    CHECK_EQ(pads[0].buttons, uint16_t(GamepadButton::kX));
+    waiting.update_pad(2, GamepadState{}, false, "", false);
+    waiting.build_stream_state(pads, mask);
+    CHECK_EQ(mask, uint8_t(0x1));
+    CHECK_EQ(pads[0].buttons, uint16_t(GamepadButton::kUp));
+
+    // Router delivers aggregate transitions on slot 0 only; hotplug/release do not duplicate slots.
     ControllerInputRouter router(0, 4);
     std::vector<uint8_t> masks;
-    std::vector<uint8_t> secondary_buttons;
+    std::vector<uint16_t> primary_buttons;
+    std::vector<uint16_t> secondary_buttons;
     router.set_stream_sink([&](const GamepadState p[4], uint8_t m) {
         masks.push_back(m);
+        primary_buttons.push_back(p[0].buttons);
         secondary_buttons.push_back(p[1].buttons);
     });
     router.set_live(true);
     router.update_pad(0, pad_with_buttons(GamepadButton::kA), true, "Pad 0", false);
     router.update_pad(1, pad_with_buttons(GamepadButton::kB), true, "Pad 1", false);
     CHECK_EQ(masks.back(), uint8_t(0x3));
-    const size_t before_restrict = masks.size();
-    router.set_stream_pad_mask(v2_mask);
-    CHECK_EQ(masks.size(), before_restrict + 1u);
+    CHECK_EQ(primary_buttons.back(), uint16_t(GamepadButton::kA));
+    CHECK_EQ(secondary_buttons.back(), uint16_t(GamepadButton::kB));
+    const size_t before_aggregate = masks.size();
+    router.set_stream_aggregate_pads(true);
+    CHECK_EQ(masks.size(), before_aggregate + 1u);
     CHECK_EQ(masks.back(), uint8_t(0x1));
-    const size_t restricted = masks.size();
-    router.update_pad(1, pad_with_buttons(GamepadButton::kX), true, "Pad 1", false);
-    CHECK_EQ(masks.size(), restricted);  // blocked pad updates do not reach the stream
-    router.update_pad(0, pad_with_buttons(GamepadButton::kY), true, "Pad 0", false);
-    CHECK_EQ(masks.size(), restricted + 1u);
-    CHECK_EQ(masks.back(), uint8_t(0x1));
+    CHECK_EQ(primary_buttons.back(), uint16_t(GamepadButton::kA | GamepadButton::kB));
     CHECK_EQ(secondary_buttons.back(), uint16_t(0));
-    router.set_stream_pad_mask(legacy_mask);
-    CHECK_EQ(masks.size(), restricted + 2u);
-    CHECK_EQ(masks.back(), uint8_t(0x3));
-    CHECK_EQ(secondary_buttons.back(), uint16_t(GamepadButton::kX));
-    CHECK_EQ(router.pads_mask(), uint8_t(0x3));
+    router.update_pad(1, pad_with_buttons(GamepadButton::kX), true, "Pad 1", false);
+    CHECK_EQ(masks.back(), uint8_t(0x1));
+    CHECK_EQ(primary_buttons.back(), uint16_t(GamepadButton::kA | GamepadButton::kX));
+    CHECK_EQ(secondary_buttons.back(), uint16_t(0));
+    router.update_pad(0, GamepadState{}, true, "Pad 0", false);
+    CHECK_EQ(masks.back(), uint8_t(0x1));
+    CHECK_EQ(primary_buttons.back(), uint16_t(GamepadButton::kX));
+    router.update_pad(1, GamepadState{}, false, "", false);
+    CHECK_EQ(masks.back(), uint8_t(0x1));
+    CHECK_EQ(primary_buttons.back(), uint16_t(0));
+    router.set_stream_aggregate_pads(false);
+    router.update_pad(1, pad_with_buttons(GamepadButton::kB), true, "Pad 1", false);
+    CHECK_EQ(masks.back(), uint8_t(0x3));  // legacy keeps per-controller slots
+    CHECK_EQ(primary_buttons.back(), uint16_t(0));
+    CHECK_EQ(secondary_buttons.back(), uint16_t(GamepadButton::kB));
+
+    // Sole controller at physical slot 1 (review regression): V2 accepts it on wire slot 0, and a
+    // hot-plugged slot 0 pad aggregates into the same slot with no ignored-extra notice.
+    ControllerInputRouter sole(0, 4);
+    std::vector<uint8_t> sole_masks;
+    std::vector<uint16_t> sole_primary;
+    std::vector<uint16_t> sole_secondary;
+    sole.set_stream_sink([&](const GamepadState p[4], uint8_t m) {
+        sole_masks.push_back(m);
+        sole_primary.push_back(p[0].buttons);
+        sole_secondary.push_back(p[1].buttons);
+    });
+    sole.set_live(true);
+    sole.update_pad(1, pad_with_buttons(GamepadButton::kB), true, "Pad 1", false);
+    CHECK_EQ(sole_masks.back(), uint8_t(0x2));
+    const size_t before_single = sole_masks.size();
+    sole.set_stream_aggregate_pads(true);
+    CHECK_EQ(sole_masks.size(), before_single + 1u);
+    CHECK_EQ(sole_masks.back(), uint8_t(0x1));
+    CHECK_EQ(sole_primary.back(), uint16_t(GamepadButton::kB));
+    CHECK_EQ(sole_secondary.back(), uint16_t(0));
+    CHECK_EQ(sole.pads_mask(), uint8_t(0x2));
+    CHECK(!application::v2_pads_share_player_one(true, sole.pads_mask()));
+    const size_t before_second = sole_masks.size();
+    sole.update_pad(0, pad_with_buttons(GamepadButton::kA), true, "Pad 0", false);
+    CHECK_EQ(sole_masks.size(), before_second + 1u);
+    CHECK_EQ(sole_masks.back(), uint8_t(0x1));
+    CHECK_EQ(sole_primary.back(), uint16_t(GamepadButton::kA | GamepadButton::kB));
+    CHECK_EQ(sole_secondary.back(), uint16_t(0));
+    CHECK_EQ(sole.snapshot().pads_mask, uint8_t(0x3));
+    CHECK(application::v2_pads_share_player_one(true, sole.pads_mask()));
+    sole.set_stream_aggregate_pads(false);
+    CHECK_EQ(sole_masks.back(), uint8_t(0x3));
+    CHECK_EQ(sole_primary.back(), uint16_t(GamepadButton::kA));
+    CHECK_EQ(sole_secondary.back(), uint16_t(GamepadButton::kB));
 }
 
 static void test_input_mode_and_legacy_codec() {
@@ -865,6 +978,85 @@ static void test_fast_press_release_transition_counters() {
     CHECK_EQ(rd32(frame, 14), 2u);
     CHECK_EQ(frame[20 + 12], uint8_t(2));  // A transition counter, released final state
     CHECK_EQ(rd32(frame, 48), uint32_t(0));
+}
+
+static void test_v2_aggregated_transport_frames() {
+    application::ControllerInputState state(0, 0);
+    state.set_live(true);
+    state.set_stream_aggregate_pads(true);
+    state.update_pad(0, pad_with_buttons(GamepadButton::kA), true, "Pad 0", false);
+
+    FakeSend fake;
+    InputTransportConfig cfg;
+    cfg.modern = true;
+    cfg.version = 10;
+    cfg.reliable_version = 10;
+    cfg.aggregate_pads = true;
+    InputTransport transport(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
+    std::array<GamepadState, 4> pads{};
+    uint8_t mask = 1;
+    state.build_stream_state(pads, mask);
+    CHECK_EQ(mask, uint8_t(0x1));
+    GamepadState wire[4] = {pads[0], pads[1], pads[2], pads[3]};
+    transport.set_input(wire, mask);
+    transport.set_ready(true, all_channels());
+    transport.tick(1000);
+    transport.tick(1000 + InputTransport::kMetadataSettleUs);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 1u);
+    auto frame1 = fake.last(InputChannel::UnreliableInput);
+    CHECK_EQ(frame1[18], uint8_t(1));  // exactly one logical pad slot in the V2 frame
+    CHECK_EQ(frame1[19], uint8_t(0));  // wire index 0
+    CHECK_EQ(rd32(frame1, 48), uint32_t(1u << 12));
+    CHECK_EQ(transport.stats().last_report_pad_count, uint8_t(1));
+    CHECK(transport.acknowledge(1u));
+
+    // Hot-plugged pad 1 merges into the same slot 0 frame with both transition counters.
+    state.update_pad(1, pad_with_buttons(GamepadButton::kB), true, "Pad 1", false);
+    state.build_stream_state(pads, mask);
+    CHECK_EQ(mask, uint8_t(0x1));
+    CHECK_EQ(pads[0].buttons, uint16_t(GamepadButton::kA | GamepadButton::kB));
+    for (int i = 0; i < 4; i++) wire[i] = pads[static_cast<size_t>(i)];
+    transport.set_input(wire, mask);
+    transport.tick(1000 + InputTransport::kMetadataSettleUs + InputTransport::kMinSendIntervalUs);
+    auto frame2 = fake.last(InputChannel::UnreliableInput);
+    CHECK_EQ(rd32(frame2, 14), 2u);
+    CHECK_EQ(frame2[18], uint8_t(1));
+    CHECK_EQ(frame2[19], uint8_t(0));
+    CHECK_EQ(frame2[20 + 12], uint8_t(1));  // A counter
+    CHECK_EQ(frame2[20 + 13], uint8_t(1));  // B counter
+    CHECK_EQ(rd32(frame2, 48), uint32_t((1u << 12) | (1u << 13)));
+    CHECK_EQ(transport.stats().last_report_pad_count, uint8_t(1));
+    CHECK(transport.acknowledge(2u));
+
+    // Releasing A on pad 0 keeps B held without stuck or duplicate slots; counters accumulate.
+    state.update_pad(0, GamepadState{}, true, "Pad 0", false);
+    state.build_stream_state(pads, mask);
+    CHECK_EQ(pads[0].buttons, uint16_t(GamepadButton::kB));
+    for (int i = 0; i < 4; i++) wire[i] = pads[static_cast<size_t>(i)];
+    transport.set_input(wire, mask);
+    transport.tick(1000 + InputTransport::kMetadataSettleUs + 2 * InputTransport::kMinSendIntervalUs);
+    auto frame3 = fake.last(InputChannel::UnreliableInput);
+    CHECK_EQ(rd32(frame3, 14), 3u);
+    CHECK_EQ(frame3[18], uint8_t(1));
+    CHECK_EQ(frame3[20 + 12], uint8_t(2));
+    CHECK_EQ(frame3[20 + 13], uint8_t(1));
+    CHECK_EQ(rd32(frame3, 48), uint32_t(1u << 13));
+    CHECK(transport.acknowledge(3u));
+
+    // Removing pad 1 releases B and emits neutral physicality on the same single slot.
+    state.update_pad(1, GamepadState{}, false, "", false);
+    state.build_stream_state(pads, mask);
+    CHECK_EQ(pads[0].buttons, uint16_t(0));
+    for (int i = 0; i < 4; i++) wire[i] = pads[static_cast<size_t>(i)];
+    transport.set_input(wire, mask);
+    transport.tick(1000 + InputTransport::kMetadataSettleUs + 3 * InputTransport::kMinSendIntervalUs);
+    auto frame4 = fake.last(InputChannel::UnreliableInput);
+    CHECK_EQ(rd32(frame4, 14), 4u);
+    CHECK_EQ(frame4[18], uint8_t(1));
+    CHECK_EQ(frame4[20 + 12], uint8_t(2));
+    CHECK_EQ(frame4[20 + 13], uint8_t(2));
+    CHECK_EQ(rd32(frame4, 48), uint32_t(0));
+    CHECK_EQ(transport.stats().last_report_pad_count, uint8_t(1));
 }
 
 static void test_legacy_input_transport() {
@@ -1809,10 +2001,11 @@ static void test_repeated_dpad_burst_transports() {
 int main() {
     test_evdev_axis_mapping();
     test_controller_input_state_and_router();
-    test_v2_coop_hotplug_routing();
+    test_v2_aggregation_and_local_coop_policy();
     test_input_mode_and_legacy_codec();
     test_modern_input_transport();
     test_fast_press_release_transition_counters();
+    test_v2_aggregated_transport_frames();
     test_legacy_input_transport();
     test_legacy_edge_queue();
     test_legacy_edge_dwell_keeps_analog_cadence();

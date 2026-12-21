@@ -381,7 +381,7 @@ void Stream::fetch_configuration() {
     LOGI("stream", "Configuration: keepalive every %d s, server input %s v%d; offering %s%s",
          keepalive_s_.load(), server_v2 ? "V2" : "legacy", input_offer_.max_version,
          input_offer_.use_unreliable ? "V2 unreliable input" : "ordered input",
-         server_v2 && !options_.allow_modern_input ? " (legacy for local co-op)" : "");
+         server_v2 && !options_.allow_modern_input ? " (legacy: Local co-op enabled)" : "");
 }
 
 void Stream::setup_peer() {
@@ -648,15 +648,20 @@ void Stream::negotiate() {
     input_config_.modern = selected_input.modern;
     input_config_.version = selected_input.version;
     input_config_.reliable_version = selected_input.reliable_version;
+    input_config_.aggregate_pads = selected_input.modern;
     modern_input_selected_.store(selected_input.modern, std::memory_order_release);
     // 60 fps streams keep rapid taps visible with a shorter legacy edge dwell; 30 fps keeps
     // the validated 50 ms margin.
     input_config_.legacy_edge_dwell_us =
         options_.max_fps >= 60 ? InputTransport::kLegacy60FpsDwellUs : InputTransport::kLegacyStateDwellUs;
     const char *input_mode = input_config_.modern ? "modern V2" : "legacy";
-    LOGI("webrtc", "Input negotiation: input=%d unreliable=%d reliable=%d -> %s v%d%s", parsed_answer.input_version,
-         parsed_answer.unreliable_input_version, parsed_answer.reliable_input_version, input_mode, input_config_.version,
-         input_config_.modern ? " (unreliable/reliable channels)" : " (ordered input channel)");
+    const char *aggregation =
+        input_config_.modern && input_config_.aggregate_pads ? "shared_slot0 (all controllers folded to wire slot 0)"
+                                                              : "per_controller_slots";
+    LOGI("webrtc", "Input negotiation: input=%d unreliable=%d reliable=%d -> %s v%d%s; aggregation=%s",
+         parsed_answer.input_version, parsed_answer.unreliable_input_version,
+         parsed_answer.reliable_input_version, input_mode, input_config_.version,
+         input_config_.modern ? " (unreliable/reliable channels)" : " (ordered input channel)", aggregation);
     LOGI("webrtc", "SDP answer received (%zu bytes)", answer_sdp.size());
     LOGD("webrtc", "Remote SDP:\n%s", answer_sdp.c_str());
     {

@@ -233,8 +233,7 @@ StreamOptions App::make_stream_options(bool console) {
     opts.tz_offset_minutes = tz_offset_minutes();
     opts.h264_profile = std::clamp(settings_.codec_profile, 0, 2);
     opts.prefer_ipv6 = settings_.prefer_ipv6 != 0;
-    const auto pad_snapshot = input_router_.snapshot();
-    opts.allow_modern_input = application::modern_input_allowed_for_pads(pad_snapshot.pads_mask);
+    opts.allow_modern_input = application::modern_input_allowed(settings_.local_coop != 0);
     opts.link_hint = detect_link_hint();
     opts.region = console ? auth_.selected_console_region() : auth_.selected_cloud_region();
     opts.backend = sink_.video_backend();
@@ -470,10 +469,24 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
             pip_live_ = false;
             pip_paused_ = false;
             stream_modern_input_ = stream_ != nullptr && stream_->modern_input();
-            stream_pad_mask_ = application::stream_pad_mask_for_modern_input(stream_modern_input_);
-            coop_extra_pad_active_ = false;
-            toasts_.dismiss("coop_reconnect");
-            input_router_.set_stream_pad_mask(stream_pad_mask_);
+            stream_local_coop_ = settings_.local_coop != 0;
+            input_router_.set_stream_aggregate_pads(stream_modern_input_);
+            coop_share_notice_active_ = false;
+            toasts_.dismiss("coop_share");
+            toasts_.dismiss("coop_restart");
+            const uint8_t pad_mask = input_router_.pads_mask();
+            LOGI("input",
+                 "Stream input route: %s; aggregation=%s; physical_pads=%d (0x%02x); local_coop_setting=%s; "
+                 "local_coop_session=%s",
+                 stream_modern_input_ ? "V2" : "legacy",
+                 stream_modern_input_ ? "all controllers -> wire slot 0 (shared Player 1)" : "per-controller wire slots",
+                 application::present_pad_count(pad_mask), static_cast<unsigned>(pad_mask),
+                 settings_.local_coop ? "on" : "off", stream_local_coop_ ? "on" : "off");
+            if (stream_modern_input_ && stream_local_coop_) {
+                LOGW("input",
+                     "Local co-op requested but the service offered no legacy input; falling back to V2 shared "
+                     "wire slot 0");
+            }
             screen_ = Screen::Streaming;
             refresh_input_live_locked();
         }
@@ -585,28 +598,33 @@ void App::watch_stream() {
     }
 }
 
-// V2 sessions are bound to the single pad slot chosen at start; hot-plugged extras are kept out
-// of the stream and the user is told to reconnect for local co-op.
-void App::check_coop_hotplug() {
+// V2 sessions aggregate every active physical controller into wire slot 0. With 2+ pads the
+// notice explains shared Player 1 once per connect episode; legacy sessions keep per-pad slots.
+void App::check_coop_notice() {
     std::lock_guard<std::mutex> lock(m_);
-    if (!stream_ || !stream_modern_input_) {
-        if (coop_extra_pad_active_) {
-            coop_extra_pad_active_ = false;
-            toasts_.dismiss("coop_reconnect");
+    if (!stream_ || !stream_modern_input_ || stream_local_coop_) {
+        if (coop_share_notice_active_) {
+            coop_share_notice_active_ = false;
+            toasts_.dismiss("coop_share");
         }
         return;
     }
-    const bool extra_pad = application::stream_has_blocked_extra_pads(input_router_.pads_mask(), stream_pad_mask_);
-    if (extra_pad == coop_extra_pad_active_) return;
-    coop_extra_pad_active_ = extra_pad;
-    if (extra_pad) {
-        LOGW("input", "Extra controller ignored during V2 stream; reconnect in legacy mode for local co-op");
-        toasts_.push("coop_reconnect",
-                     i18n::tr("Local co-op needs a reconnect: extra controllers are ignored. Exit and start the "
-                              "session again with both controllers connected."),
+    const uint8_t pads_mask = input_router_.pads_mask();
+    const bool share = application::v2_pads_share_player_one(true, pads_mask);
+    if (share == coop_share_notice_active_) return;
+    coop_share_notice_active_ = share;
+    if (share) {
+        LOGW("input",
+             "V2 single-player aggregation: %d physical controllers share wire slot 0 (Local co-op setting=%s, "
+             "session started with Local co-op %s); enable Local co-op and restart for separate players",
+             application::present_pad_count(pads_mask), settings_.local_coop ? "on" : "off",
+             stream_local_coop_ ? "on" : "off");
+        toasts_.push("coop_share",
+                     i18n::tr("Controllers share Player 1 because Local co-op is off. Turn on Local co-op in "
+                              "Settings and restart the session for separate players."),
                      clock_.monotonic_ms(), 10000);
     } else {
-        toasts_.dismiss("coop_reconnect");
+        toasts_.dismiss("coop_share");
     }
 }
 
@@ -691,11 +709,12 @@ void App::stop_stream() {
         std::lock_guard<std::mutex> lock(m_);
         stream_ = nullptr;
         stream_modern_input_ = false;
-        stream_pad_mask_ = 0x0f;
-        coop_extra_pad_active_ = false;
-        toasts_.dismiss("coop_reconnect");
+        stream_local_coop_ = false;
+        coop_share_notice_active_ = false;
+        toasts_.dismiss("coop_share");
+        toasts_.dismiss("coop_restart");
         input_router_.set_stream_sink({});
-        input_router_.set_stream_pad_mask(0x0f);
+        input_router_.set_stream_aggregate_pads(false);
         refresh_input_live_locked();
     }
     remote_pad_.clear();

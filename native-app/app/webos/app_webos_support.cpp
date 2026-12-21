@@ -49,6 +49,7 @@ std::string setting_slug(const std::string &label) {
     if (label == "Prefer IPv6") return "prefer_ipv6";
     if (label == "Performance HUD") return "performance_hud";
     if (label == "Controllers") return "controllers";
+    if (label == "Local co-op") return "local_coop";
     if (label == "Controller layout") return "controller_layout";
     if (label == "Controller deadzone") return "controller_deadzone";
     if (label == "Check for updates") return "check_for_updates";

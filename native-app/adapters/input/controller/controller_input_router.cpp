@@ -22,9 +22,9 @@ void ControllerInputRouter::set_deadzone(int deadzone_percent) {
     if (state_.set_deadzone(deadzone_percent)) deliver_locked();
 }
 
-void ControllerInputRouter::set_stream_pad_mask(uint8_t mask) {
+void ControllerInputRouter::set_stream_aggregate_pads(bool aggregate) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (state_.set_stream_pad_mask(mask)) deliver_locked();
+    if (state_.set_stream_aggregate_pads(aggregate)) deliver_locked();
 }
 
 void ControllerInputRouter::set_live(bool live) {
