@@ -85,13 +85,15 @@ struct SessionStatus {
 SessionStatus parse_session_status(const nlohmann::json &state, const std::string &raw);
 int parse_keepalive_seconds(const nlohmann::json &configuration, int fallback = 20);
 bool keepalive_reports_session_ended(long status, const std::string &body);
-// Server /configuration clientStreamingConfigOverrides.inputConfiguration. Independent
-// clients use the legacy ordered input channel; V2 is offered only when the service asks.
+// Server /configuration clientStreamingConfigOverrides.inputConfiguration.
 struct InputOfferConfig {
     bool use_unreliable = false;
     int max_version = 10;
 };
 InputOfferConfig parse_input_offer_config(const nlohmann::json &configuration);
+// Single-controller sessions use service-offered V2; local co-op keeps the ordered legacy
+// channel for per-controller slots.
+InputOfferConfig resolve_input_offer(const InputOfferConfig &server_config, bool allow_modern);
 nlohmann::json make_sdp_offer_body(const std::string &offer_sdp, const InputOfferConfig &input = {});
 nlohmann::json make_connect_body(const std::string &transfer_token);
 

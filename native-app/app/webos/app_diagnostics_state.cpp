@@ -477,12 +477,13 @@ ports::DiagnosticState App::build_diagnostics_state() {
     } else if (screen_ == Screen::Streaming) {
         if (menu_open_) {
             st.stream.menu_open = true;
-            static const char *const ids[] = {"menu:resume", "menu:pip", "menu:hud", "menu:logs",
+            static const char *const ids[] = {"menu:resume", "menu:pip", "menu:hud", "menu:logs", "menu:local_coop",
                                               "menu:end_session", "menu:restart_console", "menu:quit_app"};
             static const char *const labels[] = {"Resume", "Browse while playing", "Performance HUD",
-                                                 "Session logs", "End session", "Restart Xbox", "Quit app"};
-            auto item_at = [&](int i) { return stream_kind_cloud_ && i >= 5 ? i + 1 : i; };
-            const int menu_count = stream_kind_cloud_ ? 6 : 7;
+                                                 "Session logs", "Local co-op", "End session", "Restart Xbox",
+                                                 "Quit app"};
+            auto item_at = [&](int i) { return stream_kind_cloud_ && i >= 6 ? i + 1 : i; };
+            const int menu_count = stream_kind_cloud_ ? 7 : 8;
             if (stream_confirm_ != 0) {
                 st.modal = stream_confirm_ == 1 ? "stream_end_session"
                          : stream_confirm_ == 2 ? "stream_quit_app" : "stream_restart_console";
@@ -518,6 +519,7 @@ ports::DiagnosticState App::build_diagnostics_state() {
     sv.logs = settings_.logs;
     sv.codec_profile = settings_.codec_profile;
     sv.prefer_ipv6 = settings_.prefer_ipv6;
+    sv.local_coop = settings_.local_coop;
     sv.resolution_label = settings_.resolution_label(g_modern_tv);
     sv.fps_label = settings_.fps_label(g_modern_tv);
     int bi = std::clamp(settings_.bitrate, 0, Settings::kBitrateCount - 1);
@@ -580,6 +582,18 @@ ports::DiagnosticState App::build_diagnostics_state() {
     const auto pad_snapshot = input_router_.snapshot();
     iv.physical_gamepad = pad_snapshot.pad_present;
     iv.pad_name = pad_snapshot.pad_name;
+    iv.physical_pads = application::present_pad_count(pad_snapshot.pads_mask);
+    iv.local_coop = settings_.local_coop != 0;
+    if (stream_) {
+        iv.transport = stream_modern_input_ ? "v2" : "legacy";
+        iv.aggregation = stream_modern_input_ ? "shared_slot0" : "per_controller";
+        iv.local_coop_requested = stream_local_coop_;
+        iv.local_coop_effective = application::effective_local_coop(stream_modern_input_);
+        iv.fallback_reason = application::input_coop_fallback_reason(stream_local_coop_, stream_modern_input_);
+    } else {
+        iv.local_coop_requested = settings_.local_coop != 0;
+        iv.local_coop_effective = false;
+    }
     iv.pointer_active = pointer_active_;
     iv.pointer_visible = cursor_shown_;
     iv.pointer_x = pointer_x_;

@@ -410,6 +410,7 @@ std::string json_state(const ports::DiagnosticState &s) {
         st += join_field("codec_profile", std::to_string(s.settings.codec_profile), f);
         st += join_field("codec_label", json_quote(s.settings.codec_label), f);
         st += join_field("prefer_ipv6", std::to_string(s.settings.prefer_ipv6), f);
+        st += join_field("local_coop", std::to_string(s.settings.local_coop), f);
         st += join_field("region", json_quote(s.settings.region), f);
         st += "}";
         out += join_field("settings", st, first);
@@ -479,6 +480,13 @@ std::string json_state(const ports::DiagnosticState &s) {
         input += join_field("capabilities", caps, f);
         input += join_field("physical_gamepad", json_bool(s.input.physical_gamepad), f);
         input += join_field("pad_name", json_quote(s.input.pad_name), f);
+        input += join_field("transport", json_quote(s.input.transport), f);
+        input += join_field("aggregation", json_quote(s.input.aggregation), f);
+        input += join_field("physical_pads", std::to_string(s.input.physical_pads), f);
+        input += join_field("local_coop", json_bool(s.input.local_coop), f);
+        input += join_field("local_coop_requested", json_bool(s.input.local_coop_requested), f);
+        input += join_field("local_coop_effective", json_bool(s.input.local_coop_effective), f);
+        input += join_field("fallback_reason", json_quote(s.input.fallback_reason), f);
         input += join_field("pointer_active", json_bool(s.input.pointer_active), f);
         input += join_field("pointer_visible", json_bool(s.input.pointer_visible), f);
         input += join_field("pointer_x", std::to_string(s.input.pointer_x), f);

@@ -1,6 +1,6 @@
-// Coalescing input snapshot queue policy. Pure C++17: keeps every button/mask transition
-// under bounded backlog, coalesces analog-only history first, and only drops the oldest
-// true edge at the hard bound.
+// Coalescing input snapshot queue policy. Pure C++17: keeps every button, trigger/mask
+// transition under bounded backlog, coalesces analog-only history first, and only drops the
+// oldest true edge at the hard bound.
 #pragma once
 
 #include <cstddef>
@@ -22,6 +22,8 @@ inline bool same_queued_input_edges(const QueuedInputSample &a, const QueuedInpu
     for (int i = 0; i < 4; i++) {
         if (!(a.mask & (1u << i))) continue;
         if (a.pads[i].buttons != b.pads[i].buttons) return false;
+        if ((a.pads[i].lt != 0) != (b.pads[i].lt != 0)) return false;
+        if ((a.pads[i].rt != 0) != (b.pads[i].rt != 0)) return false;
     }
     return true;
 }

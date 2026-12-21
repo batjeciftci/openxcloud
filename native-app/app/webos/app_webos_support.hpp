@@ -89,6 +89,9 @@ struct Settings : SettingsState {
              modern ? "View connected controllers; pair new ones in the TV's Bluetooth settings."
                     : "Scan and pair Bluetooth controllers directly from this app.",
              true, ui::Icon::Controller, screens::kGroupInput, -1, 0},
+            {"Local co-op", local_coop ? "On" : "Off",
+             "Off shares Player 1 across controllers over low-latency V2 input. On gives each controller its own slot on ordered legacy input. Applies on the next session.",
+             false, ui::Icon::Controller, screens::kGroupInput, -1, 0, true},
             {"Controller layout", kLayouts[layout],
              "Remap A/B or X/Y for streaming; PS4/PS5 controllers show PlayStation prompts automatically.", false, ui::Icon::Layout, screens::kGroupInput, layout, 4},
             {"Controller deadzone", kDeadzones[deadzone], "Ignore small stick movement near the center.", false, ui::Icon::Target, screens::kGroupInput, deadzone, 4}};

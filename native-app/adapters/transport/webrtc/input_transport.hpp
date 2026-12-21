@@ -20,6 +20,8 @@ struct InputTransportConfig {
     bool modern = false;
     int version = 0;           // legacy input version or V2 unreliable/report/metadata version
     int reliable_version = 0;  // V2 reliable channel version
+    bool aggregate_pads = false;  // V2 single logical player: router folds all pads into slot 0
+    int64_t legacy_edge_dwell_us = 50000;  // minimum wire dwell between discrete legacy edges
 };
 
 enum class InputChannel : uint8_t { Input, ReliableInput, UnreliableInput, Control };
@@ -55,6 +57,9 @@ public:
     static constexpr int64_t kNoDeadline = std::numeric_limits<int64_t>::max();
     static constexpr int64_t kMinSendIntervalUs = 8000;      // modern changed-frame cadence
     static constexpr int64_t kLegacyStateDwellUs = 50000;    // keep queued legacy edges visible at 30 fps
+    static constexpr int64_t kLegacy60FpsDwellUs = 40000;    // 60 fps stream: >2x 60 fps, >1x 30 Hz UI frame
+    static constexpr int64_t kLegacyStallCoalesceUs = 100000;  // backpressure duration that counts as a stall
+    static constexpr int64_t kLegacyStallRecentUs = 100000;    // keep only recent edges when recovering from a stall
     static constexpr int64_t kRetransmitIntervalUs = 16000;  // 16 ms V2 retry until acked
     static constexpr int64_t kMetadataSettleUs = 8000;       // metadata must precede first report
     static constexpr int64_t kBackpressureRetryUs = 8000;
@@ -79,6 +84,7 @@ public:
         int64_t max_ack_rtt_us = 0;
         uint64_t ack_rtt_spikes = 0;
         uint32_t last_ack_frame_id = 0;
+        uint8_t last_report_pad_count = 0;
     };
 
     InputTransport(InputTransportConfig config, InputSendFn send);
@@ -133,11 +139,15 @@ private:
     bool flush_registration(int64_t now_us);
     bool legacy_dirty() const;
     bool legacy_edge_changed(const GamepadState pads[4], uint8_t mask, uint8_t previous_mask) const;
+    bool legacy_state_has_discrete_input(const GamepadState pads[4], uint8_t mask) const;
+    int64_t legacy_edge_dwell_us() const;
     GamepadState legacy_wire_pad(const GamepadState &state, int index) const;
     size_t legacy_held_analog_entries(LegacyGamepadEntry out[4]) const;
     bool legacy_next_wire_state(LegacyQueuedState &selected, uint8_t &previous_mask) const;
     bool same_legacy_edge_key(const LegacyQueuedState &state, const GamepadState pads[4], uint8_t mask) const;
     void enqueue_legacy_state(const GamepadState pads[4], uint8_t mask, int64_t captured_us);
+    void note_legacy_backpressure(int64_t now_us);
+    void trim_legacy_stalled_queue(int64_t now_us);
     void record_sample_delay(int64_t delay_us);
     PendingFrame &pending_at(size_t i);
     const PendingFrame &pending_at(size_t i) const;
@@ -191,7 +201,9 @@ private:
     GamepadState legacy_last_sent_[4] = {};
     uint8_t legacy_last_sent_mask_ = 0;
     int64_t legacy_last_sent_us_ = 0;
+    bool legacy_edge_sent_ = false;
     int64_t legacy_last_edge_sent_us_ = 0;
+    int64_t legacy_backpressure_since_us_ = 0;
     int64_t legacy_metadata_retry_at_us_ = 0;
     std::deque<LegacyQueuedState> legacy_queue_;
 };

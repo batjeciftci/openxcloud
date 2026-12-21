@@ -235,6 +235,7 @@ StreamOptions App::make_stream_options(bool console) {
     opts.tz_offset_minutes = tz_offset_minutes();
     opts.h264_profile = std::clamp(settings_.codec_profile, 0, 2);
     opts.prefer_ipv6 = settings_.prefer_ipv6 != 0;
+    opts.allow_modern_input = application::modern_input_allowed(settings_.local_coop != 0);
     opts.link_hint = detect_link_hint();
     opts.region = console ? auth_.selected_console_region() : auth_.selected_cloud_region();
     opts.backend = sink_.video_backend();
@@ -457,6 +458,7 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
     stall_hint_until_ = {};
     hud_lines_.clear();
     drawn_hud_lines_.clear();
+    drawn_toast_lines_.clear();
     last_hud_ = {};
     bool cancelled = false;
     {
@@ -469,6 +471,31 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
             session_overlay_ = false;
             pip_live_ = false;
             pip_paused_ = false;
+            stream_modern_input_ = stream_ != nullptr && stream_->modern_input();
+            stream_local_coop_ = settings_.local_coop != 0;
+            input_router_.set_stream_aggregate_pads(stream_modern_input_);
+            active_coop_notice_ = application::InputCoopNotice::None;
+            toasts_.dismiss("coop_share");
+            toasts_.dismiss("coop_forced_v2");
+            toasts_.dismiss("coop_restart");
+            const uint8_t pad_mask = input_router_.pads_mask();
+            const bool effective_coop = application::effective_local_coop(stream_modern_input_);
+            const char *fallback_reason =
+                application::input_coop_fallback_reason(stream_local_coop_, stream_modern_input_);
+            LOGI("input",
+                 "Stream input route: %s; aggregation=%s; physical_pads=%d (0x%02x); local_coop_setting=%s; "
+                 "requested_local_coop=%s; effective_local_coop=%s; fallback_reason=%s",
+                 stream_modern_input_ ? "V2" : "legacy",
+                 stream_modern_input_ ? "all controllers -> wire slot 0 (shared Player 1)" : "per-controller wire slots",
+                 application::present_pad_count(pad_mask), static_cast<unsigned>(pad_mask),
+                 settings_.local_coop ? "on" : "off", stream_local_coop_ ? "on" : "off",
+                 effective_coop ? "on" : "off", fallback_reason);
+            if (application::local_coop_forced_v2_shared(stream_local_coop_, stream_modern_input_)) {
+                LOGW("input",
+                     "Local co-op requested but service offered no legacy input; forced to V2 shared wire slot 0 "
+                     "(effective_local_coop=off, fallback_reason=%s)",
+                     fallback_reason);
+            }
             screen_ = Screen::Streaming;
             refresh_input_live_locked();
         }
@@ -581,6 +608,42 @@ void App::watch_stream() {
     }
 }
 
+// V2 sessions aggregate every active physical controller into wire slot 0. Normal 2+ pad play
+// with Local co-op off shows the shared-Player-1 notice; a Local co-op request forced onto a
+// V2-only service shows a distinct legacy-unavailable notice once per session episode.
+void App::check_coop_notice() {
+    std::lock_guard<std::mutex> lock(m_);
+    const uint8_t pads_mask = input_router_.pads_mask();
+    const application::InputCoopNotice notice = application::input_coop_notice(
+        stream_ != nullptr, stream_local_coop_, stream_modern_input_, pads_mask);
+    if (notice == active_coop_notice_) return;
+    if (active_coop_notice_ == application::InputCoopNotice::SharedPlayerOne) toasts_.dismiss("coop_share");
+    if (active_coop_notice_ == application::InputCoopNotice::LocalCoopUnavailableV2)
+        toasts_.dismiss("coop_forced_v2");
+    active_coop_notice_ = notice;
+    if (notice == application::InputCoopNotice::SharedPlayerOne) {
+        LOGW("input",
+             "V2 single-player aggregation: %d physical controllers share wire slot 0 (requested_local_coop=off, "
+             "effective_local_coop=off, fallback_reason=%s); enable Local co-op and restart for separate players",
+             application::present_pad_count(pads_mask),
+             application::input_coop_fallback_reason(false, true));
+        toasts_.push("coop_share",
+                     i18n::tr("Controllers share Player 1 because Local co-op is off. Turn on Local co-op in "
+                              "Settings and restart the session for separate players."),
+                     clock_.monotonic_ms(), 10000);
+    } else if (notice == application::InputCoopNotice::LocalCoopUnavailableV2) {
+        LOGW("input",
+             "Local co-op requested but service offered no legacy input; controllers share wire slot 0 "
+             "(requested_local_coop=on, effective_local_coop=off, fallback_reason=%s, physical_pads=%d)",
+             application::input_coop_fallback_reason(true, true), application::present_pad_count(pads_mask));
+        toasts_.push("coop_forced_v2",
+                     i18n::tr("Local co-op is unavailable because this service only offers V2 input. Controllers "
+                              "share Player 1 for this session; restart when legacy input is available."),
+                     clock_.monotonic_ms(), 10000);
+    }
+    mark_ui_dirty();
+}
+
 void App::maybe_controller_menu() {
     const uint8_t guide_mask = input_router_.guide_held_mask();
     auto now = std::chrono::steady_clock::now();
@@ -662,7 +725,14 @@ void App::stop_stream() {
     {
         std::lock_guard<std::mutex> lock(m_);
         stream_ = nullptr;
+        stream_modern_input_ = false;
+        stream_local_coop_ = false;
+        active_coop_notice_ = application::InputCoopNotice::None;
+        toasts_.dismiss("coop_share");
+        toasts_.dismiss("coop_forced_v2");
+        toasts_.dismiss("coop_restart");
         input_router_.set_stream_sink({});
+        input_router_.set_stream_aggregate_pads(false);
         refresh_input_live_locked();
     }
     remote_pad_.clear();
@@ -678,6 +748,7 @@ void App::stop_stream() {
     hud_lines_.clear();
     drawn_hud_lines_.clear();
     drawn_log_lines_.clear();
+    drawn_toast_lines_.clear();
     drew_hud_ = false;
     drew_log_ = false;
     drew_transparent_ = false;
