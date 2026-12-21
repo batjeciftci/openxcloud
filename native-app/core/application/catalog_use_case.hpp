@@ -39,6 +39,8 @@ public:
 
     Result<std::vector<Game>> load(CatalogOffering offering);
     Result<std::vector<Game>> load_with_recent(CatalogOffering offering, int recent_limit);
+    // Home startup load: one adapter snapshot over Game Pass, owned/free and recent scopes.
+    Result<std::vector<Game>> load_home(int recent_limit);
     std::vector<Game> query(const std::vector<Game> &games, const CatalogQuery &q) const;
     Result<std::vector<Console>> consoles() { return catalog_.list_consoles(); }
     Result<std::string> wait_text(const GameId &game_id) { return catalog_.wait_text(game_id); }

@@ -133,6 +133,14 @@ static void test_catalog_use_case_with_fake() {
     auto found = use_case.query(*loaded, q);
     CHECK_EQ(found.size(), 1u);
     CHECK_EQ(found[0].id, std::string("G1"));
+
+    auto home_loaded = use_case.load_home(10);
+    CHECK(home_loaded.ok());
+    CHECK_EQ(home_loaded->size(), 3u);
+    for (const auto &g : *home_loaded) {
+        if (g.id == "G2") CHECK_EQ(g.recent_rank, 0);
+        if (g.id == "G1") CHECK_EQ(g.recent_rank, 1);
+    }
 }
 
 static void test_filter_games_rebuilds_when_names_arrive() {
@@ -329,6 +337,18 @@ static void test_sign_in_and_session_use_cases() {
     sign_in.sign_out();
     CHECK(!sign_in.signed_in());
     CHECK(!auth.has_session());
+
+    fake::AuthPort restored_auth;
+    restored_auth.signed_in = true;
+    restored_auth.user = {"Tag#1", "Tag", "Real", "pic"};
+    application::SignInUseCase restore_use_case(restored_auth);
+    auto session = restore_use_case.restore_session();
+    CHECK(session.ok());
+    CHECK(restore_use_case.signed_in());
+    auto refreshed = restore_use_case.refresh_profile();
+    CHECK(refreshed.ok());
+    CHECK_EQ(restore_use_case.profile().gamertag, std::string("Tag#1"));
+    restore_use_case.sign_out();
 
     fake::SessionPort sessions;
     fake::SignalingPort signaling;
