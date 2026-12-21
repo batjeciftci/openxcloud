@@ -1192,6 +1192,54 @@ static void test_frame_wait_policy() {
     CHECK_EQ(frame_wait_ms(in), 0);
 }
 
+static void test_frame_turn_quit_ordering() {
+    using application::service_frame_turn;
+    struct Trace {
+        int drains = 0;
+        int frames = 0;
+        bool quit = false;
+    };
+    // Already quitting: neither queued input nor the frame runs.
+    Trace trace{};
+    trace.quit = true;
+    CHECK(!service_frame_turn([&] { return trace.quit; }, [&] { trace.drains++; },
+                              [&] { trace.frames++; return true; }));
+    CHECK_EQ(trace.drains, 0);
+    CHECK_EQ(trace.frames, 0);
+    // Controller UI action confirming Quit app during drain ends the turn before frame work
+    // and the next dormant stream wait.
+    trace = Trace{};
+    CHECK(!service_frame_turn([&] { return trace.quit; },
+                              [&] {
+                                  trace.drains++;
+                                  trace.quit = true;
+                              },
+                              [&] { trace.frames++; return true; }));
+    CHECK_EQ(trace.drains, 1);
+    CHECK_EQ(trace.frames, 0);
+    // Drawing or frame servicing can set quit even while reporting keep-running.
+    trace = Trace{};
+    CHECK(!service_frame_turn([&] { return trace.quit; }, [&] { trace.drains++; },
+                              [&] {
+                                  trace.frames++;
+                                  trace.quit = true;
+                                  return true;
+                              }));
+    CHECK_EQ(trace.drains, 1);
+    CHECK_EQ(trace.frames, 1);
+    // Normal turns continue, and a frame that stops the loop still returns false.
+    trace = Trace{};
+    CHECK(service_frame_turn([&] { return trace.quit; }, [&] { trace.drains++; },
+                             [&] { trace.frames++; return true; }));
+    CHECK_EQ(trace.drains, 1);
+    CHECK_EQ(trace.frames, 1);
+    trace = Trace{};
+    CHECK(!service_frame_turn([&] { return trace.quit; }, [&] { trace.drains++; },
+                              [&] { trace.frames++; return false; }));
+    CHECK_EQ(trace.drains, 1);
+    CHECK_EQ(trace.frames, 1);
+}
+
 static void test_runtime_events_and_shell_dormancy() {
     using application::ShellEvent;
     using application::has_shell_event;
@@ -1290,6 +1338,7 @@ static void test_guide_hold_detector() {
 
 int main() {
     test_frame_wait_policy();
+    test_frame_turn_quit_ordering();
     test_runtime_events_and_shell_dormancy();
     test_guide_hold_detector();
     test_paused_pip_and_audio_fallback_policy();
