@@ -102,6 +102,10 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Fixed
 
+- Quitting from the in-stream menu now closes the app immediately instead of leaving the
+  stream dormant and the app unresponsive. A quit confirmed by controller, remote, pointer or
+  virtual input is checked before the main loop waits and after input and frame processing,
+  so the app never enters a blocking stream wait before shutdown.
 - Controller releases now take priority on gameplay input: V2 sends a frame that clears a held
   button, trigger or deflected stick immediately instead of waiting for the 8 ms motion cadence,
   gives release frames a longer bounded fast retry burst and ramps idle latest-state refreshes

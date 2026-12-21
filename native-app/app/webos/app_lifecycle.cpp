@@ -243,6 +243,7 @@ void App::panic() {
 // One pass of the main loop: input, event-driven game/session servicing, shell drawing.
 // False when the app should exit.
 bool App::tick(double t) {
+    if (quit_) return false;
     if (diagnostics_) diagnostics_->poll();
     const bool streaming_at_top = streaming_screen_.load(std::memory_order_acquire);
     if (streaming_at_top) stream_shell_ticks_++;
@@ -289,9 +290,15 @@ bool App::tick(double t) {
         for (const auto &ev : events) dispatch_virtual_input(ev);
         if (quit_) return false;
     }
-    if (shell_input_.has_ui_actions()) drain_pad_ui();
-    if (streaming_screen_.load(std::memory_order_acquire)) return process_streaming_frame(t);
-    return process_shell_frame(t, toast_due);
+    return application::service_frame_turn(
+        [this] { return quit_.load(std::memory_order_acquire); },
+        [this] {
+            if (shell_input_.has_ui_actions()) drain_pad_ui();
+        },
+        [this, t, toast_due] {
+            if (streaming_screen_.load(std::memory_order_acquire)) return process_streaming_frame(t);
+            return process_shell_frame(t, toast_due);
+        });
 }
 
 // Stream wait inputs are lock-free on the main thread: while pure gameplay is dormant the

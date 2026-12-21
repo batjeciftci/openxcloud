@@ -58,6 +58,17 @@ inline bool stream_shell_active(const StreamShellOverlayState &state) {
            state.pending_screenshot || state.dirty || !state.drew_transparent;
 }
 
+// One main-loop turn after waiting: drain queued shell input, service the frame, and stop as
+// soon as either step sets quit, before the next blocking wait can start.
+template <typename QuitFn, typename DrainFn, typename FrameFn>
+inline bool service_frame_turn(const QuitFn &quit, DrainFn &&drain, FrameFn &&frame) {
+    if (quit()) return false;
+    drain();
+    if (quit()) return false;
+    const bool keep_running = frame();
+    return keep_running && !quit();
+}
+
 inline int frame_wait_ms(const FrameWaitInputs &in) {
     if (in.backgrounded) return kFrameWaitIdleMs;
     if (in.dirty || in.pending_input) return 0;
