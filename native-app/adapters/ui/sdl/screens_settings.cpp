@@ -35,8 +35,8 @@ struct SettingRowLayout {
     bool toggle = false;
     bool slider = false;
     SettingsRowColumns cols;
-    std::vector<std::string> label_lines;
-    std::vector<std::string> value_lines;
+    WrappedLines label_lines;
+    WrappedLines value_lines;
 };
 
 void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &v, bool interactive) {
@@ -194,7 +194,7 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
         const int help_pad = scaled(20), help_gap = scaled(5);
         const auto help_lines = wrap_lines(ui, T(rows[static_cast<size_t>(sel)].help.c_str()), kTypeSmall,
                                            list_w - 2 * help_pad, Weight::Regular);
-        if (!help_lines.empty()) {
+        if (help_lines && !help_lines->empty()) {
             const int help_h = wrap_height(ui, help_lines, kTypeSmall, help_gap, Weight::Regular) + 2 * help_pad;
             const int hy = y + h - scaled(24) - help_h;
             ui.rounded(list_x, hy, list_w, help_h, kRadiusMd, alpha(kSidebar, 190));
@@ -285,7 +285,16 @@ void settings(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &
         plain.overlay = Overlay::None;
         plain.confirm = kConfirmNone;
         plain.header_focused = false;
-        home_contents(ui, *backdrop, plain, false);
+        const uint64_t key = home_backdrop_key(ui, *backdrop, plain);
+        bool drawn = ui.draw_cached_layer(key);
+        if (!drawn) {
+            if (ui.begin_cached_layer(key)) {
+                home_contents(ui, *backdrop, plain, false);
+                ui.end_cached_layer();
+                drawn = ui.draw_cached_layer(key);
+            }
+            if (!drawn) home_contents(ui, *backdrop, plain, false);
+        }
     } else {
         stage_bg(ui);
     }

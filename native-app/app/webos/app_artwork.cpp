@@ -1,5 +1,7 @@
 #include "app/webos/app_webos.hpp"
 
+#include "adapters/ui/sdl/art_visibility.hpp"
+
 namespace xs::webos::app_detail {
 
 void App::art_decode_loop() {
@@ -168,25 +170,25 @@ std::set<std::string> App::visible_art_keys_locked() const {
 }
 
 void App::refresh_art_pointers_locked() {
-    auto bind_thumbs = [&](std::vector<screens::TitleTile> &tiles) {
-        for (auto &t : tiles) {
-            t.art = art_texture(t.product_id, false);
-            t.hero_art = nullptr;
-        }
-    };
-    bind_thumbs(home_.titles);
-    bind_thumbs(home_.featured);
-    bind_thumbs(library_.titles);
     const bool want_home = screen_ == Screen::Home || screen_ == Screen::Settings;
     if (want_home) {
-        const bool lower_hero = home_.focus == -4 && home_.consoles.empty() && !home_.featured.empty();
-        if (!lower_hero && !home_.titles.empty()) {
-            const int n = static_cast<int>(home_.titles.size());
-            const int idx = (home_.focus >= 1 && home_.focus <= n)
-                                ? home_.focus - 1
-                                : std::clamp(std::max(1, home_.saved_jump_focus) - 1, 0, n - 1);
-            home_.titles[static_cast<size_t>(idx)].hero_art =
-                art_texture(home_.titles[static_cast<size_t>(idx)].product_id, true);
+        const int n = static_cast<int>(home_.titles.size());
+        if (n > 0) {
+            const int focus_idx = (home_.focus >= 1 && home_.focus <= n) ? home_.focus - 1 : -1;
+            const int saved = std::clamp(std::max(1, home_.saved_jump_focus) - 1, 0, n - 1);
+            const int page = (focus_idx >= 0 ? focus_idx : saved) / screens::kJumpPerPage;
+            const int start = page * screens::kJumpPerPage;
+            const int end = std::min(n, start + screens::kJumpPerPage);
+            for (int i = start; i < end; i++) {
+                auto &t = home_.titles[static_cast<size_t>(i)];
+                t.art = art_texture(t.product_id, false);
+                t.hero_art = nullptr;
+            }
+            const bool lower_hero = home_.focus == -4 && home_.consoles.empty() && !home_.featured.empty();
+            if (!lower_hero) {
+                auto &hero = home_.titles[static_cast<size_t>(focus_idx >= 0 ? focus_idx : saved)];
+                hero.hero_art = art_texture(hero.product_id, true);
+            }
         }
         if (home_.consoles.empty() && !home_.featured.empty()) {
             const int n = static_cast<int>(home_.featured.size());
@@ -194,11 +196,34 @@ void App::refresh_art_pointers_locked() {
             for (int i = page * screens::kLowerPerPage;
                  i < n && i < (page + 1) * screens::kLowerPerPage; i++) {
                 auto &tile = home_.featured[static_cast<size_t>(i)];
+                tile.art = art_texture(tile.product_id, false);
                 tile.hero_art = art_texture(tile.product_id, true);
             }
         }
     }
+    if (screen_ == Screen::Library && !library_.titles.empty()) {
+        const int n = static_cast<int>(library_.titles.size());
+        const int cols = screens::kLibraryColumns;
+        const int visible_rows = screens::library_visible_rows(ui_.height(), library_.keyboard_open);
+        const int focus_idx = (library_.focus >= 1 && library_.focus <= n) ? library_.focus - 1 : -1;
+        const int saved = std::clamp(std::max(1, library_.saved_focus) - 1, 0, n - 1);
+        const int scroll_row =
+            library_.keyboard_open
+                ? 0
+                : application::grid_scroll_row_for_focus(
+                      library_.scroll_row, focus_idx >= 0 ? focus_idx : saved, n, cols, visible_rows);
+        const int start = scroll_row * cols;
+        const int end = std::min(n, start + visible_rows * cols);
+        for (int i = start; i < end; i++) {
+            auto &tile = library_.titles[static_cast<size_t>(i)];
+            tile.art = art_texture(tile.product_id, false);
+            tile.hero_art = nullptr;
+        }
+    }
     refresh_shell_locked();
+    shell_.last_played.art =
+        shell_.last_played.product_id.empty() ? nullptr : art_texture(shell_.last_played.product_id, false);
+    art_hash_valid_ = false;
 }
 
 void App::evict_art_locked() {
@@ -226,6 +251,36 @@ void App::evict_art_locked() {
 }
 
 void App::request_visible_art_locked(bool force) {
+    if (screen_ == Screen::Library && (art_visible_hash_ & art::kLibraryDirtyFlag)) {
+        apply_filter_locked();
+        art_visible_hash_ &= ~art::kLibraryDirtyFlag;
+        art_hash_valid_ = false;
+    }
+    art::ViewState state;
+    state.screen = static_cast<int>(screen_);
+    state.home_focus = home_.focus;
+    state.home_saved_jump_focus = home_.saved_jump_focus;
+    state.home_lower_focus = home_.lower_focus;
+    state.home_title_count = static_cast<int>(home_.titles.size());
+    state.home_featured_count = static_cast<int>(home_.featured.size());
+    state.home_console_count = static_cast<int>(home_.consoles.size());
+    state.library_focus = library_.focus;
+    state.library_saved_focus = library_.saved_focus;
+    state.library_scroll_row = library_.scroll_row;
+    state.library_title_count = static_cast<int>(library_.titles.size());
+    state.library_keyboard_open = library_.keyboard_open;
+    state.library_filters = static_cast<unsigned>(library_.filters);
+    state.library_query = library_.query;
+    state.overlay = static_cast<int>(shell_.overlay);
+    state.has_last_played = shell_.has_last_played;
+    state.last_played_product_id = shell_.last_played.product_id;
+    state.ui_width = ui_.width();
+    state.ui_height = ui_.height();
+    const uint64_t fp = art::view_fingerprint(state);
+    const uint64_t keep_dirty = screen_ == Screen::Library ? 0 : (art_visible_hash_ & art::kLibraryDirtyFlag);
+    if (art_req_dirty_.exchange(false)) force = true;
+    if (!force && art_hash_valid_ && (art_visible_hash_ & ~art::kLibraryDirtyFlag) == fp) return;
+
     auto wants = collect_art_needs_locked();
     std::vector<std::string> product_ids;
     product_ids.reserve(wants.size());
@@ -233,29 +288,9 @@ void App::request_visible_art_locked(bool force) {
         if (std::find(product_ids.begin(), product_ids.end(), w.product_id) == product_ids.end())
             product_ids.push_back(w.product_id);
     }
-    uint64_t sig = 1469598103934665603ULL;
-    auto mix = [&](uint64_t v) {
-        sig ^= v;
-        sig *= 1099511628211ULL;
-    };
-    auto mixs = [&](const std::string &str) {
-        for (unsigned char c : str) {
-            sig ^= c;
-            sig *= 1099511628211ULL;
-        }
-        sig ^= 0xff;
-        sig *= 1099511628211ULL;
-    };
-    mix(static_cast<int>(screen_));
-    for (const auto &w : wants) {
-        mixs(w.product_id);
-        mix(w.hero ? 1 : 0);
-    }
-    if (art_req_dirty_.exchange(false)) force = true;
-    if (!force && art_hash_valid_ && sig == art_visible_hash_) return;
-    art_visible_hash_ = sig;
-    art_hash_valid_ = true;
+    art_visible_hash_ = fp | keep_dirty;
     refresh_art_pointers_locked();
+    art_hash_valid_ = true;
     if (product_ids.empty()) return;
     art_.request_meta(product_ids);
     for (const auto &w : wants) {
@@ -296,27 +331,56 @@ void App::update_art() {
         }
         art_decode_cv_.notify_one();
     }
+    std::unique_lock<std::mutex> lock(m_);
     DecodedArt dec;
     bool have_decode = false;
+    bool out_pending = false;
     {
-        std::lock_guard<std::mutex> lock(art_decode_mutex_);
-        if (!art_decode_out_.empty()) {
-            dec = std::move(art_decode_out_.front());
-            art_decode_out_.pop_front();
+        std::lock_guard<std::mutex> art_lock(art_decode_mutex_);
+        out_pending = !art_decode_out_.empty();
+    }
+    std::set<std::string> visible;
+    if (out_pending) {
+        visible = visible_art_keys_locked();
+        DecodedArt candidate;
+        bool found = false;
+        {
+            std::lock_guard<std::mutex> art_lock(art_decode_mutex_);
+            while (!art_decode_out_.empty()) {
+                DecodedArt next = std::move(art_decode_out_.front());
+                art_decode_out_.pop_front();
+                if (!art::decoded_upload_wanted(next.key, art_tex_.count(next.key) != 0, visible)) {
+                    art_.release_image(next.key);
+                    continue;
+                }
+                candidate = std::move(next);
+                found = true;
+                break;
+            }
+        }
+        if (found) {
+            dec = std::move(candidate);
             have_decode = true;
         }
     }
-    SDL_Texture *new_tex = nullptr;
-    if (have_decode) new_tex = ui_.load_image_rgba(dec.rgba.data(), dec.w, dec.h);
-    std::unique_lock<std::mutex> lock(m_);
     bool decoded = false;
-    if (new_tex) {
-        if (!art_tex_.count(dec.key)) {
-            art_tex_[dec.key] = new_tex;
-            art_order_.push_front(dec.key);
-            decoded = true;
+    if (have_decode) {
+        const std::string dec_key = std::move(dec.key);
+        lock.unlock();
+        SDL_Texture *new_tex = ui_.load_image_rgba(dec.rgba.data(), dec.w, dec.h);
+        dec = DecodedArt{};
+        lock.lock();
+        if (new_tex) {
+            if (art::decoded_upload_wanted(dec_key, art_tex_.count(dec_key) != 0, visible)) {
+                art_tex_[dec_key] = new_tex;
+                art_order_.push_front(dec_key);
+                decoded = true;
+            } else {
+                SDL_DestroyTexture(new_tex);
+                art_.release_image(dec_key);
+            }
         } else {
-            SDL_DestroyTexture(new_tex);
+            art_.release_image(dec_key);
         }
     }
     std::unordered_map<std::string, std::string> names;
@@ -326,6 +390,7 @@ void App::update_art() {
         if (!mu.meta.name.empty()) names[mu.product_id] = mu.meta.name;
     }
     bool meta_changed = false;
+    bool names_changed = false;
     for (auto &t : all_titles_) {
         if (!loaded_ids.count(t.product_id)) continue;
         if (!t.meta_loaded) {
@@ -336,6 +401,7 @@ void App::update_art() {
         if (it != names.end() && t.name != it->second) {
             t.name = it->second;
             meta_changed = true;
+            names_changed = true;
         }
     }
     if (meta_changed) {
@@ -356,9 +422,18 @@ void App::update_art() {
         };
         apply_tiles(home_.titles);
         apply_tiles(home_.featured);
-        // Names arriving after first paint can add/remove matches for the active Library
-        // query and change facet counts; rebuild the filtered results while keeping focus.
-        apply_filter_locked();
+        if (names_changed) {
+            // Names can add/remove Library matches and facet counts; refilter now only when
+            // Library is visible, otherwise defer until Library is entered.
+            if (screen_ == Screen::Library) {
+                apply_filter_locked();
+            } else {
+                art_visible_hash_ |= art::kLibraryDirtyFlag;
+            }
+        } else {
+            for (auto &t : library_.titles)
+                if (loaded_ids.count(t.product_id)) t.meta_loaded = true;
+        }
         refresh_art_pointers_locked();
     }
     if (decoded) {

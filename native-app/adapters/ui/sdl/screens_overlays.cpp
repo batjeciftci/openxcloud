@@ -253,7 +253,7 @@ namespace {
 
 struct ToastBox {
     int x = 0, y = 0, w = 0, h = 0;
-    std::vector<std::string> lines;
+    WrappedLines lines;
 };
 
 int toast_available_right(const Ui &ui, bool pip) {
@@ -271,16 +271,18 @@ ToastBox measure_toast_box(Ui &ui, const std::string &text, bool pip) {
     const int max_w = std::max(kToastMinW, std::min(kToastMaxW, right - left));
     const int max_text_w = std::max(1, max_w - 2 * kToastPadX - kToastIcon - kToastGap);
     box.lines = wrap_lines(ui, text, kTypeBody, max_text_w, Weight::Regular);
-    if (box.lines.empty()) box.lines.push_back(std::string());
+    if (!box.lines || box.lines->empty())
+        box.lines = std::make_shared<const std::vector<std::string>>(1, std::string());
     int natural = 0;
-    for (const auto &line : box.lines) natural = std::max(natural, ui.measure_raw(line, kTypeBody, Weight::Regular));
+    for (const auto &line : *box.lines)
+        natural = std::max(natural, ui.measure_raw(line, kTypeBody, Weight::Regular));
     const int text_w = std::min(natural, max_text_w);
     const int min_w = std::min(kToastMinW, max_w);
     box.w = std::clamp(text_w + 2 * kToastPadX + kToastIcon + kToastGap, min_w, max_w);
     if (box.w & 1) box.w++;
     const int lh = ui.line_height(kTypeBody, Weight::Regular);
     const int text_h =
-        application::wrapped_text_height(static_cast<int>(box.lines.size()), lh, kToastLineGap);
+        application::wrapped_text_height(static_cast<int>(box.lines->size()), lh, kToastLineGap);
     const int content_h = std::max(kToastIcon, text_h);
     box.h = content_h + 2 * kToastPadY;
     if (box.h & 1) box.h++;
