@@ -56,6 +56,11 @@ std::vector<UiAction> ControllerInputRouter::take_ui_actions() {
     return out;
 }
 
+bool ControllerInputRouter::has_ui_actions() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return !ui_actions_.empty();
+}
+
 application::ControllerInputState::Snapshot ControllerInputRouter::snapshot() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return state_.snapshot();

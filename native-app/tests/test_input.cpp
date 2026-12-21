@@ -1939,9 +1939,39 @@ static void test_repeated_dpad_edges_and_remote_pad() {
 
     CHECK_EQ(remote.tap(GamepadButton::kLeft, tap_at), uint16_t(GamepadButton::kLeft));
     CHECK(remote.pending());
+    CHECK_EQ(remote.release_remaining_ms(tap_at), int64_t(150));
+    CHECK_EQ(remote.release_remaining_ms(tap_at + 50000), int64_t(100));
+    CHECK_EQ(remote.release_remaining_ms(tap_at + 149001), int64_t(1));
+    CHECK_EQ(remote.release_remaining_ms(tap_at + 150000), int64_t(0));
     CHECK(remote.flush(tap_at + application::RemotePad::kTapHoldUs, buttons));
     CHECK_EQ(buttons, uint16_t(0));
     CHECK(!remote.pending());
+    CHECK_EQ(remote.release_remaining_ms(tap_at + 150000), int64_t(-1));
+
+    // Router preserves every rapid D-pad tap in order for the main thread and reports queued
+    // actions so the wait loop can drain them immediately.
+    ControllerInputRouter router;
+    CHECK(!router.has_ui_actions());
+    router.update_pad(0, GamepadState{}, true, "Pad", false);
+    CHECK(!router.has_ui_actions());
+    router.update_pad(0, pad_with_buttons(GamepadButton::kDown), true, "Pad", false);
+    router.update_pad(0, GamepadState{}, true, "Pad", false);
+    router.update_pad(0, pad_with_buttons(GamepadButton::kDown), true, "Pad", false);
+    router.update_pad(0, GamepadState{}, true, "Pad", false);
+    router.update_pad(0, pad_with_buttons(GamepadButton::kDown), true, "Pad", false);
+    router.update_pad(0, GamepadState{}, true, "Pad", false);
+    CHECK(router.has_ui_actions());
+    auto actions = router.take_ui_actions();
+    CHECK_EQ(actions.size(), 3u);
+    for (UiAction a : actions) CHECK(a == UiAction::Down);
+    CHECK(!router.has_ui_actions());
+    CHECK(router.take_ui_actions().empty());
+    router.update_pad(0, pad_with_buttons(GamepadButton::kUp), true, "Pad", false);
+    router.update_pad(0, GamepadState{}, true, "Pad", false);
+    actions = router.take_ui_actions();
+    CHECK_EQ(actions.size(), 1u);
+    CHECK(actions[0] == UiAction::Up);
+    CHECK(!router.has_ui_actions());
 }
 
 static void test_modern_backpressure_keeps_latest_state_and_edges() {

@@ -10,6 +10,14 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Added
 
+- Warm start from a versioned, bounded, atomic private snapshot (`conf/cache/startup.json`
+  plus a separate avatar file) of the profile, catalog and linked consoles. When a sign-in
+  session is present Home is published from that snapshot without waiting for profile,
+  catalog, console, avatar or artwork network calls, then refreshed in the background while a
+  non-intrusive "Refreshing Home..." state is shown. Rejected sign-in or sign-out clears the
+  snapshot and returns to sign-in; transient network errors keep cached Home usable with an
+  error toast and automatic retry. Preview builds still substitute placeholder profile and
+  console text.
 - Automated Preview channel with a Git Flow-lite branch model: feature and fix PRs target
   the `preview` branch, which publishes the side-by-side `OpenXCloud Preview` app with a
   CI-only numeric version and a rolling GitHub prerelease containing the IPK, preview
@@ -26,6 +34,12 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Changed
 
+- Startup no longer blocks first Home on the gamerpic download or on an 18-title Store
+  metadata prefetch. Profile refresh, catalog, consoles and avatar requests run concurrently
+  where safe; catalog scopes are fetched in parallel; MSA, Xbox user, XSTS and cloud/xHome
+  provisioning calls are reused instead of repeated; and Store metadata/artwork loads lazily
+  for visible and near-visible tiles, with cached metadata loading and saving moved off the
+  main thread. Startup phase timings are logged.
 - Documentation, READMEs, PR/MR templates and repository guides were condensed to plain
   reference material. Microsoft/Xbox account authentication is described only as a required
   service flow, not as a feature or selling point.
@@ -94,6 +108,12 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   transition counters, the pending frame history stays bounded, and the unacknowledged-frame
   warning is logged once when no ack feedback exists while malformed, mismatched or
   previously-working acks keep reporting every 2 seconds.
+- Controller D-pad and button navigation on Guide, Settings and other menus now wakes the
+  UI thread directly instead of relying only on SDL's cross-thread Wayland wakeup roundtrip,
+  so rapid presses keep every edge, render individually and land in order instead of pausing
+  and jumping. Queued controller actions drain without an artificial wait, streaming
+  housekeeping and stream-failure checks run at frame cadence instead of a 4 ms spin, and
+  pending virtual remote releases keep their 150 ms hold deadline.
 - Shell screens, Guide/Profile overlays, confirm/update dialogs, toasts and PiP now repaint
   only when visible state changes or an animation is active (spinners, sign-in countdown,
   stream HUD/log refresh, toast expiry); input still wakes the main loop immediately and idle

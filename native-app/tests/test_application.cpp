@@ -133,6 +133,14 @@ static void test_catalog_use_case_with_fake() {
     auto found = use_case.query(*loaded, q);
     CHECK_EQ(found.size(), 1u);
     CHECK_EQ(found[0].id, std::string("G1"));
+
+    auto home_loaded = use_case.load_home(10);
+    CHECK(home_loaded.ok());
+    CHECK_EQ(home_loaded->size(), 3u);
+    for (const auto &g : *home_loaded) {
+        if (g.id == "G2") CHECK_EQ(g.recent_rank, 0);
+        if (g.id == "G1") CHECK_EQ(g.recent_rank, 1);
+    }
 }
 
 static void test_filter_games_rebuilds_when_names_arrive() {
@@ -329,6 +337,18 @@ static void test_sign_in_and_session_use_cases() {
     sign_in.sign_out();
     CHECK(!sign_in.signed_in());
     CHECK(!auth.has_session());
+
+    fake::AuthPort restored_auth;
+    restored_auth.signed_in = true;
+    restored_auth.user = {"Tag#1", "Tag", "Real", "pic"};
+    application::SignInUseCase restore_use_case(restored_auth);
+    auto session = restore_use_case.restore_session();
+    CHECK(session.ok());
+    CHECK(restore_use_case.signed_in());
+    auto refreshed = restore_use_case.refresh_profile();
+    CHECK(refreshed.ok());
+    CHECK_EQ(restore_use_case.profile().gamertag, std::string("Tag#1"));
+    restore_use_case.sign_out();
 
     fake::SessionPort sessions;
     fake::SignalingPort signaling;
@@ -1075,9 +1095,10 @@ static void test_frame_wait_policy() {
     in.backgrounded = true;
     CHECK_EQ(frame_wait_ms(in), 100);
     in = FrameWaitInputs{};
-    // Live streaming input/gameplay cadence and PiP/session watch cadence.
+    // Live streaming housekeeping/PiP watch cadence stays frame aligned; gameplay input bypasses
+    // the UI wait. While streaming the wait is capped at one 60 Hz frame instead of a 4 ms spin.
     in.streaming = true;
-    CHECK_EQ(frame_wait_ms(in), 4);
+    CHECK_EQ(frame_wait_ms(in), 16);
     in.stream_menu_open = true;
     CHECK_EQ(frame_wait_ms(in), 16);
     in = FrameWaitInputs{};
@@ -1086,10 +1107,13 @@ static void test_frame_wait_policy() {
     in = FrameWaitInputs{};
     in.animating = true;
     CHECK_EQ(frame_wait_ms(in), 16);
+    // Queued input ready now must be drained without an artificial wait.
     in = FrameWaitInputs{};
     in.pending_input = true;
-    CHECK_EQ(frame_wait_ms(in), 4);
-    // Visible toast deadline shortens the wait, never below 1 ms.
+    CHECK_EQ(frame_wait_ms(in), 0);
+    in.backgrounded = true;
+    CHECK_EQ(frame_wait_ms(in), 100);
+    // Visible toast and synthetic release deadlines shorten the wait, never below 1 ms.
     in = FrameWaitInputs{};
     in.toast_remaining_ms = 30;
     CHECK_EQ(frame_wait_ms(in), 30);
@@ -1100,6 +1124,21 @@ static void test_frame_wait_policy() {
     in.animating = true;
     in.toast_remaining_ms = 5;
     CHECK_EQ(frame_wait_ms(in), 5);
+    in = FrameWaitInputs{};
+    in.release_remaining_ms = 100;
+    CHECK_EQ(frame_wait_ms(in), 100);
+    in.streaming = true;
+    in.release_remaining_ms = 100;
+    CHECK_EQ(frame_wait_ms(in), 16);
+    in.release_remaining_ms = 7;
+    CHECK_EQ(frame_wait_ms(in), 7);
+    in.release_remaining_ms = 0;
+    CHECK_EQ(frame_wait_ms(in), 1);
+    in.release_remaining_ms = -1;
+    in.toast_remaining_ms = 20;
+    CHECK_EQ(frame_wait_ms(in), 16);
+    in.dirty = true;
+    CHECK_EQ(frame_wait_ms(in), 0);
 }
 
 int main() {
