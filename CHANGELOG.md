@@ -89,7 +89,7 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 ### Fixed
 
 - V2 input on a service that sends no ack feedback now bounds its 16 ms retries and backs off to
-  a 2 Hz latest-state refresh instead of retransmitting the same frame every 16 ms forever. New
+  a 100 ms latest-state refresh instead of retransmitting the same frame every 16 ms forever. New
   button, trigger and stick changes still send at the 8 ms change cadence with cumulative
   transition counters, the pending frame history stays bounded, and the unacknowledged-frame
   warning is logged once when no ack feedback exists while malformed, mismatched or

@@ -63,7 +63,7 @@ public:
     static constexpr int64_t kRetransmitIntervalUs = 16000;  // 16 ms V2 fast retry until acked
     static constexpr uint32_t kInitialFastRetransmits = 5;   // 16 ms retries before ack-silence backoff
     static constexpr int64_t kMaxFastRetransmitWindowUs = 500000;  // cap for RTT-scaled fast retries
-    static constexpr int64_t kSlowRetransmitIntervalUs = 500000;  // 2 Hz latest-state refresh after backoff
+    static constexpr int64_t kSlowRetransmitIntervalUs = 100000;  // 10 Hz latest-state refresh; lost release recovers <=200 ms
     static constexpr int64_t kMetadataSettleUs = 8000;       // metadata must precede first report
     static constexpr int64_t kBackpressureRetryUs = 8000;
     static constexpr int64_t kClosedRetryUs = 50000;

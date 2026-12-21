@@ -66,8 +66,8 @@ bool InputTransport::mark_pending_frame_sent(uint32_t frame_id, int64_t now_us) 
     return false;
 }
 
-// Keep fast 16 ms retries long enough to cover a known ack RTT, then back off to a 2 Hz
-// latest-state refresh so silent or ack-less services do not get flooded forever.
+// Keep fast 16 ms retries long enough to cover a known ack RTT, then back off to a bounded
+// 100 ms latest-state refresh: low idle traffic while a lost final release still recovers fast.
 uint32_t InputTransport::fast_retransmit_limit() const {
     constexpr uint32_t kMaxFastRetransmits = 32;
     if (stats_.reports_acked == 0 || stats_.last_ack_rtt_us <= 0) return kInitialFastRetransmits;
