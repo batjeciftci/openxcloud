@@ -552,7 +552,6 @@ static void test_hud_format() {
     in.decoder_errors = 0;
     in.audio_dropped_ms_tenths = 15;
     in.audio_feed_errors = 2;
-    in.video_latency_us = 42000;
     in.stats.region = "East US";
     in.stats.video_codec = "H.264 Main L4.2";
     in.stats.backend = "ndl-webos5";
@@ -602,9 +601,11 @@ static void test_hud_format() {
     CHECK(lines[3].find("RTX 2") != std::string::npos);
     CHECK(lines[3].find("NACK 4") != std::string::npos);
     CHECK(lines[3].find("PLI 1") != std::string::npos);
-    CHECK(lines[4].find("Video lag (module-reported) 42.0 ms") != std::string::npos);
+    CHECK(lines[4].find("Frames 1000") != std::string::npos);
+    CHECK(lines[4].find("Errors 0") != std::string::npos);
     CHECK(lines[4].find("Keyframes 12 (1.2 s)") != std::string::npos);
     CHECK(lines[4].find("Queue 1/2/3") != std::string::npos);
+    CHECK(lines[4].find("Video lag") == std::string::npos);
     CHECK(lines[5].find("1.5 ms dropped") != std::string::npos);
     CHECK(lines[6].find("Menu") != std::string::npos);
 
@@ -620,8 +621,8 @@ static void test_hud_format() {
     CHECK(el[2].find("Gap --") != std::string::npos);
     CHECK(el[2].find("Jitter --") != std::string::npos);
     CHECK(el[3].find("Loss --") != std::string::npos);
-    CHECK(el[4].find("Video lag (module-reported) --") != std::string::npos);
     CHECK(el[4].find("Keyframes --") != std::string::npos);
+    CHECK(el[4].find("Video lag") == std::string::npos);
 
     // Redaction: URLs, IPs, emails and secret-looking labels must not leak into the HUD.
     HudInputs red;
@@ -703,6 +704,10 @@ static void test_stream_debug_format() {
     s.recovery.lost = 2;
     s.recovery.nacks = 7;
     s.recovery.plis = 1;
+    s.window.max_gap_ms = 235;
+    s.window.p95_gap_ms = 42;
+    s.window.jitter_ms = 3;
+    s.window.loss_permille = 33;
     s.reorder_buffer = 1;
     s.pending_missing = 2;
     s.video_feed.calls = 100;
@@ -713,6 +718,22 @@ static void test_stream_debug_format() {
     s.audio_feed.slow_calls = 0;
     s.audio_feed.last_us = -1;
     s.audio_feed.max_us = 4000;
+    s.video_onframe.calls = 100;
+    s.video_onframe.slow_calls = 2;
+    s.video_onframe.last_us = 1500;
+    s.video_onframe.max_us = 12300;
+    s.h264_inspect.calls = 100;
+    s.h264_inspect.slow_calls = 0;
+    s.h264_inspect.last_us = 250;
+    s.h264_inspect.max_us = 2100;
+    s.audio_onframe.calls = 50;
+    s.audio_onframe.slow_calls = 1;
+    s.audio_onframe.last_us = 6000;
+    s.audio_onframe.max_us = 15000;
+    s.audio_buffer_query.calls = 50;
+    s.audio_buffer_query.slow_calls = 0;
+    s.audio_buffer_query.last_us = 200;
+    s.audio_buffer_query.max_us = 1100;
     StreamDebugInterval iv;
     iv.window_ms = 1000;
     iv.fps_tenths = 599;
@@ -725,17 +746,27 @@ static void test_stream_debug_format() {
     CHECK(line.find("| rtp hold=6 rec=2 wait=1 nackx=1 mem=1 overdue=1 max=150ms last=120ms") !=
           std::string::npos);
     CHECK(line.find("pkt=500 missing=4 recovered=2 lost=2 nack=7 pli=1 q=1/2") != std::string::npos);
+    CHECK(line.find("| rtpwin maxgap=235ms p95=42ms jitter=3ms loss=33pm") != std::string::npos);
     CHECK(line.find("feed video calls=100 slow=2 last=1/max=12ms") != std::string::npos);
     CHECK(line.find("audio calls=50 slow=0 last=-/max=4ms") != std::string::npos);
+    CHECK(line.find("| timing video_onframe calls=100 slow=2 last=1/max=12ms "
+                    "h264_inspect calls=100 slow=0 last=0/max=2ms "
+                    "audio_onframe calls=50 slow=1 last=6/max=15ms "
+                    "audio_buf calls=50 slow=0 last=0/max=1ms") != std::string::npos);
     CHECK(line.find('\n') == std::string::npos);
-    CHECK(line.size() < 512u);
+    CHECK(line.size() < 1024u);
 
     StreamStats empty;
     const std::string blank = format_stream_debug_stats(empty, StreamDebugInterval{});
     CHECK(blank.find("input=legacy") != std::string::npos);
     CHECK(blank.find("s2s=-/0ms sp=0 ack=-/0ms asp=0 pend=-") != std::string::npos);
+    CHECK(blank.find("| rtpwin maxgap=0ms p95=0ms jitter=0ms loss=0pm") != std::string::npos);
     CHECK(blank.find("feed video calls=0 slow=0 last=-/max=0ms audio calls=0 slow=0 last=-/max=0ms") !=
           std::string::npos);
+    CHECK(blank.find("| timing video_onframe calls=0 slow=0 last=-/max=0ms "
+                     "h264_inspect calls=0 slow=0 last=-/max=0ms "
+                     "audio_onframe calls=0 slow=0 last=-/max=0ms "
+                     "audio_buf calls=0 slow=0 last=-/max=0ms") != std::string::npos);
 }
 
 static void test_sustained_trouble_window() {

@@ -1,9 +1,10 @@
 # Architecture: hexagonal ports and adapters
 
 OpenXCloud uses a platform-agnostic C++17 core with inward-only dependencies. Adapters
-implement ports; composition roots select adapters and platform behavior. The one explicit
-adapter-to-adapter edge is `adapters/transport/webrtc -> adapters/protocol/xbox` for wire
-helpers.
+implement ports; composition roots select adapters and platform behavior. The explicit
+adapter-to-adapter edges are `adapters/transport/webrtc -> adapters/protocol/xbox` for wire
+helpers and `adapters/transport/webrtc` / `adapters/platform/webos -> adapters/media/timing`
+for the shared lock-free debug timing header.
 
 ## Dependency rules
 
@@ -23,8 +24,10 @@ helpers.
 4. **One platform per binary:** platform selection and capability gates stay in the
    composition root (webOS 4 NDL v1 vs webOS 5+ NDL v2, Bluetooth2 vs TV pairing,
    `cloudgame_active` only on webOS >= 8.3). Unused adapters are not linked.
-5. **Sibling adapter edge:** `transport/webrtc` includes and links `protocol/xbox` for session
-   HTTP/wire helpers. All other adapters link only `xc_core` plus their own dependencies.
+5. **Sibling adapter edges:** `transport/webrtc` includes and links `protocol/xbox` for session
+   HTTP/wire helpers; `transport/webrtc` and `platform/webos` include the shared lock-free
+   timing header under `adapters/media/timing`. All other adapters link only `xc_core` plus
+   their own dependencies.
 6. **UI presenters stay testable:** screens render view models; input adapters emit semantic
    `UiAction`; pure navigation and policy live in `core/application/`.
 
@@ -34,6 +37,7 @@ app/{webos,host,preview}           composition roots and loops
         +-- adapters/protocol/xbox       auth, catalog, artwork, HTTP, wire parsers
         +-- adapters/protocol/update     Homebrew manifest parser and update client
         +-- adapters/transport/webrtc    Stream, RTP recovery, Opus, session adapter
+        +-- adapters/media/timing        shared lock-free debug timing counter
         +-- adapters/platform/webos      SS4S/NDL sink, SDL window, probes, Luna/Bluetooth
         +-- adapters/platform/posix      clock and log ring
         +-- adapters/input/*             evdev gamepads, remote mapping, virtual input

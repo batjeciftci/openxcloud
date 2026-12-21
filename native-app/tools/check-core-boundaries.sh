@@ -28,8 +28,11 @@ if grep -rnE '"[^"]*(titleId|serverId|sessionPath|xgpuweb|transferUri|MRU|cloudg
 fi
 
 # Adapter-inward rule: a file under adapters/<ring>/<module>/ may include another adapter module
-# only for the explicit allowed composition edge below (documented in docs/HEXAGONAL.md).
-allowed_edges='adapters/transport/webrtc:adapters/protocol/xbox'
+# only for the explicit allowed composition/shared-utility edges below (documented in
+# docs/HEXAGONAL.md).
+allowed_edges='adapters/transport/webrtc:adapters/protocol/xbox
+adapters/transport/webrtc:adapters/media/timing
+adapters/platform/webos:adapters/media/timing'
 while IFS= read -r -d '' file; do
     rel=${file#"$root"/}
     module=$(printf '%s' "$rel" | cut -d/ -f1-3)

@@ -58,9 +58,11 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 - Streaming debug logging now emits a compact 1 s stats line while media is active, independent
   of shell overlays and skipped while paused/backgrounded: stream fps/bitrate, input sender
   sample-to-send delay, ack RTT, retransmits, frames sent/acked and pending age, RTP recovery
-  hold durations with recovery/wait-expiry/NACK-exhausted/memory-bound/overdue reasons, and NDL
-  video/audio feed-call durations with slow-call counts. The existing detailed debug stats log
-  includes the same fields.
+  hold durations with recovery/wait-expiry/NACK-exhausted/memory-bound/overdue reasons, current
+  RTP window max/p95 gap, jitter and loss, plus debug-gated timings for full video/audio
+  onFrame callbacks, H.264 access-unit inspection, NDL audio-buffer queries and SS4S video/audio
+  feed calls with duration and slow-call counts. The existing detailed debug stats log includes
+  the same feed timing fields.
 - Auto streaming now follows the observed Xbox web profile ceilings instead of a 40 Mbit/s
   client target: 1080p60 allows up to 21 Mbit/s (Wi-Fi starts at 12 Mbit/s) and the opt-in 1440p
   profile allows up to 30 Mbit/s (Wi-Fi starts at 20 Mbit/s), both ramping in 25% clean-link
@@ -93,8 +95,9 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   and paused states forward neutral snapshots while retaining live controller state, which
   resumes immediately on return to gameplay; held buttons no longer wait for another
   controller event to take effect.
-- The video feeder reopens the hardware decoder at the next keyframe when reported queue lag stays
-  at or above 250 ms across two consecutive checks.
+- The media sink no longer polls SS4S/NDL video latency or reopens the hardware decoder when
+  reported queue lag stays high, matching the official browser client; the Performance HUD
+  drops the module-reported video lag field.
 - Preview builds show a fixed bottom-left `PREVIEW <label>` watermark on every screen, including
   streaming overlays, and default to the next patch after repository `VERSION` (`0.3.1` ->
   `0.3.2`) instead of incrementing patch numbers on every local build. The IPK filename and

@@ -84,7 +84,7 @@ struct Settings : SettingsState {
             {"Prefer IPv6", prefer_ipv6 ? "On" : "Off",
              "Try IPv6 server candidates first; IPv4 candidates stay available as fallback.", false, ui::Icon::Globe, screens::kGroupStreaming, -1, 0, true},
             {"Performance HUD", hud ? "On" : "Off",
-             "Shows live fps, bitrate, cap, ping, codec, backend, region, delivery gap, jitter, loss and module-reported video lag while streaming.", false, ui::Icon::PictureInPicture, screens::kGroupStreaming, -1, 0, true},
+             "Shows live fps, bitrate, cap, ping, codec, backend, region, delivery gap, jitter and loss while streaming.", false, ui::Icon::PictureInPicture, screens::kGroupStreaming, -1, 0, true},
             {"Controllers", "Manage",
              modern ? "View connected controllers; pair new ones in the TV's Bluetooth settings."
                     : "Scan and pair Bluetooth controllers directly from this app.",

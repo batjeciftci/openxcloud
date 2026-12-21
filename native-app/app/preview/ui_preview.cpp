@@ -193,7 +193,7 @@ int main(int argc, char *argv[]) {
             {"Prefer IPv6", "Off", "Try IPv6 server candidates first; IPv4 candidates stay available as fallback.",
              false, ui::Icon::Globe, screens::kGroupStreaming, -1, 0, true},
             {"Performance HUD", "On",
-             "Shows live fps, bitrate, cap, ping, codec, backend, region, delivery gap, jitter, loss and module-reported video lag while streaming.",
+             "Shows live fps, bitrate, cap, ping, codec, backend, region, delivery gap, jitter and loss while streaming.",
              false, ui::Icon::PictureInPicture, screens::kGroupStreaming, -1, 0, true},
             {"Controllers", "Manage",
              "View connected controllers; pair new ones in the TV's Bluetooth settings.", true,
@@ -830,7 +830,6 @@ int main(int argc, char *argv[]) {
             in.decoder_errors = 0;
             in.audio_dropped_ms_tenths = 0;
             in.audio_feed_errors = 0;
-            in.video_latency_us = 42000;
             in.stats.region = "weu";
             in.stats.video_codec = "H.264 Main L4.2";
             in.stats.backend = "ndl-webos5";

@@ -1,26 +1,9 @@
-// Pure media feed policy: paused/background keyframe suppression, bounded audio-open fallback
-// for combined audio+video NDL v2 pipelines, and persistent video-lag catch-up. Used by the webOS
-// media sink and host tests.
+// Pure media feed policy: paused/background keyframe suppression and bounded audio-open
+// fallback for combined audio+video NDL v2 pipelines. Used by the webOS media sink and host
+// tests.
 #pragma once
 
-#include <cstdint>
-
 namespace xs::application {
-
-inline constexpr int64_t kVideoLatencyCatchupThresholdUs = 250000;
-inline constexpr int kVideoLatencyCatchupSamples = 2;
-
-// Flush the video decoder once its reported queue lag stays high across consecutive samples.
-inline bool video_latency_is_high(int64_t latency_us,
-                                  int64_t threshold_us = kVideoLatencyCatchupThresholdUs) {
-    return latency_us >= threshold_us;
-}
-
-inline bool video_latency_catchup_due(int64_t latency_us, int consecutive_samples,
-                                      int64_t threshold_us = kVideoLatencyCatchupThresholdUs,
-                                      int required_samples = kVideoLatencyCatchupSamples) {
-    return video_latency_is_high(latency_us, threshold_us) && consecutive_samples >= required_samples;
-}
 
 // Backgrounded streams (paused PiP fallback, hidden menu) must not ask the service for keyframes:
 // doing so would flood keyframe requests while the hardware decoder is intentionally paused.

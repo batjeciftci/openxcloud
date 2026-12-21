@@ -1,6 +1,7 @@
 // Host test for the production SS4S media sink policy: background/paused PiP must not request
-// keyframes (regression for the paused-PiP keyframe flood). SS4S symbols are stubbed because
-// the background path must not touch the hardware decoder.
+// keyframes, the decoder stays open across delta frames (no latency catch-up reopen), and
+// debug-gated timing wires are skipped when debug logging is off. SS4S symbols are stubbed
+// because the background path must not touch the hardware decoder.
 #include <cstdio>
 #include <cstddef>
 #include <cstdint>
@@ -12,6 +13,9 @@ bool g_video_open_ok = false;
 bool g_video_feed_ok = false;
 bool g_audio_open_ok = false;
 bool g_audio_feed_ok = false;
+int g_video_open_calls = 0;
+int g_video_close_calls = 0;
+int g_ndl_audio_buffered_calls = 0;
 }  // namespace
 
 extern "C" {
@@ -20,15 +24,18 @@ bool SS4S_GetVideoCapabilities(SS4S_VideoCapabilities *caps) {
     if (caps) *caps = {};
     return false;
 }
-bool SS4S_PlayerGetVideoLatency(SS4S_Player *, int, int *) { return false; }
 SS4S_VideoOpenResult SS4S_PlayerVideoOpen(SS4S_Player *, const SS4S_VideoInfo *) {
+    g_video_open_calls++;
     return g_video_open_ok ? SS4S_VIDEO_OPEN_OK : SS4S_VIDEO_OPEN_ERROR;
 }
 SS4S_VideoFeedResult SS4S_PlayerVideoFeed(SS4S_Player *, const unsigned char *, size_t,
                                           SS4S_VideoFeedFlags) {
     return g_video_feed_ok ? SS4S_VIDEO_FEED_OK : SS4S_VIDEO_FEED_ERROR;
 }
-bool SS4S_PlayerVideoClose(SS4S_Player *) { return true; }
+bool SS4S_PlayerVideoClose(SS4S_Player *) {
+    g_video_close_calls++;
+    return true;
+}
 SS4S_AudioOpenResult SS4S_PlayerAudioOpen(SS4S_Player *, const SS4S_AudioInfo *) {
     return g_audio_open_ok ? SS4S_AUDIO_OPEN_OK : SS4S_AUDIO_OPEN_ERROR;
 }
@@ -40,7 +47,10 @@ void SS4S_PlayerSetWaitAudioVideoReady(SS4S_Player *, bool) {}
 }
 
 namespace xs {
-int ndl_audio_buffered(unsigned int *) { return -1; }
+int ndl_audio_buffered(unsigned int *) {
+    g_ndl_audio_buffered_calls++;
+    return -1;
+}
 int ndl_video_set_area(int, int, int, int) { return 0; }
 }  // namespace xs
 
@@ -92,8 +102,26 @@ int main() {
     resumed.set_background(false);
     check(resumed.take_keyframe_request(), "resuming requests one keyframe");
     check(!resumed.take_keyframe_request(), "resume keyframe request is consumed once");
-    check(paused.video_latency_us() == -1, "unavailable SS4S video latency reports -1");
     check(paused.video_backend() == "fake-module", "video backend comes from the SS4S module name");
+
+    // The decoder opens on the first keyframe and stays open across delta frames; no latency
+    // catch-up close/reopen path remains.
+    g_video_open_ok = g_video_feed_ok = true;
+    g_video_open_calls = g_video_close_calls = 0;
+    {
+        FakeDecoder open_decoder;
+        xs::Ss4sSink open_sink(nullptr, open_decoder);
+        open_sink.video_frame(frame, 0, false, 0);
+        check(g_video_open_calls == 0, "delta before open waits for a keyframe");
+        open_sink.video_frame(frame, 0, true, 0);
+        check(g_video_open_calls == 1, "first keyframe opens the decoder");
+        for (int i = 0; i < 6; ++i) open_sink.video_frame(frame, 0, false, 0);
+        check(g_video_open_calls == 1 && g_video_close_calls == 0,
+              "delta frames keep the opened decoder without reopening");
+        open_sink.close();
+        check(g_video_close_calls == 1, "close releases an opened decoder");
+    }
+    g_video_open_ok = g_video_feed_ok = false;
 
     xs::FeedTimingCounter timing;
     xs::FeedTimingStats ts = timing.snapshot();
@@ -112,10 +140,32 @@ int main() {
     ts = timing.snapshot();
     check(ts.calls == 0 && ts.slow_calls == 0 && ts.last_us == -1 && ts.max_us == 0,
           "feed timing reset clears counters");
-    check(paused.video_feed_timing().calls == 0 && paused.audio_feed_timing().calls == 0,
-          "sink exposes empty feed timing before feeds");
+    xs::ports::set_log_debug(false);
+    int body_calls = 0;
+    xs::timed_debug_call(timing, [&] { body_calls++; });
+    const int value_off = xs::timed_debug_call(timing, [&] {
+        body_calls++;
+        return 42;
+    });
+    check(body_calls == 2 && value_off == 42, "timed debug call still runs the body when debug is off");
+    check(timing.snapshot().calls == 0, "timed debug call records nothing when debug is off");
+    xs::ports::set_log_debug(true);
+    xs::timed_debug_call(timing, [&] { body_calls++; });
+    const int value_on = xs::timed_debug_call(timing, [&] {
+        body_calls++;
+        return 7;
+    });
+    ts = timing.snapshot();
+    check(body_calls == 4 && value_on == 7, "timed debug call returns the body result when debug is on");
+    check(ts.calls == 2 && ts.last_us >= 0 && ts.max_us >= ts.last_us,
+          "timed debug call records void and value calls when debug is on");
+    xs::ports::set_log_debug(false);
+    check(paused.audio_buffer_query_timing().calls == 0 &&
+              paused.video_feed_timing().calls == 0 && paused.audio_feed_timing().calls == 0,
+          "sink exposes empty timing before feeds");
 
-    // Feed timing is skipped unless debug logging is enabled and is cleared on close.
+    // Timing is skipped unless debug logging is enabled and is cleared on close; the audio
+    // buffer query still runs for trimming while debug is off.
     g_video_open_ok = g_video_feed_ok = true;
     g_audio_open_ok = g_audio_feed_ok = true;
     {
@@ -123,26 +173,37 @@ int main() {
         timed_decoder.emit_pcm = true;
         xs::Ss4sSink sink(nullptr, timed_decoder);
         xs::ports::set_log_debug(false);
+        g_ndl_audio_buffered_calls = 0;
         sink.video_frame(frame, 0, true, 0);
         sink.audio_packet(frame, 0, 0);
         check(sink.video_feed_timing().calls == 0, "video feed timing skipped when debug is off");
         check(sink.audio_feed_timing().calls == 0, "audio feed timing skipped when debug is off");
+        check(sink.audio_buffer_query_timing().calls == 0,
+              "audio buffer query timing skipped when debug is off");
+        check(g_ndl_audio_buffered_calls == 1, "audio buffer query still runs for trim when debug is off");
         xs::ports::set_log_debug(true);
         sink.video_frame(frame, 0, true, 0);
         sink.audio_packet(frame, 0, 0);
         const xs::FeedTimingStats vs = sink.video_feed_timing();
         const xs::FeedTimingStats as = sink.audio_feed_timing();
+        const xs::FeedTimingStats bs = sink.audio_buffer_query_timing();
         check(vs.calls == 1 && vs.last_us >= 0 && vs.max_us >= vs.last_us,
               "video feed timing recorded when debug is on");
         check(as.calls == 1 && as.last_us >= 0 && as.max_us >= as.last_us,
               "audio feed timing recorded when debug is on");
+        check(bs.calls == 1 && bs.last_us >= 0 && bs.max_us >= bs.last_us,
+              "audio buffer query timing recorded when debug is on");
+        check(g_ndl_audio_buffered_calls == 2, "audio buffer query runs once per PCM block");
         sink.close();
         const xs::FeedTimingStats vc = sink.video_feed_timing();
         const xs::FeedTimingStats ac = sink.audio_feed_timing();
+        const xs::FeedTimingStats bc = sink.audio_buffer_query_timing();
         check(vc.calls == 0 && vc.slow_calls == 0 && vc.last_us == -1 && vc.max_us == 0,
               "close resets video feed timing");
         check(ac.calls == 0 && ac.slow_calls == 0 && ac.last_us == -1 && ac.max_us == 0,
               "close resets audio feed timing");
+        check(bc.calls == 0 && bc.slow_calls == 0 && bc.last_us == -1 && bc.max_us == 0,
+              "close resets audio buffer query timing");
         xs::ports::set_log_debug(false);
     }
     g_video_open_ok = g_video_feed_ok = false;
@@ -156,9 +217,6 @@ int main() {
     check(decoder3.reset_calls == 1, "resume from background resets the audio decoder before decode");
     resumed_audio.audio_packet(frame, 0, 0);
     check(decoder3.reset_calls == 1, "audio decoder reset is consumed once");
-    check(!xs::application::video_latency_catchup_due(300000, 1), "one high lag sample does not flush");
-    check(xs::application::video_latency_catchup_due(250000, 2), "two high lag samples flush");
-    check(!xs::application::video_latency_catchup_due(200000, 2), "normal lag does not flush");
 
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
