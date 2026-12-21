@@ -68,6 +68,9 @@ struct StreamOptions {
     std::function<void(int, int)> on_resolution_changed;
     // Session progress text for the UI (called from the worker thread while start() blocks).
     std::function<void(const std::string &)> on_status;
+    // Thread-safe event-only wake for session-visible state changes (ended, idle warning,
+    // sustained network trouble). Never called per frame or per input sample.
+    std::function<void()> on_wake;
 };
 
 class Stream {
@@ -136,6 +139,7 @@ private:
                          const Headers &extra = {});
     json poll_exchange(const std::string &suffix, int timeout_s);
     void status(const std::string &text);
+    void notify_wake();
     void wait_provisioned();
     void fetch_configuration();
     void setup_peer();

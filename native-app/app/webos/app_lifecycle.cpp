@@ -6,6 +6,10 @@ namespace xs::webos::app_detail {
 namespace {
 
 constexpr int kUiWakeSignal = SIGUSR1;
+constexpr int64_t kShellHousekeepingMs = 100;
+constexpr auto kStreamStartHint = std::chrono::seconds(6);
+constexpr auto kHudRefresh = std::chrono::milliseconds(400);
+constexpr auto kLogRefresh = std::chrono::milliseconds(200);
 
 void on_ui_wake_signal(int) {}
 
@@ -23,6 +27,19 @@ int64_t steady_now_us() {
         .count();
 }
 
+int64_t steady_now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+int64_t remaining_ms(std::chrono::steady_clock::time_point due,
+                     std::chrono::steady_clock::time_point now) {
+    if (now >= due) return 0;
+    const int64_t us = std::chrono::duration_cast<std::chrono::microseconds>(due - now).count();
+    return std::max<int64_t>(1, (us + 999) / 1000);
+}
+
 }  // namespace
 
 App::App(ports::AuthPort &auth, ports::ConsoleControlPort &console_control, application::SignInUseCase &sign_in, application::CatalogUseCase &catalog, application::SessionUseCase &session_use_case, StreamSessionAdapter &stream_adapter, ports::StoragePort &storage, ports::ClockPort &clock, ports::WindowPort &window, ports::HttpPort &http, ports::ArtworkPort &artwork, ports::MediaSinkPort &sink, ports::UpdatePort &update_port, ui::Ui &ui, diagnostics::LocalDiagnostics *diagnostics, VirtualInputSource *virtual_input, std::string platform_release, std::string current_version)
@@ -37,6 +54,14 @@ App::App(ports::AuthPort &auth, ports::ConsoleControlPort &console_control, appl
     ui_thread_ = pthread_self();
     ui_thread_id_ = std::this_thread::get_id();
     install_ui_wake_signal();
+    // Prewarm the four face-button glyph textures outside the first controller input frame.
+    ui_.glyph(ui::Glyph::Cross, 0, 0, 1, ui::Color{0, 0, 0, 0});
+    ui_.glyph(ui::Glyph::Circle, 0, 0, 1, ui::Color{0, 0, 0, 0});
+    ui_.glyph(ui::Glyph::Square, 0, 0, 1, ui::Color{0, 0, 0, 0});
+    ui_.glyph(ui::Glyph::Triangle, 0, 0, 1, ui::Color{0, 0, 0, 0});
+    sink_.set_wake_callback([this] { on_session_wake(); });
+    if (diagnostics_) diagnostics_->set_wake_callback([this] { wake_ui(); });
+    guide_thread_ = std::thread([this] { guide_timer_loop(); });
     settings_.load(storage_);
     auth_.set_preferred_region(settings_.region);
     last_refresh_ms_ = clock_.monotonic_ms();
@@ -56,7 +81,6 @@ App::~App() {
     art_tex_.clear();
     art_.stop();
 }
-
 const char *App::screen_id(App::Screen s) {
     switch (s) {
         case Screen::SignIn: return "signin";
@@ -74,13 +98,95 @@ const char *App::screen_id(App::Screen s) {
 
 void App::wake_ui() {
     mark_ui_dirty();
+    // Signal first so a blocked SDL/Wayland wait wakes immediately; push the SDL user event
+    // afterwards as the reliable queue wake when the signal cannot interrupt the wait.
+    if (std::this_thread::get_id() != ui_thread_id_)
+        (void)pthread_kill(ui_thread_, kUiWakeSignal);
     SDL_Event wake{};
     wake.type = SDL_USEREVENT;
     SDL_PushEvent(&wake);
-    // SDL's Wayland wakeup relies on a compositor sync roundtrip; signal the UI thread so
-    // cross-thread input interrupts the wait immediately even when that roundtrip stalls.
+}
+
+void App::wake_ui_controller() {
+    mark_ui_dirty();
+    // Controller UI actions are read from the shell input queue, never the SDL queue. The shell
+    // controller wake bound plus signal-first keeps latency bounded without a Wayland push.
     if (std::this_thread::get_id() != ui_thread_id_)
         (void)pthread_kill(ui_thread_, kUiWakeSignal);
+}
+
+void App::request_shell_event(uint32_t bits) {
+    shell_events_.fetch_or(bits, std::memory_order_acq_rel);
+    wake_ui();
+}
+
+void App::on_session_wake() { request_shell_event(shell_event::kSession); }
+
+void App::note_guide_hold_input() {
+    const uint8_t mask = physical_guide_mask_.load(std::memory_order_acquire);
+    const int64_t now = steady_now_ms();
+    bool triggered = false;
+    {
+        std::lock_guard<std::mutex> lock(guide_mutex_);
+        if (guide_stop_) return;
+        triggered = guide_hold_.update(mask, now);
+    }
+    guide_cv_.notify_all();
+    if (triggered && gameplay_input_active_.load(std::memory_order_acquire)) {
+        shell_events_.fetch_or(shell_event::kOpenMenu, std::memory_order_acq_rel);
+        wake_ui();
+    }
+}
+
+void App::guide_timer_loop() {
+    std::unique_lock<std::mutex> lock(guide_mutex_);
+    for (;;) {
+        if (guide_stop_) break;
+        const int64_t due = guide_hold_.next_deadline_ms();
+        if (due < 0) {
+            guide_cv_.wait(lock, [this] {
+                return guide_stop_ || guide_hold_.next_deadline_ms() >= 0;
+            });
+            continue;
+        }
+        const int64_t now = steady_now_ms();
+        if (now < due) {
+            guide_cv_.wait_for(lock, std::chrono::milliseconds(due - now));
+            continue;
+        }
+        const uint8_t mask = physical_guide_mask_.load(std::memory_order_acquire);
+        const bool triggered = guide_hold_.update(mask, now);
+        lock.unlock();
+        if (triggered && gameplay_input_active_.load(std::memory_order_acquire)) {
+            shell_events_.fetch_or(shell_event::kOpenMenu, std::memory_order_acq_rel);
+            wake_ui();
+        }
+        lock.lock();
+    }
+}
+
+void App::stop_guide_timer() {
+    {
+        std::lock_guard<std::mutex> lock(guide_mutex_);
+        guide_stop_ = true;
+    }
+    guide_cv_.notify_all();
+    if (guide_thread_.joinable()) guide_thread_.join();
+}
+
+void App::open_stream_menu() {
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        release_pad_locked();
+        menu_open_ = true;
+        menu_focus_ = 0;
+        stream_confirm_ = 0;
+        stream_dialog_focus_ = 1;
+        refresh_input_live_locked();
+    }
+    mark_stream_dirty();
+    mark_ui_dirty();
+    LOGI("input", "Stream menu opened");
 }
 
 bool App::shell_animating_locked(Screen s) const {
@@ -134,87 +240,241 @@ void App::panic() {
     wake_ui();
 }
 
-// One pass of the main loop: input, stream housekeeping, drawing. False when the app should exit.
+// One pass of the main loop: input, event-driven game/session servicing, shell drawing.
+// False when the app should exit.
 bool App::tick(double t) {
     if (diagnostics_) diagnostics_->poll();
-    const Screen screen_before_wait = current();
-    const bool streaming_before_wait = screen_before_wait == Screen::Streaming;
-    if (streaming_before_wait != cloudgame_on_) {
-        window_.set_gamepad_exclusive(streaming_before_wait);
-        cloudgame_on_ = streaming_before_wait;
+    const bool streaming_at_top = streaming_screen_.load(std::memory_order_acquire);
+    if (streaming_at_top) stream_shell_ticks_++;
+    if (streaming_at_top != cloudgame_on_) {
+        window_.set_gamepad_exclusive(streaming_at_top);
+        cloudgame_on_ = streaming_at_top;
     }
     const auto wait_started = std::chrono::steady_clock::now();
     application::FrameWaitInputs wait_inputs;
-    wait_inputs.backgrounded = app_backgrounded_;
-    wait_inputs.dirty = ui_dirty_.load(std::memory_order_acquire) || pending_ui_screenshot_ ||
-                        rejected_.load() || (after_cancel_.load() && job_finished_.load());
-    wait_inputs.streaming = streaming_before_wait;
-    wait_inputs.pending_input = input_router_.has_ui_actions() ||
-                                (virtual_input_ && virtual_input_->pending() != 0);
-    wait_inputs.release_remaining_ms =
-        remote_pad_.pending() ? remote_pad_.release_remaining_ms(steady_now_us()) : -1;
-    {
-        std::lock_guard<std::mutex> lock(m_);
-        wait_inputs.stream_menu_open = screen_ == Screen::Streaming && menu_open_;
-        wait_inputs.session_overlay = screen_ != Screen::Streaming && session_overlay_ && stream_ != nullptr;
-        wait_inputs.animating = shell_animating_locked(screen_);
-        wait_inputs.toast_remaining_ms = toast_remaining_ms_locked();
+    if (streaming_at_top) {
+        refresh_stream_wait(wait_inputs);
+    } else {
+        wait_inputs.backgrounded = app_backgrounded_;
+        wait_inputs.dirty = ui_dirty_.load(std::memory_order_acquire) || pending_ui_screenshot_ ||
+                            rejected_.load() || (after_cancel_.load() && job_finished_.load());
+        wait_inputs.controller_present = physical_pads_mask_.load(std::memory_order_acquire) != 0;
+        wait_inputs.pending_input = shell_input_.has_ui_actions() ||
+                                    (virtual_input_ && virtual_input_->pending() != 0);
+        wait_inputs.release_remaining_ms =
+            remote_pad_.pending() ? remote_pad_.release_remaining_ms(steady_now_us()) : -1;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            wait_inputs.session_overlay = screen_ != Screen::Streaming && session_overlay_ && stream_ != nullptr;
+            wait_inputs.animating = shell_animating_locked(screen_);
+            wait_inputs.toast_remaining_ms = toast_remaining_ms_locked();
+        }
+        {
+            std::lock_guard<std::mutex> lock(art_decode_mutex_);
+            if (!art_decode_out_.empty()) wait_inputs.animating = true;
+        }
     }
-    {
-        std::lock_guard<std::mutex> lock(art_decode_mutex_);
-        if (!art_decode_out_.empty()) wait_inputs.animating = true;
-    }
+    const int wait_ms = application::frame_wait_ms(wait_inputs);
+    const bool toast_due = wait_inputs.toast_remaining_ms >= 0 && wait_inputs.toast_remaining_ms <= 1;
     SDL_Event e;
-    const int wait_result = SDL_WaitEventTimeout(&e, application::frame_wait_ms(wait_inputs));
+    const int wait_result = SDL_WaitEventTimeout(&e, wait_ms);
     t += std::chrono::duration<double>(std::chrono::steady_clock::now() - wait_started).count();
     if (wait_result > 0 && !handle_sdl_event(e)) return false;
     while (SDL_PollEvent(&e))
         if (!handle_sdl_event(e)) return false;
     if (quit_) return false;
     if (app_backgrounded_) return true;
-    if (virtual_input_) {
+    if (virtual_input_ && virtual_input_->pending() != 0) {
         std::vector<ports::InputEvent> events = virtual_input_->poll();
         for (const auto &ev : events) dispatch_virtual_input(ev);
         if (quit_) return false;
     }
-    drain_pad_ui();
-    if (session_overlay_ && stream_ && !pip_paused_ && sink_.take_pip_failure()) {
-        pip_paused_ = true;
-        pip_live_ = false;
-        sink_.set_background(true);
-        session_use_case_.set_background(true);
-        mark_ui_dirty();
-        LOGW("main", "NDL video plane cannot resize; pausing stream while browsing");
+    if (shell_input_.has_ui_actions()) drain_pad_ui();
+    if (streaming_screen_.load(std::memory_order_acquire)) return process_streaming_frame(t);
+    return process_shell_frame(t, toast_due);
+}
+
+// Stream wait inputs are lock-free on the main thread: while pure gameplay is dormant the
+// shell sleeps until an input/session event or a real release/overlay deadline.
+void App::refresh_stream_wait(application::FrameWaitInputs &in) {
+    in.backgrounded = app_backgrounded_;
+    in.streaming = true;
+    in.shell_active = stream_shell_active();
+    in.stream_menu_open = menu_open_;
+    in.controller_present = physical_pads_mask_.load(std::memory_order_acquire) != 0;
+    in.pending_input = shell_input_.has_ui_actions() ||
+                       (virtual_input_ && virtual_input_->pending() != 0);
+    in.dirty = in.shell_active && (stream_dirty_.load(std::memory_order_acquire) ||
+                                   pending_ui_screenshot_ != nullptr ||
+                                   shell_events_.load(std::memory_order_acquire) != 0 ||
+                                   rejected_.load() || (after_cancel_.load() && job_finished_.load()) ||
+                                   !drew_transparent_);
+    in.release_remaining_ms =
+        remote_pad_.pending() ? remote_pad_.release_remaining_ms(steady_now_us()) : -1;
+    if (!menu_open_ && in.shell_active) {
+        const auto now = std::chrono::steady_clock::now();
+        if (settings_.hud != 0) {
+            if (last_hud_.time_since_epoch().count() == 0 || now - last_hud_ > kHudRefresh)
+                in.hud_remaining_ms = 0;
+            else
+                in.hud_remaining_ms = remaining_ms(last_hud_ + kHudRefresh, now);
+        }
+        if (settings_.logs != 0) {
+            if (!drew_log_ || last_logs_.time_since_epoch().count() == 0 || now - last_logs_ > kLogRefresh)
+                in.logs_remaining_ms = 0;
+            else
+                in.logs_remaining_ms = remaining_ms(last_logs_ + kLogRefresh, now);
+        }
+        int64_t hint_remaining = -1;
+        const bool active_hint =
+            stream_started_.time_since_epoch().count() != 0 && now - stream_started_ < kStreamStartHint;
+        if (active_hint) {
+            hint_remaining = remaining_ms(stream_started_ + kStreamStartHint, now);
+        } else if (stall_hint_shown_ && stall_hint_until_.time_since_epoch().count() != 0 &&
+                   now < stall_hint_until_) {
+            hint_remaining = remaining_ms(stall_hint_until_, now);
+        } else if (stall_hint_pending_ || drew_stream_hint_) {
+            hint_remaining = 0;
+        }
+        in.stream_hint_remaining_ms = hint_remaining;
+        if (stream_idle_kick_ > 0) in.idle_warning_remaining_ms = application::kFrameWaitStreamMs;
+        if (stream_toast_deadline_ms_ >= 0) {
+            const int64_t remaining = stream_toast_deadline_ms_ - steady_now_ms();
+            in.toast_remaining_ms = remaining > 0 ? remaining : 0;
+        }
     }
-    const Screen in_stream_screen = current();
-    bool in_stream = in_stream_screen == Screen::Streaming;
-    bool over_session = !in_stream && session_overlay_ && stream_;
-    if (in_stream || over_session) {
-        if (in_stream) flush_releases();
-        watch_stream();
-        if (stream_) check_coop_notice();
-        if (in_stream && current() == Screen::Streaming) maybe_controller_menu();
+}
+
+bool App::stream_shell_active() const {
+    if (!streaming_screen_.load(std::memory_order_acquire)) return true;
+    if (stream_live_.load(std::memory_order_acquire) == nullptr) return true;
+    application::StreamShellOverlayState state;
+    state.shell_events_pending = shell_events_.load(std::memory_order_acquire) != 0;
+    state.menu_open = menu_open_;
+    state.stream_confirm = stream_confirm_ != 0;
+    state.hud = settings_.hud != 0;
+    state.logs = settings_.logs != 0;
+    state.idle_warning = stream_idle_kick_ > 0;
+    state.hint_active = stall_hint_pending_ || stall_hint_shown_ || drew_stream_hint_;
+    state.toasts = !stream_toast_lines_.empty() || !drawn_toast_lines_.empty();
+    state.pending_screenshot = pending_ui_screenshot_ != nullptr;
+    state.dirty = stream_dirty_.load(std::memory_order_acquire);
+    state.drew_transparent = drew_transparent_;
+    return application::stream_shell_active(state);
+}
+
+bool App::process_streaming_frame(double t) {
+    const uint32_t events = shell_events_.exchange(0, std::memory_order_acq_rel);
+    if ((events & shell_event::kOpenMenu) && !menu_open_ && stream_live_.load() &&
+        gameplay_input_active_.load(std::memory_order_acquire)) {
+        open_stream_menu();
     }
-    if (current() == Screen::Home) maybe_refresh();
-    poll_update_check();
-    if (current() == Screen::Home) maybe_auto_update_check();
-    update_toast_clock();
-    if (current() != Screen::Streaming) update_art();
-    refresh_input_live();
+    if (events & shell_event::kSession) service_stream_events();
+    if (!streaming_screen_.load(std::memory_order_acquire)) return process_shell_frame(t, false);
+    if (events & (shell_event::kCoop | shell_event::kStreamStarted))
+        service_coop_notice((events & shell_event::kStreamStarted) != 0);
+    if (remote_pad_.pending()) flush_releases();
+    const int64_t now_ms = steady_now_ms();
+    const bool toast_due = stream_toast_deadline_ms_ >= 0 && now_ms >= stream_toast_deadline_ms_;
+    // While gameplay is active the session wakes the shell through events only. Poll the idle
+    // warning countdown solely while that visible overlay is showing and the menu is closed.
+    if (events != 0 || (stream_idle_kick_ > 0 && !menu_open_)) {
+        service_stream_events();
+        if (!streaming_screen_.load(std::memory_order_acquire)) return process_shell_frame(t, false);
+    }
+    const bool need_toast_sync =
+        events != 0 || stream_dirty_.load(std::memory_order_acquire) || toast_due;
+    if (need_toast_sync) sync_stream_toasts(true);
+    if (!stream_shell_active()) return true;
+    if (menu_open_) {
+        const bool dirty =
+            stream_dirty_.exchange(false, std::memory_order_acq_rel) || pending_ui_screenshot_;
+        if (dirty) {
+            stream_shell_draws_++;
+            draw(Screen::Streaming, t);
+        }
+        return true;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    bool due = stream_dirty_.exchange(false, std::memory_order_acq_rel) || pending_ui_screenshot_ ||
+               !drew_transparent_ || stream_toast_lines_ != drawn_toast_lines_ ||
+               stream_idle_kick_ != drew_idle_;
+    if (!due) {
+        const bool active_hint =
+            stream_started_.time_since_epoch().count() != 0 && now - stream_started_ < kStreamStartHint;
+        const bool stall_hint = !active_hint && stall_hint_shown_ &&
+                                stall_hint_until_.time_since_epoch().count() != 0 && now < stall_hint_until_;
+        const bool want_hint = active_hint || stall_hint;
+        if (drew_stream_hint_ != want_hint || (want_hint && drew_stall_hint_ != stall_hint) ||
+            (stall_hint_pending_ && !stall_hint_shown_))
+            due = true;
+    }
+    if (!due && settings_.hud != 0) {
+        if (last_hud_.time_since_epoch().count() == 0 || now - last_hud_ > kHudRefresh) due = true;
+    }
+    if (!due && settings_.logs != 0) {
+        if (!drew_log_ || last_logs_.time_since_epoch().count() == 0 || now - last_logs_ > kLogRefresh)
+            due = true;
+    }
+    if (due) {
+        stream_shell_draws_++;
+        draw(Screen::Streaming, t);
+    }
+    return true;
+}
+
+bool App::process_shell_frame(double t, bool toast_due) {
+    const int64_t now_ms = steady_now_ms();
+    const uint32_t events = shell_events_.exchange(0, std::memory_order_acq_rel);
+    if ((events & shell_event::kSession) && stream_live_.load()) service_stream_events();
+    if ((events & (shell_event::kCoop | shell_event::kStreamStarted)) && stream_live_.load())
+        service_coop_notice((events & shell_event::kStreamStarted) != 0);
+    bool dirty = ui_dirty_.load(std::memory_order_acquire) || pending_ui_screenshot_ ||
+                 rejected_.load() || (after_cancel_.load() && job_finished_.load());
     Screen screen = Screen::Busy;
     bool animating = false;
+    bool pip_active = false;
     {
         std::lock_guard<std::mutex> lock(m_);
         screen = screen_;
-        animating = shell_animating_locked(screen);
+        animating = shell_animating_locked(screen_);
+        pip_active = session_overlay_ && stream_ != nullptr;
     }
-    const bool dirty = ui_dirty_.exchange(false, std::memory_order_acq_rel);
-    const bool draw_now = screen == Screen::Streaming || dirty || animating || pending_ui_screenshot_ ||
-                          rejected_.load() || (after_cancel_.load() && job_finished_.load());
+    bool art_pending = false;
+    {
+        std::lock_guard<std::mutex> lock(art_decode_mutex_);
+        art_pending = !art_decode_out_.empty();
+    }
+    if (screen == Screen::Streaming) {
+        streaming_screen_.store(true, std::memory_order_release);
+        return process_streaming_frame(t);
+    }
+    const bool housekeeping_due = last_shell_housekeeping_ms_ == 0 ||
+                                  now_ms - last_shell_housekeeping_ms_ >= kShellHousekeepingMs;
+    if (!dirty && !animating && !art_pending && !housekeeping_due && !toast_due && events == 0)
+        return true;
+    if (housekeeping_due) {
+        last_shell_housekeeping_ms_ = now_ms;
+        if (pip_active) service_stream_events();
+        if (screen == Screen::Home) maybe_refresh();
+        update_art();
+        if (screen == Screen::Home) maybe_auto_update_check();
+    } else if (art_pending || dirty) {
+        update_art();
+    }
+    poll_update_check();
+    if (housekeeping_due || dirty || toast_due || events != 0) update_toast_clock();
+    screen = current();
+    if (screen == Screen::Streaming) {
+        streaming_screen_.store(true, std::memory_order_release);
+        return process_streaming_frame(t);
+    }
+    dirty = ui_dirty_.exchange(false, std::memory_order_acq_rel);
+    const bool draw_now = dirty || animating || pending_ui_screenshot_ || rejected_.load() ||
+                          (after_cancel_.load() && job_finished_.load());
     if (draw_now) draw(screen, t);
     if (diagnostics_) {
-        Screen cur = current();
-        std::string sid = screen_id(cur);
+        const std::string sid = screen_id(screen);
         if (sid != last_diag_screen_) {
             last_diag_screen_ = sid;
             diagnostics_->record_event({"screen", sid, ""});
@@ -223,12 +483,32 @@ bool App::tick(double t) {
     return true;
 }
 
-// Caller holds m_: gameplay owns live input; menus, overlays and paused PiP forward neutral
-// snapshots while the router retains the physical state for immediate resume.
+// Caller holds m_: gameplay owns live input; menus, overlays, PiP and background hand input to
+// the shell path and neutralize the game stream once. Closing resumes the current physical state.
 void App::refresh_input_live_locked() {
     const bool live = !app_backgrounded_ && stream_ != nullptr && screen_ == Screen::Streaming && !menu_open_ &&
                       !session_overlay_;
-    input_router_.set_live(live);
+    gameplay_input_active_.store(live, std::memory_order_release);
+    const bool captured = !live;
+    std::lock_guard<std::mutex> mode_lock(input_mode_mutex_);
+    if (captured == shell_captured_.load(std::memory_order_acquire)) {
+        if (!captured && !game_input_.live()) {
+            // A stream attached while the path was already in gameplay mode: restore live state.
+            game_input_.set_live(true);
+        }
+        return;
+    }
+    if (captured) {
+        const auto pads = game_input_.neutralize_and_snapshot();
+        shell_captured_.store(true, std::memory_order_release);
+        (void)shell_input_.take_ui_actions();
+        shell_input_.restore_physical_pads(pads, false, false);
+    } else {
+        const auto pads = shell_input_.physical_pads();
+        (void)shell_input_.take_ui_actions();
+        shell_captured_.store(false, std::memory_order_release);
+        game_input_.resume_from_snapshot(pads);
+    }
 }
 
 // OS foreground/background: pause media and release input while the app is hidden, then
@@ -292,13 +572,15 @@ void App::on_stream_created(Stream *stream) {
     {
         std::lock_guard<std::mutex> lock(m_);
         stream_ = stream;
+        stream_live_.store(stream, std::memory_order_release);
     }
     if (stream) {
-        input_router_.set_stream_sink([stream](const GamepadState pads[4], uint8_t mask) {
+        startup_bg_cancel_.store(true, std::memory_order_release);
+        game_input_.set_stream_sink([stream](const GamepadState pads[4], uint8_t mask) {
             stream->set_input_state(pads, mask);
         });
     } else {
-        input_router_.set_stream_sink({});
+        game_input_.set_stream_sink({});
     }
     refresh_input_live();
     wake_ui();
@@ -306,40 +588,75 @@ void App::on_stream_created(Stream *stream) {
 
 void App::request_refresh() { last_refresh_ms_ = clock_.monotonic_ms() - 60000; }
 
+application::ControllerInputUpdate App::update_pad_input(int index, const GamepadState &raw, bool present,
+                                                        const std::string &name, bool playstation) {
+    std::lock_guard<std::mutex> mode_lock(input_mode_mutex_);
+    if (shell_captured_.load(std::memory_order_acquire)) {
+        return shell_input_.update_pad(index, raw, present, name, playstation, true);
+    }
+    return game_input_.update_pad(index, raw, present, name, playstation, false);
+}
+
+application::ControllerInputState::Snapshot App::active_input_snapshot() const {
+    if (shell_captured_.load(std::memory_order_acquire)) return shell_input_.snapshot();
+    return game_input_.snapshot();
+}
+
 // Starts the raw-evdev multi-gamepad adapter (up to 4 pads for local co-op; webOS event-only pads).
 void App::start_gamepads() {
     evdev_.start([this](int index, const GamepadState &raw, bool present, const std::string &name) {
         if (index < 0 || index >= 4) return;
         const bool ps = present && is_playstation_gamepad(name);
-        const auto update = input_router_.update_pad(index, raw, present, name, ps);
+        const auto update = update_pad_input(index, raw, present, name, ps);
+        const uint8_t bit = static_cast<uint8_t>(1u << index);
+        const uint8_t old_pads = physical_pads_mask_.load(std::memory_order_acquire);
+        const uint8_t new_pads = present ? static_cast<uint8_t>(old_pads | bit)
+                                         : static_cast<uint8_t>(old_pads & ~bit);
+        physical_pads_mask_.store(new_pads, std::memory_order_release);
+        const uint8_t old_guide = physical_guide_mask_.load(std::memory_order_acquire);
+        const bool guide = present && (raw.buttons & GamepadButton::kGuide) != 0;
+        const uint8_t new_guide = guide ? static_cast<uint8_t>(old_guide | bit)
+                                        : static_cast<uint8_t>(old_guide & ~bit);
+        if (new_guide != old_guide) {
+            physical_guide_mask_.store(new_guide, std::memory_order_release);
+            note_guide_hold_input();
+        }
         if (update.presence_changed) {
             LOGI("input", "Gamepad %d %s (%s)", index, present ? "connected" : "disconnected", name.c_str());
+            if (stream_live_.load(std::memory_order_acquire) != nullptr) {
+                request_shell_event(shell_event::kCoop);
+            }
         }
-        bool wake = !update.ui_actions.empty() || update.presence_changed;
+        const bool captured = shell_captured_.load(std::memory_order_acquire);
+        if (!captured) {
+            // Pure gameplay: guide long-hold is the only shell wake; ordinary pad activity stays
+            // on the game input path without shell work.
+            return;
+        }
+        if (!update.ui_actions.empty()) wake_ui_controller();
+        bool hint_changed = false;
         if (present && (raw.buttons || raw.lx || raw.ly || raw.rx || raw.ry || raw.lt || raw.rt)) {
             const bool was_pad = last_input_pad_.exchange(true);
             const bool was_ps = last_input_ps_.exchange(ps);
-            if (!was_pad || was_ps != ps) wake = true;
+            if (!was_pad || was_ps != ps) hint_changed = true;
         }
-        if (wake) {
-            // evdev callbacks run off the main thread; wake SDL_WaitEventTimeout so menu,
-            // pointer hints and presence changes are processed on the next vsync.
-            wake_ui();
-        }
+        if ((update.presence_changed || hint_changed) && update.ui_actions.empty()) wake_ui();
     });
 }
 
 void App::drain_pad_ui() {
-    std::vector<UiAction> keys = input_router_.take_ui_actions();
+    if (!shell_input_.has_ui_actions()) return;
+    std::vector<UiAction> keys = shell_input_.take_ui_actions();
     if (!keys.empty()) clear_pointer_hover();
     for (UiAction k : keys) {
-        if (current() == Screen::Streaming && !menu_open_) continue;
+        if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_) continue;
         on_key(k);
     }
 }
 
 void App::shutdown() {
     evdev_.stop();
+    stop_guide_timer();
     {
         std::lock_guard<std::mutex> lock(m_);
         cancel_ = true;
@@ -351,6 +668,8 @@ void App::shutdown() {
     if (update_thread_.joinable()) update_thread_.join();
     stop_stream();
     stream_adapter_.set_stream_observer({});
+    sink_.set_wake_callback({});
+    if (diagnostics_) diagnostics_->set_wake_callback({});
     stop_art_decoder();
 }
 
@@ -379,17 +698,19 @@ bool App::handle_sdl_event(const SDL_Event &e) {
         return true;
     }
     if (e.type == SDL_MOUSEMOTION) {
+        if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_) return true;
         set_pointer_from_window(e.motion.x, e.motion.y, e.motion.windowID);
         return true;
     }
     if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
+        if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_) return true;
         set_pointer_from_window(e.button.x, e.button.y, e.button.windowID);
         int hit = ui_.hit_at(pointer_x_, pointer_y_);
         if (hit) dispatch_pointer(hit);
         return true;
     }
     if (e.type != SDL_KEYDOWN && e.type != SDL_KEYUP) return true;
-    if (current() == Screen::Streaming && !menu_open_) {
+    if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_) {
         stream_key(e.key, e.type == SDL_KEYDOWN);
         return true;
     }
@@ -411,6 +732,7 @@ void App::set_screen(App::Screen s) {
     {
         std::lock_guard<std::mutex> lock(m_);
         screen_ = s;
+        streaming_screen_.store(s == Screen::Streaming, std::memory_order_release);
         normalize_shell_focus_locked();
     }
     wake_ui();
@@ -429,6 +751,7 @@ void App::run(std::function<void()> job, const std::string &busy_title, bool sto
             busy_title_ = busy_title;
             busy_detail_.clear();
             screen_ = Screen::Busy;
+            streaming_screen_.store(false, std::memory_order_release);
         }
     }
     job_finished_ = false;
@@ -454,6 +777,7 @@ void App::run(std::function<void()> job, const std::string &busy_title, bool sto
 
 void App::on_key(UiAction k) {
     mark_ui_dirty();
+    if (streaming_screen_.load(std::memory_order_acquire)) mark_stream_dirty();
     switch (current()) {
         case Screen::SignIn:
             if (k == UiAction::Back || k == UiAction::Exit) quit_ = true;
@@ -547,6 +871,7 @@ void App::on_key(UiAction k) {
                     toasts_.push("coop_restart",
                                  i18n::tr("Local co-op changed. Restart the session to apply the new input mode."),
                                  clock_.monotonic_ms(), 10000);
+                    shell_events_.fetch_or(shell_event::kCoop, std::memory_order_acq_rel);
                 } else if (menu_focus_ == 5) {
                     stream_confirm_ = 1;
                     stream_dialog_focus_ = 1;
@@ -571,14 +896,7 @@ void App::on_key(UiAction k) {
 void App::stream_key(const SDL_KeyboardEvent &k, bool down) {
     if (down && k.keysym.scancode == SDL_SCANCODE_WEBOS_EXIT) {
         LOGI("input", "Exit: stream menu");
-        release_pad();
-        std::lock_guard<std::mutex> lock(m_);
-        menu_open_ = true;
-        menu_focus_ = 0;
-        stream_confirm_ = 0;
-        stream_dialog_focus_ = 1;
-        refresh_input_live_locked();
-        mark_ui_dirty();
+        open_stream_menu();
         return;
     }
     uint16_t bit = remote::pad_button(k.keysym.scancode);
@@ -614,7 +932,7 @@ void App::set_pad_locked(uint16_t buttons) {
     if (buttons == pad_buttons_) return;
     pad_buttons_ = buttons;
     LOGD("input", "gamepad buttons 0x%04x", buttons);
-    input_router_.set_remote_buttons(buttons);
+    game_input_.set_remote_buttons(buttons);
 }
 
 void App::release_pad() {
@@ -680,6 +998,8 @@ void App::show_error(const std::string &title, const std::string &msg, const cha
         err_ok_label_ = ok_label ? ok_label : "Try again";
         err_show_log_ = busy_show_log_;
         screen_ = Screen::Error;
+        streaming_screen_.store(false, std::memory_order_release);
+        refresh_input_live_locked();
     }
     wake_ui();
     if (diagnostics_) diagnostics_->record_event({"error", title, msg});
@@ -696,6 +1016,7 @@ void App::set_busy(const std::string &title, const std::string &detail) {
         busy_title_ = title;
         busy_detail_ = detail;
         screen_ = Screen::Busy;
+        streaming_screen_.store(false, std::memory_order_release);
     }
     wake_ui();
 }

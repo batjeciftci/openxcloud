@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -643,12 +644,110 @@ static void test_local_socket() {
     CHECK(::access(path.c_str(), F_OK) != 0);
 }
 
+static void test_wake_callback_clear_race() {
+    using namespace diagnostics;
+    const std::string path = "/tmp/xc-diag-wake-test-" + std::to_string(static_cast<long long>(getpid())) + ".sock";
+    ::unlink(path.c_str());
+    LocalDiagnosticsOptions opts;
+    opts.socket_path = path;
+    opts.main_task_timeout_ms = 2000;
+
+    ports::DiagnosticState state;
+    state.screen = "home";
+    state.idle = true;
+    DiagnosticHooks hooks;
+    hooks.get_state = [&] { return state; };
+
+    LocalDiagnostics diag(std::move(opts), std::move(hooks));
+    std::atomic<int> wake_calls{0};
+    std::mutex gate_mutex;
+    std::condition_variable gate_cv;
+    bool entered = false;
+    bool release = false;
+    diag.set_wake_callback([&] {
+        {
+            std::lock_guard<std::mutex> lock(gate_mutex);
+            wake_calls.fetch_add(1);
+            entered = true;
+        }
+        gate_cv.notify_all();
+        std::unique_lock<std::mutex> lock(gate_mutex);
+        gate_cv.wait(lock, [&] { return release; });
+    });
+
+    std::string err;
+    CHECK(diag.start(&err));
+    TestClient client;
+    client.fd = connect_socket(path);
+    CHECK(client.fd >= 0);
+    // A state request enters enqueue_main on the server thread and invokes the wake callback.
+    CHECK(send_all(client.fd, "{\"id\":1,\"cmd\":\"state\"}\n"));
+    {
+        std::unique_lock<std::mutex> lock(gate_mutex);
+        CHECK(gate_cv.wait_for(lock, std::chrono::seconds(2), [&] { return entered; }));
+    }
+    CHECK_EQ(wake_calls.load(), 1);
+
+    // Clearing the callback synchronizes with the in-flight invocation: it must not return
+    // until the already-copied callback finishes.
+    std::atomic<bool> clear_started{false};
+    std::atomic<bool> clear_done{false};
+    std::thread clearer([&] {
+        clear_started.store(true);
+        diag.set_wake_callback({});
+        clear_done.store(true);
+    });
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!clear_started.load() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    CHECK(clear_started.load());
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    CHECK(!clear_done.load());
+    {
+        std::lock_guard<std::mutex> lock(gate_mutex);
+        release = true;
+    }
+    gate_cv.notify_all();
+    clearer.join();
+    CHECK(clear_done.load());
+    CHECK_EQ(wake_calls.load(), 1);
+
+    std::atomic<bool> pump_stop{false};
+    std::thread pump([&] {
+        while (!pump_stop.load()) {
+            diag.poll();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    });
+    std::string resp;
+    CHECK(read_response(client, 2000, resp));
+    CHECK(resp.find("\"screen\":\"home\"") != std::string::npos);
+    // After clear, no further wake callback runs.
+    CHECK(send_all(client.fd, "{\"id\":2,\"cmd\":\"state\"}\n"));
+    CHECK(read_response(client, 2000, resp));
+    CHECK_EQ(wake_calls.load(), 1);
+
+    // Installing a fresh callback after clearing works normally.
+    std::atomic<int> wake2{0};
+    diag.set_wake_callback([&] { wake2.fetch_add(1); });
+    CHECK(send_all(client.fd, "{\"id\":3,\"cmd\":\"state\"}\n"));
+    CHECK(read_response(client, 2000, resp));
+    CHECK_EQ(wake2.load(), 1);
+
+    pump_stop.store(true);
+    pump.join();
+    ::close(client.fd);
+    diag.stop();
+    CHECK(!diag.running());
+}
+
 int main() {
     test_redaction();
     test_protocol();
     test_ring();
     test_actions();
     test_local_socket();
+    test_wake_callback_clear_race();
     if (g_fail) {
         fprintf(stderr, "%d/%d checks failed\n", g_fail, g_checks);
         return 1;

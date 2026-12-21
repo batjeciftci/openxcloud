@@ -61,6 +61,8 @@
 #include "core/application/art_lookahead.hpp"
 #include "core/application/catalog_use_case.hpp"
 #include "core/application/connected_controllers.hpp"
+#include "core/application/frame_policy.hpp"
+#include "core/application/runtime_events.hpp"
 #include "core/application/hud_format.hpp"
 #include "core/application/navigation.hpp"
 #include "core/application/preview_identity.hpp"
@@ -91,6 +93,15 @@
 #include "app/webos/app_webos_support.hpp"
 
 namespace xs::webos::app_detail {
+
+// Event-only mailbox from the game/session and input sides to the shell runtime.
+namespace shell_event {
+using application::ShellEvent;
+constexpr uint32_t kSession = application::shell_event_bit(ShellEvent::SessionEvent);
+constexpr uint32_t kOpenMenu = application::shell_event_bit(ShellEvent::ShellOpenRequest);
+constexpr uint32_t kCoop = application::shell_event_bit(ShellEvent::CoopEvent);
+constexpr uint32_t kStreamStarted = application::shell_event_bit(ShellEvent::StreamStarted);
+}  // namespace shell_event
 
 class App {
 
@@ -124,6 +135,9 @@ public:
     void refresh_input_live();
     void on_stream_created(Stream *stream);
     void request_refresh();
+    application::ControllerInputUpdate update_pad_input(int index, const GamepadState &raw, bool present,
+                                                        const std::string &name, bool playstation);
+    application::ControllerInputState::Snapshot active_input_snapshot() const;
     struct DecodedArt {
         std::string key;
         int w = 0, h = 0;
@@ -149,6 +163,20 @@ private:
     void release_pad();
     void release_pad_locked();
     void maybe_refresh();
+    bool process_streaming_frame(double t);
+    bool process_shell_frame(double t, bool toast_due);
+    bool stream_shell_active() const;
+    void service_stream_events();
+    void service_coop_notice(bool reset = false);
+    void sync_stream_toasts(bool advance);
+    void refresh_stream_wait(application::FrameWaitInputs &in);
+    void request_shell_event(uint32_t bits);
+    void on_session_wake();
+    void note_guide_hold_input();
+    void guide_timer_loop();
+    void stop_guide_timer();
+    void open_stream_menu();
+    void mark_stream_dirty() { stream_dirty_.store(true, std::memory_order_release); }
     SDL_Texture *art_texture(const std::string &product_id, bool hero) const;
     static bool has_display_name(const Game &t);
     static std::string game_label(const Game &t);
@@ -183,6 +211,7 @@ private:
     int64_t toast_remaining_ms_locked() const;
     void mark_ui_dirty() { ui_dirty_.store(true, std::memory_order_release); }
     void wake_ui();
+    void wake_ui_controller();
     bool shell_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock);
     bool shell_header_key_locked(UiAction k, std::unique_lock<std::mutex> &lock);
     void focus_header_from_content_locked(int dir, int from_cursor);
@@ -267,9 +296,6 @@ private:
     void job_connect_cloud(const Game &t);
     void job_restart_console(const ConsoleId &console_id);
     void job_connect_console(const Console &c);
-    void watch_stream();
-    void check_coop_notice();
-    void maybe_controller_menu();
     void update_hud();
     void mask_pixel_rect(std::vector<uint8_t> &pixels, int w, int h, int lx, int ly, int lw, int lh);
     void capture_pending_ui_screenshot(Screen screen);
@@ -315,6 +341,7 @@ private:
     std::atomic<bool> ui_dirty_{true};
     std::thread update_thread_;
     std::atomic<bool> update_check_running_{false};
+    std::atomic<bool> update_result_pending_{false};
     std::mutex update_mutex_;
     bool update_result_ready_ = false;
     application::UpdateCheckResult update_result_;
@@ -356,14 +383,22 @@ private:
     bool drew_stream_hint_ = false, drew_stall_hint_ = false;
     bool stall_hint_pending_ = false, stall_hint_shown_ = false;
     std::chrono::steady_clock::time_point stall_hint_until_{};
-    std::chrono::steady_clock::time_point nexus_since_[4]{};
-    bool nexus_triggered_[4]{};
     std::atomic<bool> last_input_pad_{false};
     std::atomic<bool> last_input_ps_{false};
+    std::atomic<uint8_t> physical_pads_mask_{0};
+    std::atomic<uint8_t> physical_guide_mask_{0};
     std::vector<std::string> hud_lines_, drawn_hud_lines_, drawn_log_lines_, drawn_toast_lines_;
     bool drew_hud_ = false, drew_log_ = false;
     std::chrono::steady_clock::time_point last_hud_{}, last_logs_{};
     uint64_t hud_prev_frames_ = 0, hud_prev_bytes_ = 0;
+    // Shell-visible stream overlay state, cached on the main thread between events.
+    std::vector<std::string> stream_toast_lines_;
+    int64_t stream_toast_deadline_ms_ = -1;
+    int stream_idle_kick_ = 0;
+    int64_t last_shell_housekeeping_ms_ = 0;
+    uint64_t stream_shell_ticks_ = 0;
+    uint64_t stream_shell_draws_ = 0;
+    uint64_t stream_session_checks_ = 0;
     bool stream_kind_cloud_ = true;
     ConsoleId stream_console_id_;
     std::atomic<int> stream_width_{1280}, stream_height_{720};
@@ -418,7 +453,22 @@ private:
     uint32_t pointer_revision_ = 0;
     uint32_t drawn_menu_pointer_revision_ = 0;
     EvdevGamepad evdev_;
-    ControllerInputRouter input_router_;
+    // Separate gameplay and shell input paths: neither shares a mutex with the other.
+    ControllerInputRouter game_input_;
+    ControllerInputRouter shell_input_;
+    std::atomic<bool> shell_captured_{true};
+    std::atomic<bool> gameplay_input_active_{false};
+    // Runtime boundary: game/session events wake the shell; the shell blocks otherwise.
+    std::atomic<uint32_t> shell_events_{0};
+    std::atomic<bool> streaming_screen_{false};
+    std::atomic<Stream *> stream_live_{nullptr};
+    std::atomic<bool> stream_dirty_{false};
+    std::mutex input_mode_mutex_;
+    application::GuideHoldDetector guide_hold_;
+    std::mutex guide_mutex_;
+    std::condition_variable guide_cv_;
+    std::thread guide_thread_;
+    bool guide_stop_ = false;
     std::atomic<int> layout_atomic_{0};
     bool cloudgame_on_ = false;
     std::string last_diag_screen_;
