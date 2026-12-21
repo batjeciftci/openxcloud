@@ -79,7 +79,7 @@ struct InputMetrics {
     uint32_t pending_unacked_ms = 0;
 };
 
-// Media-sink feed call timings (video/audio), measured around the existing sink feed calls.
+// Media-path call timings (sink feeds, transport callbacks, H.264 inspection, buffer query).
 struct FeedTimingStats {
     uint64_t calls = 0;
     uint64_t slow_calls = 0;
@@ -115,6 +115,10 @@ struct StreamStats {
     InputMetrics input;
     FeedTimingStats video_feed;
     FeedTimingStats audio_feed;
+    FeedTimingStats video_onframe;
+    FeedTimingStats audio_onframe;
+    FeedTimingStats h264_inspect;
+    FeedTimingStats audio_buffer_query;
 
     // Queue / keyframe state.
     uint32_t reorder_buffer = 0;

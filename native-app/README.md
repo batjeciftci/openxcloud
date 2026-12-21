@@ -150,8 +150,9 @@ webosbrew/SDL-webOS 2.30.12-webos.5, stb, Nayuki qrcodegen v1.8.0.
 - Post local ICE candidates as JSON; poll remote candidates from `{session}/ice`. IPv6-first
   ordering keeps IPv4 fallback; expand xHome Teredo candidates to embedded IPv4 hosts.
 - Media path: H.264 RTP depacketizer, RTP NACK/RTX/PLI recovery with bounded maps, paused
-  background gate, Opus decoder to PCM, SS4S/NDL hardware decode. The decoder reopens at the
-  next keyframe after SS4S reports >=250 ms queue lag twice.
+  background gate, Opus decoder to PCM, SS4S/NDL hardware decode. The decoder opens on the
+  first keyframe and is closed or reloaded only for required platform fallback (audio-open
+  fallback or stream end); it never polls or reopens for client-side latency catch-up.
 - Auto bitrate caps: 1080p60 up to 21 Mbit/s (Wi-Fi starts at 12); opt-in 1440p up to
   30 Mbit/s (Wi-Fi starts at 20); 720p30 15 Mbit/s Ethernet/unknown, 12 Wi-Fi. Loss or
   delivery stalls cut 35% in 1 s windows with a 1 Mbit/s floor and measured-throughput bound;

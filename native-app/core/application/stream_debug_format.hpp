@@ -32,11 +32,17 @@ inline std::string ms_or_dash(int64_t us) {
     return std::to_string(us / 1000);
 }
 
+inline std::string timing_field(const char *name, const FeedTimingStats &t) {
+    return std::string(name) + " calls=" + std::to_string(t.calls) +
+           " slow=" + std::to_string(t.slow_calls) + " last=" + ms_or_dash(t.last_us) +
+           "/max=" + ms_or_dash(t.max_us) + "ms";
+}
+
 }  // namespace detail
 
 inline std::string format_stream_debug_stats(const StreamStats &s, const StreamDebugInterval &iv) {
     std::string out;
-    out.reserve(384);
+    out.reserve(768);
     out += "stream win=" + std::to_string(iv.window_ms) + "ms fps=" + detail::fixed_tenths(iv.fps_tenths) +
            " kbit=" + std::to_string(iv.kbps) + " cap=" + std::to_string(s.effective_cap_kbps) +
            " frames=" + std::to_string(s.video_frames) + " key=" + std::to_string(s.keyframes) +
@@ -63,14 +69,15 @@ inline std::string format_stream_debug_stats(const StreamStats &s, const StreamD
            " recovered=" + std::to_string(s.recovery.recovered) + " lost=" + std::to_string(s.recovery.lost) +
            " nack=" + std::to_string(s.recovery.nacks) + " pli=" + std::to_string(s.recovery.plis) +
            " q=" + std::to_string(s.reorder_buffer) + "/" + std::to_string(s.pending_missing);
-    out += " | feed video calls=" + std::to_string(s.video_feed.calls) +
-           " slow=" + std::to_string(s.video_feed.slow_calls) +
-           " last=" + detail::ms_or_dash(s.video_feed.last_us) +
-           "/max=" + detail::ms_or_dash(s.video_feed.max_us) + "ms";
-    out += " audio calls=" + std::to_string(s.audio_feed.calls) +
-           " slow=" + std::to_string(s.audio_feed.slow_calls) +
-           " last=" + detail::ms_or_dash(s.audio_feed.last_us) +
-           "/max=" + detail::ms_or_dash(s.audio_feed.max_us) + "ms";
+    const WindowMetrics &w = s.window;
+    out += " | rtpwin maxgap=" + std::to_string(w.max_gap_ms) + "ms p95=" + std::to_string(w.p95_gap_ms) +
+           "ms jitter=" + std::to_string(w.jitter_ms) + "ms loss=" + std::to_string(w.loss_permille) + "pm";
+    out += " | feed " + detail::timing_field("video", s.video_feed) + " " +
+           detail::timing_field("audio", s.audio_feed);
+    out += " | timing " + detail::timing_field("video_onframe", s.video_onframe) + " " +
+           detail::timing_field("h264_inspect", s.h264_inspect) + " " +
+           detail::timing_field("audio_onframe", s.audio_onframe) + " " +
+           detail::timing_field("audio_buf", s.audio_buffer_query);
     return out;
 }
 

@@ -27,7 +27,6 @@ struct HudInputs {
     uint64_t decoder_errors = 0;
     uint32_t audio_dropped_ms_tenths = 0;
     uint64_t audio_feed_errors = 0;
-    int64_t video_latency_us = -1;  // <0 when SS4S_PlayerGetVideoLatency is unavailable
 };
 
 inline std::string fixed1(uint32_t tenths) {
@@ -154,21 +153,15 @@ inline std::vector<std::string> format_hud_lines(const HudInputs &in, TranslateF
                       tr("NACK") + " " + std::to_string(w.nacks) + sep + tr("PLI") + " " + std::to_string(w.plis);
     lines.push_back(std::move(rtp));
 
-    // Decode: frames/errors, module-reported video lag, keyframe age, queues
-    std::string lag = dash;
-    if (in.video_latency_us >= 0) {
-        const uint32_t tenths_ms = static_cast<uint32_t>((in.video_latency_us + 50) / 100);
-        lag = fixed1(tenths_ms) + " " + tr("ms");
-    }
+    // Decode: frames/errors, keyframe age, queues
     std::string key = dash;
     if (s.keyframe_age_valid) {
         const uint32_t tenths_s = (s.keyframe_age_ms + 50) / 100;
         key = std::to_string(s.keyframes) + " (" + fixed1(tenths_s) + " " + tr("s") + ")";
     }
     std::string decode = std::string(tr("Decode")) + sep + tr("Frames") + " " + std::to_string(in.decoded_frames) +
-                         sep + tr("Errors") + " " + std::to_string(in.decoder_errors) + sep +
-                         tr("Video lag (module-reported)") + " " + lag + sep + tr("Keyframes") + " " + key + sep +
-                         tr("Queue") + " " + std::to_string(s.reorder_buffer) + "/" +
+                         sep + tr("Errors") + " " + std::to_string(in.decoder_errors) + sep + tr("Keyframes") +
+                         " " + key + sep + tr("Queue") + " " + std::to_string(s.reorder_buffer) + "/" +
                          std::to_string(s.pending_missing) + "/" + std::to_string(s.frame_queue);
     lines.push_back(std::move(decode));
 

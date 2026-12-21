@@ -1122,7 +1122,6 @@ void App::update_hud() {
     const uint64_t dropped = sink_.audio_dropped();
     in.audio_dropped_ms_tenths = static_cast<uint32_t>((dropped * 10 + 24) / 48);
     in.audio_feed_errors = sink_.audio_feed_errors();
-    in.video_latency_us = sink_.video_latency_us();
     hud_lines_ = application::format_hud_lines(in, &i18n::tr);
 }
 

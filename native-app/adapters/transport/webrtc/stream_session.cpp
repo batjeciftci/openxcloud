@@ -450,12 +450,14 @@ void Stream::setup_peer() {
     audio_->setMediaHandler(opus);
     audio_->chainMediaHandler(std::make_shared<PausedMediaGate>(pause_control_));
     audio_->onFrame([this](rtc::binary data, rtc::FrameInfo info) {
-        if (!application::media_pipeline_allowed(pause_control_.paused())) return;  // no audio decode/feed while paused
-        {
-            std::lock_guard<std::mutex> lock(stats_mutex_);
-            stats_.audio_packets++;
-        }
-        sink_.audio_packet(data.data(), data.size(), info.timestamp);
+        timed_debug_call(audio_onframe_timing_, [&] {
+            if (!application::media_pipeline_allowed(pause_control_.paused())) return;  // no audio decode/feed while paused
+            {
+                std::lock_guard<std::mutex> lock(stats_mutex_);
+                stats_.audio_packets++;
+            }
+            sink_.audio_packet(data.data(), data.size(), info.timestamp);
+        });
     });
 
     std::string fps_hint = options_.max_fps > 0 ? ";max-fr=" + std::to_string(options_.max_fps) : "";
@@ -518,39 +520,42 @@ void Stream::setup_peer() {
     video_->chainMediaHandler(recovery);
     video_->chainMediaHandler(std::make_shared<PausedMediaGate>(pause_control_));
     video_->onFrame([this](rtc::binary data, rtc::FrameInfo info) {
-        const auto frame_info =
-            inspect_h264_access_unit(reinterpret_cast<const uint8_t *>(data.data()), data.size());
-        const bool key = frame_info.has_idr;
-        if (frame_info.width != 0 && frame_info.height != 0)
-            record_delivered_resolution(frame_info.width, frame_info.height, "H264 SPS");
-        bool first = false;
-        video_bytes_.fetch_add(data.size(), std::memory_order_relaxed);
-        {
-            std::lock_guard<std::mutex> lock(stats_mutex_);
-            first = stats_.video_frames++ == 0;
-            if (key) {
-                stats_.keyframes++;
-                last_keyframe_ms_.store(steady_ms());
+        timed_debug_call(video_onframe_timing_, [&] {
+            const auto frame_info = timed_debug_call(h264_inspect_timing_, [&] {
+                return inspect_h264_access_unit(reinterpret_cast<const uint8_t *>(data.data()), data.size());
+            });
+            const bool key = frame_info.has_idr;
+            if (frame_info.width != 0 && frame_info.height != 0)
+                record_delivered_resolution(frame_info.width, frame_info.height, "H264 SPS");
+            bool first = false;
+            video_bytes_.fetch_add(data.size(), std::memory_order_relaxed);
+            {
+                std::lock_guard<std::mutex> lock(stats_mutex_);
+                first = stats_.video_frames++ == 0;
+                if (key) {
+                    stats_.keyframes++;
+                    last_keyframe_ms_.store(steady_ms());
+                }
             }
-        }
-        if (first) LOGI("stream", "First video frame (%zu bytes, key=%d)", data.size(), key);
-        sink_.video_frame(data.data(), data.size(), key, info.timestamp);
-        if (sink_.take_keyframe_request()) {
-            // Game/session side services decoder keyframe needs; the shell loop never polls.
-            keyframe_wanted_.store(true, std::memory_order_release);
-            cv_.notify_all();
-        }
-        if (cap_send_wanted_.load(std::memory_order_acquire) &&
-            !cap_wake_.exchange(true, std::memory_order_acq_rel))
-            cv_.notify_all();
-        // Gate input until the sink is actually decoding video (first keyframe fed), not merely
-        // when the first RTP access unit arrives (which may be a dropped delta frame).
-        if (!media_ready_.load(std::memory_order_acquire) && sink_.video_flowing()) {
-            if (!media_ready_.exchange(true, std::memory_order_acq_rel)) {
-                LOGI("stream", "Video flowing; enabling input");
-                wake_input();
+            if (first) LOGI("stream", "First video frame (%zu bytes, key=%d)", data.size(), key);
+            sink_.video_frame(data.data(), data.size(), key, info.timestamp);
+            if (sink_.take_keyframe_request()) {
+                // Game/session side services decoder keyframe needs; the shell loop never polls.
+                keyframe_wanted_.store(true, std::memory_order_release);
+                cv_.notify_all();
             }
-        }
+            if (cap_send_wanted_.load(std::memory_order_acquire) &&
+                !cap_wake_.exchange(true, std::memory_order_acq_rel))
+                cv_.notify_all();
+            // Gate input until the sink is actually decoding video (first keyframe fed), not merely
+            // when the first RTP access unit arrives (which may be a dropped delta frame).
+            if (!media_ready_.load(std::memory_order_acquire) && sink_.video_flowing()) {
+                if (!media_ready_.exchange(true, std::memory_order_acq_rel)) {
+                    LOGI("stream", "Video flowing; enabling input");
+                    wake_input();
+                }
+            }
+        });
     });
 
     auto make_channel = [this](const char *label, const char *protocol, bool unreliable = false) {

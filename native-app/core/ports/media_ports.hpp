@@ -23,9 +23,10 @@ public:
     virtual bool video_flowing() const { return true; }
     // Decoder-side keyframe need; transport-owned media thread services it without shell help.
     virtual bool take_keyframe_request() { return false; }
-    // Feed-call timing diagnostics populated by media sinks (empty by default).
+    // Timing diagnostics populated by media sinks and the transport (empty by default).
     virtual FeedTimingStats video_feed_timing() const { return {}; }
     virtual FeedTimingStats audio_feed_timing() const { return {}; }
+    virtual FeedTimingStats audio_buffer_query_timing() const { return {}; }
 };
 
 namespace ports {
@@ -73,8 +74,6 @@ public:
     virtual std::pair<unsigned, unsigned> take_buffer_range() = 0;
     // Platform video backend label (e.g. "ndl-webos5"); empty when unknown.
     virtual std::string video_backend() const = 0;
-    // Module-reported video lag in microseconds from SS4S_PlayerGetVideoLatency; <0 unavailable.
-    virtual int64_t video_latency_us() const = 0;
     virtual void close() = 0;
     // Event-only wake for decoder/pipeline failures and PiP resize failure. Called off the
     // main thread; sinks invoke it once per state transition.

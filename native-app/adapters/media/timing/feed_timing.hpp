@@ -1,18 +1,20 @@
-// Lock-free hot-path accumulator for media feed call durations (video/audio feeder threads write,
-// the background/UI thread snapshots). No allocation and no mutex on the per-frame feed path;
-// timing work is skipped entirely unless debug logging is enabled.
+// Lock-free hot-path accumulator for media-path call durations (video/audio feeder threads,
+// transport callbacks and the UI/background thread snapshot). No allocation and no mutex on the
+// per-frame path; timing work is skipped entirely unless debug logging is enabled.
 #pragma once
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <type_traits>
+#include <utility>
 
 #include "core/domain/stats.hpp"
 #include "core/ports/log_port.hpp"
 
 namespace xs {
 
-inline constexpr int64_t kFeedSlowThresholdUs = 5000;  // 5 ms feed call counts as slow
+inline constexpr int64_t kFeedSlowThresholdUs = 5000;  // 5 ms call counts as slow
 
 class FeedTimingCounter {
 public:
@@ -51,14 +53,21 @@ private:
 };
 
 template <typename Fn>
-auto timed_feed_call(FeedTimingCounter &counter, Fn &&call) {
-    if (!ports::log_debug_enabled()) return call();
+decltype(auto) timed_debug_call(FeedTimingCounter &counter, Fn &&call) {
+    if (!ports::log_debug_enabled()) return std::forward<Fn>(call)();
     const auto start = std::chrono::steady_clock::now();
-    auto result = call();
-    counter.record_us(std::chrono::duration_cast<std::chrono::microseconds>(
-                          std::chrono::steady_clock::now() - start)
-                          .count());
-    return result;
+    if constexpr (std::is_void_v<decltype(std::forward<Fn>(call)())>) {
+        std::forward<Fn>(call)();
+        counter.record_us(std::chrono::duration_cast<std::chrono::microseconds>(
+                              std::chrono::steady_clock::now() - start)
+                              .count());
+    } else {
+        auto result = std::forward<Fn>(call)();
+        counter.record_us(std::chrono::duration_cast<std::chrono::microseconds>(
+                              std::chrono::steady_clock::now() - start)
+                              .count());
+        return result;
+    }
 }
 
 }  // namespace xs

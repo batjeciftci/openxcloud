@@ -98,6 +98,10 @@ StreamStats Stream::stats() const {
         out.input.pending_unacked, out.input.pending_since_us, stream_detail::steady_us());
     out.video_feed = sink_.video_feed_timing();
     out.audio_feed = sink_.audio_feed_timing();
+    out.audio_buffer_query = sink_.audio_buffer_query_timing();
+    out.video_onframe = video_onframe_timing_.snapshot();
+    out.audio_onframe = audio_onframe_timing_.snapshot();
+    out.h264_inspect = h264_inspect_timing_.snapshot();
     // Legacy video/input metadata frame queue was removed; keep the HUD field neutral rather
     // than reporting the coalescing input queue under a decode-queue label.
     out.frame_queue = 0;

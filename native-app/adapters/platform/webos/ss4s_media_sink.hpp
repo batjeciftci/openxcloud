@@ -11,7 +11,7 @@
 
 #include "core/application/media_policy.hpp"
 #include "core/ports/log_port.hpp"
-#include "adapters/platform/webos/feed_timing.hpp"
+#include "adapters/media/timing/feed_timing.hpp"
 #include "core/ports/media_ports.hpp"
 #include "ss4s.h"
 
@@ -54,10 +54,7 @@ public:
     void set_background(bool bg) override {
         const bool was_bg = background_.exchange(bg);
         await_keyframe_ = true;
-        latency_reset_ = true;
-        if (bg) {
-            latency_us_.store(-1);
-        } else {
+        if (!bg) {
             // Entering background must not ask for keyframes; resuming requests one explicitly
             // and resets the audio decoder on the audio path before decoding resumes.
             need_keyframe_ = true;
@@ -91,43 +88,6 @@ public:
             await_keyframe_ = true;
             return;
         }
-        if (latency_reset_.exchange(false)) {
-            const auto now = std::chrono::steady_clock::now();
-            last_latency_check_ = {};
-            high_latency_checks_ = 0;
-            latency_warmup_until_ = now + std::chrono::milliseconds(1500);
-        }
-        if (opened_.load(std::memory_order_acquire) && player_) {
-            const auto now = std::chrono::steady_clock::now();
-            if (now >= latency_warmup_until_ &&
-                (last_latency_check_.time_since_epoch().count() == 0 ||
-                 now - last_latency_check_ >= std::chrono::milliseconds(500))) {
-                last_latency_check_ = now;
-                int latency_us = 0;
-                if (SS4S_PlayerGetVideoLatency(player_, 1000000, &latency_us) && latency_us >= 0) {
-                    latency_us_.store(latency_us);
-                    if (application::video_latency_is_high(latency_us)) high_latency_checks_++;
-                    else high_latency_checks_ = 0;
-                    const bool cooldown_elapsed =
-                        last_video_open_.time_since_epoch().count() == 0 ||
-                        now - last_video_open_ >= std::chrono::seconds(5);
-                    if (cooldown_elapsed &&
-                        application::video_latency_catchup_due(latency_us, high_latency_checks_)) {
-                        high_latency_checks_ = 0;
-                        LOGW("video", "Video lag %d ms; reopening decoder on next keyframe", latency_us / 1000);
-                        SS4S_PlayerVideoClose(player_);
-                        opened_.store(false, std::memory_order_release);
-                        latency_us_.store(-1);
-                        need_keyframe_ = true;
-                        await_keyframe_ = true;
-                        if (!keyframe) return;
-                    }
-                } else {
-                    latency_us_.store(-1);
-                    high_latency_checks_ = 0;
-                }
-            }
-        }
         if (!opened_.load(std::memory_order_acquire)) {
             if (!keyframe) {
                 need_keyframe_ = true;
@@ -154,15 +114,9 @@ public:
             }
             if (rc != SS4S_VIDEO_OPEN_OK) {
                 if (!failed_.exchange(true)) notify_wake();
-                latency_us_.store(-1);
                 return;
             }
             opened_.store(true, std::memory_order_release);
-            last_video_open_ = std::chrono::steady_clock::now();
-            last_latency_check_ = {};
-            high_latency_checks_ = 0;
-            latency_warmup_until_ = last_video_open_ + std::chrono::milliseconds(1500);
-            latency_us_.store(-1);
             bool custom = false;
             {
                 std::lock_guard<std::mutex> lock(area_mutex_);
@@ -190,7 +144,7 @@ public:
         if (await_keyframe_.load() && !keyframe) return;
         int flags = SS4S_VIDEO_FEED_DATA_FRAME_START | SS4S_VIDEO_FEED_DATA_FRAME_END;
         if (keyframe) flags |= SS4S_VIDEO_FEED_DATA_KEYFRAME;
-        auto rc = timed_feed_call(video_feed_timing_, [&] {
+        auto rc = timed_debug_call(video_feed_timing_, [&] {
             return SS4S_PlayerVideoFeed(player_, reinterpret_cast<const unsigned char *>(data), size,
                                         static_cast<SS4S_VideoFeedFlags>(flags));
         });
@@ -225,7 +179,10 @@ public:
             // connects, and NDL's "no delay" mode doesn't drain it (measured: a steady ~210 ms
             // backlog). Skip blocks while more than the target is buffered.
             unsigned int buffered = 0;
-            if (ndl_audio_buffered(&buffered) == 0) {
+            const int buffered_rc = timed_debug_call(audio_buffer_query_timing_, [&] {
+                return ndl_audio_buffered(&buffered);
+            });
+            if (buffered_rc == 0) {
                 std::lock_guard<std::mutex> lock(level_mutex_);
                 level_min_ = std::min(level_min_, buffered);
                 level_max_ = std::max(level_max_, buffered);
@@ -234,7 +191,7 @@ public:
                 audio_dropped_ += samples;
                 return;
             }
-            auto rc = timed_feed_call(audio_feed_timing_, [&] {
+            auto rc = timed_debug_call(audio_feed_timing_, [&] {
                 return SS4S_PlayerAudioFeed(player_, reinterpret_cast<const unsigned char *>(pcm), bytes);
             });
             if (rc == SS4S_AUDIO_FEED_OK) {
@@ -271,18 +228,13 @@ public:
             custom_area_ = false;
         }
         area_pending_ = false;
-        latency_reset_ = false;
-        latency_us_.store(-1);
         audio_start_us_.store(0, std::memory_order_release);
         pip_failed_ = false;
         not_ready_since_ = {};
-        last_latency_check_ = {};
-        last_video_open_ = {};
-        latency_warmup_until_ = {};
-        high_latency_checks_ = 0;
         audio_fallback_done_ = false;
         video_feed_timing_.reset();
         audio_feed_timing_.reset();
+        audio_buffer_query_timing_.reset();
         take_buffer_range();
     }
     const ports::AudioDecoderPort &audio() const { return audio_; }
@@ -324,10 +276,9 @@ public:
         const char *name = SS4S_GetVideoModuleName();
         return name ? name : "";
     }
-    // Last SS4S-reported video lag cached by the video feeder thread (never queries off-thread).
-    int64_t video_latency_us() const override { return latency_us_.load(); }
     FeedTimingStats video_feed_timing() const override { return video_feed_timing_.snapshot(); }
     FeedTimingStats audio_feed_timing() const override { return audio_feed_timing_.snapshot(); }
+    FeedTimingStats audio_buffer_query_timing() const override { return audio_buffer_query_timing_.snapshot(); }
 
 private:
     bool open_audio_if_needed() {
@@ -378,7 +329,6 @@ private:
                 SS4S_PlayerSetWaitAudioVideoReady(player_, false);
                 if (opened_.load(std::memory_order_acquire) && player_) SS4S_PlayerVideoClose(player_);
                 opened_.store(false, std::memory_order_release);
-                latency_us_.store(-1);
                 not_ready_since_ = now;
                 need_keyframe_ = true;
                 await_keyframe_ = true;
@@ -390,7 +340,6 @@ private:
                 SS4S_PlayerSetWaitAudioVideoReady(player_, false);
                 if (opened_.load(std::memory_order_acquire) && player_) SS4S_PlayerVideoClose(player_);
                 opened_.store(false, std::memory_order_release);
-                latency_us_.store(-1);
                 not_ready_since_ = now;
                 need_keyframe_ = true;
                 await_keyframe_ = true;
@@ -426,8 +375,7 @@ private:
     int area_x_ = 0, area_y_ = 0, area_w_ = 1920, area_h_ = 1080;
     bool custom_area_ = false;
     std::atomic<bool> area_pending_{false}, pip_failed_{false};
-    std::atomic<bool> background_{false}, await_keyframe_{false}, latency_reset_{false};
-    std::atomic<int64_t> latency_us_{-1};
+    std::atomic<bool> background_{false}, await_keyframe_{false};
     std::atomic<bool> audio_reset_pending_{false};
     std::atomic<uint64_t> fed_{0}, errors_{0};
     std::atomic<bool> audio_opened_{false}, audio_failed_{false};
@@ -438,13 +386,10 @@ private:
     unsigned level_min_ = ~0u, level_max_ = 0;
     std::atomic<int64_t> audio_start_us_{0};
     std::chrono::steady_clock::time_point not_ready_since_{};
-    std::chrono::steady_clock::time_point last_latency_check_{};
-    std::chrono::steady_clock::time_point last_video_open_{};
-    std::chrono::steady_clock::time_point latency_warmup_until_{};
-    int high_latency_checks_ = 0;
     bool audio_fallback_done_ = false;
     FeedTimingCounter video_feed_timing_;
     FeedTimingCounter audio_feed_timing_;
+    FeedTimingCounter audio_buffer_query_timing_;
 };
 
 }  // namespace xs

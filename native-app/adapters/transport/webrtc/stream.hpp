@@ -21,6 +21,7 @@
 
 #include <rtc/rtc.hpp>
 
+#include "adapters/media/timing/feed_timing.hpp"
 #include "adapters/protocol/xbox/http.hpp"
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "adapters/transport/webrtc/input_handoff.hpp"
@@ -266,6 +267,9 @@ private:
     std::thread background_, keepalive_thread_, input_thread_;
     mutable std::mutex stats_mutex_;
     StreamStats stats_;
+    FeedTimingCounter video_onframe_timing_;
+    FeedTimingCounter audio_onframe_timing_;
+    FeedTimingCounter h264_inspect_timing_;
     mutable std::mutex input_stats_mutex_;
     InputMetrics input_stats_;
     bool auth_pinned_ = false;
