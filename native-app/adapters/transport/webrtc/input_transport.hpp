@@ -1,7 +1,7 @@
 // Negotiated Xbox Cloud input sender: V2 transition-counted frames on the unordered unreliable
 // channel with reliable client metadata and frame acknowledgements, or the legacy ordered input
 // channel fallback. Pure state machine (send callbacks + clock injected) so host tests exercise
-// exact encoding, coalescing, backpressure, registration and acknowledgement behaviour.
+// exact encoding, coalescing, retries, registration and acknowledgement behaviour.
 #pragma once
 
 #include <array>
@@ -26,8 +26,8 @@ struct InputTransportConfig {
 enum class InputChannel : uint8_t { Input, ReliableInput, UnreliableInput, Control };
 
 enum class InputSendDisposition : uint8_t {
-    Accepted,       // handed to libdatachannel/usrsctp or queued inside its bounded send queue
-    Backpressured,  // local channel queue is above the input cap; retry soon
+    Accepted,       // handed to libdatachannel/usrsctp or queued for delivery
+    Backpressured,  // caller-requested retry without consuming the frame; retry soon
     Closed,         // channel missing/closed or send rejected
 };
 
@@ -40,22 +40,10 @@ struct InputTransportChannels {
 
 using InputSendFn = std::function<InputSendDisposition(InputChannel, const uint8_t *, size_t)>;
 
-// libdatachannel reports a nonzero bufferedAmount while SCTP transiently backpressures a send.
-// Rejecting every queued send turns that transient into an 8 ms input backpressure retry and can
-// coalesce rapid button press/release edges, so accept a small bounded queued backlog and
-// backpressure only when stale input history would otherwise grow. 1 KiB holds a 6-press LB
-// burst (12 V2 single-pad frames of ~61 B, ~732 B) plus a small transient backlog while capping
-// stale queued history at roughly 16 V2 frames (~128 ms at the 125 Hz change cadence).
-inline constexpr size_t kMaxBufferedInputBytes = 1024;
-inline bool datachannel_send_backpressured(size_t buffered_before, size_t message_size,
-                                           size_t limit = kMaxBufferedInputBytes) {
-    return buffered_before >= limit || message_size > limit - buffered_before;
-}
-
 // rtc::DataChannel::send(binary) returns false when the message was queued behind a full SCTP
 // send buffer (bufferedAmount grew) or dropped because SCTP is not connected; closed channels
-// throw. Callers gate with datachannel_send_backpressured, so a nonzero buffered amount after
-// false identifies the accepted/queued case.
+// throw. The official client has no application-level bufferedAmount gate, so a nonzero
+// buffered amount after false identifies the accepted/queued case.
 inline bool datachannel_send_accepted(bool send_result, bool channel_open, bool channel_closed,
                                       size_t buffered_after) {
     if (send_result) return true;
@@ -66,9 +54,8 @@ inline bool datachannel_send_accepted(bool send_result, bool channel_open, bool 
 class InputTransport {
 public:
     static constexpr int64_t kNoDeadline = std::numeric_limits<int64_t>::max();
-    static constexpr int64_t kMinSendIntervalUs = 8000;      // modern changed-frame cadence
-    // V2 pacing: every changed frame (including releases) uses the 8 ms change cadence, and the
-    // newest unacknowledged frame is retried every 16 ms until acknowledged or superseded.
+    // V2 changed frames send immediately; only the unchanged newest unacknowledged frame is
+    // retried every 16 ms until acknowledged or superseded.
     static constexpr int64_t kRetransmitIntervalUs = 16000;
     static constexpr int64_t kMetadataSettleUs = 8000;       // metadata must precede first report
     static constexpr int64_t kBackpressureRetryUs = 8000;

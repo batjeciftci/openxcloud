@@ -108,11 +108,8 @@ InputSendDisposition Stream::send_input_bytes(InputChannel channel, const uint8_
         case InputChannel::UnreliableInput: dc = unreliable_input_; break;
     }
     if (!dc || !dc->isOpen() || !data || size == 0) return InputSendDisposition::Closed;
-    // Accept a small queued backlog so transient SCTP buffering does not turn rapid button edges
-    // into 8 ms backpressure retries; once the cap is reached, backpressure so a long stall
-    // coalesces to the newest state instead of accumulating stale snapshots.
-    if (datachannel_send_backpressured(dc->bufferedAmount(), size))
-        return InputSendDisposition::Backpressured;
+    // Match the official client: keep no application-level bufferedAmount gate and let
+    // libdatachannel/SCTP queue the frame; only a closed or throwing channel is retried.
     bool sent = false;
     try {
         if (channel == InputChannel::Control) {
@@ -192,8 +189,6 @@ void Stream::input_loop() {
                     control_resolution_retry_us_ = 0;
                     LOGI("input", "Preferred resolution update queued (alias=%s)",
                          options_.resolution_alias.c_str());
-                } else if (disposition == InputSendDisposition::Backpressured) {
-                    control_resolution_retry_us_ = now_us + InputTransport::kBackpressureRetryUs;
                 } else {
                     control_resolution_retry_us_ = now_us + InputTransport::kClosedRetryUs;
                 }
@@ -206,8 +201,6 @@ void Stream::input_loop() {
                     control_bootstrap_.mark_authorization_sent();
                     control_auth_retry_us = 0;
                     LOGI("input", "Control authorization queued");
-                } else if (disposition == InputSendDisposition::Backpressured) {
-                    control_auth_retry_us = now_us + InputTransport::kBackpressureRetryUs;
                 } else {
                     control_auth_retry_us = now_us + InputTransport::kClosedRetryUs;
                 }
