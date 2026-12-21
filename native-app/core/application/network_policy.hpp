@@ -12,7 +12,7 @@ namespace xs::application {
 struct RecoveryTiming {
     unsigned max_wait_ms = 120;
     unsigned nack_retry_ms = 20;
-    int max_nacks = 3;
+    int max_nacks = 10;
 };
 
 // Wait for a missing RTP packet: ~2x SCTP RTT (clamped to 120..180 ms), raised toward an
@@ -33,7 +33,9 @@ inline unsigned recovery_nack_retry_ms(int rtt_ms) {
     return static_cast<unsigned>(rtt);
 }
 
-inline RecoveryTiming recovery_timing(int rtt_ms, int observed_gap_ms, int max_nacks = 3) {
+// Retries are bounded closer to WebRTC (official allows up to 100); the max_wait window still
+// bounds recovery latency and the default cap stays at 10 NACKs.
+inline RecoveryTiming recovery_timing(int rtt_ms, int observed_gap_ms, int max_nacks = 10) {
     RecoveryTiming t;
     t.max_wait_ms = recovery_max_wait_ms(rtt_ms, observed_gap_ms);
     t.nack_retry_ms = recovery_nack_retry_ms(rtt_ms);

@@ -204,8 +204,8 @@ int main(int argc, char *argv[]) {
             {"Controller layout", "Swap A/B + X/Y",
              "Remap A/B or X/Y for streaming; PS4/PS5 controllers show PlayStation prompts automatically.", false,
              ui::Icon::Layout, screens::kGroupInput, 0, 4},
-            {"Controller deadzone", "4%", "Ignore small stick movement near the center.", false, ui::Icon::Target,
-             screens::kGroupInput, 1, 4},
+            {"Controller deadzone", "Off", "Off sends the official client's raw axes; higher values ignore small stick movement near the center.", false, ui::Icon::Target,
+             screens::kGroupInput, 0, 4},
             {"Check for updates", screens::app_version(),
              "Checks the latest Homebrew release. OpenXCloud only notifies you and never downloads or installs updates.",
              true, ui::Icon::Info, screens::kGroupAccount, -1, 0},
@@ -566,10 +566,10 @@ int main(int argc, char *argv[]) {
             v.category = screens::kGroupInput;
             screens::settings(ui, settings_rows, v, &base_home, &base_shell);
         }});
-        shots.push_back({"settings-deadzone-off", [&] {
+        shots.push_back({"settings-deadzone-4pct", [&] {
             auto rows = settings_rows;
-            rows[12].value = "Off";
-            rows[12].value_index = 0;
+            rows[12].value = "4%";
+            rows[12].value_index = 1;
             screens::SettingsState v;
             v.focus = 12;
             v.category = screens::kGroupInput;

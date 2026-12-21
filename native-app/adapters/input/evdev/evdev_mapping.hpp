@@ -12,16 +12,20 @@ struct AxisSpec {
     int maximum = 0;
     int value = 0;
     int rest = 0;
+    int flat = 0;  // EVIOCGABS input_absinfo.flat deadband
 };
 
-// Captures a range and its initial kernel value. Triggers rest at the low end for unipolar axes
-// and at the centre (0) for signed centred axes; a trigger held at open keeps its low rest.
-AxisSpec make_axis_spec(int minimum, int maximum, int current);
+// Captures a range, its kernel flat deadband and initial value. Triggers rest at the low end for
+// unipolar axes and at the centre (0) for signed centred axes; a trigger held at open keeps its
+// low rest.
+AxisSpec make_axis_spec(int minimum, int maximum, int current, int flat = 0);
 
-// Normalized [-32767, 32767]; neutral is exactly 0 for both signed and 0..255 centred axes.
+// Chromium joydev JS_CORR_BROKEN mapping to [-32767, 32767]: center=(min+max)/2, center+/-flat
+// maps to 0, flat-adjusted slope, clamped endpoints.
 int16_t normalize_stick(const AxisSpec &axis, int raw);
 
-// Normalized [0, 65535] with release deadzone; rest maps to 0.
+// Official Gamepad API mapping: joydev-corrected axis through Chromium AxisToButton, then *65535
+// truncating to [0, 65535], including the kernel flat deadband.
 uint16_t normalize_trigger(const AxisSpec &axis, int raw);
 
 // Analog trigger axes win over duplicate digital trigger bits some drivers expose.
@@ -78,7 +82,7 @@ bool axis_pair_is_signed(const AxisSpec &x, const AxisSpec &y);
 
 // Installs a kernel EVIOCGABS range discovered on a late axis event; false (spec untouched)
 // when the range is invalid.
-bool apply_runtime_axis_range(AxisSpec &axis, int minimum, int maximum, int current);
+bool apply_runtime_axis_range(AxisSpec &axis, int minimum, int maximum, int current, int flat = 0);
 
 // Raw Linux evdev key state used to map physical buttons to Xbox wire button bits.
 struct ButtonBits {

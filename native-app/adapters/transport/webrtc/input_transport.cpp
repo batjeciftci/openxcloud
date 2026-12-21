@@ -75,6 +75,7 @@ void InputTransport::reset_modern_state() {
     modern_needs_sync_ = true;
     // Keep frame_id_counter_ monotonic across channel reconnects: a late ack from the old
     // channel epoch must never match the first frame of the new one.
+    acknowledged_frame_id_ = frame_id_counter_;
     have_sent_report_ = false;
     last_sent_frame_id_ = 0;
     last_sent_us_ = 0;
@@ -82,6 +83,8 @@ void InputTransport::reset_modern_state() {
     pending_since_us_ = 0;
     pending_change_us_ = 0;
     latest_frame_change_us_ = 0;
+    reset_physicality_settle_schedule();
+    input_changed_since_settle_ = true;
     clear_pending_frames();
 }
 
@@ -91,7 +94,15 @@ void InputTransport::reset_legacy_cache() {
     report_retry_at_us_ = 0;
     pending_change_us_ = 0;
     for (auto &pad : legacy_last_sent_) pad = {};
+    for (auto &phys : legacy_last_sent_phys_) phys = 0;
     legacy_queue_.clear();
+    reset_physicality_settle_schedule();
+    input_changed_since_settle_ = true;
+}
+
+void InputTransport::reset_physicality_settle_schedule() {
+    physicality_settle_scheduled_ = false;
+    physicality_settle_at_us_ = 0;
 }
 
 void InputTransport::set_ready(bool handshake_done, const InputTransportChannels &channels,
@@ -178,6 +189,8 @@ bool InputTransport::input_state_changed(const GamepadState pads[4], uint8_t mas
 void InputTransport::set_input(const GamepadState pads[4], uint8_t mask, int64_t captured_us) {
     if (!input_state_changed(pads, mask)) return;
     normalize_input(pads, mask);
+    input_changed_since_settle_ = true;
+    reset_physicality_settle_schedule();
     if (config_.modern) {
         if (modern_trackable()) {
             if (pending_change_us_ == 0 && captured_us > 0) pending_change_us_ = captured_us;
@@ -206,16 +219,78 @@ void InputTransport::enqueue_legacy_state(const GamepadState pads[4], uint8_t ma
     LegacyQueuedState next;
     next.mask = mask;
     next.captured_us = captured_us;
-    for (int i = 0; i < 4; i++)
-        next.pads[i] = (mask & (1u << i)) ? pads[i] : GamepadState{};
+    for (int i = 0; i < 4; i++) {
+        if (mask & (1u << i)) {
+            next.pads[i] = pads[i];
+            next.physicality[i] = config_.version >= 2 ? gamepad_physicality(pads[i]) : 0;
+        }
+    }
+    push_legacy_state(std::move(next));
+}
+
+void InputTransport::push_legacy_state(LegacyQueuedState next) {
     if (!legacy_queue_.empty() && same_legacy_edge_key(legacy_queue_.back(), next.pads, next.mask)) {
         LegacyQueuedState &tail = legacy_queue_.back();
-        if (tail.captured_us == 0) tail.captured_us = captured_us;
-        for (int i = 0; i < 4; i++) tail.pads[i] = next.pads[i];
+        if (tail.captured_us == 0) tail.captured_us = next.captured_us;
+        for (int i = 0; i < 4; i++) {
+            tail.pads[i] = next.pads[i];
+            tail.physicality[i] = next.physicality[i];
+        }
         return;
     }
     if (legacy_queue_.size() >= kMaxLegacyQueue) legacy_queue_.pop_front();
-    legacy_queue_.push_back(next);
+    legacy_queue_.push_back(std::move(next));
+}
+
+void InputTransport::maybe_schedule_modern_settle(int64_t now_us) {
+    if (!input_changed_since_settle_) return;
+    bool needs = false;
+    for (const auto &slot : slots_) {
+        if (slot.needs_physicality_settle()) {
+            needs = true;
+            break;
+        }
+    }
+    input_changed_since_settle_ = false;
+    if (!needs) return;
+    physicality_settle_scheduled_ = true;
+    physicality_settle_at_us_ = now_us + kPhysicalitySettleUs;
+}
+
+void InputTransport::maybe_schedule_legacy_settle(int64_t now_us) {
+    if (config_.version < 2) {
+        input_changed_since_settle_ = false;
+        return;
+    }
+    if (!input_changed_since_settle_) return;
+    bool needs = false;
+    for (int i = 0; i < 4; i++) {
+        if (!(input_mask_ & (1u << i))) continue;
+        const GamepadState &p = pads_[i];
+        if (gamepad_physicality(p, 0.1) != gamepad_physicality(p)) {
+            needs = true;
+            break;
+        }
+    }
+    input_changed_since_settle_ = false;
+    if (!needs) return;
+    physicality_settle_scheduled_ = true;
+    physicality_settle_at_us_ = now_us + kPhysicalitySettleUs;
+}
+
+void InputTransport::apply_legacy_settle() {
+    if (config_.version < 2) return;
+    LegacyQueuedState settled;
+    settled.mask = input_mask_;
+    bool changed = false;
+    for (int i = 0; i < 4; i++) {
+        if (!(input_mask_ & (1u << i))) continue;
+        settled.pads[i] = pads_[i];
+        settled.physicality[i] = gamepad_physicality(pads_[i], 0.1);
+        if (settled.physicality[i] != gamepad_physicality(pads_[i])) changed = true;
+    }
+    if (!changed) return;
+    push_legacy_state(std::move(settled));
 }
 
 void InputTransport::sync_modern_slots() {
@@ -257,28 +332,30 @@ void InputTransport::build_modern_frame() {
 
 bool InputTransport::acknowledge(uint32_t frame_id, int64_t now_us) {
     if (!config_.modern || !has_latest_frame_) return false;
-    size_t found = pending_count_;
+    if (frame_id <= acknowledged_frame_id_) return false;  // late/older ack below the floor
+    if (pending_count_ == 0) return false;
+    // Official ackFrame semantics: retire pending frames through the first id >= requested, or
+    // the whole queue when the ack is beyond the newest pending frame.
+    size_t retire = pending_count_;
     for (size_t i = 0; i < pending_count_; i++) {
-        if (pending_at(i).frame_id == frame_id) {
-            found = i;
+        if (pending_at(i).frame_id >= frame_id) {
+            retire = i + 1;
             break;
         }
     }
-    if (found == pending_count_) return false;
-    const PendingFrame acked = pending_at(found);
-    if (acked.first_sent_us == 0) return false;  // built but never transmitted: ignore stale ack
-    stats_.last_ack_frame_id = frame_id;
-    if (now_us > 0 && now_us >= acked.first_sent_us) {
-        const int64_t rtt_us = now_us - acked.first_sent_us;
+    const PendingFrame target = pending_at(retire - 1);
+    if (target.first_sent_us == 0) return false;  // built but never transmitted: ignore stale ack
+    if (now_us > 0 && now_us >= target.first_sent_us) {
+        const int64_t rtt_us = now_us - target.first_sent_us;
         stats_.last_ack_rtt_us = rtt_us;
         if (rtt_us > stats_.max_ack_rtt_us) stats_.max_ack_rtt_us = rtt_us;
         if (rtt_us >= kAckRttSpikeThresholdUs) stats_.ack_rtt_spikes++;
     }
-    const bool acked_latest = frame_id == latest_frame_.frame_id;
-    // Reference semantics: retire every pending frame through the acknowledged id. An older ack
-    // leaves the newer frame pending instead of letting it be dropped as unsent.
-    pending_head_ = (pending_head_ + found + 1) % kMaxPendingFrames;
-    pending_count_ -= found + 1;
+    stats_.last_ack_frame_id = target.frame_id;
+    acknowledged_frame_id_ = target.frame_id;
+    const bool acked_latest = target.frame_id >= latest_frame_.frame_id;
+    pending_head_ = (pending_head_ + retire) % kMaxPendingFrames;
+    pending_count_ -= retire;
     stats_.reports_acked++;
     if (acked_latest) {
         pending_unacked_ = false;
@@ -351,6 +428,15 @@ void InputTransport::tick(int64_t now_us) {
         }
         if (!handshake_done_ || !channels_.unreliable_input || !media_ready_) return;
         if (metadata_sent_us_ > 0 && now_us < metadata_sent_us_ + kMetadataSettleUs) return;
+        if (physicality_settle_scheduled_ && now_us >= physicality_settle_at_us_) {
+            physicality_settle_scheduled_ = false;
+            physicality_settle_at_us_ = 0;
+            input_changed_since_settle_ = false;
+            bool changed = false;
+            for (auto &slot : slots_)
+                if (slot.settle_physicality()) changed = true;
+            if (changed) modern_dirty_ = true;
+        }
         if (channels_.control) {
             uint8_t diff = 0;
             if (registration_diff(diff) && !flush_registration(now_us)) return;
@@ -389,6 +475,7 @@ void InputTransport::tick(int64_t now_us) {
             last_sent_us_ = now_us;
             report_retry_at_us_ = 0;
             if (pending_since_us_ == 0) pending_since_us_ = now_us;
+            maybe_schedule_modern_settle(now_us);
         } else {
             report_retry_at_us_ = now_us + kClosedRetryUs;
         }
@@ -422,6 +509,17 @@ void InputTransport::tick(int64_t now_us) {
         if (registration_diff(diff) && !flush_registration(now_us)) return;
     }
 
+    if (config_.version >= 2 && physicality_settle_scheduled_ && now_us >= physicality_settle_at_us_) {
+        if (!legacy_queue_.empty()) {
+            physicality_settle_at_us_ = now_us + kPhysicalitySettleUs;
+        } else {
+            physicality_settle_scheduled_ = false;
+            physicality_settle_at_us_ = 0;
+            input_changed_since_settle_ = false;
+            apply_legacy_settle();
+        }
+    }
+
     if (report_retry_at_us_ != 0 && now_us < report_retry_at_us_) return;
 
     // Drain queued snapshots in arrival order on the ordered reliable channel. Discrete edges
@@ -436,7 +534,8 @@ void InputTransport::tick(int64_t now_us) {
                 const uint8_t bit = static_cast<uint8_t>(1u << i);
                 if (!(candidate.mask & bit)) continue;
                 if (!(legacy_last_sent_mask_ & bit) ||
-                    !gamepad_equal(legacy_last_sent_[i], candidate.pads[i]))
+                    !gamepad_equal(legacy_last_sent_[i], candidate.pads[i]) ||
+                    (config_.version >= 2 && legacy_last_sent_phys_[i] != candidate.physicality[i]))
                     wire_change = true;
             }
             if (wire_change) {
@@ -457,13 +556,16 @@ void InputTransport::tick(int64_t now_us) {
                 const uint8_t bit = static_cast<uint8_t>(1u << i);
                 if (!(selected.mask & bit)) continue;
                 if (!(legacy_last_sent_mask_ & bit) ||
-                    !gamepad_equal(legacy_last_sent_[i], selected.pads[i]))
-                    entries[count++] = {static_cast<uint8_t>(i), selected.pads[i]};
+                    !gamepad_equal(legacy_last_sent_[i], selected.pads[i]) ||
+                    (config_.version >= 2 && legacy_last_sent_phys_[i] != selected.physicality[i]))
+                    entries[count++] = {static_cast<uint8_t>(i), selected.pads[i],
+                                        config_.version >= 2 ? selected.physicality[i] : 0u};
             }
         } else {
             for (int i = 0; i < 4; i++) {
                 if (!(input_mask_ & (1u << i))) continue;
-                entries[count++] = {static_cast<uint8_t>(i), pads_[i]};
+                entries[count++] = {static_cast<uint8_t>(i), pads_[i],
+                                    config_.version >= 2 ? gamepad_physicality(pads_[i]) : 0u};
             }
         }
         if (count == 0) break;
@@ -483,13 +585,17 @@ void InputTransport::tick(int64_t now_us) {
             }
             legacy_have_sent_ = true;
             report_retry_at_us_ = 0;
-            for (size_t i = 0; i < count; i++)
+            for (size_t i = 0; i < count; i++) {
                 legacy_last_sent_[entries[i].index] = entries[i].state;
+                legacy_last_sent_phys_[entries[i].index] = entries[i].physicality;
+            }
             continue;
         }
         report_retry_at_us_ = now_us + kClosedRetryUs;
         return;
     }
+    if (input_changed_since_settle_ && legacy_queue_.empty())
+        maybe_schedule_legacy_settle(now_us);
 }
 
 int64_t InputTransport::next_wake_us(int64_t now_us) const {
@@ -508,6 +614,11 @@ int64_t InputTransport::next_wake_us(int64_t now_us) const {
         if (!handshake_done_ || !channels_.unreliable_input || !media_ready_) return best;
         const int64_t report_ready_us =
             metadata_sent_us_ > 0 ? std::max(now_us, metadata_sent_us_ + kMetadataSettleUs) : now_us;
+        if (physicality_settle_scheduled_) {
+            int64_t due = std::max(now_us, physicality_settle_at_us_);
+            if (due < report_ready_us) due = report_ready_us;
+            consider(due);
+        }
         if (channels_.control) {
             uint8_t diff = 0;
             if (registration_diff(diff)) {
@@ -544,6 +655,7 @@ int64_t InputTransport::next_wake_us(int64_t now_us) const {
         return best;
     }
     if (!media_ready_) return best;
+    if (physicality_settle_scheduled_) consider(std::max(now_us, physicality_settle_at_us_));
     if (channels_.control) {
         uint8_t diff = 0;
         if (registration_diff(diff)) {

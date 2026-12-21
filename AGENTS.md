@@ -139,7 +139,8 @@ device test unless you actually ran it.
   matter. Never regress legacy webOS 4 while improving modern TVs.
 - Raw evdev gamepads only (`/dev/input/eventN`); never require `js0` or a fake
   `/proc/bus/input/devices`. Filter ghost/power-off pads and export the first physical pad
-  as gamepad 0.
+  as gamepad 0. Default Controller deadzone is Off (official raw stick axes); 4/8/15% radial
+  deadzone stays selectable in Settings.
 - `SDL_HINT_WEBOS_CLOUDGAME_ACTIVE` (`SDL_WEBOS_CLOUDGAME_ACTIVE`) is set only on webOS
   ≥ 8.3; never on webOS 4.
 - All visible UI strings go through `xs::i18n::tr("English source string")`; add

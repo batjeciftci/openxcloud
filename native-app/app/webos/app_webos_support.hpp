@@ -94,7 +94,7 @@ struct Settings : SettingsState {
              false, ui::Icon::Controller, screens::kGroupInput, -1, 0, true},
             {"Controller layout", kLayouts[layout],
              "Remap A/B or X/Y for streaming; PS4/PS5 controllers show PlayStation prompts automatically.", false, ui::Icon::Layout, screens::kGroupInput, layout, 4},
-            {"Controller deadzone", kDeadzones[deadzone], "Ignore small stick movement near the center.", false, ui::Icon::Target, screens::kGroupInput, deadzone, 4}};
+            {"Controller deadzone", kDeadzones[deadzone], "Off sends the official client's raw axes; higher values ignore small stick movement near the center.", false, ui::Icon::Target, screens::kGroupInput, deadzone, 4}};
         out.push_back({"Check for updates", current_version.empty() ? std::string("dev") : current_version,
                        "Checks the latest Homebrew release. OpenXCloud only notifies you and never downloads or installs updates.",
                        true, ui::Icon::Info, screens::kGroupAccount, -1, 0});

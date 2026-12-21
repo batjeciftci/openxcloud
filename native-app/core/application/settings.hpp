@@ -32,7 +32,7 @@ struct SettingsState {
     int locale = 0;      // index into kLocales
     int hud = 0;         // 0 off, 1 on (in-stream performance overlay)
     int layout = 0;      // index into kLayouts
-    int deadzone = 1;    // index into kDeadzones
+    int deadzone = 0;    // index into kDeadzones (Off matches official raw axes)
     int logs = 0;        // on-stream session log overlay
     int codec_profile = 0;  // 0 Auto, 1 Compatibility (baseline), 2 Higher quality (Main profile first)
     int prefer_ipv6 = 0;    // 0 off, 1 prefer IPv6 server candidates

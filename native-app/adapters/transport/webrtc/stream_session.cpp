@@ -689,7 +689,7 @@ void Stream::negotiate() {
         video_codec_info_ = parse_h264_info(answer_sdp);
         LOGI("webrtc", "Negotiated video codec: %s", video_codec_info_.c_str());
     }
-    pc_->setRemoteDescription(rtc::Description(answer_sdp, "answer"));
+    pc_->setRemoteDescription(rtc::Description(ensure_rtx_ssrc_lines(answer_sdp), "answer"));
 
     // Our candidates, as the browser client sends them: {"candidates": ["{...}", ...]}.
     json cands = json::array();

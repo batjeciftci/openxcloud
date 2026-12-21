@@ -66,7 +66,9 @@ OpenXCloud is an independent, non-commercial project.
 - **Library tools that keep up.** Merged catalog, instant search, multi-select filters,
   playability badges, cached cover art and lookahead prefetch.
 - **Controller-ready.** Up to four raw evdev controllers, DualSense/DS4/Xbox/Switch/third-party
-  layouts, TV remote and Magic Remote input, and in-app Bluetooth pairing on webOS 4.
+  layouts, TV remote and Magic Remote input, and in-app Bluetooth pairing on webOS 4. Stick
+  axes default to the official web client's raw values (Controller deadzone Off); an optional
+  4/8/15% radial deadzone remains configurable.
 - **Private and local.** No OpenXCloud backend, no telemetry, no analytics. Tokens and settings
   stay in the app's private storage.
 

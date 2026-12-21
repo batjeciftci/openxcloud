@@ -102,7 +102,7 @@ public:
         bool live = false;
     };
 
-    ControllerInputState(int layout = 0, int deadzone_percent = 4) : layout_(layout), deadzone_(deadzone_percent) {}
+    ControllerInputState(int layout = 0, int deadzone_percent = 0) : layout_(layout), deadzone_(deadzone_percent) {}
 
     bool set_layout(int layout) {
         if (layout_ == layout) return false;
@@ -352,7 +352,7 @@ private:
     uint16_t remote_buttons_ = 0;
     bool stream_aggregate_ = false;
     int layout_ = 0;
-    int deadzone_ = 4;
+    int deadzone_ = 0;
     bool live_ = false;
 };
 

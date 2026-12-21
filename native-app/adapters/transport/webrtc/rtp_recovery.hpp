@@ -41,7 +41,7 @@ public:
         // 0 = derive from the RTT/gap wait policy; explicit values inject a fixed wait.
         std::chrono::milliseconds max_wait{0};
         std::chrono::milliseconds nack_retry{0};
-        int max_nacks = 3;
+        int max_nacks = 10;
         size_t max_queue_packets = 512;    // bound reorder buffer memory
         size_t max_missing_packets = 1024; // bound tracked sequence gaps
         bool metrics_enabled = false;      // timestamp arrivals for gap/jitter metrics when true
@@ -101,6 +101,8 @@ private:
     enum class HoldEnd : uint8_t { Recovered, WaitExpired, NackExhausted, MemoryBound, Overdue };
     void start_hold_locked(int64_t seq, Clock::time_point first);
     void finish_hold_locked(Clock::time_point now, HoldEnd end);
+    void expire_gap_hold_locked(int64_t seq, const Missing &missing, Clock::time_point now,
+                                const application::RecoveryTiming &wait, bool over_memory);
     void cancel_hold_locked();
     static HoldEnd hold_end_reason(const Missing &missing, const application::RecoveryTiming &wait,
                                    bool over_memory);

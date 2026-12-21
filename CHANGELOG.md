@@ -34,6 +34,23 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Changed
 
+- Controller input defaults now match the official web client: Controller deadzone defaults to
+  Off (raw stick axes, optional 4/8/15% radial deadzone remains selectable and persisted
+  nonzero values still load), evdev stick normalization follows Chromium joydev
+  center/flat slope math (kernel `flat` threaded from EVIOCGABS), trigger values pass the
+  joydev-corrected axis through Chromium AxisToButton without a custom release zone, and both
+  V2 and legacy physicality use the official stick-hypot threshold with an idle settle frame
+  that clears only the stick physicality bits while preserving axes and transition counters
+  (legacy v1 has no physicality field and skips idle settle). V2 acknowledgements follow the
+  official frame-id floor, retiring pending frames through the acknowledged id or the whole
+  queue for a newer unknown id.
+- Video recovery now adds missing explicit `a=ssrc:<rtx>` lines from remote SDP
+  `a=ssrc-group:FID` pairs per media section before `setRemoteDescription`, so libdatachannel
+  routes incoming RTX packets to the video track; RTP recovery retries NACKs up to a bounded
+  10 attempts and on watchdog expiry skips all expired missing sequences while keeping later
+  buffered packets and ordering instead of clearing them. Full receiver jitter/playout
+  buffering, A/V sync and decoupling the NDL feed from the DTLS receive path remain follow-up
+  work.
 - Startup no longer blocks first Home on the gamerpic download or on an 18-title Store
   metadata prefetch. Profile refresh, catalog, consoles and avatar requests run concurrently
   where safe; catalog scopes are fetched in parallel; MSA, Xbox user, XSTS and cloud/xHome

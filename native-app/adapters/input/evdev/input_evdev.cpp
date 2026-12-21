@@ -201,7 +201,7 @@ bool read_axes(int fd, evdev::AxisSpec axes[ABS_MAX + 1]) {
         const int result = ioctl_retry(fd, EVIOCGABS(code), &ai);
         if (result >= 0) {
             if (ai.maximum > ai.minimum)
-                axes[code] = evdev::make_axis_spec(ai.minimum, ai.maximum, ai.value);
+                axes[code] = evdev::make_axis_spec(ai.minimum, ai.maximum, ai.value, ai.flat);
             continue;
         }
         if (evdev::is_fatal_evdev_errno(errno)) return false;
@@ -215,6 +215,7 @@ bool resync_slot(Slot &s) {
         input_absinfo ai{};
         if (ioctl_retry(s.fd, EVIOCGABS(code), &ai) < 0) return false;
         s.axes[code].value = std::clamp(ai.value, s.axes[code].minimum, s.axes[code].maximum);
+        s.axes[code].flat = ai.flat > 0 ? static_cast<int>(ai.flat) : 0;
     }
     if (!read_keys(s.fd, s.keys)) return false;
     s.frame_dirty = true;
@@ -487,7 +488,8 @@ void EvdevGamepad::loop() {
                                             input_absinfo ai{};
                                             const int result = ioctl_retry(s.fd, EVIOCGABS(ev.code), &ai);
                                             if (result >= 0 &&
-                                                evdev::apply_runtime_axis_range(axis, ai.minimum, ai.maximum, ev.value)) {
+                                                evdev::apply_runtime_axis_range(axis, ai.minimum, ai.maximum, ev.value,
+                                                                                ai.flat)) {
                                                 // Calibrated from the kernel; never guess a signed range from 0..255.
                                             } else if (result < 0 && evdev::is_fatal_evdev_errno(errno)) {
                                                 disconnect = true;
