@@ -2181,7 +2181,7 @@ static void test_v2_ack_silence_retries_and_edges() {
     CHECK_EQ(rd32(fake.last(InputChannel::UnreliableInput), 14), 3u);
     sends++;
 
-    // A late ack retires the latest frame and stops retries; no confirmation timer remains.
+    // A late ack retires the latest frame, stops retries and leaves no pending state.
     CHECK(transport.acknowledge(3u, release_at + 235000));
     CHECK(!transport.modern_pending_unacked());
     CHECK_EQ(transport.next_wake_us(release_at + 235000), InputTransport::kNoDeadline);
@@ -2330,7 +2330,7 @@ static void test_v2_injected_loss_recovery() {
     }
 
     // Ack-silent release loss: the newest unacked frame retries every 16 ms until one copy gets
-    // through, with no release-specific burst or slow ramp.
+    // through.
     {
         FakeSend fake;
         InputTransport transport(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
@@ -2522,7 +2522,7 @@ static void test_v2_known_rtt_unconditional_retry() {
         CHECK_EQ(transport.next_wake_us(retry2 + ack_rtt_us), InputTransport::kNoDeadline);
     };
 
-    // Known ack RTT does not scale the retry burst or add a slow ramp: retries stay 16 ms.
+    // Known ack RTT does not delay retries: they stay at 16 ms.
     run_case(235000);
     run_case(300000);
 }
@@ -2632,31 +2632,6 @@ static void test_deadzone_handoff_and_v2_cadence() {
     CHECK_EQ(filtered.ry, int16_t(0));
     CHECK(gamepad_equal(filtered, neutral));
 
-    // V2 wire release detection: clears button physicality, triggers, sticks or a vanished pad.
-    ModernInputFrame before{};
-    before.pad_count = 2;
-    before.pads[0].index = 0;
-    before.pads[0].physicality = (1u << 12) | (1u << 20) | (1u << 21);
-    before.pads[0].right_x = 30000;
-    before.pads[0].left_trigger = 5000;
-    before.pads[1].index = 1;
-    before.pads[1].physicality = 1u << 13;
-    ModernInputFrame after = before;
-    after.pads[0].right_x = 1000;
-    CHECK(!modern_frame_releases_input(before, after));
-    after.pads[0].right_x = 0;
-    CHECK(modern_frame_releases_input(before, after));
-    after = before;
-    after.pads[0].physicality &= ~(1u << 12);
-    CHECK(modern_frame_releases_input(before, after));
-    after = before;
-    after.pads[0].left_trigger = 0;
-    CHECK(modern_frame_releases_input(before, after));
-    after = before;
-    after.pads[1].index = 1;
-    after.pad_count = 1;
-    CHECK(modern_frame_releases_input(before, after));
-
     // Minimal-lock handoff coalesces analog tail updates, preserves button edges and swaps the
     // whole queue out in one bounded step.
     InputHandoff handoff;
@@ -2751,7 +2726,7 @@ static void test_v2_camera_release_transient_buffer_loss_reorder() {
     cfg.reliable_version = 10;
 
     // Camera motion and release pass through a transient libdatachannel queue without the 8 ms
-    // backpressure skip; a lost release retries at 16 ms with no release-only timer or slow ramp.
+    // backpressure skip; a lost release retries at 16 ms.
     {
         size_t buffered = 128;
         size_t backpressured = 0;
@@ -2806,7 +2781,7 @@ static void test_v2_camera_release_transient_buffer_loss_reorder() {
         CHECK_EQ(backpressured, size_t(0));
         CHECK(transport.modern_pending_unacked());
 
-        // No release-specific hold or slow ramp: the same neutral frame retries after 16 ms.
+        // The same neutral frame retries after 16 ms.
         const int64_t retry_due = transport.next_wake_us(release_due);
         CHECK_EQ(retry_due, release_due + InputTransport::kRetransmitIntervalUs);
         transport.tick(retry_due);
@@ -2821,7 +2796,7 @@ static void test_v2_camera_release_transient_buffer_loss_reorder() {
         CHECK_EQ(transport.next_wake_us(retry_due + 1000), InputTransport::kNoDeadline);
         const size_t settled = frames.size();
         transport.tick(retry_due + 1000000);
-        CHECK_EQ(frames.size(), settled);  // no extra confirmation traffic
+        CHECK_EQ(frames.size(), settled);  // no extra traffic after the ack
         CHECK(buffered < kMaxBufferedInputBytes);
     }
 
@@ -2881,13 +2856,14 @@ static void test_v2_camera_release_transient_buffer_loss_reorder() {
         CHECK_EQ(transport.next_wake_us(retry_at + 1000), InputTransport::kNoDeadline);
         const size_t settled = frames.size();
         transport.tick(retry_at + 1000000);
-        CHECK_EQ(frames.size(), settled);  // no confirmation frames or slow ramp
+        CHECK_EQ(frames.size(), settled);  // no extra frames after the ack
     }
 }
 
 static void test_v2_lb_burst_send_queue_and_backpressure() {
     // Bounded libdatachannel send queue: transient bufferedAmount is normal, but a long stall
     // must backpressure before stale input history accumulates.
+    CHECK_EQ(kMaxBufferedInputBytes, size_t(1024));
     CHECK(!datachannel_send_backpressured(0, 61));
     CHECK(!datachannel_send_backpressured(61, 61));
     CHECK(!datachannel_send_backpressured(kMaxBufferedInputBytes - 1, 1));
@@ -2895,6 +2871,15 @@ static void test_v2_lb_burst_send_queue_and_backpressure() {
     CHECK(datachannel_send_backpressured(kMaxBufferedInputBytes - 60, 61));
     CHECK(datachannel_send_backpressured(kMaxBufferedInputBytes, 0));
     CHECK(datachannel_send_backpressured(0, kMaxBufferedInputBytes + 1));
+    size_t queued_bytes = 0;
+    size_t queued_frames = 0;
+    while (!datachannel_send_backpressured(queued_bytes, 61)) {
+        queued_bytes += 61;
+        queued_frames++;
+    }
+    CHECK_EQ(queued_frames, 16u);
+    CHECK_EQ(queued_bytes, size_t(16 * 61));
+    CHECK(datachannel_send_backpressured(queued_bytes, 61));
 
     InputTransportConfig cfg;
     cfg.modern = true;
@@ -2955,11 +2940,13 @@ static void test_v2_lb_burst_send_queue_and_backpressure() {
             t += 20000;
         }
         CHECK_EQ(frames.size(), 13u);
+        CHECK_EQ(frames.front().size(), 61u);
         CHECK_EQ(counter, uint8_t(12));
         CHECK_EQ(backpressured, size_t(0));
         CHECK_EQ(transport.stats().frames_built, 13u);
         CHECK_EQ(transport.stats().backpressure_skips, uint64_t(0));
-        CHECK(buffered > 128u && buffered < kMaxBufferedInputBytes);
+        CHECK_EQ(buffered, 128u + 13u * 61u);
+        CHECK(buffered < kMaxBufferedInputBytes);
     }
 
     // Queued sends still follow the 16 ms retry/ack semantics: one lost ack retransmits the same

@@ -44,9 +44,10 @@ using InputSendFn = std::function<InputSendDisposition(InputChannel, const uint8
 // libdatachannel reports a nonzero bufferedAmount while SCTP transiently backpressures a send.
 // Rejecting every queued send turns that transient into an 8 ms input backpressure retry and can
 // coalesce rapid button press/release edges, so accept a small bounded queued backlog and
-// backpressure only when stale input history would otherwise grow. 4 KiB holds a rapid multi-press
-// burst (V2 single-pad frames are ~61 B) while capping the queue at roughly 60 V2 frames.
-inline constexpr size_t kMaxBufferedInputBytes = 4 * 1024;
+// backpressure only when stale input history would otherwise grow. 1 KiB holds a 6-press LB
+// burst (12 V2 single-pad frames of ~61 B, ~732 B) plus a small transient backlog while capping
+// stale queued history at roughly 16 V2 frames (~128 ms at the 125 Hz change cadence).
+inline constexpr size_t kMaxBufferedInputBytes = 1024;
 inline bool datachannel_send_backpressured(size_t buffered_before, size_t message_size,
                                            size_t limit = kMaxBufferedInputBytes) {
     return buffered_before >= limit || message_size > limit - buffered_before;
