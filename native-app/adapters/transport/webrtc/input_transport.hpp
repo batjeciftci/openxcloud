@@ -21,7 +21,6 @@ struct InputTransportConfig {
     int version = 0;           // legacy input version or V2 unreliable/report/metadata version
     int reliable_version = 0;  // V2 reliable channel version
     bool aggregate_pads = false;  // V2 single logical player: router folds all pads into slot 0
-    int64_t legacy_edge_dwell_us = 50000;  // minimum wire dwell between discrete legacy edges
 };
 
 enum class InputChannel : uint8_t { Input, ReliableInput, UnreliableInput, Control };
@@ -68,17 +67,12 @@ class InputTransport {
 public:
     static constexpr int64_t kNoDeadline = std::numeric_limits<int64_t>::max();
     static constexpr int64_t kMinSendIntervalUs = 8000;      // modern changed-frame cadence
-    static constexpr int64_t kLegacyStateDwellUs = 50000;    // keep queued legacy edges visible at 30 fps
-    static constexpr int64_t kLegacy60FpsDwellUs = 40000;    // 60 fps stream: >2x 60 fps, >1x 30 Hz UI frame
-    static constexpr int64_t kLegacyStallCoalesceUs = 100000;  // backpressure duration that counts as a stall
-    static constexpr int64_t kLegacyStallRecentUs = 100000;    // keep only recent edges when recovering from a stall
     // V2 pacing: every changed frame (including releases) uses the 8 ms change cadence, and the
     // newest unacknowledged frame is retried every 16 ms until acknowledged or superseded.
     static constexpr int64_t kRetransmitIntervalUs = 16000;
     static constexpr int64_t kMetadataSettleUs = 8000;       // metadata must precede first report
     static constexpr int64_t kBackpressureRetryUs = 8000;
     static constexpr int64_t kClosedRetryUs = 50000;
-    static constexpr int64_t kLegacyHeartbeatUs = 500000;  // 2 Hz state refresh
     static constexpr int64_t kSampleSendSpikeThresholdUs = 50000;  // 50 ms sample->send
     static constexpr int64_t kAckRttSpikeThresholdUs = 250000;     // 250 ms ack RTT
 
@@ -89,7 +83,6 @@ public:
         uint64_t reports_acked = 0;
         uint64_t retransmits = 0;
         uint64_t frames_built = 0;
-        uint64_t legacy_reports_sent = 0;
         uint64_t backpressure_skips = 0;
         int64_t last_sample_to_send_us = -1;  // capture -> accepted report, latest sample
         int64_t max_sample_to_send_us = 0;
@@ -151,17 +144,8 @@ private:
     bool modern_trackable() const;
     bool registration_diff(uint8_t &diff) const;
     bool flush_registration(int64_t now_us);
-    bool legacy_dirty() const;
-    bool legacy_edge_changed(const GamepadState pads[4], uint8_t mask, uint8_t previous_mask) const;
-    bool legacy_state_has_discrete_input(const GamepadState pads[4], uint8_t mask) const;
-    int64_t legacy_edge_dwell_us() const;
-    GamepadState legacy_wire_pad(const GamepadState &state, int index) const;
-    size_t legacy_held_analog_entries(LegacyGamepadEntry out[4]) const;
-    bool legacy_next_wire_state(LegacyQueuedState &selected, uint8_t &previous_mask) const;
     bool same_legacy_edge_key(const LegacyQueuedState &state, const GamepadState pads[4], uint8_t mask) const;
     void enqueue_legacy_state(const GamepadState pads[4], uint8_t mask, int64_t captured_us);
-    void note_legacy_backpressure(int64_t now_us);
-    void trim_legacy_stalled_queue(int64_t now_us);
     void record_sample_delay(int64_t delay_us);
     PendingFrame &pending_at(size_t i);
     const PendingFrame &pending_at(size_t i) const;
@@ -169,7 +153,6 @@ private:
     void push_pending_frame(uint32_t frame_id);
     bool mark_pending_frame_sent(uint32_t frame_id, int64_t now_us);
     void build_modern_frame();
-    bool legacy_selected_releases(const GamepadState pads[4], uint8_t mask) const;
 
     InputTransportConfig config_;
     InputSendFn send_;
@@ -216,10 +199,6 @@ private:
     bool legacy_have_sent_ = false;
     GamepadState legacy_last_sent_[4] = {};
     uint8_t legacy_last_sent_mask_ = 0;
-    int64_t legacy_last_sent_us_ = 0;
-    bool legacy_edge_sent_ = false;
-    int64_t legacy_last_edge_sent_us_ = 0;
-    int64_t legacy_backpressure_since_us_ = 0;
     int64_t legacy_metadata_retry_at_us_ = 0;
     std::deque<LegacyQueuedState> legacy_queue_;
 };

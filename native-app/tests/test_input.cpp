@@ -870,6 +870,13 @@ struct FakeSend {
     }
 };
 
+static std::vector<std::vector<uint8_t>> input_reports(const FakeSend &fake) {
+    std::vector<std::vector<uint8_t>> out;
+    for (const auto &sent : fake.sent)
+        if (sent.channel == InputChannel::Input) out.push_back(sent.bytes);
+    return out;
+}
+
 static InputTransportChannels all_channels() {
     InputTransportChannels c;
     c.control = c.input = c.reliable_input = c.unreliable_input = true;
@@ -1149,7 +1156,7 @@ static void test_legacy_input_transport() {
     transport.tick(100000);
     CHECK_EQ(fake.count(InputChannel::Control), 1u);
     CHECK_EQ(fake.count(InputChannel::Input), 2u);  // metadata + initial full state
-    CHECK_EQ(transport.next_wake_us(100000), 100000 + InputTransport::kLegacyHeartbeatUs);
+    CHECK_EQ(transport.next_wake_us(100000), InputTransport::kNoDeadline);
     const auto meta = fake.sent[0].bytes;
     CHECK_EQ(rd16(meta, 0), uint16_t(8));
     CHECK_EQ(rd32(meta, 2), 1u);
@@ -1158,7 +1165,7 @@ static void test_legacy_input_transport() {
     CHECK_EQ(rd32(initial, 2), 2u);
     CHECK_EQ(initial.size(), 14u + 1u + 23u);
 
-    // Changed state sends only the changed pad; unchanged ticks stay quiet until heartbeat.
+    // Changed state sends only the changed pad immediately; idle ticks stay quiet (no heartbeat).
     GamepadState p = pad_with_buttons(GamepadButton::kA);
     p.lx = 1234;
     pads[0] = p;
@@ -1169,27 +1176,25 @@ static void test_legacy_input_transport() {
     CHECK_EQ(rd32(changed, 2), 3u);
     CHECK_EQ(rd16(changed, 16), uint16_t(GamepadButton::kA));
     CHECK_EQ(static_cast<int16_t>(rd16(changed, 18)), int16_t(1234));
+    CHECK_EQ(transport.next_wake_us(200000), InputTransport::kNoDeadline);
     transport.tick(210000);
     CHECK_EQ(fake.count(InputChannel::Input), 3u);
-    transport.tick(700000);  // 500 ms heartbeat since last accepted send at 200 ms
-    CHECK_EQ(fake.count(InputChannel::Input), 4u);
-    CHECK_EQ(rd16(fake.last(InputChannel::Input), 0), uint16_t(2));
-    CHECK_EQ(fake.sent.back().bytes.size(), 14u + 1u + 23u);
-    CHECK_EQ(rd32(fake.last(InputChannel::Input), 2), 4u);
+    transport.tick(700000);
+    CHECK_EQ(fake.count(InputChannel::Input), 3u);
 
-    // Rapid release keeps the legacy state dwell, then sends the release reliably.
+    // Releases and rapid follow-up presses go out in order on the next tick with no dwell.
     GamepadState release;
     pads[0] = release;
     transport.set_input(pads, 1);
     transport.tick(800000);
-    CHECK_EQ(fake.count(InputChannel::Input), 5u);
+    CHECK_EQ(fake.count(InputChannel::Input), 4u);
+    CHECK_EQ(rd16(fake.last(InputChannel::Input), 16), uint16_t(0));
     GamepadState press_b = pad_with_buttons(GamepadButton::kB);
     pads[0] = press_b;
     transport.set_input(pads, 1);
-    transport.tick(800000 + InputTransport::kLegacyStateDwellUs - 1000);
+    transport.tick(800000);
     CHECK_EQ(fake.count(InputChannel::Input), 5u);
-    transport.tick(800000 + InputTransport::kLegacyStateDwellUs);
-    CHECK_EQ(fake.count(InputChannel::Input), 6u);
+    CHECK_EQ(rd16(fake.last(InputChannel::Input), 16), uint16_t(GamepadButton::kB));
 
     // Multi-pad change includes only the newly attached changed pad; removal clears cache without
     // emitting a bogus report.
@@ -1197,31 +1202,34 @@ static void test_legacy_input_transport() {
     pads[1] = pad1;
     transport.set_input(pads, 0x3);
     transport.tick(900000);
-    CHECK_EQ(fake.count(InputChannel::Input), 7u);
+    CHECK_EQ(fake.count(InputChannel::Input), 6u);
     const auto multi = fake.last(InputChannel::Input);
     CHECK_EQ(multi[14], uint8_t(1));
     CHECK_EQ(multi[15], uint8_t(1));
-    CHECK_EQ(fake.count(InputChannel::Input), 7u);
     transport.set_input(pads, 0x1);
     transport.tick(910000);
-    CHECK_EQ(fake.count(InputChannel::Input), 7u);
+    CHECK_EQ(fake.count(InputChannel::Input), 6u);
+    CHECK_EQ(transport.next_wake_us(910000), InputTransport::kNoDeadline);
 
-    // Backpressure keeps the dirty state and retries the same latest change.
+    // Backpressure keeps the pending ordered state and retries the same latest change.
     fake.backpressure_reports = true;
     GamepadState final_pad = pad_with_buttons(GamepadButton::kY);
     pads[0] = final_pad;
     pads[1] = {};
     transport.set_input(pads, 1);
     transport.tick(1000000);
-    CHECK_EQ(fake.count(InputChannel::Input), 7u);
+    CHECK_EQ(fake.count(InputChannel::Input), 6u);
     CHECK(transport.stats().backpressure_skips > 0);
     const int64_t retry = transport.next_wake_us(1000000);
-    CHECK(retry > 1000000);
+    CHECK_EQ(retry, 1000000 + InputTransport::kBackpressureRetryUs);
+    transport.tick(1000000 + InputTransport::kBackpressureRetryUs - 1);
+    CHECK_EQ(fake.count(InputChannel::Input), 6u);
     fake.backpressure_reports = false;
     transport.tick(retry);
-    CHECK_EQ(fake.count(InputChannel::Input), 8u);
+    CHECK_EQ(fake.count(InputChannel::Input), 7u);
     const auto recovered = fake.last(InputChannel::Input);
     CHECK_EQ(rd16(recovered, 16), uint16_t(GamepadButton::kY));
+    CHECK_EQ(transport.next_wake_us(retry), InputTransport::kNoDeadline);
 }
 
 static void test_registration_and_backpressure() {
@@ -1638,20 +1646,22 @@ static void test_legacy_edge_queue() {
     transport.tick(100000);
     CHECK_EQ(fake.count(InputChannel::Input), 2u);  // metadata + initial state
 
-    // A quick press and release arriving before the next transport wake must both go out
-    // instead of collapsing to the latest neutral snapshot.
+    // A quick press and release arriving before the next transport wake both go out in order
+    // on that wake instead of collapsing to neutral or waiting on a dwell timer.
     pads[0] = pad_with_buttons(GamepadButton::kA);
     transport.set_input(pads, 1, 110000);
     pads[0] = GamepadState{};
     transport.set_input(pads, 1, 120000);
     transport.tick(200000);
-    CHECK_EQ(fake.count(InputChannel::Input), 3u);
-    CHECK_EQ(rd16(fake.last(InputChannel::Input), 16), uint16_t(GamepadButton::kA));
-    // The release edge bypasses the legacy dwell so the button does not stay held on the wire.
-    transport.tick(200000 + InputTransport::kLegacyStateDwellUs - 1000);
     CHECK_EQ(fake.count(InputChannel::Input), 4u);
-    CHECK_EQ(rd16(fake.last(InputChannel::Input), 16), uint16_t(0));
-    transport.tick(200000 + InputTransport::kLegacyStateDwellUs);
+    const auto reports = input_reports(fake);
+    CHECK_EQ(reports.size(), 4u);
+    CHECK_EQ(rd16(reports[2], 16), uint16_t(GamepadButton::kA));
+    CHECK_EQ(rd16(reports[3], 16), uint16_t(0));
+    CHECK_EQ(transport.next_wake_us(200000), InputTransport::kNoDeadline);
+
+    // Untouched ticks stay quiet; no duplicate reports or heartbeat.
+    transport.tick(200000 + InputTransport::kMinSendIntervalUs);
     CHECK_EQ(fake.count(InputChannel::Input), 4u);
 
     // Analog-only updates between wakes still coalesce to the newest snapshot.
@@ -1662,11 +1672,122 @@ static void test_legacy_edge_queue() {
     transport.tick(300000);
     CHECK_EQ(fake.count(InputChannel::Input), 5u);
     CHECK_EQ(static_cast<int16_t>(rd16(fake.last(InputChannel::Input), 18)), int16_t(2000));
-    transport.tick(300000 + InputTransport::kLegacyStateDwellUs - 1000);
-    CHECK_EQ(fake.count(InputChannel::Input), 5u);
+    CHECK_EQ(transport.next_wake_us(300000), InputTransport::kNoDeadline);
 }
 
-static void test_legacy_edge_dwell_keeps_analog_cadence() {
+static void test_legacy_event_driven_bursts() {
+    // 6x press/release burst on one pad queued before a wake: every edge goes out immediately
+    // in arrival order with no edge dwell or per-release timer.
+    {
+        FakeSend fake;
+        InputTransportConfig cfg;
+        cfg.modern = false;
+        cfg.version = 10;
+        InputTransport transport(cfg,
+                                 [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
+        GamepadState pads[4] = {};
+        transport.set_input(pads, 1);
+        transport.set_ready(true, channel_set(true, true, false, false));
+        transport.tick(100000);
+        const size_t base = fake.count(InputChannel::Input);
+        CHECK_EQ(base, 2u);
+        for (int i = 0; i < 6; i++) {
+            pads[0] = pad_with_buttons(GamepadButton::kLB);
+            transport.set_input(pads, 1, 100001 + i * 2);
+            pads[0] = GamepadState{};
+            transport.set_input(pads, 1, 100002 + i * 2);
+        }
+        transport.tick(100002);
+        CHECK_EQ(fake.count(InputChannel::Input), base + 12u);
+        const auto reports = input_reports(fake);
+        const uint16_t expected[12] = {GamepadButton::kLB, 0, GamepadButton::kLB, 0,
+                                       GamepadButton::kLB, 0, GamepadButton::kLB, 0,
+                                       GamepadButton::kLB, 0, GamepadButton::kLB, 0};
+        for (int i = 0; i < 12; i++)
+            CHECK_EQ(rd16(reports[base + i], 16), uint16_t(expected[i]));
+        CHECK_EQ(rd32(reports.back(), 2), uint32_t(base + 12u));
+        CHECK_EQ(transport.next_wake_us(100002), InputTransport::kNoDeadline);
+    }
+
+    // 6x press/release burst on four physical pads: ordered multi-pad snapshots keep every
+    // changed slot (up to four) and release edges in arrival order.
+    {
+        FakeSend fake;
+        InputTransportConfig cfg;
+        cfg.modern = false;
+        cfg.version = 10;
+        InputTransport transport(cfg,
+                                 [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
+        GamepadState pads[4] = {};
+        transport.set_input(pads, 0xF);
+        transport.set_ready(true, channel_set(true, true, false, false));
+        transport.tick(100000);
+        const size_t base = fake.count(InputChannel::Input);
+        CHECK_EQ(base, 2u);  // metadata + initial four-pad state
+        CHECK_EQ(fake.last(InputChannel::Input).size(), 14u + 1u + 4u * 23u);
+
+        const uint16_t buttons[4] = {GamepadButton::kA, GamepadButton::kB, GamepadButton::kX,
+                                     GamepadButton::kY};
+        for (int tap = 0; tap < 6; tap++) {
+            for (int i = 0; i < 4; i++) pads[i] = pad_with_buttons(buttons[i]);
+            transport.set_input(pads, 0xF, 100001 + tap * 2);
+            for (int i = 0; i < 4; i++) pads[i] = GamepadState{};
+            transport.set_input(pads, 0xF, 100002 + tap * 2);
+        }
+        transport.tick(100002);
+        CHECK_EQ(fake.count(InputChannel::Input), base + 12u);
+        const auto reports = input_reports(fake);
+        for (size_t i = 0; i < 12; i++) {
+            const auto &report = reports[base + i];
+            CHECK_EQ(report.size(), 14u + 1u + 4u * 23u);
+            CHECK_EQ(report[14], uint8_t(4));
+            for (int pad = 0; pad < 4; pad++) {
+                const size_t off = 15u + static_cast<size_t>(pad) * 23u;
+                CHECK_EQ(report[off], static_cast<uint8_t>(pad));
+                const uint16_t expect = (i % 2 == 0) ? buttons[pad] : uint16_t(0);
+                CHECK_EQ(rd16(report, off + 1), expect);
+            }
+        }
+        CHECK_EQ(transport.next_wake_us(100002), InputTransport::kNoDeadline);
+    }
+
+    // Two pads with interleaved edges: each report includes only the changed slot in order.
+    {
+        FakeSend fake;
+        InputTransportConfig cfg;
+        cfg.modern = false;
+        cfg.version = 10;
+        InputTransport transport(cfg,
+                                 [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
+        GamepadState pads[4] = {};
+        transport.set_input(pads, 0x3);
+        transport.set_ready(true, channel_set(true, true, false, false));
+        transport.tick(100000);
+        const size_t base = fake.count(InputChannel::Input);
+        pads[0] = pad_with_buttons(GamepadButton::kA);
+        transport.set_input(pads, 0x3, 100001);
+        pads[1] = pad_with_buttons(GamepadButton::kB);
+        transport.set_input(pads, 0x3, 100002);
+        pads[0] = GamepadState{};
+        transport.set_input(pads, 0x3, 100003);
+        pads[1] = GamepadState{};
+        transport.set_input(pads, 0x3, 100004);
+        transport.tick(100004);
+        CHECK_EQ(fake.count(InputChannel::Input), base + 4u);
+        const auto reports = input_reports(fake);
+        const uint8_t indices[4] = {0, 1, 0, 1};
+        const uint16_t expected[4] = {GamepadButton::kA, GamepadButton::kB, 0, 0};
+        for (size_t i = 0; i < 4; i++) {
+            const auto &report = reports[base + i];
+            CHECK_EQ(report[14], uint8_t(1));
+            CHECK_EQ(report[15], indices[i]);
+            CHECK_EQ(rd16(report, 16), uint16_t(expected[i]));
+        }
+        CHECK_EQ(transport.next_wake_us(100004), InputTransport::kNoDeadline);
+    }
+}
+
+static void test_legacy_backpressure_preserves_ordered_edges() {
     FakeSend fake;
     InputTransportConfig cfg;
     cfg.modern = false;
@@ -1676,186 +1797,49 @@ static void test_legacy_edge_dwell_keeps_analog_cadence() {
     transport.set_input(pads, 1);
     transport.set_ready(true, channel_set(true, true, false, false));
     transport.tick(100000);
-    CHECK_EQ(fake.count(InputChannel::Input), 2u);  // metadata + initial neutral state
-
-    // Analog-only changes keep the 8 ms legacy cadence, even immediately after an edge.
-    pads[0].lx = 1000;
-    transport.set_input(pads, 1, 101000);
-    transport.tick(108000);
-    CHECK_EQ(fake.count(InputChannel::Input), 3u);
-    auto report = fake.last(InputChannel::Input);
-    CHECK_EQ(rd16(report, 16), uint16_t(0));
-    CHECK_EQ(static_cast<int16_t>(rd16(report, 18)), int16_t(1000));
-
-    pads[0].lx = 1500;
-    transport.set_input(pads, 1, 109000);
-    transport.tick(115999);
-    CHECK_EQ(fake.count(InputChannel::Input), 3u);
-    transport.tick(116000);
-    CHECK_EQ(fake.count(InputChannel::Input), 4u);
-    CHECK_EQ(static_cast<int16_t>(rd16(fake.last(InputChannel::Input), 18)), int16_t(1500));
-
-    // A discrete Down edge starts its dwell; analog updates during the dwell still transmit at
-    // 8 ms while the wire keeps the held Down button.
-    GamepadState down = pad_with_buttons(GamepadButton::kDown);
-    down.lx = 2000;
-    pads[0] = down;
-    transport.set_input(pads, 1, 117000);
-    transport.tick(150000);
-    CHECK_EQ(fake.count(InputChannel::Input), 5u);
-    report = fake.last(InputChannel::Input);
-    CHECK_EQ(rd16(report, 16), uint16_t(GamepadButton::kDown));
-    CHECK_EQ(static_cast<int16_t>(rd16(report, 18)), int16_t(2000));
-
-    pads[0].lx = 3000;
-    transport.set_input(pads, 1, 151000);
-    transport.tick(158000);
-    CHECK_EQ(fake.count(InputChannel::Input), 6u);
-    report = fake.last(InputChannel::Input);
-    CHECK_EQ(rd16(report, 16), uint16_t(GamepadButton::kDown));
-    CHECK_EQ(static_cast<int16_t>(rd16(report, 18)), int16_t(3000));
-
-    pads[0].lx = 4000;
-    transport.set_input(pads, 1, 159000);
-    transport.tick(166000);
-    CHECK_EQ(fake.count(InputChannel::Input), 7u);
-    CHECK_EQ(static_cast<int16_t>(rd16(fake.last(InputChannel::Input), 18)), int16_t(4000));
-
-    // A release edge is prioritized over the Down dwell: the button clears immediately at the
-    // next cadence even inside the dwell window, with the newest analog state included.
-    GamepadState release;
-    release.lx = 5000;
-    pads[0] = release;
-    transport.set_input(pads, 1, 170000);
-    transport.tick(174000);
-    CHECK_EQ(fake.count(InputChannel::Input), 8u);
-    report = fake.last(InputChannel::Input);
-    CHECK_EQ(rd16(report, 16), uint16_t(0));
-    CHECK_EQ(static_cast<int16_t>(rd16(report, 18)), int16_t(5000));
-    transport.tick(190000);
-    CHECK_EQ(fake.count(InputChannel::Input), 8u);
-    transport.tick(200000);
-    CHECK_EQ(fake.count(InputChannel::Input), 8u);
-
-    pads[0].lx = 6000;
-    transport.set_input(pads, 1, 201000);
-    transport.tick(208000);
-    CHECK_EQ(fake.count(InputChannel::Input), 9u);
-    CHECK_EQ(static_cast<int16_t>(rd16(fake.last(InputChannel::Input), 18)), int16_t(6000));
-}
-
-static void test_legacy_first_edge_and_adaptive_dwell() {
-    FakeSend fake;
-    InputTransportConfig cfg;
-    cfg.modern = false;
-    cfg.version = 10;
-    cfg.legacy_edge_dwell_us = InputTransport::kLegacy60FpsDwellUs;
-    InputTransport transport(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
-    GamepadState pads[4] = {};
-    transport.set_input(pads, 1);
-    transport.set_ready(true, channel_set(true, true, false, false));
-    transport.tick(100000);
-    CHECK_EQ(fake.count(InputChannel::Input), 2u);  // metadata + initial neutral state
-
-    // The initial neutral snapshot is not a discrete edge: the first real press is not delayed
-    // by the legacy dwell window.
-    pads[0] = pad_with_buttons(GamepadButton::kDown);
-    transport.set_input(pads, 1, 100001);
-    transport.tick(108000);
-    CHECK_EQ(fake.count(InputChannel::Input), 3u);
-    CHECK_EQ(rd16(fake.last(InputChannel::Input), 16), uint16_t(GamepadButton::kDown));
-
-    // Releases bypass the configured dwell; rapid follow-up presses still keep the dwell
-    // window so alternating edges stay visible on a 60 fps stream.
-    pads[0] = GamepadState{};
-    transport.set_input(pads, 1, 108001);
-    transport.tick(108000 + InputTransport::kMinSendIntervalUs);
-    CHECK_EQ(fake.count(InputChannel::Input), 4u);
-    CHECK_EQ(rd16(fake.last(InputChannel::Input), 16), uint16_t(0));
-    pads[0] = pad_with_buttons(GamepadButton::kDown);
-    transport.set_input(pads, 1, 116008);
-    transport.tick(116008 + InputTransport::kMinSendIntervalUs);
-    CHECK_EQ(fake.count(InputChannel::Input), 4u);  // dwell holds the rapid re-press
-    transport.tick(116008 + InputTransport::kLegacy60FpsDwellUs);
-    CHECK_EQ(fake.count(InputChannel::Input), 5u);
-    CHECK_EQ(rd16(fake.last(InputChannel::Input), 16), uint16_t(GamepadButton::kDown));
-}
-
-static void test_legacy_stall_recovery_drops_stale_history() {
-    FakeSend fake;
-    InputTransportConfig cfg;
-    cfg.modern = false;
-    cfg.version = 10;
-    InputTransport transport(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
-    GamepadState pads[4] = {};
-    transport.set_input(pads, 1);
-    transport.set_ready(true, channel_set(true, true, false, false));
-    transport.tick(100000);
-    CHECK_EQ(fake.count(InputChannel::Input), 2u);
+    const size_t base = fake.count(InputChannel::Input);
+    CHECK_EQ(base, 2u);
     CHECK_EQ(fake.count(InputChannel::Control), 1u);
 
-    // Backpressure stalls sends while the user moves the stick and taps buttons. On recovery,
-    // stale history is dropped: only the newest state reaches the wire.
+    // Backpressure holds the pending ordered snapshots and retries the same front edge.
     fake.backpressure_reports = true;
     pads[0] = pad_with_buttons(GamepadButton::kA);
-    pads[0].lx = 10000;
     transport.set_input(pads, 1, 200000);
     transport.tick(200000);
+    CHECK_EQ(fake.count(InputChannel::Input), base);
+    CHECK_EQ(transport.next_wake_us(200000), 200000 + InputTransport::kBackpressureRetryUs);
     CHECK(transport.stats().backpressure_skips >= 1u);
-    CHECK_EQ(fake.count(InputChannel::Input), 2u);
 
+    // Later edges queue behind it in arrival order; same-edge analog updates coalesce to the
+    // newest snapshot without reordering discrete edges.
     pads[0] = GamepadState{};
-    pads[0].lx = 20000;
-    transport.set_input(pads, 1, 210000);
+    transport.set_input(pads, 1, 201000);
     pads[0] = pad_with_buttons(GamepadButton::kB);
-    pads[0].lx = 30000;
-    transport.set_input(pads, 1, 220000);
-    transport.tick(220000);
-    CHECK_EQ(fake.count(InputChannel::Input), 2u);
+    transport.set_input(pads, 1, 202000);
+    pads[0].lx = 3000;
+    transport.set_input(pads, 1, 203000);
+    pads[0] = GamepadState{};
+    transport.set_input(pads, 1, 204000);
+
+    transport.tick(200000 + InputTransport::kBackpressureRetryUs);
+    CHECK_EQ(fake.count(InputChannel::Input), base);
+    CHECK_EQ(transport.next_wake_us(200000 + InputTransport::kBackpressureRetryUs),
+             200000 + 2 * InputTransport::kBackpressureRetryUs);
     CHECK(transport.stats().backpressure_skips >= 2u);
 
-    pads[0] = pad_with_buttons(GamepadButton::kX);
-    pads[0].lx = 32767;
-    transport.set_input(pads, 1, 350000);
-    transport.tick(350000);  // stall > kLegacyStallCoalesceUs trims old entries before retry
-    CHECK_EQ(fake.count(InputChannel::Input), 2u);
-
     fake.backpressure_reports = false;
-    const int64_t retry = transport.next_wake_us(350000);
-    CHECK_EQ(retry, int64_t(350000 + InputTransport::kBackpressureRetryUs));
+    const int64_t retry = transport.next_wake_us(200000 + InputTransport::kBackpressureRetryUs);
     transport.tick(retry);
-    CHECK_EQ(fake.count(InputChannel::Input), 3u);  // one current-state report, no stale replay
-    const auto report = fake.last(InputChannel::Input);
-    CHECK_EQ(rd16(report, 16), uint16_t(GamepadButton::kX));
-    CHECK_EQ(static_cast<int16_t>(rd16(report, 18)), int16_t(32767));
-
-    // A short backpressure episode below the stall threshold keeps queued rapid tap edges.
-    FakeSend short_fake;
-    InputTransportConfig short_cfg;
-    short_cfg.modern = false;
-    short_cfg.version = 10;
-    short_cfg.legacy_edge_dwell_us = InputTransport::kLegacy60FpsDwellUs;
-    InputTransport short_transport(short_cfg,
-                                   [&](InputChannel ch, const uint8_t *d, size_t n) { return short_fake(ch, d, n); });
-    GamepadState short_pads[4] = {};
-    short_transport.set_input(short_pads, 1);
-    short_transport.set_ready(true, channel_set(true, true, false, false));
-    short_transport.tick(100000);
-    CHECK_EQ(short_fake.count(InputChannel::Input), 2u);
-    short_fake.backpressure_reports = true;
-    short_pads[0] = pad_with_buttons(GamepadButton::kDown);
-    short_transport.set_input(short_pads, 1, 200000);
-    short_transport.tick(200000);
-    CHECK_EQ(short_fake.count(InputChannel::Input), 2u);
-    short_pads[0] = GamepadState{};
-    short_transport.set_input(short_pads, 1, 200010);
-    short_fake.backpressure_reports = false;
-    short_transport.tick(208000);
-    CHECK_EQ(short_fake.count(InputChannel::Input), 3u);
-    CHECK_EQ(rd16(short_fake.last(InputChannel::Input), 16), uint16_t(GamepadButton::kDown));
-    short_transport.tick(208000 + InputTransport::kLegacy60FpsDwellUs);
-    CHECK_EQ(short_fake.count(InputChannel::Input), 4u);
-    CHECK_EQ(rd16(short_fake.last(InputChannel::Input), 16), uint16_t(0));
+    CHECK_EQ(fake.count(InputChannel::Input), base + 4u);
+    const auto reports = input_reports(fake);
+    CHECK_EQ(rd16(reports[base + 0], 16), uint16_t(GamepadButton::kA));
+    CHECK_EQ(rd16(reports[base + 1], 16), uint16_t(0));
+    CHECK_EQ(rd16(reports[base + 2], 16), uint16_t(GamepadButton::kB));
+    CHECK_EQ(static_cast<int16_t>(rd16(reports[base + 2], 18)), int16_t(3000));
+    CHECK_EQ(rd16(reports[base + 3], 16), uint16_t(0));
+    CHECK_EQ(transport.next_wake_us(retry), InputTransport::kNoDeadline);
+    transport.tick(retry + 1000000);
+    CHECK_EQ(fake.count(InputChannel::Input), base + 4u);  // no stale replay or duplicate
 }
 
 static void test_legacy_queue_bound_preserves_latest_edges() {
@@ -1863,7 +1847,6 @@ static void test_legacy_queue_bound_preserves_latest_edges() {
     InputTransportConfig cfg;
     cfg.modern = false;
     cfg.version = 10;
-    cfg.legacy_edge_dwell_us = InputTransport::kLegacy60FpsDwellUs;
     InputTransport transport(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
     GamepadState pads[4] = {};
     transport.set_input(pads, 1);
@@ -1873,19 +1856,28 @@ static void test_legacy_queue_bound_preserves_latest_edges() {
     CHECK_EQ(base, 2u);
 
     // 80 alternating taps exceed the hard legacy queue cap of 64; the oldest 16 are dropped and
-    // the newest 64 edges remain in order, ending at the latest state.
+    // the newest 64 edges remain in order, ending at the latest state. Backpressure adds no
+    // unbounded history and recovery drains only the bounded ordered queue.
+    fake.backpressure_reports = true;
     for (int i = 0; i < 80; i++) {
         pads[0] = pad_with_buttons((i % 2 == 0) ? GamepadButton::kDown : 0);
         transport.set_input(pads, 1, 100001 + i);
     }
-    int64_t now = 100000;
-    for (int i = 0; i < 64; i++) {
-        now += InputTransport::kLegacy60FpsDwellUs;
-        transport.tick(now);
-    }
+    transport.tick(100080);
+    CHECK_EQ(fake.count(InputChannel::Input), base);
+    const int64_t retry = transport.next_wake_us(100080);
+    CHECK_EQ(retry, 100080 + InputTransport::kBackpressureRetryUs);
+    fake.backpressure_reports = false;
+    transport.tick(retry);
     CHECK_EQ(fake.count(InputChannel::Input), base + 64u);
-    CHECK_EQ(rd16(fake.last(InputChannel::Input), 16), uint16_t(0));
-    transport.tick(now + InputTransport::kLegacy60FpsDwellUs);
+    const auto reports = input_reports(fake);
+    for (size_t k = 0; k < 64; k++) {
+        const int i = 16 + static_cast<int>(k);
+        const uint16_t expect = (i % 2 == 0) ? GamepadButton::kDown : uint16_t(0);
+        CHECK_EQ(rd16(reports[base + k], 16), expect);
+    }
+    CHECK_EQ(transport.next_wake_us(retry), InputTransport::kNoDeadline);
+    transport.tick(retry + 1000000);
     CHECK_EQ(fake.count(InputChannel::Input), base + 64u);  // history is bounded, no hidden backlog
 }
 
@@ -2242,7 +2234,7 @@ static void test_v2_ack_silence_retries_and_edges() {
     }
     CHECK_EQ(burst_retries, uint32_t(5000000 / InputTransport::kRetransmitIntervalUs));  // 1 per 16 ms
 
-    // Legacy mode remains change-driven with its own 500 ms heartbeat and no V2 retry state.
+    // Legacy mode stays event-driven with no dwell, heartbeat or V2 retry state.
     InputTransportConfig legacy_cfg;
     legacy_cfg.modern = false;
     legacy_cfg.version = 10;
@@ -2260,9 +2252,10 @@ static void test_v2_ack_silence_retries_and_edges() {
         legacy_pads[0] = pad_with_buttons(buttons);
         legacy.set_input(legacy_pads, 1, 100000);
     }
-    for (int i = 0; i < 12; i++) legacy.tick(100000 + (i + 1) * InputTransport::kLegacyStateDwellUs);
+    legacy.tick(100000);
     CHECK_EQ(legacy_fake.count(InputChannel::Input), legacy_base + 12u);
     CHECK_EQ(legacy.stats().retransmits, uint64_t(0));
+    CHECK_EQ(legacy.next_wake_us(100000), InputTransport::kNoDeadline);
 }
 
 static void test_v2_injected_loss_recovery() {
@@ -2533,8 +2526,8 @@ static void test_repeated_dpad_burst_transports() {
         GamepadButton::kUp,   0, GamepadButton::kUp,   0, GamepadButton::kUp,   0};
     GamepadState pads[4] = {};
 
-    // Legacy ordered queue: all 12 edges queued before a wake must survive in order across
-    // spaced wire dwell intervals instead of collapsing same-direction repeated taps.
+    // Legacy ordered queue: all 12 edges queued before a wake go out immediately in order
+    // instead of collapsing same-direction repeated taps or waiting on dwell pacing.
     FakeSend legacy_fake;
     InputTransportConfig legacy_cfg;
     legacy_cfg.modern = false;
@@ -2551,8 +2544,9 @@ static void test_repeated_dpad_burst_transports() {
         pads[0] = pad_with_buttons(buttons);
         legacy.set_input(pads, 1, 108000);
     }
-    for (int i = 0; i < 12; i++) legacy.tick(100000 + (i + 1) * InputTransport::kLegacyStateDwellUs);
+    legacy.tick(108000);
     CHECK_EQ(legacy_fake.count(InputChannel::Input), legacy_base + 12u);
+    CHECK_EQ(legacy.next_wake_us(108000), InputTransport::kNoDeadline);
     std::vector<uint16_t> wire;
     size_t input_seen = 0;
     for (const auto &sent : legacy_fake.sent) {
@@ -2596,33 +2590,11 @@ static void test_repeated_dpad_burst_transports() {
 
 
 static void test_deadzone_handoff_and_v2_cadence() {
-    // Domain release semantics: clears any active button/trigger/stick, not ordinary motion.
-    GamepadState active;
-    active.buttons = GamepadButton::kA;
-    active.lt = 1000;
-    active.rx = 20000;
-    CHECK(gamepad_has_active_input(active));
-    GamepadState neutral;
-    CHECK(!gamepad_has_active_input(neutral));
-    CHECK(gamepad_releases_active_input(active, neutral));
-    GamepadState button_hold = active;
-    button_hold.rx = 1000;
-    CHECK(!gamepad_releases_active_input(active, button_hold));
-    GamepadState stick_release = active;
-    stick_release.rx = 0;
-    stick_release.ry = 0;
-    CHECK(gamepad_releases_active_input(active, stick_release));
-    GamepadState trigger_release = active;
-    trigger_release.lt = 0;
-    CHECK(gamepad_releases_active_input(active, trigger_release));
-    GamepadState new_press;
-    new_press.buttons = GamepadButton::kA;
-    CHECK(!gamepad_releases_active_input(neutral, new_press));
-
     // DualSense/generic 0..255 centre values: center is exact 0 and small return noise is
     // inside the default 4% radial deadzone; a deflected stick returns to exact neutral.
     const evdev::AxisSpec centred = evdev::make_axis_spec(0, 255, 128);
     CHECK_EQ(evdev::normalize_stick(centred, 128), int16_t(0));
+    GamepadState neutral;
     GamepadState returned;
     returned.rx = evdev::normalize_stick(centred, 130);
     returned.ry = evdev::normalize_stick(centred, 126);
@@ -3141,9 +3113,8 @@ int main() {
     test_v2_aggregated_transport_frames();
     test_legacy_input_transport();
     test_legacy_edge_queue();
-    test_legacy_edge_dwell_keeps_analog_cadence();
-    test_legacy_first_edge_and_adaptive_dwell();
-    test_legacy_stall_recovery_drops_stale_history();
+    test_legacy_event_driven_bursts();
+    test_legacy_backpressure_preserves_ordered_edges();
     test_legacy_queue_bound_preserves_latest_edges();
     test_repeated_dpad_edges_and_remote_pad();
     test_controller_runtime_input_isolation();

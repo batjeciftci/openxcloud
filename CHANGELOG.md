@@ -71,8 +71,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   without renegotiating the active stream. If Local co-op is requested but the service offers
   only V2, both logs and diagnostics distinguish requested vs effective mode and a localized
   notice explains that legacy input is unavailable so controllers share Player 1. Legacy v1
-  reports remain change-driven with a low-rate 500 ms state refresh as a fallback when V2 is
-  not offered.
+  input remains ordered, change-driven per-pad snapshots with bounded history as a fallback
+  when V2 is not offered.
 - Controller input now flows through one normalized router into the transport: evdev
   calibration selects stick/trigger roles from static kernel axis capabilities/range signs and
   the device layout hint (including Bluetooth Xbox/Android, webOS 4 generic HID and
@@ -106,13 +106,18 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   stream dormant and the app unresponsive. A quit confirmed by controller, remote, pointer or
   virtual input is checked before the main loop waits and after input and frame processing,
   so the app never enters a blocking stream wait before shutdown.
+- Legacy/co-op ordered input is now event-driven: changed per-pad snapshots (up to four
+  physical slots) drain in arrival order immediately without 40/50 ms edge dwell, release
+  priority, 8 ms analog cadence, 100 ms stall trim or 500 ms heartbeat timers. Same-edge
+  analog updates coalesce to the newest snapshot, history stays bounded at 64 snapshots, and
+  backpressure retries the pending ordered edge without replaying stale state.
 - Gameplay controller input keeps V2 on the plain changed-frame path: every edge updates the
   cumulative transition counters/state at the 8 ms change cadence, the newest unacknowledged
   frame retries every 16 ms until acknowledged or replaced, and a small bounded SCTP send queue
   is accepted instead of skipping every non-empty buffer. Release-only timers and multi-stage
   retry backoff are removed so rapid L1/LB presses and camera releases are delivered without
-  artificial delays or collapsed edges; legacy/co-op button releases keep the 50 ms edge-dwell
-  bypass, and periodic controller scans no longer reopen unchanged non-gamepad input devices
+  artificial delays or collapsed edges; legacy/co-op snapshots use the same immediate ordered
+  path, and periodic controller scans no longer reopen unchanged non-gamepad input devices
   while rescanning recreated nodes.
 - Gameplay streaming no longer runs shell housekeeping on the main loop. The shell sleeps
   while a session is active and closed (no draw/SDL present, no toast/log/HUD/art/update/
@@ -170,9 +175,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   offered regardless of pad count and reports carry one aggregated logical pad on wire slot 0;
   with Local co-op on, streams select legacy per-controller slots. Legacy input now queues
   every button, trigger, and pad-mask edge so quick menu taps cannot collapse to neutral before
-  the next input wake; after a transport stall stale queued snapshots are trimmed, the newest
-  state and recent edges are kept, and 60 fps streams use a shorter edge dwell while keeping
-  the 8 ms analog cadence.
+  the next input wake; queued snapshots drain in arrival order with bounded history and
+  backpressure retries the pending edge without stale replay.
 
 - Cloud playability is now conservative: static Game Pass membership no longer marks a title as
   streamable on Xbox Cloud Gaming. Titles require an explicit cloud availability flag or account
