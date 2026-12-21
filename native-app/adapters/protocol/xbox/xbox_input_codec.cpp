@@ -1,5 +1,6 @@
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -35,30 +36,36 @@ constexpr ModernButtonCounter kModernTransitionButtons[] = {
     {GamepadButton::kB, 13},    {GamepadButton::kX, 14},   {GamepadButton::kY, 15},
 };
 
-uint32_t modern_physicality(const GamepadState &s) {
+uint32_t modern_physicality(const GamepadState &s, double stick_threshold) {
     uint32_t p = 0;
     for (const auto &btn : kModernTransitionButtons)
         if (s.buttons & btn.mask) p |= uint32_t(1) << btn.slot;
     if (s.lt) p |= uint32_t(1) << 16;
     if (s.rt) p |= uint32_t(1) << 17;
-    if (s.lx || s.ly) p |= (uint32_t(1) << 18) | (uint32_t(1) << 19);
-    if (s.rx || s.ry) p |= (uint32_t(1) << 20) | (uint32_t(1) << 21);
+    if (std::hypot(s.lx / 32767.0, s.ly / 32767.0) > stick_threshold)
+        p |= (uint32_t(1) << 18) | (uint32_t(1) << 19);
+    if (std::hypot(s.rx / 32767.0, s.ry / 32767.0) > stick_threshold)
+        p |= (uint32_t(1) << 20) | (uint32_t(1) << 21);
     return p;
 }
 
 }  // namespace
 
-uint32_t gamepad_physicality(const GamepadState &state) { return modern_physicality(state); }
+uint32_t gamepad_physicality(const GamepadState &state, double stick_threshold) {
+    return modern_physicality(state, stick_threshold);
+}
 
 void ModernGamepadSlot::attach() {
     attached = true;
     state = {};
+    physicality = 0;
     memset(transition_counters, 0, sizeof transition_counters);
 }
 
 void ModernGamepadSlot::detach() {
     attached = false;
     state = {};
+    physicality = 0;
     memset(transition_counters, 0, sizeof transition_counters);
 }
 
@@ -69,8 +76,21 @@ bool ModernGamepadSlot::record(const GamepadState &next) {
         for (const auto &btn : kModernTransitionButtons)
             if ((state.buttons & btn.mask) != (next.buttons & btn.mask)) transition_counters[btn.slot]++;
         state = next;
+        physicality = modern_physicality(state, 0.0);
     }
     return changed;
+}
+
+bool ModernGamepadSlot::settle_physicality() {
+    if (!attached) return false;
+    const uint32_t settled = modern_physicality(state, 0.1);
+    if (settled == physicality) return false;
+    physicality = settled;
+    return true;
+}
+
+bool ModernGamepadSlot::needs_physicality_settle() const {
+    return attached && modern_physicality(state, 0.1) != physicality;
 }
 
 ModernInputPad ModernGamepadSlot::snapshot(uint8_t index) const {
@@ -83,7 +103,7 @@ ModernInputPad ModernGamepadSlot::snapshot(uint8_t index) const {
     pad.left_y = state.ly;
     pad.right_x = state.rx;
     pad.right_y = state.ry;
-    pad.physicality = modern_physicality(state);
+    pad.physicality = physicality;
     return pad;
 }
 
@@ -208,7 +228,9 @@ std::vector<uint8_t> make_legacy_input_report(int version, uint32_t input_token,
         append_le16(b, s.lt);
         append_le16(b, s.rt);
         if (version >= 2) {
-            append_le32(b, gamepad_physicality(s));
+            append_le32(b, pads[i].physicality != LegacyGamepadEntry::kAutoPhysicality
+                               ? pads[i].physicality
+                               : gamepad_physicality(s));
             append_le32(b, 0u);  // virtualPhysicality
         }
     }

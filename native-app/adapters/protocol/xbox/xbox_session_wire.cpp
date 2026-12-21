@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <random>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -177,6 +178,95 @@ json parse_exchange_payload(const json &body) {
     return nullptr;
 }
 
+
+namespace {
+
+bool parse_decimal_u32_prefix(const std::string &s, size_t pos, uint32_t &out, size_t &end) {
+    if (pos >= s.size() || !std::isdigit(static_cast<unsigned char>(s[pos]))) return false;
+    uint64_t value = 0;
+    size_t i = pos;
+    while (i < s.size() && std::isdigit(static_cast<unsigned char>(s[i]))) {
+        const unsigned digit = static_cast<unsigned>(s[i] - '0');
+        if (value > (0xFFFFFFFFull - digit) / 10) return false;
+        value = value * 10 + digit;
+        ++i;
+    }
+    out = static_cast<uint32_t>(value);
+    end = i;
+    return true;
+}
+
+}  // namespace
+
+// libdatachannel routes incoming RTP by explicit a=ssrc lines (Media::getSSRCs) but only stores
+// a=ssrc-group:FID in its RTX map. Add the missing explicit a=ssrc:<rtx> line inside each media
+// section so incoming RTX packets reach the video track before RtpRecovery unwraps them.
+std::string ensure_rtx_ssrc_lines(const std::string &sdp) {
+    if (sdp.empty()) return sdp;
+    const std::string eol = sdp.find("\r\n") != std::string::npos ? "\r\n" : "\n";
+    const bool trailing_eol =
+        sdp.size() >= eol.size() && sdp.compare(sdp.size() - eol.size(), eol.size(), eol) == 0;
+    std::vector<std::string> lines;
+    size_t pos = 0;
+    while (pos < sdp.size()) {
+        const size_t nl = sdp.find('\n', pos);
+        const size_t line_end = nl == std::string::npos ? sdp.size() : nl;
+        std::string line = sdp.substr(pos, line_end - pos);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        lines.push_back(std::move(line));
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+    bool changed = false;
+    size_t i = 0;
+    while (i < lines.size()) {
+        if (lines[i].rfind("m=", 0) != 0) {
+            ++i;
+            continue;
+        }
+        size_t end = i + 1;
+        while (end < lines.size() && lines[end].rfind("m=", 0) != 0) ++end;
+        std::set<uint32_t> explicit_ssrcs;
+        std::vector<uint32_t> rtx_ssrcs;
+        for (size_t j = i + 1; j < end; ++j) {
+            const std::string &line = lines[j];
+            if (line.rfind("a=ssrc:", 0) == 0) {
+                uint32_t ssrc = 0;
+                size_t digit_end = 0;
+                if (parse_decimal_u32_prefix(line, 7, ssrc, digit_end) &&
+                    (digit_end == line.size() || line[digit_end] == ' '))
+                    explicit_ssrcs.insert(ssrc);
+            } else if (line.rfind("a=ssrc-group:FID ", 0) == 0) {
+                static constexpr size_t kPrefix = 17;  // strlen("a=ssrc-group:FID ")
+                uint32_t primary = 0, rtx = 0;
+                size_t primary_end = 0, rtx_end = 0;
+                if (!parse_decimal_u32_prefix(line, kPrefix, primary, primary_end)) continue;
+                size_t next = primary_end;
+                while (next < line.size() && line[next] == ' ') ++next;
+                if (parse_decimal_u32_prefix(line, next, rtx, rtx_end)) rtx_ssrcs.push_back(rtx);
+            }
+        }
+        std::vector<std::string> insert;
+        for (uint32_t rtx : rtx_ssrcs) {
+            if (explicit_ssrcs.insert(rtx).second)
+                insert.push_back("a=ssrc:" + std::to_string(rtx));
+        }
+        if (!insert.empty()) {
+            lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(end), insert.begin(), insert.end());
+            end += insert.size();
+            changed = true;
+        }
+        i = end;
+    }
+    if (!changed) return sdp;
+    std::string out;
+    for (size_t k = 0; k < lines.size(); ++k) {
+        if (k) out += eol;
+        out += lines[k];
+    }
+    if (trailing_eol) out += eol;
+    return out;
+}
 
 // Extract a compact H.264 profile/level label from the SDP answer (e.g. "H.264 Main L4.2").
 std::string parse_h264_info(const std::string &sdp) {

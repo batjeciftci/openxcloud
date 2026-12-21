@@ -173,8 +173,10 @@ webosbrew/SDL-webOS 2.30.12-webos.5, stb, Nayuki qrcodegen v1.8.0.
   or closed sends retry at the closed-channel interval. Legacy `input` is the ordered,
   change-driven fallback that sends changed per-pad snapshots in arrival order.
 - Input: raw `/dev/input/eventN` only; capability-based discovery, up to four pads, hotplug,
-  ghost-pad filtering, `SYN_DROPPED` resync, trigger/deadzone calibration, webOS 4 HID remap,
-  remote scancodes to semantic actions and PlayStation prompt detection.
+  ghost-pad filtering, `SYN_DROPPED` resync, Chromium joydev center/flat stick mapping
+  (including kernel `flat`), official trigger/physicality mapping and idle settle, optional
+  radial deadzone (default Off = official raw axes), webOS 4 HID remap, remote scancodes to
+  semantic actions and PlayStation prompt detection.
 - SS4S/NDL loads `ndl-webos4` or `ndl-webos5` at runtime. PiP moves the hardware plane via
   `NDL_DirectVideoSetArea`; fallback pauses the stream. Background pauses media/RTCP and
   cap sends while keepalive continues; resume reapplies the current cap and requests one keyframe.
@@ -187,7 +189,8 @@ webosbrew/SDL-webOS 2.30.12-webos.5, stb, Nayuki qrcodegen v1.8.0.
 - Localization: all visible strings use `xs::i18n::tr("English source")`; languages `en`,
   `nl`, `tr`, `fr`, `de`, `es`, `it`, `pt`, `pl`, `ru`, with English fallback.
 - Settings (`conf/settings.json`, atomic JSON): video quality/frame rate/bitrate/codec/audio
-  buffer, cloud region, IPv6, stream language, HUD/logs, controller layout/deadzone and
+  buffer, cloud region, IPv6, stream language, HUD/logs, controller layout/deadzone (default
+  Off matches the official raw axes; 4/8/15% optional) and
   update checks. Automatic update checks run at most once per session after Home is idle in
   both channels, never open dialogs and toast once per version. Release builds read the fixed
   release manifest and release id; preview builds read the fixed preview manifest and preview

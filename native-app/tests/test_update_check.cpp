@@ -425,12 +425,15 @@ static void test_settings_backward_compat() {
     CHECK_EQ(low_bitrate.bitrate, 8);
     CHECK_EQ(SettingsState::kBitrates[low_bitrate.bitrate], 1000u);
     CHECK_EQ(low_bitrate.local_coop, 0);  // absent setting keeps Local co-op off
+    CHECK_EQ(low_bitrate.deadzone, 0);    // absent setting keeps deadzone Off
 
     SettingsState defaults;
     defaults.defaults();
     CHECK_EQ(defaults.prefer_ipv6, 0);
     CHECK_EQ(defaults.logs, 0);
     CHECK_EQ(defaults.local_coop, 0);
+    CHECK_EQ(defaults.deadzone, 0);
+    CHECK_EQ(std::string(SettingsState::kDeadzones[defaults.deadzone]), std::string("Off"));
     CHECK(storage::save_settings_text(defaults).find("auto_update_check") == std::string::npos);
 
     SettingsState high;

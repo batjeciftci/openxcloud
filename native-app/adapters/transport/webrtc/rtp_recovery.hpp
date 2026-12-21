@@ -41,7 +41,7 @@ public:
         // 0 = derive from the RTT/gap wait policy; explicit values inject a fixed wait.
         std::chrono::milliseconds max_wait{0};
         std::chrono::milliseconds nack_retry{0};
-        int max_nacks = 3;
+        int max_nacks = 10;
         size_t max_queue_packets = 512;    // bound reorder buffer memory
         size_t max_missing_packets = 1024; // bound tracked sequence gaps
         bool metrics_enabled = false;      // timestamp arrivals for gap/jitter metrics when true

@@ -502,6 +502,43 @@ static void test_sdp_bitrate_patch() {
     CHECK_EQ(patch_sdp_video_bitrate(crlf, 9000), expected);
 }
 
+static void test_rtx_ssrc_sdp_patch() {
+    // Missing explicit a=ssrc:<rtx> per FID in multiple media sections: insert per section.
+    const std::string sdp =
+        "v=0\r\n"
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+        "a=ssrc:1111 cname:audio\r\n"
+        "a=ssrc-group:FID 1111 1112\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 99 100\r\n"
+        "a=ssrc-group:FID 2222 2223\r\n"
+        "a=ssrc-group:FID 3333 3334\r\n"
+        "a=ssrc:3334 cname:existing\r\n";
+    const std::string expected =
+        "v=0\r\n"
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+        "a=ssrc:1111 cname:audio\r\n"
+        "a=ssrc-group:FID 1111 1112\r\n"
+        "a=ssrc:1112\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 99 100\r\n"
+        "a=ssrc-group:FID 2222 2223\r\n"
+        "a=ssrc-group:FID 3333 3334\r\n"
+        "a=ssrc:3334 cname:existing\r\n"
+        "a=ssrc:2223\r\n";
+    CHECK_EQ(ensure_rtx_ssrc_lines(sdp), expected);
+
+    // Explicit RTX SSRC (with or without cname) is never duplicated; no FID leaves SDP untouched.
+    const std::string explicit_rtx =
+        "v=0\nm=video 9 RTP/AVP 99 100\na=ssrc-group:FID 10 20\na=ssrc:20 cname:rtx\n";
+    CHECK_EQ(ensure_rtx_ssrc_lines(explicit_rtx), explicit_rtx);
+    const std::string no_fid = "v=0\nm=video 9 RTP/AVP 99\nc=IN IP4 0.0.0.0\n";
+    CHECK_EQ(ensure_rtx_ssrc_lines(no_fid), no_fid);
+    CHECK_EQ(ensure_rtx_ssrc_lines(""), std::string(""));
+    // Malformed FID/SSRC lines are ignored rather than generating bogus attributes.
+    const std::string malformed =
+        "m=video 9 RTP/AVP 99\na=ssrc-group:FID x 20\na=ssrc:20extra\n";
+    CHECK_EQ(ensure_rtx_ssrc_lines(malformed), malformed);
+}
+
 static uint32_t read_u32(const std::vector<uint8_t> &b, size_t off) {
     return static_cast<uint32_t>(b[off]) | (static_cast<uint32_t>(b[off + 1]) << 8) |
            (static_cast<uint32_t>(b[off + 2]) << 16) | (static_cast<uint32_t>(b[off + 3]) << 24);
@@ -575,6 +612,28 @@ static void test_modern_input_protocol() {
     const uint32_t expected_phys = (1u << 8) | (1u << 12) | (1u << 16) | (1u << 18) | (1u << 19);
     CHECK_EQ(snap.physicality, expected_phys);
     CHECK(!slot.record(pressed));
+    // Official physicality: both stick bits when hypot > threshold, threshold 0 fresh / 0.1 settle.
+    CHECK_EQ(gamepad_physicality(pressed, 0.0), expected_phys);
+    CHECK_EQ(gamepad_physicality(pressed, 0.1), (1u << 8) | (1u << 12) | (1u << 16));
+    CHECK(slot.needs_physicality_settle());
+    CHECK(slot.settle_physicality());
+    snap = slot.snapshot(2);
+    CHECK_EQ(snap.physicality, (1u << 8) | (1u << 12) | (1u << 16));
+    CHECK_EQ(snap.left_x, int16_t(100));
+    CHECK_EQ(snap.transition_counters[12], 1);
+    CHECK(!slot.settle_physicality());
+    CHECK(!slot.needs_physicality_settle());
+    GamepadState threshold;
+    threshold.lx = 3277;
+    CHECK(gamepad_physicality(threshold, 0.1) == ((1u << 18) | (1u << 19)));
+    threshold.lx = 3276;
+    CHECK(gamepad_physicality(threshold, 0.1) == 0u);
+    threshold.lx = 0;
+    threshold.rx = 3276;
+    CHECK(gamepad_physicality(threshold, 0.0) == ((1u << 20) | (1u << 21)));
+    threshold.rx = 0;
+    threshold.buttons = GamepadButton::kA;
+    CHECK(gamepad_physicality(threshold, 0.1) == (1u << 12));
     GamepadState released;
     CHECK(slot.record(released));
     snap = slot.snapshot(0);
@@ -845,6 +904,7 @@ int main() {
     test_restart_console_protocol();
     test_artwork_url_selection();
     test_sdp_bitrate_patch();
+    test_rtx_ssrc_sdp_patch();
     test_modern_input_protocol();
     test_uuid();
     test_input_domain();

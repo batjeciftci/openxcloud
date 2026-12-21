@@ -82,6 +82,7 @@ public:
     // V2 changed frames send immediately; only the unchanged newest unacknowledged frame is
     // retried every 16 ms until acknowledged or superseded.
     static constexpr int64_t kRetransmitIntervalUs = 16000;
+    static constexpr int64_t kPhysicalitySettleUs = 16000;   // idle settle after the last input change
     static constexpr int64_t kMetadataSettleUs = 8000;       // metadata must precede first report
     static constexpr int64_t kClosedRetryUs = 50000;
     static constexpr int64_t kSampleSendSpikeThresholdUs = 50000;  // 50 ms sample->send
@@ -140,6 +141,7 @@ private:
     };
     struct LegacyQueuedState {
         GamepadState pads[4] = {};
+        uint32_t physicality[4] = {};
         uint8_t mask = 1;
         int64_t captured_us = 0;
     };
@@ -156,6 +158,11 @@ private:
     bool flush_registration(int64_t now_us);
     bool same_legacy_edge_key(const LegacyQueuedState &state, const GamepadState pads[4], uint8_t mask) const;
     void enqueue_legacy_state(const GamepadState pads[4], uint8_t mask, int64_t captured_us);
+    void push_legacy_state(LegacyQueuedState next);
+    void reset_physicality_settle_schedule();
+    void maybe_schedule_modern_settle(int64_t now_us);
+    void maybe_schedule_legacy_settle(int64_t now_us);
+    void apply_legacy_settle();
     void record_sample_delay(int64_t delay_us);
     PendingFrame &pending_at(size_t i);
     const PendingFrame &pending_at(size_t i) const;
@@ -204,10 +211,16 @@ private:
     size_t pending_head_ = 0;
     size_t pending_count_ = 0;
 
+    // Official idle physicality settle for both modes (shared timer, per-mode emission).
+    bool input_changed_since_settle_ = false;
+    bool physicality_settle_scheduled_ = false;
+    int64_t physicality_settle_at_us_ = 0;
+
     // Legacy v1 state.
     bool legacy_metadata_sent_ = false;
     bool legacy_have_sent_ = false;
     GamepadState legacy_last_sent_[4] = {};
+    uint32_t legacy_last_sent_phys_[4] = {};
     uint8_t legacy_last_sent_mask_ = 0;
     int64_t legacy_metadata_retry_at_us_ = 0;
     std::deque<LegacyQueuedState> legacy_queue_;

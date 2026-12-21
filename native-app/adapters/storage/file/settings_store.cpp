@@ -34,7 +34,7 @@ void load_settings_text(const std::string &text, SettingsState &state) {
         if (loc == SettingsState::kLocaleCodes[i]) state.locale = i;
     state.hud = j.value("hud", false) ? 1 : 0;
     state.layout = std::clamp(j.value("controller_layout", 0), 0, 3);
-    state.deadzone = std::clamp(j.value("controller_deadzone", 1), 0, 3);
+    state.deadzone = std::clamp(j.value("controller_deadzone", 0), 0, 3);
     state.logs = j.value("logs", false) ? 1 : 0;
     std::string codec = j.value("video_codec", "auto");
     state.codec_profile = 0;

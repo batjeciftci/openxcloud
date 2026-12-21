@@ -166,14 +166,14 @@ static void test_evdev_axis_mapping() {
     CHECK(evdev::resolve_axis_layout(both_signed, evdev::AxisLayout::Standard) == evdev::AxisLayout::Standard);
     CHECK(evdev::resolve_axis_layout(both_signed, evdev::AxisLayout::Swapped) == evdev::AxisLayout::Swapped);
 
-    // Bluetooth Xbox/Elite layout: right stick ABS_Z/ABS_RZ (0..65535 centred at 32768),
+    // Bluetooth Xbox/Elite layout: right stick ABS_Z/ABS_RZ (0..65535 centred at joydev 32767),
     // triggers ABS_BRAKE/ABS_GAS (0..1023), and no ABS_RX/ABS_RY. Presence must select the
     // Android/Bluetooth layout; centered Z/RZ must not become half-pressed triggers.
     evdev::AxisRoleSpecs bluetooth_xbox;
-    bluetooth_xbox.x = evdev::make_axis_spec(0, 65535, 32768);
-    bluetooth_xbox.y = evdev::make_axis_spec(0, 65535, 32768);
-    bluetooth_xbox.z = evdev::make_axis_spec(0, 65535, 32768);
-    bluetooth_xbox.rz = evdev::make_axis_spec(0, 65535, 32768);
+    bluetooth_xbox.x = evdev::make_axis_spec(0, 65535, 32767);
+    bluetooth_xbox.y = evdev::make_axis_spec(0, 65535, 32767);
+    bluetooth_xbox.z = evdev::make_axis_spec(0, 65535, 32767);
+    bluetooth_xbox.rz = evdev::make_axis_spec(0, 65535, 32767);
     bluetooth_xbox.brake = evdev::make_axis_spec(0, 1023, 0);
     bluetooth_xbox.gas = evdev::make_axis_spec(0, 1023, 0);
     CHECK(evdev::resolve_axis_layout(bluetooth_xbox, evdev::AxisLayout::Standard) ==
@@ -253,6 +253,38 @@ static void test_evdev_axis_mapping() {
     CHECK(!evdev::apply_runtime_axis_range(invalid_axis, 128, 128, 128));
     CHECK(!invalid_axis.present);
     CHECK(!evdev::apply_runtime_axis_range(invalid_axis, 255, 0, 0));
+    // Runtime range installation also threads the kernel flat value.
+    evdev::AxisSpec late_flat;
+    CHECK(evdev::apply_runtime_axis_range(late_flat, 0, 255, 127, 15));
+    CHECK_EQ(late_flat.flat, 15);
+    for (int raw = 112; raw <= 142; raw++)
+        CHECK_EQ(evdev::normalize_stick(late_flat, raw), int16_t(0));
+
+    // DualSense/generic 0..255 centre is joydev 127; raw 128 is +258, raw 129/125 small noise.
+    const evdev::AxisSpec centred = evdev::make_axis_spec(0, 255, 127);
+    CHECK_EQ(evdev::normalize_stick(centred, 127), int16_t(0));
+    CHECK_EQ(evdev::normalize_stick(centred, 128), int16_t(258));
+    GamepadState returned;
+    returned.rx = evdev::normalize_stick(centred, 129);
+    returned.ry = evdev::normalize_stick(centred, 125);
+    CHECK(!gamepad_equal(returned, GamepadState{}));
+    // Default deadzone Off preserves raw axes; the optional radial deadzone still filters noise.
+    application::ControllerInputState raw_state;
+    raw_state.set_live(true);
+    raw_state.update_pad(0, returned, true, "DualSense Wireless Controller", true);
+    std::array<GamepadState, 4> default_pads{};
+    uint8_t default_mask = 1;
+    raw_state.build_stream_state(default_pads, default_mask);
+    CHECK_EQ(default_pads[0].rx, returned.rx);
+    CHECK_EQ(default_pads[0].ry, returned.ry);
+    CHECK(raw_state.set_deadzone(4));
+    raw_state.build_stream_state(default_pads, default_mask);
+    CHECK_EQ(default_pads[0].rx, int16_t(0));
+    CHECK_EQ(default_pads[0].ry, int16_t(0));
+    GamepadState filtered = apply_deadzone(returned, 4);
+    CHECK_EQ(filtered.rx, int16_t(0));
+    CHECK_EQ(filtered.ry, int16_t(0));
+    CHECK(gamepad_equal(filtered, GamepadState{}));
     CHECK(evdev::is_fatal_evdev_errno(ENODEV));
     CHECK(evdev::is_fatal_evdev_errno(EBADF));
     CHECK(evdev::is_fatal_evdev_errno(EIO));
@@ -260,22 +292,35 @@ static void test_evdev_axis_mapping() {
     CHECK(!evdev::is_fatal_evdev_errno(EINVAL));
     CHECK(!evdev::is_fatal_evdev_errno(EAGAIN));
 
-    // Stick normalization: exact neutral for both signed and 0..255 centred axes.
-    const evdev::AxisSpec unipolar = evdev::make_axis_spec(0, 255, 128);
-    CHECK_EQ(evdev::normalize_stick(unipolar, 128), int16_t(0));
+    // Stick normalization matches Chromium joydev JS_CORR_BROKEN: center=(min+max)/2 = 127
+    // for 0..255, center+/-flat maps to 0, flat-adjusted slope, clamped endpoints.
+    const evdev::AxisSpec unipolar = evdev::make_axis_spec(0, 255, 127);
+    CHECK_EQ(evdev::normalize_stick(unipolar, 127), int16_t(0));
+    CHECK_EQ(evdev::normalize_stick(unipolar, 128), int16_t(258));
+    CHECK_EQ(evdev::normalize_stick(unipolar, 129), int16_t(516));
     CHECK_EQ(evdev::normalize_stick(unipolar, 255), int16_t(32767));
     CHECK_EQ(evdev::normalize_stick(unipolar, 0), int16_t(-32767));
-    CHECK(evdev::normalize_stick(unipolar, 64) < -15000);
+    CHECK_EQ(evdev::normalize_stick(unipolar, 64), int16_t(-16255));
+    const evdev::AxisSpec flat_axis = evdev::make_axis_spec(0, 255, 127, 15);
+    CHECK_EQ(flat_axis.flat, 15);
+    for (int raw = 112; raw <= 142; raw++)
+        CHECK_EQ(evdev::normalize_stick(flat_axis, raw), int16_t(0));
+    CHECK(evdev::normalize_stick(flat_axis, 111) < 0);
+    CHECK(evdev::normalize_stick(flat_axis, 143) > 0);
+    CHECK_EQ(evdev::normalize_stick(flat_axis, 0), int16_t(-32767));
+    CHECK_EQ(evdev::normalize_stick(flat_axis, 255), int16_t(32767));
     const evdev::AxisSpec signed_axis = evdev::make_axis_spec(-32768, 32767, 0);
     CHECK_EQ(evdev::normalize_stick(signed_axis, 0), int16_t(0));
     CHECK_EQ(evdev::normalize_stick(signed_axis, 32767), int16_t(32767));
     CHECK_EQ(evdev::normalize_stick(signed_axis, -32768), int16_t(-32767));
 
-    // Trigger normalization: rest/held-at-open readings stay neutral, noise below release zone is 0.
+    // Trigger normalization matches official Gamepad API AxisToButton*(65535): no custom
+    // release zone, truncating linear rest..maximum mapping, rest stays 0.
     const evdev::AxisSpec trigger = evdev::make_axis_spec(0, 255, 0);
     CHECK_EQ(evdev::normalize_trigger(trigger, 0), uint16_t(0));
-    CHECK_EQ(evdev::normalize_trigger(trigger, 2), uint16_t(0));
-    CHECK(evdev::normalize_trigger(trigger, 20) > 0);
+    CHECK_EQ(evdev::normalize_trigger(trigger, 1), uint16_t(257));
+    CHECK_EQ(evdev::normalize_trigger(trigger, 2), uint16_t(514));
+    CHECK_EQ(evdev::normalize_trigger(trigger, 20), uint16_t(5140));
     CHECK_EQ(evdev::normalize_trigger(trigger, 255), uint16_t(65535));
     const evdev::AxisSpec held_trigger = evdev::make_axis_spec(0, 255, 180);
     CHECK_EQ(held_trigger.rest, 0);
@@ -1165,7 +1210,7 @@ static void test_legacy_input_transport() {
 
     // Changed state sends only the changed pad immediately; idle ticks stay quiet (no heartbeat).
     GamepadState p = pad_with_buttons(GamepadButton::kA);
-    p.lx = 1234;
+    p.lx = 5000;  // > 0.1 normalized so the official idle settle does not add a frame here
     pads[0] = p;
     transport.set_input(pads, 1);
     transport.tick(200000);
@@ -1173,7 +1218,7 @@ static void test_legacy_input_transport() {
     const auto changed = fake.last(InputChannel::Input);
     CHECK_EQ(rd32(changed, 2), 3u);
     CHECK_EQ(rd16(changed, 16), uint16_t(GamepadButton::kA));
-    CHECK_EQ(static_cast<int16_t>(rd16(changed, 18)), int16_t(1234));
+    CHECK_EQ(static_cast<int16_t>(rd16(changed, 18)), int16_t(5000));
     CHECK_EQ(transport.next_wake_us(200000), InputTransport::kNoDeadline);
     transport.tick(210000);
     CHECK_EQ(fake.count(InputChannel::Input), 3u);
@@ -1780,13 +1825,13 @@ static void test_legacy_edge_queue() {
     CHECK_EQ(fake.count(InputChannel::Input), 4u);
 
     // Analog-only updates between wakes still coalesce to the newest snapshot.
-    pads[0].lx = 1000;
+    pads[0].lx = 5000;
     transport.set_input(pads, 1, 210000);
-    pads[0].lx = 2000;
+    pads[0].lx = 6000;
     transport.set_input(pads, 1, 211000);
     transport.tick(300000);
     CHECK_EQ(fake.count(InputChannel::Input), 5u);
-    CHECK_EQ(static_cast<int16_t>(rd16(fake.last(InputChannel::Input), 18)), int16_t(2000));
+    CHECK_EQ(static_cast<int16_t>(rd16(fake.last(InputChannel::Input), 18)), int16_t(6000));
     CHECK_EQ(transport.next_wake_us(300000), InputTransport::kNoDeadline);
 }
 
@@ -2643,10 +2688,10 @@ static void test_repeated_dpad_burst_transports() {
 
 
 static void test_deadzone_handoff_and_v2_immediate_changes() {
-    // DualSense/generic 0..255 centre values: center is exact 0 and small return noise is
-    // inside the default 4% radial deadzone; a deflected stick returns to exact neutral.
-    const evdev::AxisSpec centred = evdev::make_axis_spec(0, 255, 128);
-    CHECK_EQ(evdev::normalize_stick(centred, 128), int16_t(0));
+    // DualSense/generic 0..255 centre is joydev 127; raw 130/126 small return noise is filtered
+    // only by the optional radial deadzone, not by the default Off setting.
+    const evdev::AxisSpec centred = evdev::make_axis_spec(0, 255, 127);
+    CHECK_EQ(evdev::normalize_stick(centred, 127), int16_t(0));
     GamepadState neutral;
     GamepadState returned;
     returned.rx = evdev::normalize_stick(centred, 130);
@@ -3062,12 +3107,168 @@ static void test_evdev_scan_cache_and_input_port_sink() {
     CHECK_EQ(port.pads[0].buttons, uint16_t(GamepadButton::kA));
 }
 
+static void test_v2_ack_floor_retires_through_frame() {
+    FakeSend fake;
+    InputTransportConfig cfg;
+    cfg.modern = true;
+    cfg.version = 10;
+    cfg.reliable_version = 10;
+    InputTransport transport(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
+    GamepadState pads[4] = {};
+    transport.set_ready(true, all_channels());
+    transport.tick(1000);
+    transport.tick(1000 + InputTransport::kMetadataSettleUs);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 1u);
+    CHECK(transport.acknowledge(1u));
+
+    pads[0] = pad_with_buttons(GamepadButton::kA);
+    transport.set_input(pads, 1);
+    transport.tick(2000000);
+    pads[0] = pad_with_buttons(GamepadButton::kA | GamepadButton::kB);
+    transport.set_input(pads, 1);
+    transport.tick(2001000);
+    pads[0] = pad_with_buttons(GamepadButton::kA | GamepadButton::kB | GamepadButton::kX);
+    transport.set_input(pads, 1);
+    transport.tick(2002000);
+    CHECK_EQ(fake.count(InputChannel::UnreliableInput), 4u);
+    CHECK_EQ(rd32(fake.last(InputChannel::UnreliableInput), 14), 4u);
+
+    // Official ack floor: acking frame 3 retires frames 2 and 3, leaves 4 pending; late 2 is ignored.
+    CHECK(transport.acknowledge(3u));
+    CHECK(!transport.acknowledge(2u));
+    CHECK(!transport.acknowledge(99u));
+    CHECK(transport.modern_pending_unacked());
+    CHECK_EQ(transport.modern_pending_frame_id(), 4u);
+    CHECK(transport.acknowledge(4u));
+    CHECK(!transport.modern_pending_unacked());
+    CHECK_EQ(transport.stats().reports_acked, uint64_t(3));
+}
+
+static void test_physicality_idle_settle_v2_and_legacy() {
+    const uint32_t left_bits = (1u << 18) | (1u << 19);
+    const uint32_t right_bits = (1u << 20) | (1u << 21);
+    const uint32_t a_bit = 1u << 12;
+
+    // V2: a small stick sample sets both axis bits on the fresh frame; after the idle settle
+    // deadline one frame clears them while axes and transition counters stay unchanged.
+    {
+        FakeSend fake;
+        InputTransportConfig cfg;
+        cfg.modern = true;
+        cfg.version = 10;
+        cfg.reliable_version = 10;
+        InputTransport transport(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
+        GamepadState pads[4] = {};
+        transport.set_ready(true, all_channels());
+        transport.tick(1000);
+        transport.tick(1000 + InputTransport::kMetadataSettleUs);
+        CHECK(transport.acknowledge(1u));
+
+        GamepadState small;
+        small.rx = 1000;  // ~0.031 normalized: fresh physicality sets bits, settle threshold clears
+        pads[0] = small;
+        transport.set_input(pads, 1);
+        const int64_t t = 2000000;
+        transport.tick(t);
+        CHECK_EQ(fake.count(InputChannel::UnreliableInput), 2u);
+        const auto fresh = fake.last(InputChannel::UnreliableInput);
+        CHECK_EQ(rd32(fresh, 14), 2u);
+        CHECK_EQ(rd32(fresh, 48), right_bits);
+        CHECK_EQ(static_cast<int16_t>(rd16(fresh, 44)), int16_t(1000));
+        CHECK(transport.acknowledge(2u));
+        CHECK_EQ(transport.next_wake_us(t), t + InputTransport::kPhysicalitySettleUs);
+
+        transport.tick(t + InputTransport::kPhysicalitySettleUs - 1);
+        CHECK_EQ(fake.count(InputChannel::UnreliableInput), 2u);
+        transport.tick(t + InputTransport::kPhysicalitySettleUs);
+        CHECK_EQ(fake.count(InputChannel::UnreliableInput), 3u);
+        const auto settled = fake.last(InputChannel::UnreliableInput);
+        CHECK_EQ(rd32(settled, 14), 3u);
+        CHECK_EQ(rd32(settled, 48), uint32_t(0));
+        CHECK_EQ(static_cast<int16_t>(rd16(settled, 44)), int16_t(1000));
+        for (int c = 0; c < 16; c++) CHECK_EQ(settled[20 + c], uint8_t(0));
+        CHECK(transport.acknowledge(3u));
+        CHECK_EQ(transport.next_wake_us(t + InputTransport::kPhysicalitySettleUs), InputTransport::kNoDeadline);
+
+        // Large stick magnitude > 0.1: settled physicality matches fresh, so no extra frame.
+        GamepadState large;
+        large.lx = 10000;
+        pads[0] = large;
+        transport.set_input(pads, 1);
+        const int64_t t2 = 3000000;
+        transport.tick(t2);
+        CHECK_EQ(fake.count(InputChannel::UnreliableInput), 4u);
+        CHECK_EQ(rd32(fake.last(InputChannel::UnreliableInput), 48), left_bits);
+        CHECK(transport.acknowledge(4u));
+        CHECK_EQ(transport.next_wake_us(t2), InputTransport::kNoDeadline);
+        transport.tick(t2 + InputTransport::kPhysicalitySettleUs);
+        CHECK_EQ(fake.count(InputChannel::UnreliableInput), 4u);
+
+        // Held button + small stick: settle clears only the stick bits, keeps button physicality.
+        GamepadState held;
+        held.buttons = GamepadButton::kA;
+        held.rx = 1000;
+        pads[0] = held;
+        transport.set_input(pads, 1);
+        const int64_t t3 = 4000000;
+        transport.tick(t3);
+        CHECK_EQ(fake.count(InputChannel::UnreliableInput), 5u);
+        CHECK_EQ(rd32(fake.last(InputChannel::UnreliableInput), 48), a_bit | right_bits);
+        CHECK(transport.acknowledge(5u));
+        CHECK_EQ(transport.next_wake_us(t3), t3 + InputTransport::kPhysicalitySettleUs);
+        transport.tick(t3 + InputTransport::kPhysicalitySettleUs);
+        CHECK_EQ(fake.count(InputChannel::UnreliableInput), 6u);
+        const auto held_settled = fake.last(InputChannel::UnreliableInput);
+        CHECK_EQ(rd32(held_settled, 14), 6u);
+        CHECK_EQ(rd32(held_settled, 48), a_bit);
+        CHECK_EQ(held_settled[20 + 12], uint8_t(1));  // A transition counter unchanged
+        CHECK(transport.acknowledge(6u));
+    }
+
+    // Legacy: same settle emits one ordered snapshot with cleared physicality, axes retained.
+    {
+        FakeSend fake;
+        InputTransportConfig cfg;
+        cfg.modern = false;
+        cfg.version = 10;
+        InputTransport transport(cfg, [&](InputChannel ch, const uint8_t *d, size_t n) { return fake(ch, d, n); });
+        GamepadState pads[4] = {};
+        transport.set_ready(true, channel_set(true, true, false, false));
+        transport.tick(100000);
+        CHECK_EQ(fake.count(InputChannel::Input), 2u);  // metadata + initial full state
+
+        GamepadState small;
+        small.rx = 1000;
+        pads[0] = small;
+        transport.set_input(pads, 1);
+        const int64_t t = 200000;
+        transport.tick(t);
+        CHECK_EQ(fake.count(InputChannel::Input), 3u);
+        const auto fresh = fake.last(InputChannel::Input);
+        CHECK_EQ(static_cast<int16_t>(rd16(fresh, 22)), int16_t(1000));
+        CHECK_EQ(rd32(fresh, 30), right_bits);
+        CHECK_EQ(transport.next_wake_us(t), t + InputTransport::kPhysicalitySettleUs);
+
+        transport.tick(t + InputTransport::kPhysicalitySettleUs - 1);
+        CHECK_EQ(fake.count(InputChannel::Input), 3u);
+        transport.tick(t + InputTransport::kPhysicalitySettleUs);
+        CHECK_EQ(fake.count(InputChannel::Input), 4u);
+        const auto settled = fake.last(InputChannel::Input);
+        CHECK_EQ(static_cast<int16_t>(rd16(settled, 22)), int16_t(1000));
+        CHECK_EQ(rd32(settled, 30), uint32_t(0));
+        CHECK_EQ(transport.next_wake_us(t + InputTransport::kPhysicalitySettleUs),
+                 InputTransport::kNoDeadline);
+    }
+}
+
 int main() {
     test_evdev_axis_mapping();
     test_controller_input_state_and_router();
     test_v2_aggregation_and_local_coop_policy();
     test_input_mode_and_legacy_codec();
     test_modern_input_transport();
+    test_v2_ack_floor_retires_through_frame();
+    test_physicality_idle_settle_v2_and_legacy();
     test_fast_press_release_transition_counters();
     test_v2_aggregated_transport_frames();
     test_legacy_input_transport();

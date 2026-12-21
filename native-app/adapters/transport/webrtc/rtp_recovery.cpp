@@ -324,8 +324,9 @@ bool RtpRecovery::release_in_order_locked(clock_type::time_point now, const appl
 
 // Media-silence watchdog: no incoming packet vector exists here to hand released packets to
 // the depacketizer. Retry NACKs while the gap is still within its wait window; when the next
-// gap expires (or memory is over bound), discard the stale reorder state, reset ordering and
-// request a fresh IDR. Bounded by missing_ (<= max_missing_packets).
+// missing sequence expires (or memory is over bound), skip only that gap and keep later buffered
+// packets and ordering intact for the next incoming call, then request a fresh IDR. Bounded by
+// missing_ (<= max_missing_packets) and buffer_ (<= max_queue_packets).
 void RtpRecovery::tick_locked(int64_t now_ms, const rtc::message_callback &send) {
     if (!send || paused_ || !started_ || missing_.empty()) return;
     const auto now = clock_type::time_point(std::chrono::milliseconds(now_ms));
@@ -336,22 +337,29 @@ void RtpRecovery::tick_locked(int64_t now_ms, const rtc::message_callback &send)
         std::sort(to_nack.begin(), to_nack.end());
         send_nack(to_nack, send);
     }
-    auto miss = missing_.find(next_);
-    if (miss == missing_.end()) return;
     const auto max_wait = std::chrono::milliseconds(wait.max_wait_ms);
-    const bool over_memory = buffer_.size() > config_.max_queue_packets ||
-                             missing_.size() > config_.max_missing_packets;
-    if (!over_memory && now - miss->second.first < max_wait) return;
-    start_hold_locked(next_, miss->second.first);
-    finish_hold_locked(now, hold_end_reason(miss->second, wait, over_memory));
-    stats_.lost += missing_.size();
-    buffer_.clear();
-    missing_.clear();
-    started_ = false;
-    next_ = 0;
-    highest_ = -1;
-    send_pli(send, now);
-    if (on_loss_) on_loss_();
+    bool gave_up = false;
+    while (true) {
+        auto miss = missing_.find(next_);
+        if (miss == missing_.end()) {
+            if (!buffer_.empty() && next_ < buffer_.begin()->first) next_ = buffer_.begin()->first;
+            break;
+        }
+        const bool over_memory = buffer_.size() > config_.max_queue_packets ||
+                                 missing_.size() > config_.max_missing_packets;
+        if (!over_memory && now - miss->second.first < max_wait) break;
+        start_hold_locked(next_, miss->second.first);
+        finish_hold_locked(now, hold_end_reason(miss->second, wait, over_memory));
+        missing_.erase(miss);
+        stats_.lost++;
+        gave_up = true;
+        next_++;
+        if (buffer_.count(next_)) break;  // cannot emit here; next incoming releases in order
+    }
+    if (gave_up) {
+        send_pli(send, now);
+        if (on_loss_) on_loss_();
+    }
 }
 
 void RtpRecovery::incoming(rtc::message_vector &messages, const rtc::message_callback &send) {

@@ -135,7 +135,8 @@ void test_silence_watchdog_retries_and_expires() {
     CHECK(next >= now_ms + 25);
     CHECK(next <= now_ms + 60);
 
-    // max_nacks reached: no more NACKs; expiry clears ordering state, drops the gap and PLIs.
+    // max_nacks reached: no more NACKs; expiry skips only the expired gap, keeps the later
+    // buffered packet for the next incoming call, and sends one rate-limited PLI.
     recovery.tick(now_ms + 70);
     CHECK_EQ(recovery.stats().nacks.load(), uint64_t(2));
     CHECK_EQ(recovery.stats().plis.load(), uint64_t(1));
@@ -144,7 +145,7 @@ void test_silence_watchdog_retries_and_expires() {
     CHECK_EQ(losses, 1);
     CHECK_EQ(recovery.next_deadline_ms(now_ms + 70), int64_t(-1));
     const RecoverySnapshot snap = recovery.snapshot(now_ms + 70);
-    CHECK_EQ(snap.reorder_buffer, uint32_t(0));
+    CHECK_EQ(snap.reorder_buffer, uint32_t(1));  // later packet retained, not cleared
     CHECK_EQ(snap.pending_missing, uint32_t(0));
     CHECK_EQ(snap.holds.holds, uint64_t(1));
     CHECK_EQ(snap.holds.recovered, uint64_t(0));
@@ -449,6 +450,114 @@ void test_reordering_rtx_and_wrap() {
     }
 }
 
+void test_watchdog_expiry_keeps_later_packets() {
+    using Clock = std::chrono::steady_clock;
+    int64_t fake_ms = 1000;
+    RtpRecovery::Config cfg;
+    cfg.max_wait = std::chrono::milliseconds(60);
+    cfg.nack_retry = std::chrono::milliseconds(20);
+    cfg.max_nacks = 2;
+    cfg.max_queue_packets = 8;
+    cfg.max_missing_packets = 16;
+    cfg.now_fn = [&fake_ms] { return Clock::time_point(std::chrono::milliseconds(fake_ms)); };
+    RtpRecovery recovery(cfg);
+    int losses = 0;
+    recovery.on_loss([&] { losses++; });
+    SentCapture sent;
+    const rtc::message_callback send = sent.callback();
+
+    fake_ms = 1000;
+    auto first = feed(recovery, send, make_rtp(10, 99));
+    CHECK_EQ(first.size(), 1u);
+    fake_ms = 1010;
+    CHECK(feed(recovery, send, make_rtp(12, 99)).empty());
+    CHECK_EQ(recovery.stats().missing.load(), uint64_t(1));
+    fake_ms = 1075;
+    recovery.tick(1075);
+    CHECK_EQ(recovery.stats().lost.load(), uint64_t(1));
+    CHECK_EQ(recovery.stats().plis.load(), uint64_t(1));
+    CHECK_EQ(losses, 1);
+    const RecoverySnapshot held = recovery.snapshot(1075);
+    CHECK_EQ(held.reorder_buffer, uint32_t(1));  // packet 12 kept
+    CHECK_EQ(held.pending_missing, uint32_t(0));
+    CHECK_EQ(held.holds.holds, uint64_t(1));
+    CHECK_EQ(held.holds.nack_exhausted, uint64_t(1));
+    CHECK_EQ(held.holds.last_hold_ms, 65u);
+
+    // The next incoming packet releases buffered 12 in order together with 13; a late 11 is ignored.
+    fake_ms = 1090;
+    auto released = feed(recovery, send, make_rtp(13, 99));
+    CHECK_EQ(released.size(), 2u);
+    CHECK_EQ(rtp_seq(released[0]), 12u);
+    CHECK_EQ(rtp_seq(released[1]), 13u);
+    CHECK_EQ(recovery.stats().packets.load(), uint64_t(3));
+    CHECK_EQ(recovery.stats().lost.load(), uint64_t(1));
+    CHECK_EQ(recovery.stats().plis.load(), uint64_t(1));  // 200 ms rate limit suppresses duplicate
+    CHECK_EQ(losses, 1);
+    CHECK_EQ(recovery.next_deadline_ms(1090), int64_t(-1));
+    fake_ms = 1095;
+    CHECK(feed(recovery, send, make_rtp(11, 99)).empty());
+    CHECK_EQ(recovery.stats().packets.load(), uint64_t(3));
+
+    // Ordering continues cleanly after the skip: a new gap recovers normally.
+    fake_ms = 1100;
+    CHECK(feed(recovery, send, make_rtp(15, 99)).empty());
+    CHECK_EQ(recovery.stats().missing.load(), uint64_t(2));
+    CHECK_EQ(recovery.snapshot(1100).pending_missing, uint32_t(1));
+    fake_ms = 1110;
+    auto next = feed(recovery, send, make_rtp(14, 99));
+    CHECK_EQ(next.size(), 2u);
+    CHECK_EQ(rtp_seq(next[0]), 14u);
+    CHECK_EQ(rtp_seq(next[1]), 15u);
+    CHECK_EQ(recovery.stats().recovered.load(), uint64_t(1));
+    CHECK_EQ(recovery.stats().lost.load(), uint64_t(1));
+}
+
+void test_bounded_nack_retries_and_expiry() {
+    using Clock = std::chrono::steady_clock;
+    int64_t fake_ms = 1000;
+    RtpRecovery::Config cfg;
+    cfg.max_wait = std::chrono::milliseconds(300);
+    cfg.nack_retry = std::chrono::milliseconds(20);  // keep default max_nacks = 10
+    cfg.max_queue_packets = 8;
+    cfg.max_missing_packets = 16;
+    cfg.now_fn = [&fake_ms] { return Clock::time_point(std::chrono::milliseconds(fake_ms)); };
+    RtpRecovery recovery(cfg);
+    int losses = 0;
+    recovery.on_loss([&] { losses++; });
+    SentCapture sent;
+    const rtc::message_callback send = sent.callback();
+
+    fake_ms = 1000;
+    feed(recovery, send, make_rtp(10, 99));
+    fake_ms = 1010;
+    CHECK(feed(recovery, send, make_rtp(12, 99)).empty());
+    CHECK_EQ(recovery.stats().nacks.load(), uint64_t(1));  // immediate NACK
+    for (int step = 1; step <= 12; step++) {
+        fake_ms = 1010 + static_cast<int64_t>(step) * 20;
+        recovery.tick(fake_ms);
+        const uint64_t expected = static_cast<uint64_t>(step + 1 <= 10 ? step + 1 : 10);
+        CHECK_EQ(recovery.stats().nacks.load(), expected);
+        CHECK_EQ(recovery.stats().plis.load(), uint64_t(0));
+        CHECK_EQ(recovery.stats().lost.load(), uint64_t(0));
+    }
+    CHECK_EQ(sent.count_rtcp(205), size_t(10));
+    CHECK_EQ(losses, 0);
+
+    fake_ms = 1310;  // 300 ms after the gap opened
+    recovery.tick(fake_ms);
+    CHECK_EQ(recovery.stats().nacks.load(), uint64_t(10));
+    CHECK_EQ(recovery.stats().plis.load(), uint64_t(1));
+    CHECK_EQ(recovery.stats().lost.load(), uint64_t(1));
+    CHECK_EQ(sent.count_rtcp(206), size_t(1));
+    CHECK_EQ(losses, 1);
+    const RecoverySnapshot snap = recovery.snapshot(1310);
+    CHECK_EQ(snap.holds.holds, uint64_t(1));
+    CHECK_EQ(snap.holds.nack_exhausted, uint64_t(1));
+    CHECK_EQ(snap.holds.last_hold_ms, 300u);
+    CHECK_EQ(snap.reorder_buffer, uint32_t(1));
+}
+
 }  // namespace
 
 int main() {
@@ -456,6 +565,8 @@ int main() {
     test_watchdog_respects_max_nacks_and_pause();
     test_recovery_hold_metrics();
     test_reordering_rtx_and_wrap();
+    test_watchdog_expiry_keeps_later_packets();
+    test_bounded_nack_retries_and_expiry();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

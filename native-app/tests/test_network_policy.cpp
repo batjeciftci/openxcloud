@@ -282,6 +282,7 @@ static void test_recovery_timing() {
     CHECK_EQ(rt.max_wait_ms, 180u);
     CHECK_EQ(rt.nack_retry_ms, 100u);
     CHECK_EQ(rt.max_nacks, 4);
+    CHECK_EQ(recovery_timing(20, 0).max_nacks, 10);
     CHECK_EQ(recovery_timing(20, 0, 0).max_nacks, 1);
 }
 

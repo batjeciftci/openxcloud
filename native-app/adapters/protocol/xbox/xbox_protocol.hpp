@@ -53,6 +53,7 @@ std::string trim_trailing_slashes(std::string s);
 std::string resolve_session_url(const std::string &base_uri, const std::string &session_path,
                                 const std::string &transfer_uri, const std::string &suffix);
 std::string patch_sdp_video_bitrate(const std::string &sdp, unsigned kbps);
+std::string ensure_rtx_ssrc_lines(const std::string &sdp);
 std::string parse_h264_info(const std::string &sdp);
 std::string message_envelope(const std::string &target, const nlohmann::json &content);
 std::string candidate_endpoint(const std::string &candidate);
@@ -134,8 +135,10 @@ struct SdpAnswer {
 };
 SdpAnswer parse_sdp_answer(const nlohmann::json &answer);
 
-// Shared Xbox physicality bitmask for legacy and V2 gamepad input reports.
-uint32_t gamepad_physicality(const GamepadState &state);
+// Shared Xbox physicality bitmask for legacy and V2 gamepad input reports. Stick axis bits are
+// set for each thumb when its normalized hypot exceeds stick_threshold (official fresh sample 0,
+// idle settle 0.1); both bits of a stick are set together.
+uint32_t gamepad_physicality(const GamepadState &state, double stick_threshold = 0.0);
 
 // Modern V2 input transport: transition-counted frames on the unreliable channel plus one
 // reliable metadata packet. Tracks per-pad transition counters and physicality across frames.
@@ -155,10 +158,13 @@ struct ModernInputFrame {
 struct ModernGamepadSlot {
     bool attached = false;
     GamepadState state;
+    uint32_t physicality = 0;
     uint8_t transition_counters[16] = {};
     void attach();
     void detach();
     bool record(const GamepadState &next);
+    bool settle_physicality();  // official idle settle h(state, 0.1); true when bits changed
+    bool needs_physicality_settle() const;
     ModernInputPad snapshot(uint8_t index) const;
 };
 std::vector<uint8_t> make_modern_input_client_metadata(int version, uint32_t input_token, double timestamp_ms);
@@ -176,8 +182,10 @@ InputModeSelection select_input_mode(int input_version, int unreliable_version, 
                                      bool allow_modern = true);
 
 struct LegacyGamepadEntry {
+    static constexpr uint32_t kAutoPhysicality = 0xFFFFFFFFu;
     uint8_t index = 0;
     GamepadState state;
+    uint32_t physicality = kAutoPhysicality;  // explicit settled physicality, else computed from state
 };
 // Legacy v1 input channel: 1/2-byte flags + shared input token + timestamp (v>=7), then only the
 // supplied changed gamepads (23 bytes each for v>=2, 15 for v1).

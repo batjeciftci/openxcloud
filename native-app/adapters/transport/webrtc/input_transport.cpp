@@ -82,6 +82,8 @@ void InputTransport::reset_modern_state() {
     pending_since_us_ = 0;
     pending_change_us_ = 0;
     latest_frame_change_us_ = 0;
+    reset_physicality_settle_schedule();
+    input_changed_since_settle_ = true;
     clear_pending_frames();
 }
 
@@ -91,7 +93,15 @@ void InputTransport::reset_legacy_cache() {
     report_retry_at_us_ = 0;
     pending_change_us_ = 0;
     for (auto &pad : legacy_last_sent_) pad = {};
+    for (auto &phys : legacy_last_sent_phys_) phys = 0;
     legacy_queue_.clear();
+    reset_physicality_settle_schedule();
+    input_changed_since_settle_ = true;
+}
+
+void InputTransport::reset_physicality_settle_schedule() {
+    physicality_settle_scheduled_ = false;
+    physicality_settle_at_us_ = 0;
 }
 
 void InputTransport::set_ready(bool handshake_done, const InputTransportChannels &channels,
@@ -178,6 +188,8 @@ bool InputTransport::input_state_changed(const GamepadState pads[4], uint8_t mas
 void InputTransport::set_input(const GamepadState pads[4], uint8_t mask, int64_t captured_us) {
     if (!input_state_changed(pads, mask)) return;
     normalize_input(pads, mask);
+    input_changed_since_settle_ = true;
+    reset_physicality_settle_schedule();
     if (config_.modern) {
         if (modern_trackable()) {
             if (pending_change_us_ == 0 && captured_us > 0) pending_change_us_ = captured_us;
@@ -206,16 +218,73 @@ void InputTransport::enqueue_legacy_state(const GamepadState pads[4], uint8_t ma
     LegacyQueuedState next;
     next.mask = mask;
     next.captured_us = captured_us;
-    for (int i = 0; i < 4; i++)
-        next.pads[i] = (mask & (1u << i)) ? pads[i] : GamepadState{};
+    for (int i = 0; i < 4; i++) {
+        if (mask & (1u << i)) {
+            next.pads[i] = pads[i];
+            next.physicality[i] = gamepad_physicality(pads[i]);
+        }
+    }
+    push_legacy_state(std::move(next));
+}
+
+void InputTransport::push_legacy_state(LegacyQueuedState next) {
     if (!legacy_queue_.empty() && same_legacy_edge_key(legacy_queue_.back(), next.pads, next.mask)) {
         LegacyQueuedState &tail = legacy_queue_.back();
-        if (tail.captured_us == 0) tail.captured_us = captured_us;
-        for (int i = 0; i < 4; i++) tail.pads[i] = next.pads[i];
+        if (tail.captured_us == 0) tail.captured_us = next.captured_us;
+        for (int i = 0; i < 4; i++) {
+            tail.pads[i] = next.pads[i];
+            tail.physicality[i] = next.physicality[i];
+        }
         return;
     }
     if (legacy_queue_.size() >= kMaxLegacyQueue) legacy_queue_.pop_front();
-    legacy_queue_.push_back(next);
+    legacy_queue_.push_back(std::move(next));
+}
+
+void InputTransport::maybe_schedule_modern_settle(int64_t now_us) {
+    if (!input_changed_since_settle_) return;
+    bool needs = false;
+    for (const auto &slot : slots_) {
+        if (slot.needs_physicality_settle()) {
+            needs = true;
+            break;
+        }
+    }
+    input_changed_since_settle_ = false;
+    if (!needs) return;
+    physicality_settle_scheduled_ = true;
+    physicality_settle_at_us_ = now_us + kPhysicalitySettleUs;
+}
+
+void InputTransport::maybe_schedule_legacy_settle(int64_t now_us) {
+    if (!input_changed_since_settle_) return;
+    bool needs = false;
+    for (int i = 0; i < 4; i++) {
+        if (!(input_mask_ & (1u << i))) continue;
+        const GamepadState &p = pads_[i];
+        if (gamepad_physicality(p, 0.1) != gamepad_physicality(p)) {
+            needs = true;
+            break;
+        }
+    }
+    input_changed_since_settle_ = false;
+    if (!needs) return;
+    physicality_settle_scheduled_ = true;
+    physicality_settle_at_us_ = now_us + kPhysicalitySettleUs;
+}
+
+void InputTransport::apply_legacy_settle() {
+    LegacyQueuedState settled;
+    settled.mask = input_mask_;
+    bool changed = false;
+    for (int i = 0; i < 4; i++) {
+        if (!(input_mask_ & (1u << i))) continue;
+        settled.pads[i] = pads_[i];
+        settled.physicality[i] = gamepad_physicality(pads_[i], 0.1);
+        if (settled.physicality[i] != gamepad_physicality(pads_[i])) changed = true;
+    }
+    if (!changed) return;
+    push_legacy_state(std::move(settled));
 }
 
 void InputTransport::sync_modern_slots() {
@@ -351,6 +420,15 @@ void InputTransport::tick(int64_t now_us) {
         }
         if (!handshake_done_ || !channels_.unreliable_input || !media_ready_) return;
         if (metadata_sent_us_ > 0 && now_us < metadata_sent_us_ + kMetadataSettleUs) return;
+        if (physicality_settle_scheduled_ && now_us >= physicality_settle_at_us_) {
+            physicality_settle_scheduled_ = false;
+            physicality_settle_at_us_ = 0;
+            input_changed_since_settle_ = false;
+            bool changed = false;
+            for (auto &slot : slots_)
+                if (slot.settle_physicality()) changed = true;
+            if (changed) modern_dirty_ = true;
+        }
         if (channels_.control) {
             uint8_t diff = 0;
             if (registration_diff(diff) && !flush_registration(now_us)) return;
@@ -389,6 +467,7 @@ void InputTransport::tick(int64_t now_us) {
             last_sent_us_ = now_us;
             report_retry_at_us_ = 0;
             if (pending_since_us_ == 0) pending_since_us_ = now_us;
+            maybe_schedule_modern_settle(now_us);
         } else {
             report_retry_at_us_ = now_us + kClosedRetryUs;
         }
@@ -422,6 +501,17 @@ void InputTransport::tick(int64_t now_us) {
         if (registration_diff(diff) && !flush_registration(now_us)) return;
     }
 
+    if (physicality_settle_scheduled_ && now_us >= physicality_settle_at_us_) {
+        if (!legacy_queue_.empty()) {
+            physicality_settle_at_us_ = now_us + kPhysicalitySettleUs;
+        } else {
+            physicality_settle_scheduled_ = false;
+            physicality_settle_at_us_ = 0;
+            input_changed_since_settle_ = false;
+            apply_legacy_settle();
+        }
+    }
+
     if (report_retry_at_us_ != 0 && now_us < report_retry_at_us_) return;
 
     // Drain queued snapshots in arrival order on the ordered reliable channel. Discrete edges
@@ -436,7 +526,8 @@ void InputTransport::tick(int64_t now_us) {
                 const uint8_t bit = static_cast<uint8_t>(1u << i);
                 if (!(candidate.mask & bit)) continue;
                 if (!(legacy_last_sent_mask_ & bit) ||
-                    !gamepad_equal(legacy_last_sent_[i], candidate.pads[i]))
+                    !gamepad_equal(legacy_last_sent_[i], candidate.pads[i]) ||
+                    legacy_last_sent_phys_[i] != candidate.physicality[i])
                     wire_change = true;
             }
             if (wire_change) {
@@ -457,13 +548,14 @@ void InputTransport::tick(int64_t now_us) {
                 const uint8_t bit = static_cast<uint8_t>(1u << i);
                 if (!(selected.mask & bit)) continue;
                 if (!(legacy_last_sent_mask_ & bit) ||
-                    !gamepad_equal(legacy_last_sent_[i], selected.pads[i]))
-                    entries[count++] = {static_cast<uint8_t>(i), selected.pads[i]};
+                    !gamepad_equal(legacy_last_sent_[i], selected.pads[i]) ||
+                    legacy_last_sent_phys_[i] != selected.physicality[i])
+                    entries[count++] = {static_cast<uint8_t>(i), selected.pads[i], selected.physicality[i]};
             }
         } else {
             for (int i = 0; i < 4; i++) {
                 if (!(input_mask_ & (1u << i))) continue;
-                entries[count++] = {static_cast<uint8_t>(i), pads_[i]};
+                entries[count++] = {static_cast<uint8_t>(i), pads_[i], gamepad_physicality(pads_[i])};
             }
         }
         if (count == 0) break;
@@ -483,13 +575,17 @@ void InputTransport::tick(int64_t now_us) {
             }
             legacy_have_sent_ = true;
             report_retry_at_us_ = 0;
-            for (size_t i = 0; i < count; i++)
+            for (size_t i = 0; i < count; i++) {
                 legacy_last_sent_[entries[i].index] = entries[i].state;
+                legacy_last_sent_phys_[entries[i].index] = entries[i].physicality;
+            }
             continue;
         }
         report_retry_at_us_ = now_us + kClosedRetryUs;
         return;
     }
+    if (input_changed_since_settle_ && legacy_queue_.empty())
+        maybe_schedule_legacy_settle(now_us);
 }
 
 int64_t InputTransport::next_wake_us(int64_t now_us) const {
@@ -508,6 +604,11 @@ int64_t InputTransport::next_wake_us(int64_t now_us) const {
         if (!handshake_done_ || !channels_.unreliable_input || !media_ready_) return best;
         const int64_t report_ready_us =
             metadata_sent_us_ > 0 ? std::max(now_us, metadata_sent_us_ + kMetadataSettleUs) : now_us;
+        if (physicality_settle_scheduled_) {
+            int64_t due = std::max(now_us, physicality_settle_at_us_);
+            if (due < report_ready_us) due = report_ready_us;
+            consider(due);
+        }
         if (channels_.control) {
             uint8_t diff = 0;
             if (registration_diff(diff)) {
@@ -544,6 +645,7 @@ int64_t InputTransport::next_wake_us(int64_t now_us) const {
         return best;
     }
     if (!media_ready_) return best;
+    if (physicality_settle_scheduled_) consider(std::max(now_us, physicality_settle_at_us_));
     if (channels_.control) {
         uint8_t diff = 0;
         if (registration_diff(diff)) {
