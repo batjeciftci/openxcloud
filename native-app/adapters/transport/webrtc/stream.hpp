@@ -116,8 +116,8 @@ public:
     void request_keyframe();
     // Paused/background state: gates incoming media/RTCP before RTCP recovery/reception and
     // suppresses keyframe requests, adaptive windows, REMB cap sends and audio decode/feed while
-    // keepalive and the session stay alive. Resume re-applies the current cap once. Live PiP
-    // (picture_in_picture without background) keeps media flowing.
+    // keepalive and the session stay alive. Resume realigns the adaptive window and re-applies
+    // the current cap once. Live PiP (picture_in_picture without background) keeps media flowing.
     void set_background(bool enabled);
     void set_picture_in_picture(bool enabled);
     bool background() const { return pause_control_.paused(); }

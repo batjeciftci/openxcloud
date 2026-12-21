@@ -214,36 +214,55 @@ static void test_stream_pause_control() {
     CHECK(!control.paused());
     CHECK(control.media_allowed());
     CHECK(!control.cap_reapply_pending());
+    CHECK(!control.window_reset_pending());
+    CHECK(!control.take_window_reset());
     CHECK(control.set_background(false) == Control::Transition::None);  // repeated active state
     CHECK(!control.take_cap_reapply());
+    CHECK(!control.take_window_reset());
     CHECK(control.set_background(true) == Control::Transition::Paused);
     CHECK(control.paused());
     CHECK(!control.media_allowed());  // paused gate drops incoming RTP/RTCP
     CHECK(!control.cap_reapply_pending());
     CHECK(!control.take_cap_reapply());  // no REMB cap work while paused
+    CHECK(!control.window_reset_pending());
+    CHECK(!control.take_window_reset());  // no metrics reset work while paused
     CHECK(control.set_background(true) == Control::Transition::None);
     CHECK(control.set_background(false) == Control::Transition::Resumed);
     CHECK(control.media_allowed());
     CHECK(control.cap_reapply_pending());
+    CHECK(control.window_reset_pending());
     CHECK(control.take_cap_reapply());  // resume re-applies the cap exactly once
+    CHECK(control.take_window_reset());  // resume realigns the metrics window exactly once
     CHECK(!control.cap_reapply_pending());
+    CHECK(!control.window_reset_pending());
     CHECK(!control.take_cap_reapply());
+    CHECK(!control.take_window_reset());
     CHECK(control.set_background(false) == Control::Transition::None);  // no duplicate resume
     CHECK(!control.cap_reapply_pending());
+    CHECK(!control.window_reset_pending());
     // A cap sent from after_handshake clears a pending resume request.
     CHECK(control.set_background(true) == Control::Transition::Paused);
     CHECK(control.set_background(false) == Control::Transition::Resumed);
     CHECK(control.cap_reapply_pending());
+    CHECK(control.window_reset_pending());
     control.note_cap_sent();
     CHECK(!control.cap_reapply_pending());
     CHECK(!control.take_cap_reapply());
+    CHECK(control.take_window_reset());
+    CHECK(!control.window_reset_pending());
     // Pausing cancels an unapplied resume request; the next resume arms one again.
     CHECK(control.set_background(true) == Control::Transition::Paused);
     CHECK(control.set_background(false) == Control::Transition::Resumed);
     CHECK(control.set_background(true) == Control::Transition::Paused);
     CHECK(!control.cap_reapply_pending());
+    CHECK(!control.window_reset_pending());
+    CHECK(!control.take_window_reset());
     CHECK(control.set_background(false) == Control::Transition::Resumed);
+    CHECK(control.window_reset_pending());
     CHECK(control.take_cap_reapply());
+    CHECK(control.take_window_reset());
+    CHECK(!control.window_reset_pending());
+    CHECK(!control.take_window_reset());
 }
 
 static void test_recovery_timing() {

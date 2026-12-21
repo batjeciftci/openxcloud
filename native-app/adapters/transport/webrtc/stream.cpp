@@ -267,8 +267,10 @@ void Stream::set_picture_in_picture(bool enabled) { picture_in_picture_.store(en
 // Event-driven keyframe servicing, 1 s active-window adaptive REMB updates, cap retries and RTP
 // diagnostics window rotation. Blocking keepalive runs on its own thread so slow HTTP never
 // delays them. Paused/background: adaptive evaluation, diagnostics rotation and cap sends stay
-// idle; resume re-applies the current cap once.
+// idle; resume realigns the window and re-applies the current cap once.
 void Stream::background_loop() {
+    // Align the first window with the RtpRecovery metrics baseline established during setup.
+    if (auto recovery = recovery_shared()) (void)recovery->take_window_metrics(steady_ms());
     auto last_window = std::chrono::steady_clock::now();
     auto keyframe_retry_at = std::chrono::steady_clock::time_point{};
     auto cap_retry_at = std::chrono::steady_clock::time_point{};
@@ -334,14 +336,19 @@ void Stream::background_loop() {
                         keyframe_retry_at = now + 20ms;
                     }
                 }
+                const bool window_reset = pause_control_.window_reset_pending();
                 const bool window_due = now - last_window >= 1s;
                 const bool reapply = pause_control_.cap_reapply_pending();
                 const bool cap_wanted = reapply || cap_send_wanted_.load(std::memory_order_acquire);
-                if (window_due || cap_wanted) {
+                if (window_reset || window_due || cap_wanted) {
                     std::lock_guard<std::mutex> pause_lock(pause_mutex_);
                     if (pause_control_.media_allowed()) {
                         bool cap_changed = false;
-                        if (window_due) {
+                        if (pause_control_.take_window_reset()) {
+                            if (auto recovery = recovery_shared())
+                                (void)recovery->take_window_metrics(steady_ms());
+                            last_window = std::chrono::steady_clock::now();
+                        } else if (window_due) {
                             if (auto recovery = recovery_shared()) {
                                 const WindowMetrics window = recovery->take_window_metrics(steady_ms());
                                 const application::CapDecision decision = network_policy_.observe(window);
