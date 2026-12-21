@@ -98,12 +98,12 @@ void log_stats(ports::TransportPort &transport, ports::MediaSinkPort &sink) {
     const long long video_feed_last_ms = s.video_feed.last_us >= 0 ? s.video_feed.last_us / 1000 : -1;
     const long long audio_feed_last_ms = s.audio_feed.last_us >= 0 ? s.audio_feed.last_us / 1000 : -1;
     LOGD("stats", "input: %s metadata %llu, registration %llu, frames built %llu, sent %llu, acked %llu, "
-                  "retransmits %llu, backpressure %llu; sample->send last/max %lld/%lld ms spikes %llu; "
+                  "retransmits %llu; sample->send last/max %lld/%lld ms spikes %llu; "
                   "ack RTT last/max %lld/%lld ms spikes %llu; pending unacked %u ms%s",
          s.input.modern ? "v2" : "legacy", (unsigned long long) s.input.metadata_sent,
          (unsigned long long) s.input.gamepad_changed_sent, (unsigned long long) s.input.frames_built,
          (unsigned long long) s.input.reports_sent, (unsigned long long) s.input.reports_acked,
-         (unsigned long long) s.input.retransmits, (unsigned long long) s.input.backpressure_skips,
+         (unsigned long long) s.input.retransmits,
          sample_last_ms, (long long) s.input.max_sample_to_send_us / 1000,
          (unsigned long long) s.input.sample_send_spikes, ack_last_ms,
          (long long) s.input.max_ack_rtt_us / 1000, (unsigned long long) s.input.ack_rtt_spikes,

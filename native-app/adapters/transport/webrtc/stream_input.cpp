@@ -107,29 +107,15 @@ InputSendDisposition Stream::send_input_bytes(InputChannel channel, const uint8_
         case InputChannel::ReliableInput: dc = reliable_input_; break;
         case InputChannel::UnreliableInput: dc = unreliable_input_; break;
     }
-    if (!dc || !dc->isOpen() || !data || size == 0) return InputSendDisposition::Closed;
-    // V2 unreliable gamepad reports bypass the client buffer gate to match the official client
-    // (libdatachannel/SCTP queues them); legacy input, reliable metadata and control keep the
-    // bounded queued backlog.
-    if (input_send_backpressured(channel, dc->bufferedAmount(), size))
-        return InputSendDisposition::Backpressured;
-    bool sent = false;
-    try {
-        if (channel == InputChannel::Control) {
-            std::string text(reinterpret_cast<const char *>(data), size);
-            sent = dc->send(std::move(text));
-        } else {
-            rtc::binary bytes(size);
-            memcpy(bytes.data(), data, size);
-            sent = dc->send(std::move(bytes));
-        }
-    } catch (const std::exception &e) {
-        LOGD("input", "Input send failed: %s", e.what());
-        return InputSendDisposition::Closed;
-    }
-    const bool open_after = dc->isOpen();
-    const bool accepted = datachannel_send_accepted(sent, open_after, !open_after, dc->bufferedAmount());
-    return accepted ? InputSendDisposition::Accepted : InputSendDisposition::Closed;
+    if (!dc) return InputSendDisposition::Closed;
+    return send_input_channel_message(
+        channel, *dc, data, size,
+        [](const uint8_t *src, size_t n) { return std::string(reinterpret_cast<const char *>(src), n); },
+        [](const uint8_t *src, size_t n) {
+            rtc::binary bytes(n);
+            if (n) memcpy(bytes.data(), src, n);
+            return bytes;
+        });
 }
 
 void Stream::input_loop() {
@@ -192,8 +178,6 @@ void Stream::input_loop() {
                     control_resolution_retry_us_ = 0;
                     LOGI("input", "Preferred resolution update queued (alias=%s)",
                          options_.resolution_alias.c_str());
-                } else if (disposition == InputSendDisposition::Backpressured) {
-                    control_resolution_retry_us_ = now_us + InputTransport::kBackpressureRetryUs;
                 } else {
                     control_resolution_retry_us_ = now_us + InputTransport::kClosedRetryUs;
                 }
@@ -206,8 +190,6 @@ void Stream::input_loop() {
                     control_bootstrap_.mark_authorization_sent();
                     control_auth_retry_us = 0;
                     LOGI("input", "Control authorization queued");
-                } else if (disposition == InputSendDisposition::Backpressured) {
-                    control_auth_retry_us = now_us + InputTransport::kBackpressureRetryUs;
                 } else {
                     control_auth_retry_us = now_us + InputTransport::kClosedRetryUs;
                 }
@@ -258,7 +240,6 @@ void Stream::input_loop() {
             snapshot.reports_acked = stats.reports_acked;
             snapshot.retransmits = stats.retransmits;
             snapshot.frames_built = stats.frames_built;
-            snapshot.backpressure_skips = stats.backpressure_skips;
             snapshot.last_sample_to_send_us = stats.last_sample_to_send_us;
             snapshot.max_sample_to_send_us = stats.max_sample_to_send_us;
             snapshot.sample_send_spikes = stats.sample_send_spikes;
@@ -271,19 +252,12 @@ void Stream::input_loop() {
             input_stats_ = snapshot;
         }
         if (now_us - last_input_stall_log_us_ >= 1000000) {
-            const bool backpressure = stats.backpressure_skips > logged_input_backpressure_;
             const bool sample_spike = stats.sample_send_spikes > logged_input_sample_spikes_;
             const bool ack_spike = stats.ack_rtt_spikes > logged_input_ack_spikes_;
             const uint64_t dropped_count = dropped_input_samples_.load(std::memory_order_relaxed);
             const bool dropped = dropped_count > logged_dropped_input_samples_;
-            if (backpressure || sample_spike || ack_spike || dropped) {
+            if (sample_spike || ack_spike || dropped) {
                 last_input_stall_log_us_ = now_us;
-                if (backpressure) {
-                    logged_input_backpressure_ = stats.backpressure_skips;
-                    LOGW("input", "Input send backpressure (%llu skips, mode=%s, unacked=%lld ms)",
-                         static_cast<unsigned long long>(stats.backpressure_skips), modern ? "modern" : "legacy",
-                         static_cast<long long>(unacked_ms));
-                }
                 if (sample_spike) {
                     logged_input_sample_spikes_ = stats.sample_send_spikes;
                     LOGW("input",

@@ -8,11 +8,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <exception>
 #include <functional>
 #include <limits>
 
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "core/domain/input.hpp"
+#include "core/ports/log_port.hpp"
 
 namespace xs {
 
@@ -26,9 +28,8 @@ struct InputTransportConfig {
 enum class InputChannel : uint8_t { Input, ReliableInput, UnreliableInput, Control };
 
 enum class InputSendDisposition : uint8_t {
-    Accepted,       // handed to libdatachannel/usrsctp or queued for delivery
-    Backpressured,  // bounded channel queue is above the input cap; retry soon
-    Closed,         // channel missing/closed or send rejected
+    Accepted,  // handed to libdatachannel/usrsctp or queued for delivery
+    Closed,    // channel missing/closed or send rejected
 };
 
 struct InputTransportChannels {
@@ -40,29 +41,39 @@ struct InputTransportChannels {
 
 using InputSendFn = std::function<InputSendDisposition(InputChannel, const uint8_t *, size_t)>;
 
-// Legacy input, reliable metadata and control keep a bounded queued backlog so a long stall
-// coalesces instead of accumulating stale history. V2 unreliable gamepad reports bypass this
-// gate and rely on libdatachannel/SCTP queuing like the official browser client.
-inline constexpr size_t kMaxBufferedInputBytes = 1024;
-inline bool datachannel_send_backpressured(size_t buffered_before, size_t message_size,
-                                           size_t limit = kMaxBufferedInputBytes) {
-    return buffered_before >= limit || message_size > limit - buffered_before;
-}
-
-inline bool input_send_backpressured(InputChannel channel, size_t buffered_before,
-                                     size_t message_size) {
-    return channel != InputChannel::UnreliableInput &&
-           datachannel_send_backpressured(buffered_before, message_size);
-}
-
 // rtc::DataChannel::send(binary) returns false when the message was queued behind a full SCTP
 // send buffer (bufferedAmount grew) or dropped because SCTP is not connected; closed channels
-// throw. A nonzero buffered amount after false identifies the accepted/queued case.
+// throw. A nonzero buffered amount after false identifies the accepted/queued case. Like the
+// official browser client, input sends have no client-side bufferedAmount gate.
 inline bool datachannel_send_accepted(bool send_result, bool channel_open, bool channel_closed,
                                       size_t buffered_after) {
     if (send_result) return true;
     if (channel_closed || !channel_open) return false;
     return buffered_after > 0;
+}
+
+// Hands one message to an open input channel. Matches the official browser client: there is no
+// client-side bufferedAmount gate, queued sends are accepted and libdatachannel/SCTP owns the
+// queue; closed channels, dropped sends and send exceptions return Closed.
+template <typename Channel, typename MakeText, typename MakeBinary>
+InputSendDisposition send_input_channel_message(InputChannel channel, Channel &dc,
+                                                const uint8_t *data, size_t size,
+                                                MakeText &&make_text, MakeBinary &&make_binary) {
+    if (!dc.isOpen() || !data || size == 0) return InputSendDisposition::Closed;
+    bool sent = false;
+    try {
+        if (channel == InputChannel::Control)
+            sent = dc.send(make_text(data, size));
+        else
+            sent = dc.send(make_binary(data, size));
+    } catch (const std::exception &e) {
+        LOGD("input", "Input send failed: %s", e.what());
+        return InputSendDisposition::Closed;
+    }
+    const bool open_after = dc.isOpen();
+    return datachannel_send_accepted(sent, open_after, !open_after, dc.bufferedAmount())
+               ? InputSendDisposition::Accepted
+               : InputSendDisposition::Closed;
 }
 
 class InputTransport {
@@ -72,7 +83,6 @@ public:
     // retried every 16 ms until acknowledged or superseded.
     static constexpr int64_t kRetransmitIntervalUs = 16000;
     static constexpr int64_t kMetadataSettleUs = 8000;       // metadata must precede first report
-    static constexpr int64_t kBackpressureRetryUs = 8000;
     static constexpr int64_t kClosedRetryUs = 50000;
     static constexpr int64_t kSampleSendSpikeThresholdUs = 50000;  // 50 ms sample->send
     static constexpr int64_t kAckRttSpikeThresholdUs = 250000;     // 250 ms ack RTT
@@ -84,7 +94,6 @@ public:
         uint64_t reports_acked = 0;
         uint64_t retransmits = 0;
         uint64_t frames_built = 0;
-        uint64_t backpressure_skips = 0;
         int64_t last_sample_to_send_us = -1;  // capture -> accepted report, latest sample
         int64_t max_sample_to_send_us = 0;
         uint64_t sample_send_spikes = 0;

@@ -208,7 +208,6 @@ private:
     uint64_t logged_input_reports_ = 0;
     uint64_t logged_input_acks_ = 0;
     bool logged_ack_absent_ = false;
-    uint64_t logged_input_backpressure_ = 0;
     uint64_t logged_input_sample_spikes_ = 0;
     uint64_t logged_input_ack_spikes_ = 0;
     std::atomic<uint64_t> input_feedback_packets_{0};

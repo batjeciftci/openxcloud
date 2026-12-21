@@ -68,7 +68,6 @@ struct InputMetrics {
     uint64_t reports_acked = 0;
     uint64_t retransmits = 0;
     uint64_t frames_built = 0;
-    uint64_t backpressure_skips = 0;
     int64_t last_sample_to_send_us = -1;
     int64_t max_sample_to_send_us = 0;
     uint64_t sample_send_spikes = 0;

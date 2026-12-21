@@ -310,12 +310,7 @@ bool InputTransport::flush_registration(int64_t now_us) {
             registration_retry_at_us_ = 0;
             continue;
         }
-        if (disposition == InputSendDisposition::Backpressured) {
-            stats_.backpressure_skips++;
-            registration_retry_at_us_ = now_us + kBackpressureRetryUs;
-        } else {
-            registration_retry_at_us_ = now_us + kClosedRetryUs;
-        }
+        registration_retry_at_us_ = now_us + kClosedRetryUs;
         return false;
     }
     uint8_t diff = 0;
@@ -350,14 +345,9 @@ void InputTransport::tick(int64_t now_us) {
                 LOGI("input", "V2 client metadata sent (version %d, aggregation=%s)", config_.version,
                      config_.aggregate_pads ? "shared_slot0" : "per_controller_slots");
                 return;  // let metadata reach reliableinput before any unreliable report
-            } else if (disposition == InputSendDisposition::Backpressured) {
-                stats_.backpressure_skips++;
-                metadata_retry_at_us_ = now_us + kBackpressureRetryUs;
-                return;
-            } else {
-                metadata_retry_at_us_ = now_us + kClosedRetryUs;
-                return;
             }
+            metadata_retry_at_us_ = now_us + kClosedRetryUs;
+            return;
         }
         if (!handshake_done_ || !channels_.unreliable_input || !media_ready_) return;
         if (metadata_sent_us_ > 0 && now_us < metadata_sent_us_ + kMetadataSettleUs) return;
@@ -417,10 +407,6 @@ void InputTransport::tick(int64_t now_us) {
                 legacy_metadata_sent_ = true;
                 legacy_metadata_retry_at_us_ = 0;
                 stats_.metadata_sent++;
-            } else if (disposition == InputSendDisposition::Backpressured) {
-                stats_.backpressure_skips++;
-                legacy_metadata_retry_at_us_ = now_us + kBackpressureRetryUs;
-                return;
             } else {
                 legacy_metadata_retry_at_us_ = now_us + kClosedRetryUs;
                 return;
@@ -439,7 +425,7 @@ void InputTransport::tick(int64_t now_us) {
     if (report_retry_at_us_ != 0 && now_us < report_retry_at_us_) return;
 
     // Drain queued snapshots in arrival order on the ordered reliable channel. Discrete edges
-    // are never held back for pacing; stop only when the transport backpressures or closes.
+    // are never held back for pacing; stop only when the channel is closed or the send fails.
     while (true) {
         LegacyQueuedState selected;
         bool have_selected = false;
@@ -501,12 +487,7 @@ void InputTransport::tick(int64_t now_us) {
                 legacy_last_sent_[entries[i].index] = entries[i].state;
             continue;
         }
-        if (disposition == InputSendDisposition::Backpressured) {
-            stats_.backpressure_skips++;
-            report_retry_at_us_ = now_us + kBackpressureRetryUs;
-        } else {
-            report_retry_at_us_ = now_us + kClosedRetryUs;
-        }
+        report_retry_at_us_ = now_us + kClosedRetryUs;
         return;
     }
 }

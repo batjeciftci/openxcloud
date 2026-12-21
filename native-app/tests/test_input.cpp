@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -828,7 +829,6 @@ struct FakeSend {
     InputSendDisposition input = InputSendDisposition::Accepted;
     InputSendDisposition reliable = InputSendDisposition::Accepted;
     InputSendDisposition unreliable = InputSendDisposition::Accepted;
-    bool backpressure_reports = false;
     // Simulates network loss after a locally accepted send: the message is never delivered.
     int drop_unreliable = 0;
     size_t unreliable_attempts = 0;
@@ -837,12 +837,7 @@ struct FakeSend {
         InputSendDisposition d = InputSendDisposition::Accepted;
         switch (channel) {
             case InputChannel::Control: d = control; break;
-            case InputChannel::Input: {
-                const bool report = size >= 2 && ((data[0] | (data[1] << 8)) & 2) != 0;
-                if (backpressure_reports && report) d = InputSendDisposition::Backpressured;
-                if (d == InputSendDisposition::Accepted) d = input;
-                break;
-            }
+            case InputChannel::Input: d = input; break;
             case InputChannel::ReliableInput: d = reliable; break;
             case InputChannel::UnreliableInput:
                 unreliable_attempts++;
@@ -1214,20 +1209,20 @@ static void test_legacy_input_transport() {
     CHECK_EQ(fake.count(InputChannel::Input), 6u);
     CHECK_EQ(transport.next_wake_us(910000), InputTransport::kNoDeadline);
 
-    // Backpressure keeps the pending ordered state and retries the same latest change.
-    fake.backpressure_reports = true;
+    // A closed channel holds the pending ordered state and retries the same latest change at
+    // the closed-channel interval.
+    fake.input = InputSendDisposition::Closed;
     GamepadState final_pad = pad_with_buttons(GamepadButton::kY);
     pads[0] = final_pad;
     pads[1] = {};
     transport.set_input(pads, 1);
     transport.tick(1000000);
     CHECK_EQ(fake.count(InputChannel::Input), 6u);
-    CHECK(transport.stats().backpressure_skips > 0);
     const int64_t retry = transport.next_wake_us(1000000);
-    CHECK_EQ(retry, 1000000 + InputTransport::kBackpressureRetryUs);
-    transport.tick(1000000 + InputTransport::kBackpressureRetryUs - 1);
+    CHECK_EQ(retry, 1000000 + InputTransport::kClosedRetryUs);
+    transport.tick(1000000 + InputTransport::kClosedRetryUs - 1);
     CHECK_EQ(fake.count(InputChannel::Input), 6u);
-    fake.backpressure_reports = false;
+    fake.input = InputSendDisposition::Accepted;
     transport.tick(retry);
     CHECK_EQ(fake.count(InputChannel::Input), 7u);
     const auto recovered = fake.last(InputChannel::Input);
@@ -1235,10 +1230,10 @@ static void test_legacy_input_transport() {
     CHECK_EQ(transport.next_wake_us(retry), InputTransport::kNoDeadline);
 }
 
-static void test_registration_and_backpressure() {
-    // Control channel backpressure gates input reports until gamepadChanged is accepted.
+static void test_registration_and_closed_retry() {
+    // A closed control channel gates input reports until gamepadChanged is accepted.
     FakeSend fake;
-    fake.control = InputSendDisposition::Backpressured;
+    fake.control = InputSendDisposition::Closed;
     InputTransportConfig cfg;
     cfg.modern = true;
     cfg.version = 10;
@@ -1255,9 +1250,9 @@ static void test_registration_and_backpressure() {
     transport.tick(1000 + InputTransport::kMetadataSettleUs);
     CHECK_EQ(fake.count(InputChannel::Control), 0u);
     CHECK(transport.next_wake_us(1000 + InputTransport::kMetadataSettleUs) ==
-          1000 + InputTransport::kMetadataSettleUs + InputTransport::kBackpressureRetryUs);
+          1000 + InputTransport::kMetadataSettleUs + InputTransport::kClosedRetryUs);
     fake.control = InputSendDisposition::Accepted;
-    transport.tick(1000 + InputTransport::kMetadataSettleUs + InputTransport::kBackpressureRetryUs);
+    transport.tick(1000 + InputTransport::kMetadataSettleUs + InputTransport::kClosedRetryUs);
     CHECK_EQ(fake.count(InputChannel::Control), 1u);
     CHECK_EQ(transport.registered_mask(), uint8_t(0x1));
     CHECK_EQ(fake.count(InputChannel::ReliableInput), 1u);
@@ -1274,10 +1269,10 @@ static void test_registration_and_backpressure() {
     CHECK_EQ(fake.count(InputChannel::Control), 3u);
     CHECK(fake.last(InputChannel::Control) == to_bytes(make_gamepad_changed_message(1, false)));
 
-    // Reliable metadata backpressure retries at the bounded-gate interval without duplicating
+    // Closed reliable metadata retries at the closed-channel interval without duplicating
     // metadata or sending a report before the metadata settle window.
     FakeSend meta_fake;
-    meta_fake.reliable = InputSendDisposition::Backpressured;
+    meta_fake.reliable = InputSendDisposition::Closed;
     InputTransport meta_transport(cfg,
                                   [&](InputChannel ch, const uint8_t *d, size_t n) { return meta_fake(ch, d, n); });
     meta_transport.set_input(pads, 1);
@@ -1286,11 +1281,10 @@ static void test_registration_and_backpressure() {
     CHECK_EQ(meta_fake.count(InputChannel::ReliableInput), 0u);
     CHECK_EQ(meta_fake.count(InputChannel::UnreliableInput), 0u);
     meta_fake.reliable = InputSendDisposition::Accepted;
-    meta_transport.tick(1000 + InputTransport::kBackpressureRetryUs);
+    meta_transport.tick(1000 + InputTransport::kClosedRetryUs);
     CHECK_EQ(meta_fake.count(InputChannel::ReliableInput), 1u);
     CHECK_EQ(meta_fake.count(InputChannel::UnreliableInput), 0u);
-    CHECK_EQ(meta_transport.stats().backpressure_skips, uint64_t(1));
-    meta_transport.tick(1000 + InputTransport::kBackpressureRetryUs + InputTransport::kMetadataSettleUs);
+    meta_transport.tick(1000 + InputTransport::kClosedRetryUs + InputTransport::kMetadataSettleUs);
     CHECK_EQ(meta_fake.count(InputChannel::UnreliableInput), 1u);
 }
 
@@ -1371,29 +1365,126 @@ static void test_media_ready_and_bootstrap_order() {
     CHECK_EQ(legacy_fake.count(InputChannel::Input), 2u);
 }
 
-static void test_datachannel_send_gate_by_channel() {
-    CHECK_EQ(kMaxBufferedInputBytes, size_t(1024));
-    CHECK(!datachannel_send_backpressured(0, 61));
-    CHECK(!datachannel_send_backpressured(kMaxBufferedInputBytes - 61, 61));
-    CHECK(datachannel_send_backpressured(kMaxBufferedInputBytes - 60, 61));
-    CHECK(datachannel_send_backpressured(kMaxBufferedInputBytes, 0));
-    CHECK(datachannel_send_backpressured(0, kMaxBufferedInputBytes + 1));
+static void test_datachannel_send_accepts_queued_without_buffer_gate() {
+    // Queued sends are accepted at any bufferedAmount; only closed/dropped sends are Closed.
+    CHECK(datachannel_send_accepted(true, true, false, 0));
+    CHECK(datachannel_send_accepted(false, true, false, 64));
+    CHECK(datachannel_send_accepted(false, true, false, 1024));
+    CHECK(datachannel_send_accepted(false, true, false, 1024 * 1024));
+    CHECK(!datachannel_send_accepted(false, true, false, 0));
+    CHECK(!datachannel_send_accepted(false, true, true, 1024 * 1024));
+    CHECK(!datachannel_send_accepted(false, false, false, 1024 * 1024));
 
-    // V2 unreliable gamepad reports bypass the client buffer gate at any bufferedAmount.
-    CHECK(!input_send_backpressured(InputChannel::UnreliableInput, 0, 61));
-    CHECK(!input_send_backpressured(InputChannel::UnreliableInput, kMaxBufferedInputBytes, 61));
-    CHECK(!input_send_backpressured(InputChannel::UnreliableInput, kMaxBufferedInputBytes * 100,
-                                    4096));
+    // The shared channel send path never consults a 1 KiB threshold: every channel hands an
+    // open channel's queued message to SCTP when bufferedAmount is already far above 1 KiB.
+    struct FakeChannel {
+        bool open = true;
+        bool send_result = false;
+        bool throw_on_send = false;
+        size_t buffered = 0;
+        int sends = 0;
+        bool isOpen() const { return open; }
+        size_t bufferedAmount() const { return buffered; }
+        bool send(std::string) { return deliver(); }
+        bool send(std::vector<uint8_t>) { return deliver(); }
+        bool deliver() {
+            sends++;
+            if (throw_on_send) throw std::runtime_error("channel closed");
+            return send_result;
+        }
+    };
+    auto send_to = [](InputChannel channel, FakeChannel &channel_obj) {
+        const uint8_t payload[] = {1, 2, 3};
+        return send_input_channel_message(
+            channel, channel_obj, payload, sizeof(payload),
+            [](const uint8_t *d, size_t n) { return std::string(reinterpret_cast<const char *>(d), n); },
+            [](const uint8_t *d, size_t n) { return std::vector<uint8_t>(d, d + n); });
+    };
+    const InputChannel all[] = {InputChannel::Control, InputChannel::Input, InputChannel::ReliableInput,
+                                InputChannel::UnreliableInput};
+    for (InputChannel ch : all) {
+        FakeChannel queued;
+        queued.buffered = 1024 * 1024;
+        CHECK(send_to(ch, queued) == InputSendDisposition::Accepted);
+        CHECK_EQ(queued.sends, 1);
+        CHECK_EQ(queued.buffered, size_t(1024 * 1024));
 
-    // Legacy input, reliable metadata and control keep the bounded gate.
-    const InputChannel gated[] = {InputChannel::Input, InputChannel::ReliableInput,
-                                  InputChannel::Control};
-    for (InputChannel ch : gated) {
-        CHECK(!input_send_backpressured(ch, 0, 61));
-        CHECK(!input_send_backpressured(ch, kMaxBufferedInputBytes - 61, 61));
-        CHECK(input_send_backpressured(ch, kMaxBufferedInputBytes - 60, 61));
-        CHECK(input_send_backpressured(ch, kMaxBufferedInputBytes, 0));
-        CHECK(input_send_backpressured(ch, 0, kMaxBufferedInputBytes + 1));
+        FakeChannel dropped;
+        dropped.send_result = false;
+        dropped.buffered = 0;
+        CHECK(send_to(ch, dropped) == InputSendDisposition::Closed);
+        CHECK_EQ(dropped.sends, 1);
+
+        FakeChannel closed;
+        closed.open = false;
+        closed.buffered = 1024 * 1024;
+        CHECK(send_to(ch, closed) == InputSendDisposition::Closed);
+        CHECK_EQ(closed.sends, 0);
+
+        FakeChannel throwing;
+        throwing.open = true;
+        throwing.throw_on_send = true;
+        throwing.buffered = 1024 * 1024;
+        CHECK(send_to(ch, throwing) == InputSendDisposition::Closed);
+        CHECK_EQ(throwing.sends, 1);
+    }
+
+    // Every input channel sends immediately while the datachannel queues messages above the old
+    // 1 KiB threshold: reliable metadata, control registration, unreliable reports and legacy.
+    InputTransportConfig cfg;
+    cfg.modern = true;
+    cfg.version = 10;
+    cfg.reliable_version = 10;
+    {
+        size_t buffered = 1024 * 4;
+        std::vector<InputChannel> sent;
+        auto send = [&](InputChannel ch, const uint8_t *, size_t n) {
+            buffered += n;
+            const bool accepted = datachannel_send_accepted(false, true, false, buffered);
+            if (accepted) sent.push_back(ch);
+            return accepted ? InputSendDisposition::Accepted : InputSendDisposition::Closed;
+        };
+        InputTransport transport(cfg, send);
+        GamepadState pads[4] = {};
+        transport.set_input(pads, 1);
+        transport.set_ready(true, all_channels());
+        transport.tick(1000);
+        CHECK_EQ(sent.size(), size_t(1));
+        CHECK(sent[0] == InputChannel::ReliableInput);
+        CHECK_EQ(transport.stats().metadata_sent, uint64_t(1));
+        transport.tick(1000 + InputTransport::kMetadataSettleUs);
+        CHECK_EQ(sent.size(), size_t(3));
+        CHECK(sent[1] == InputChannel::Control);
+        CHECK(sent[2] == InputChannel::UnreliableInput);
+        CHECK(transport.registered_mask() == uint8_t(0x1));
+        CHECK_EQ(transport.stats().reports_sent, uint64_t(1));
+        CHECK(buffered > 1024u);
+    }
+    {
+        InputTransportConfig legacy_cfg;
+        legacy_cfg.modern = false;
+        legacy_cfg.version = 10;
+        size_t buffered = 1024 * 4;
+        std::vector<InputChannel> sent;
+        auto send = [&](InputChannel ch, const uint8_t *, size_t n) {
+            buffered += n;
+            const bool accepted = datachannel_send_accepted(false, true, false, buffered);
+            if (accepted) sent.push_back(ch);
+            return accepted ? InputSendDisposition::Accepted : InputSendDisposition::Closed;
+        };
+        InputTransport transport(legacy_cfg, send);
+        GamepadState pads[4] = {};
+        transport.set_input(pads, 1);
+        transport.set_ready(true, channel_set(true, true, false, false));
+        transport.tick(1000);
+        CHECK_EQ(sent.size(), size_t(3));
+        CHECK(sent[0] == InputChannel::Input);
+        CHECK(sent[1] == InputChannel::Control);
+        CHECK(sent[2] == InputChannel::Input);
+        CHECK(transport.metadata_sent());
+        CHECK_EQ(transport.stats().metadata_sent, uint64_t(1));
+        CHECK_EQ(transport.stats().reports_sent, uint64_t(1));
+        CHECK(buffered > 1024u);
     }
 }
 
@@ -1811,7 +1902,7 @@ static void test_legacy_event_driven_bursts() {
     }
 }
 
-static void test_legacy_backpressure_preserves_ordered_edges() {
+static void test_legacy_closed_retry_preserves_ordered_edges() {
     FakeSend fake;
     InputTransportConfig cfg;
     cfg.modern = false;
@@ -1825,14 +1916,13 @@ static void test_legacy_backpressure_preserves_ordered_edges() {
     CHECK_EQ(base, 2u);
     CHECK_EQ(fake.count(InputChannel::Control), 1u);
 
-    // Backpressure holds the pending ordered snapshots and retries the same front edge.
-    fake.backpressure_reports = true;
+    // A closed channel holds the pending ordered snapshots and retries the same front edge.
+    fake.input = InputSendDisposition::Closed;
     pads[0] = pad_with_buttons(GamepadButton::kA);
     transport.set_input(pads, 1, 200000);
     transport.tick(200000);
     CHECK_EQ(fake.count(InputChannel::Input), base);
-    CHECK_EQ(transport.next_wake_us(200000), 200000 + InputTransport::kBackpressureRetryUs);
-    CHECK(transport.stats().backpressure_skips >= 1u);
+    CHECK_EQ(transport.next_wake_us(200000), 200000 + InputTransport::kClosedRetryUs);
 
     // Later edges queue behind it in arrival order; same-edge analog updates coalesce to the
     // newest snapshot without reordering discrete edges.
@@ -1845,14 +1935,13 @@ static void test_legacy_backpressure_preserves_ordered_edges() {
     pads[0] = GamepadState{};
     transport.set_input(pads, 1, 204000);
 
-    transport.tick(200000 + InputTransport::kBackpressureRetryUs);
+    transport.tick(200000 + InputTransport::kClosedRetryUs);
     CHECK_EQ(fake.count(InputChannel::Input), base);
-    CHECK_EQ(transport.next_wake_us(200000 + InputTransport::kBackpressureRetryUs),
-             200000 + 2 * InputTransport::kBackpressureRetryUs);
-    CHECK(transport.stats().backpressure_skips >= 2u);
+    CHECK_EQ(transport.next_wake_us(200000 + InputTransport::kClosedRetryUs),
+             200000 + 2 * InputTransport::kClosedRetryUs);
 
-    fake.backpressure_reports = false;
-    const int64_t retry = transport.next_wake_us(200000 + InputTransport::kBackpressureRetryUs);
+    fake.input = InputSendDisposition::Accepted;
+    const int64_t retry = transport.next_wake_us(200000 + InputTransport::kClosedRetryUs);
     transport.tick(retry);
     CHECK_EQ(fake.count(InputChannel::Input), base + 4u);
     const auto reports = input_reports(fake);
@@ -1880,9 +1969,9 @@ static void test_legacy_queue_bound_preserves_latest_edges() {
     CHECK_EQ(base, 2u);
 
     // 80 alternating taps exceed the hard legacy queue cap of 64; the oldest 16 are dropped and
-    // the newest 64 edges remain in order, ending at the latest state. Backpressure adds no
-    // unbounded history and recovery drains only the bounded ordered queue.
-    fake.backpressure_reports = true;
+    // the newest 64 edges remain in order, ending at the latest state. Closed-channel retry adds
+    // no unbounded history and recovery drains only the bounded ordered queue.
+    fake.input = InputSendDisposition::Closed;
     for (int i = 0; i < 80; i++) {
         pads[0] = pad_with_buttons((i % 2 == 0) ? GamepadButton::kDown : 0);
         transport.set_input(pads, 1, 100001 + i);
@@ -1890,8 +1979,8 @@ static void test_legacy_queue_bound_preserves_latest_edges() {
     transport.tick(100080);
     CHECK_EQ(fake.count(InputChannel::Input), base);
     const int64_t retry = transport.next_wake_us(100080);
-    CHECK_EQ(retry, 100080 + InputTransport::kBackpressureRetryUs);
-    fake.backpressure_reports = false;
+    CHECK_EQ(retry, 100080 + InputTransport::kClosedRetryUs);
+    fake.input = InputSendDisposition::Accepted;
     transport.tick(retry);
     CHECK_EQ(fake.count(InputChannel::Input), base + 64u);
     const auto reports = input_reports(fake);
@@ -2656,9 +2745,8 @@ static void test_v2_camera_release_transient_buffer_loss_reorder() {
     cfg.version = 10;
     cfg.reliable_version = 10;
 
-    // Camera motion and release are handed to libdatachannel/SCTP even while bufferedAmount is
-    // above the legacy/control/reliable 1 KiB gate (V2 unreliable reports bypass it); a lost
-    // release retries at 16 ms.
+    // Camera motion and release are handed to libdatachannel/SCTP with no client-side
+    // bufferedAmount gate even above 1 KiB; a lost release retries at 16 ms.
     {
         size_t buffered = 1024;
         size_t dropped = 0;
@@ -2798,9 +2886,8 @@ static void test_v2_lb_burst_sends_immediately_with_queued_datachannel() {
     cfg.version = 10;
     cfg.reliable_version = 10;
 
-    // Six rapid LB press/release pairs 2 ms apart with bufferedAmount already above the
-    // legacy/control/reliable 1 KiB gate (V2 unreliable reports bypass it): every changed edge
-    // sends immediately in order with cumulative counters.
+    // Six rapid LB press/release pairs 2 ms apart with bufferedAmount already above 1 KiB:
+    // every changed edge sends immediately in order with cumulative counters.
     {
         size_t buffered = 1024;
         std::vector<std::vector<uint8_t>> frames;
@@ -2850,7 +2937,6 @@ static void test_v2_lb_burst_sends_immediately_with_queued_datachannel() {
         CHECK_EQ(frames.front().size(), 61u);
         CHECK_EQ(counter, uint8_t(12));
         CHECK_EQ(transport.stats().frames_built, 13u);
-        CHECK_EQ(transport.stats().backpressure_skips, uint64_t(0));
         CHECK_EQ(buffered, 1024u + 13u * 61u);
         CHECK(buffered > 1024u);
     }
@@ -2987,7 +3073,7 @@ int main() {
     test_legacy_input_transport();
     test_legacy_edge_queue();
     test_legacy_event_driven_bursts();
-    test_legacy_backpressure_preserves_ordered_edges();
+    test_legacy_closed_retry_preserves_ordered_edges();
     test_legacy_queue_bound_preserves_latest_edges();
     test_repeated_dpad_edges_and_remote_pad();
     test_controller_runtime_input_isolation();
@@ -2995,9 +3081,9 @@ int main() {
     test_v2_injected_loss_recovery();
     test_v2_known_rtt_unconditional_retry();
     test_repeated_dpad_burst_transports();
-    test_registration_and_backpressure();
+    test_registration_and_closed_retry();
     test_media_ready_and_bootstrap_order();
-    test_datachannel_send_gate_by_channel();
+    test_datachannel_send_accepts_queued_without_buffer_gate();
     test_input_latency_metrics_and_send_failures();
     test_queued_input_overflow();
     test_deadzone_handoff_and_v2_immediate_changes();

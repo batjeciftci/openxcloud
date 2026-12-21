@@ -46,8 +46,7 @@ inline std::string format_stream_debug_stats(const StreamStats &s, const StreamD
     out += in.modern ? "v2" : "legacy";
     out += " meta=" + std::to_string(in.metadata_sent) + " reg=" + std::to_string(in.gamepad_changed_sent) +
            " built=" + std::to_string(in.frames_built) + " sent=" + std::to_string(in.reports_sent) +
-           " acked=" + std::to_string(in.reports_acked) + " retx=" + std::to_string(in.retransmits) +
-           " bp=" + std::to_string(in.backpressure_skips);
+           " acked=" + std::to_string(in.reports_acked) + " retx=" + std::to_string(in.retransmits);
     out += " s2s=" + detail::ms_or_dash(in.last_sample_to_send_us) + "/" +
            detail::ms_or_dash(in.max_sample_to_send_us) + "ms sp=" + std::to_string(in.sample_send_spikes);
     out += " ack=" + detail::ms_or_dash(in.last_ack_rtt_us) + "/" + detail::ms_or_dash(in.max_ack_rtt_us) +
