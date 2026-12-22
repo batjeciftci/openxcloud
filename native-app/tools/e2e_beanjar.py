@@ -30,10 +30,26 @@ PREVIEW_DIAG_SOCKET = (
 
 GUEST_RELAY_CODE = r'''
 import json, socket, sys
+
+try:
+    stdin = sys.stdin.buffer
+    stdout = sys.stdout.buffer
+except AttributeError:
+    stdin = sys.stdin
+    stdout = sys.stdout
+
 path = sys.argv[1]
-inp = sys.stdin.buffer
-out = sys.stdout.buffer
-for line in inp:
+
+
+def write_line(payload):
+    stdout.write(payload)
+    stdout.flush()
+
+
+while True:
+    line = stdin.readline()
+    if not line:
+        break
     request = line.strip()
     if not request:
         continue
@@ -50,22 +66,24 @@ for line in inp:
         sock.connect(path)
         try:
             sock.sendall(request + b"\n")
-            buf = bytearray()
-            while b"\n" not in buf:
+            parts = []
+            while True:
                 chunk = sock.recv(65536)
                 if not chunk:
                     break
-                buf.extend(chunk)
+                parts.append(chunk)
+                if b"\n" in chunk:
+                    break
         finally:
             sock.close()
+        buf = b"".join(parts)
         if b"\n" not in buf:
             raise RuntimeError("diagnostics socket closed without a response")
-        out.write(bytes(buf).split(b"\n", 1)[0] + b"\n")
+        write_line(buf.split(b"\n", 1)[0] + b"\n")
     except Exception as exc:
         message = str(exc) or exc.__class__.__name__
         response = {"id": rid, "ok": False, "error": "relay_error", "message": message}
-        out.write(json.dumps(response, separators=(",", ":")).encode("utf-8") + b"\n")
-    out.flush()
+        write_line(json.dumps(response, separators=(",", ":")).encode("utf-8") + b"\n")
 '''
 
 
@@ -99,6 +117,11 @@ class GuestShell:
         self.child = None
 
     def spawn(self):
+        shell_select = (
+            'for py in python3 python2.7 python2 python; do '
+            'if command -v "$py" >/dev/null 2>&1; then exec "$py" -u -c "$1" "$2"; fi; '
+            'done; echo "no python interpreter found (need python3 or python2.7)" >&2; exit 127'
+        )
         cmd = [
             self.podman,
             "exec",
@@ -108,9 +131,10 @@ class GuestShell:
             "shell",
             "tv1",
             "--",
-            "python3",
-            "-u",
+            "sh",
             "-c",
+            shell_select,
+            "sh",
             GUEST_RELAY_CODE,
             self.guest_socket,
         ]
@@ -199,7 +223,12 @@ def serve(args):
     if socket_path.exists():
         socket_path.unlink()
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    listener.bind(str(socket_path))
+    try:
+        listener.bind(str(socket_path))
+    except OSError as exc:
+        listener.close()
+        log(f"cannot bind host socket {socket_path}: {exc}")
+        return 1
     os.chmod(socket_path, 0o600)
     listener.listen(8)
     listener.settimeout(0.2)
@@ -346,10 +375,22 @@ def verify_preview_ipk(path):
                 raise ValueError("appinfo.json missing from preview app payload")
             if packageinfo_name not in files:
                 raise ValueError("packageinfo.json missing from preview package payload")
-            appinfo = json.loads(tar.extractfile(files[appinfo_name]).read().decode("utf-8"))
-            packageinfo = json.loads(tar.extractfile(files[packageinfo_name]).read().decode("utf-8"))
-    except (tarfile.TarError, OSError, json.JSONDecodeError) as exc:
+            appinfo_raw = tar.extractfile(files[appinfo_name]).read()
+            packageinfo_raw = tar.extractfile(files[packageinfo_name]).read()
+    except (tarfile.TarError, OSError) as exc:
         raise ValueError(f"invalid data.tar.gz: {exc}") from exc
+
+    def parse_metadata_object(name, raw):
+        try:
+            value = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise ValueError(f"{name} is not valid JSON: {exc}") from exc
+        if not isinstance(value, dict):
+            raise ValueError(f"{name} must be a JSON object")
+        return value
+
+    appinfo = parse_metadata_object("appinfo.json", appinfo_raw)
+    packageinfo = parse_metadata_object("packageinfo.json", packageinfo_raw)
     if appinfo.get("id") != PREVIEW_APP_ID:
         raise ValueError(
             f"appinfo id is {appinfo.get('id')!r}, expected preview app id {PREVIEW_APP_ID!r}"

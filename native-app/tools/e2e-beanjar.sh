@@ -32,6 +32,7 @@ marker_created=0
 relay_pid=""
 run_dir=""
 run_ipk=""
+host_sock=""
 selected_ipk=""
 
 die() { echo "e2e-beanjar: $*" >&2; exit 1; }
@@ -145,11 +146,11 @@ guest_sh() {
 }
 
 guest_python_ok() {
-    guest_sh sh -c 'command -v python3 >/dev/null 2>&1' >/dev/null 2>&1
+    guest_sh sh -c 'command -v python3 >/dev/null 2>&1 || command -v python2.7 >/dev/null 2>&1 || command -v python2 >/dev/null 2>&1 || command -v python >/dev/null 2>&1' >/dev/null 2>&1
 }
 
 require_guest_python() {
-    guest_python_ok || die "guest python3 not found in Beanjar tv1; the persistent diagnostics relay requires python3 in the guest (check: beanjar shell tv1 -- python3 --version)"
+    guest_python_ok || die "no guest python interpreter found in Beanjar tv1; the persistent diagnostics relay needs python3 or python2.7 inside the guest (check: beanjar shell tv1 -- python2.7 --version)"
 }
 
 app_installed() {
@@ -234,10 +235,6 @@ install_selected_ipk() {
     run_ipk=$path
 }
 
-install_preview_ipk() {
-    select_preview_ipk
-    install_selected_ipk "$selected_ipk"
-}
 
 close_preview_app() {
     guest_sh sh -c "luna-send -n 1 luna://com.webos.applicationManager/closeByAppId '{\"id\":\"$preview_id\"}' >/dev/null 2>&1 || true" || true
@@ -276,6 +273,9 @@ cleanup() {
     fi
     if [[ -n $run_dir ]]; then
         rm -f "$run_dir/relay.pid" "$run_dir/diagnostics.sock"
+    fi
+    if [[ -n $host_sock ]]; then
+        rm -f "$host_sock"
     fi
     exit "$rc"
 }
@@ -316,7 +316,7 @@ resolve_scenario_path() {
 }
 
 start_relay() {
-    local sock=$run_dir/diagnostics.sock
+    local sock=$host_sock
     rm -f "$sock"
     "$here/tools/e2e_beanjar.py" relay --podman "$podman_bin" --container "$tv_name" \
         --socket "$sock" --guest-socket "$guest_socket" >"$run_dir/relay.out" 2>&1 &
@@ -338,7 +338,7 @@ start_relay() {
 }
 
 bridge_ping() {
-    timeout 10 "$here/tools/xc-diag" --socket "$run_dir/diagnostics.sock" ping >/dev/null 2>&1
+    timeout 10 "$here/tools/xc-diag" --socket "$host_sock" ping >/dev/null 2>&1
 }
 
 wait_bridge() {
@@ -354,7 +354,7 @@ wait_bridge() {
 }
 
 collect_outputs() {
-    local sock=$run_dir/diagnostics.sock
+    local sock=$host_sock
     "$here/tools/xc-diag" --socket "$sock" state --out "$run_dir/final-state.json" >/dev/null 2>&1 \
         || log "warning: final state capture failed"
     "$here/tools/xc-diag" --socket "$sock" logs --since 0 --limit 200 --out "$run_dir/final-logs.json" >/dev/null 2>&1 \
@@ -397,6 +397,7 @@ run_harness() {
         run_dir="${run_dir}-$$"
     fi
     mkdir -p "$run_dir/scenarios"
+    host_sock="/tmp/xc-e2e-$(id -u)-$$.sock"
     started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     trap cleanup EXIT
     trap 'exit 130' INT TERM
@@ -428,19 +429,26 @@ run_harness() {
         "$here/tools/xc-diag" scenario --validate "$path" >/dev/null
     done
 
-    ensure_vm
+    local planned_install=0
     if (( ! fast )); then
         if (( do_build )); then
             build_preview_ipk
         fi
         if (( do_install )); then
-            if pick_ipk >/dev/null 2>&1 || [[ -n $ipk ]]; then
-                install_preview_ipk
-            elif app_installed; then
-                log "no preview IPK under dist; reusing installed preview app"
-            else
-                die "preview app is not installed and no preview IPK exists under $here/dist; run with --build or tools/build-webos.sh --preview"
+            if [[ -n $ipk ]] || pick_ipk >/dev/null 2>&1; then
+                select_preview_ipk
+                planned_install=1
             fi
+        fi
+    fi
+    ensure_vm
+    if (( ! fast )) && (( do_install )); then
+        if (( planned_install )); then
+            install_selected_ipk "$selected_ipk"
+        elif app_installed; then
+            log "no preview IPK under dist; reusing installed preview app"
+        else
+            die "preview app is not installed and no preview IPK exists under $here/dist; run with --build or tools/build-webos.sh --preview"
         fi
     fi
     require_vm
@@ -498,7 +506,7 @@ run_harness() {
         out="$run_dir/scenarios/$name"
         log "scenario $name ($path)"
         set +e
-        "$here/tools/xc-diag" --socket "$run_dir/diagnostics.sock" scenario "$path" \
+        "$here/tools/xc-diag" --socket "$host_sock" scenario "$path" \
             --out-dir "$out" >"$run_dir/scenarios/$name.log" 2>&1
         rc=$?
         set -e
@@ -507,7 +515,7 @@ run_harness() {
         else
             log "FAIL $name (exit $rc; see $run_dir/scenarios/$name.log and $out/error.json)"
             failed=1
-            "$here/tools/xc-diag" --socket "$run_dir/diagnostics.sock" resume >/dev/null 2>&1 || true
+            "$here/tools/xc-diag" --socket "$host_sock" resume >/dev/null 2>&1 || true
         fi
         scenario_results+=("$name=$rc")
     done
@@ -591,14 +599,14 @@ case "$command" in
         conf=no
         debug=absent
         sock=no
-        python=no
+        python=none
         if [[ $vm == yes ]]; then
-            info=$(guest_sh sh -c "a=no; [ -d '$app_dir' ] && a=yes; c=no; [ -d '$conf_dir' ] && c=yes; d=absent; [ -e '$debug_marker' ] && d=present; s=no; [ -S '$guest_socket' ] && s=yes; p=no; command -v python3 >/dev/null 2>&1 && p=yes; echo \"app=\$a conf=\$c debug=\$d socket=\$s python=\$p\"" 2>/dev/null || echo "app=no conf=no debug=absent socket=no python=no")
+            info=$(guest_sh sh -c "a=no; [ -d '$app_dir' ] && a=yes; c=no; [ -d '$conf_dir' ] && c=yes; d=absent; [ -e '$debug_marker' ] && d=present; s=no; [ -S '$guest_socket' ] && s=yes; p=none; for x in python3 python2.7 python2 python; do if command -v \"\$x\" >/dev/null 2>&1; then p=\"\$x\"; break; fi; done; echo \"app=\$a conf=\$c debug=\$d socket=\$s python=\$p\"" 2>/dev/null || echo "app=no conf=no debug=absent socket=no python=none")
             app=$(printf '%s\n' "$info" | sed -n 's/.*app=\([a-z]*\).*/\1/p')
             conf=$(printf '%s\n' "$info" | sed -n 's/.*conf=\([a-z]*\).*/\1/p')
             debug=$(printf '%s\n' "$info" | sed -n 's/.*debug=\([a-z]*\).*/\1/p')
             sock=$(printf '%s\n' "$info" | sed -n 's/.*socket=\([a-z]*\).*/\1/p')
-            python=$(printf '%s\n' "$info" | sed -n 's/.*python=\([a-z]*\).*/\1/p')
+            python=$(printf '%s\n' "$info" | sed -n 's/.*python=\([A-Za-z0-9._-]*\).*/\1/p')
         fi
         echo "container=$tv_name"
         echo "running=$running"

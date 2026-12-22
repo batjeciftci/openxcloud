@@ -42,6 +42,7 @@ class MockBridge:
         self.rate_limited_count = 0
         self.force_rate_limits = 0
         self.force_retry_ms = None
+        self.screenshot_failures = 0
         self.tmpdir = Path(tempfile.mkdtemp(prefix="xc-diag-cli-"))
         self.socket_path = self.tmpdir / "bridge.sock"
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -149,6 +150,10 @@ class MockBridge:
         if cmd == "resume":
             return {"id": rid, "ok": True, "panic": False}
         if cmd == "screenshot":
+            if self.screenshot_failures > 0:
+                self.screenshot_failures -= 1
+                return {"id": rid, "ok": False, "error": "timeout",
+                        "message": "screenshot request timed out"}
             return {
                 "id": rid,
                 "ok": True,
@@ -439,6 +444,17 @@ def main():
             [{"log_contains": {"grep": "never-logged"}, "timeout": 0.25}],
         )
         check(r.returncode == 1 and 0.2 <= elapsed < 3.0, f"log_contains timeout bound: {r.stderr} {elapsed}")
+
+        # A transient screenshot timeout is retried before recording a checkpoint.
+        bridge.screenshot_failures = 1
+        r, retry_dir, _ = run_scenario(
+            "cli-screenshot-retry-" + pid_suffix,
+            [{"screenshot": "retry-shot"}],
+        )
+        bridge.screenshot_failures = 0
+        check(r.returncode == 0, f"screenshot retry scenario failed: {r.returncode} {r.stderr}")
+        check((retry_dir / "retry-shot.png").is_file(), "screenshot retry must write PNG")
+        check(not (retry_dir / "error.json").exists(), "screenshot retry must not fail scenario")
 
         # Scenario acts are paced and rate_limited retries preserve order with no lost actions.
         bridge.action_interval = 0.120

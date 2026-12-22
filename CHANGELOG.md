@@ -40,8 +40,11 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   collect state/logs/screenshots under `.local/e2e/<run>/`; `--fast` reuses a warm VM and
   installed app without rebooting or rebuilding. Scenario actions pace/retry the 120 ms rate
   limit, log assertions baseline at scenario start, lease-busy failures do not disturb another
-  worker, and IPK installs verify preview-only package metadata. Live streaming scenarios are
-  opt-in and matchmaking/game UI remains external.
+  worker, and IPK installs verify preview-only package metadata before any VM call. The guest
+  relay works with Python 2.7 (webOS 4) and Python 3, uses a short host socket path, retries
+  transient screenshot timeouts, and `tools/containers.sh tv up` recovers a stopped `tv1` in
+  a running container. Live streaming scenarios are opt-in and matchmaking/game UI remains
+  external.
 
 ### Changed
 

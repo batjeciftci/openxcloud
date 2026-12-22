@@ -46,7 +46,7 @@ tv_vm_state() {
     local out
     out=$(podman exec "$tv_name" beanjar show tv1 --json 2>/dev/null || true)
     [[ -n $out ]] || return 0
-    python3 -c 'import json, sys; print(json.load(sys.stdin).get("state", ""))' <<<"$out" 2>/dev/null || true
+    python3 -c 'import json, sys; d = json.load(sys.stdin); print(str(d.get("state", "")).strip().lower() if isinstance(d, dict) else "")' <<<"$out" 2>/dev/null || true
 }
 
 tv_wait_ready() {
@@ -62,19 +62,19 @@ tv_up() {
     if running "$tv_name"; then
         local state
         state=$(tv_vm_state)
-        if [[ $state == Running ]] && podman exec "$tv_name" beanjar ares-shell -d tv1 -r true >/dev/null 2>&1; then
+        if [[ $state == running ]] && podman exec "$tv_name" beanjar ares-shell -d tv1 -r true >/dev/null 2>&1; then
             return
         fi
-        if [[ $state == Stopping ]]; then
+        if [[ $state == stopping ]]; then
             local slept=0 limit=${XC_TV_BOOT_TIMEOUT:-600}
-            while [[ $(tv_vm_state) == Stopping ]]; do
+            while [[ $(tv_vm_state) == stopping ]]; do
                 slept=$((slept + 2))
                 ((slept < limit)) || die "tv1 still stopping after ${limit}s"
                 sleep 2
             done
             state=$(tv_vm_state)
         fi
-        if [[ $state == Off || -z $state ]]; then
+        if [[ $state == off || -z $state ]]; then
             podman exec "$tv_name" beanjar start tv1
         fi
         tv_wait_ready

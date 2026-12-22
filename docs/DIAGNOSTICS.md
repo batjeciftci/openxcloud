@@ -198,6 +198,8 @@ fail `log_absent`; pass an explicit `since` (including `0`) to inspect older ent
 - `log_absent` needs at least one of `grep`, `level` or `tag` and is checked immediately;
   it fails with the matching sequence numbers/levels/tags/messages.
 - Both paginate the ring (up to 200 records per query) so assertions see more than one page.
+- Checkpoint and screenshot requests retry up to three times on a bridge timeout before
+  recording `screenshot-error.txt`; explicit capture refusals fail immediately.
 - Scenario `act` steps are paced at the bridge's 120 ms minimum interval (tracking the last
   accepted action) and safely retry `rate_limited` with the server's `retry_ms` before
   advancing, so back-to-back actions keep order without relying on sleeps in the scenario.
@@ -251,16 +253,18 @@ Behavior:
   when `xc-diag ping` already succeeds it skips enabling `conf/debug` and launching, so
   scenarios run in seconds. If the bridge is not live it creates `conf/debug` only inside the
   existing preview `conf/` directory (never `mkdir conf`) and relaunches the preview app.
-  When the container is running but `tv1` is stopped, `tools/containers.sh tv up` detects the
-  VM state, starts `tv1`, and waits for it without resetting VM state or firmware.
+  When the container is running but `tv1` is stopped, `tools/containers.sh tv up` reads
+  `beanjar show tv1 --json` (`state` values `Running`, `Off`, `Starting`, `Stopping`), starts
+  `tv1` when off, and waits for it without resetting VM state or firmware.
 - **Warm/cold (default)**: boots `tv1` via `tools/containers.sh tv up` when needed, builds
   when `--build` is passed, installs `--ipk` or the newest
   `dist/io.github.batjeciftci.openxcloud.preview_*_arm.ipk` (reusing an already installed app
   when no IPK exists), then enables debug and launches only if the bridge is not already
-  answering. Before install, IPK control/package/app metadata is verified to target only
-  `io.github.batjeciftci.openxcloud.preview` with the preview title, so a release IPK or a
-  renamed/corrupt package is refused before any VM call. Installing never removes or recreates
-  `conf/`, tokens or settings.
+  answering. Before any VM call, `run` and `install` select and verify IPK control, package
+  and app metadata to target only `io.github.batjeciftci.openxcloud.preview` with the preview
+  title and matching versions, so a release IPK, a renamed package, malformed JSON or a
+  non-object metadata file is refused without starting or touching the VM. Installing never
+  removes or recreates `conf/`, tokens or settings.
 - **Scenarios**: `--all` runs every deterministic scenario in
   `tools/diagnostics/scenarios/` sorted by path and skips scenarios marked `"live": true`.
   `smoke`/`--smoke` runs `app-sweep.json`. Explicit `--scenario streaming-menu` (or
@@ -272,23 +276,28 @@ Behavior:
   bridge captures), `relay.out` (relay/guest-shell stderr), `scenarios/<name>.log` plus
   `scenarios/<name>/` with the scenario's `lease.json`, `error.json` on failure, checkpoints,
   screenshots and logs.
-- **Prerequisite and diagnostics**: the guest needs `python3` for the relay; `run` checks
-  `command -v python3` inside `tv1` and fails with a clear message before launching, `status`
-  prints `guest_python=yes|no`, and relay/guest-shell stderr (including `python3: not found`)
-  is kept in `relay.out`.
+- **Prerequisite and diagnostics**: the guest needs a Python interpreter for the relay. The
+  relay script is Python 2.7 and Python 3 compatible; the guest wrapper selects `python3`,
+  then `python2.7`, `python2` or `python`. WebOS 4.10.2 guests provide Python 2.7 and no
+  python3. `run` checks for an interpreter inside `tv1` before launching; `status` prints
+  `guest_python=python3|python2.7|python2|python|none`; relay/guest-shell stderr is kept in
+  `relay.out`.
 - **Relay**: `tools/e2e_beanjar.py relay` exposes the guest diagnostics socket
   `/media/developer/apps/usr/palm/applications/io.github.batjeciftci.openxcloud.preview/conf/diagnostics.sock`
-  on a local mode-0600 host Unix socket (default `.local/e2e/<run>/diagnostics.sock`). One
-  persistent `podman exec -i <container> beanjar shell tv1 -- python3 -u ...` process forwards
-  newline-delimited JSON frames; polling costs one socket round trip instead of spawning a
-  guest shell per request. The relay forwards only diagnostics protocol frames to that guest
-  socket, adds no commands, uses no TCP/LAN listener and removes its socket and guest shell
-  process group on exit.
+  on a short mode-0600 host Unix socket `/tmp/xc-e2e-<uid>-<pid>.sock` (the `.local/e2e`
+  path can exceed the Unix socket path limit; the socket is logged in `relay.out` and removed
+  on exit). One persistent `podman exec -i <container> beanjar shell tv1 -- sh -c ...`
+  process forwards newline-delimited JSON frames; polling costs one socket round trip instead
+  of spawning a guest shell per request. The relay forwards only diagnostics protocol frames
+  to that guest socket, adds no commands, writes no guest temp scripts, uses no TCP/LAN
+  listener and removes its socket and guest shell process group on exit.
 - **Cleanup and state**: by default the harness kills the relay, removes the host socket and
   guest shell, releases leases through the scenario runner, and removes `conf/debug` only if
   this run created it (`--keep-debug` leaves it). A pre-existing `conf/debug` is left
   untouched unless `disable-debug` is called explicitly. The VM/container stays running unless
-  `--stop-vm` is passed or `down` is invoked; `XC_TV_STATE` is never wiped.
+  `--stop-vm` is passed or `down` is invoked; `XC_TV_STATE` is never wiped. The preview app
+  must be signed in for Home scenarios; the app itself may refresh `conf/tokens.json` or
+  rewrite `conf/settings.json` during launch, while the harness never deletes them.
 
 Live cloud/BO6 matchmaking and game UI are external and cannot be a deterministic gate. The
 bundled `streaming-menu.json` scenario is marked live and opt-in; it is fixed-step,

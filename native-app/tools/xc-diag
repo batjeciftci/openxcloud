@@ -246,7 +246,21 @@ def cmd_marker(args):
 
 
 def screenshot_to_artifact(bridge, mode, out_path, name=None, default_dir=None, label=None):
-    resp = bridge.call("screenshot", mode=mode, timeout=12.0)
+    resp = None
+    last_error = None
+    for attempt in range(3):
+        try:
+            resp = bridge.call("screenshot", mode=mode, timeout=12.0)
+            last_error = None
+            break
+        except CliError as exc:
+            if exc.code != "timeout":
+                raise
+            last_error = exc
+            if attempt < 2:
+                time.sleep(0.25 * (attempt + 1))
+    if resp is None:
+        raise last_error
     image = resp["image"]
     mime = image.get("mime", "application/octet-stream")
     raw = base64.b64decode(image.get("data_b64", ""), validate=True)

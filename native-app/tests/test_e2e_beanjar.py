@@ -52,7 +52,7 @@ def process_alive(pid):
     return Path(f"/proc/{pid}").exists()
 
 
-def make_ipk(path, app_id, title, version="0.3.2"):
+def make_ipk(path, app_id, title, version="0.3.2", appinfo_value=None, packageinfo_value=None):
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode="w") as tar:
         def add_file(name, content):
@@ -61,14 +61,16 @@ def make_ipk(path, app_id, title, version="0.3.2"):
             info.mode = 0o644
             tar.addfile(info, io.BytesIO(content))
 
-        add_file(
-            f"usr/palm/applications/{app_id}/appinfo.json",
-            json.dumps({"id": app_id, "title": title, "version": version}).encode("utf-8"),
-        )
-        add_file(
-            f"usr/palm/packages/{app_id}/packageinfo.json",
-            json.dumps({"id": app_id, "app": app_id, "loc_name": title, "version": version}).encode("utf-8"),
-        )
+        if appinfo_value is None:
+            appinfo_value = {"id": app_id, "title": title, "version": version}
+        if packageinfo_value is None:
+            packageinfo_value = {"id": app_id, "app": app_id, "loc_name": title, "version": version}
+        if not isinstance(appinfo_value, bytes):
+            appinfo_value = json.dumps(appinfo_value).encode("utf-8")
+        if not isinstance(packageinfo_value, bytes):
+            packageinfo_value = json.dumps(packageinfo_value).encode("utf-8")
+        add_file(f"usr/palm/applications/{app_id}/appinfo.json", appinfo_value)
+        add_file(f"usr/palm/packages/{app_id}/packageinfo.json", packageinfo_value)
         conf = tarfile.TarInfo(f"usr/palm/applications/{app_id}/conf")
         conf.type = tarfile.DIRTYPE
         conf.mode = 0o1770
@@ -271,6 +273,24 @@ esac
             cwd=str(NATIVE_APP), capture_output=True, text=True,
         )
         check(r.returncode != 0 and "IPK not found" in r.stderr, f"missing IPK error: {r.stderr}")
+        non_object = tmpdir / "non-object.ipk"
+        make_ipk(non_object, "io.github.batjeciftci.openxcloud.preview", "OpenXCloud Preview",
+                 appinfo_value=["not", "an", "object"])
+        r = subprocess.run(
+            [sys.executable, str(HELPER), "verify-ipk", str(non_object)],
+            cwd=str(NATIVE_APP), capture_output=True, text=True,
+        )
+        check(r.returncode == 2 and "appinfo.json must be a JSON object" in r.stderr
+              and "Traceback" not in r.stderr, f"non-object appinfo error: {r.returncode} {r.stderr}")
+        malformed = tmpdir / "malformed.ipk"
+        make_ipk(malformed, "io.github.batjeciftci.openxcloud.preview", "OpenXCloud Preview",
+                 packageinfo_value=b"{not-json")
+        r = subprocess.run(
+            [sys.executable, str(HELPER), "verify-ipk", str(malformed)],
+            cwd=str(NATIVE_APP), capture_output=True, text=True,
+        )
+        check(r.returncode == 2 and "packageinfo.json is not valid JSON" in r.stderr
+              and "Traceback" not in r.stderr, f"malformed packageinfo error: {r.returncode} {r.stderr}")
 
         # Harness install must reject a release IPK before starting a VM or invoking podman.
         dist_dir = NATIVE_APP / "dist"
@@ -298,10 +318,12 @@ esac
                   f"harness release IPK message: {r.stderr}")
             check(not bad_calls.exists(), "IPK verification must happen before any podman/VM call")
             r = subprocess.run(
-                [str(HARNESS), "install", "--ipk", str(release_in_dist)],
+                [str(HARNESS), "run", "--ipk", str(release_in_dist), "--scenario", "app-sweep"],
                 cwd=str(NATIVE_APP), env=env, input="\n", capture_output=True, text=True,
             )
-            check(r.returncode != 0, "harness install must never be interactive")
+            check(r.returncode != 0 and "not a valid OpenXCloud Preview package" in r.stderr,
+                  f"harness run must reject release IPK before VM call: {r.stdout} {r.stderr}")
+            check(not bad_calls.exists(), "harness run must verify IPK before any podman/VM call")
         finally:
             shutil.rmtree(dist_tmp, ignore_errors=True)
             if not dist_existed and dist_dir.is_dir() and not any(dist_dir.iterdir()):
@@ -397,6 +419,21 @@ esac
         relay3 = None
         detail = (tmpdir / "relay3.err").read_text(encoding="utf-8")
         check("python3: not found" in detail, f"relay log must carry guest stderr: {detail}")
+
+        # An overlong host socket path fails with a clear relay diagnostic.
+        long_sock = tmpdir / ("long-" + "x" * 120 + ".sock")
+        r = subprocess.run(
+            [
+                sys.executable, str(HELPER), "relay",
+                "--podman", str(fake_podman),
+                "--container", "xc-tv-test",
+                "--socket", str(long_sock),
+                "--guest-socket", str(bridge.socket_path),
+            ],
+            cwd=str(NATIVE_APP), capture_output=True, text=True, timeout=10,
+        )
+        check(r.returncode != 0 and "cannot bind host socket" in r.stderr,
+              f"long host socket error: {r.returncode} {r.stderr}")
 
         # Harness syntax and argument validation do not require podman or a VM.
         r = subprocess.run(["bash", "-n", str(HARNESS)], capture_output=True, text=True)
