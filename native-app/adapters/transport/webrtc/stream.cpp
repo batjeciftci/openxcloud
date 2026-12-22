@@ -235,6 +235,7 @@ void Stream::request_keyframe() {
 
 void Stream::set_background(bool enabled) {
     bool changed = false;
+    bool resumed = false;
     {
         std::lock_guard<std::mutex> pause_lock(pause_mutex_);
         if (pause_control_.paused() == enabled) return;
@@ -265,8 +266,15 @@ void Stream::set_background(bool enabled) {
                 last_keyframe_request_ms_.store(0);
                 cap_send_wanted_.store(true, std::memory_order_release);
                 cap_wake_.store(true, std::memory_order_release);
+                resumed = true;
             }
         }
+    }
+    if (resumed) {
+        // The sink resumes before Stream clears pause_control_; re-establish its pending
+        // resume keyframe request here after pause_control_ is active so the paused background
+        // loop cannot clear keyframe_wanted_ before the request is sent.
+        drain_sink_keyframe_request(false);
     }
     if (changed) {
         std::lock_guard<std::mutex> wake_lock(mutex_);
@@ -322,17 +330,26 @@ void Stream::background_loop() {
             if (!running_ || ended_) break;
             sample_rtt();
             auto now = std::chrono::steady_clock::now();
-            if (pause_control_.paused()) {
-                keyframe_wanted_.store(false);
-                keyframe_retry_pending = false;
-                cap_retry_at = {};
-                cap_send_wanted_.store(false, std::memory_order_release);
-                last_window = now;
-                if (ports::log_debug_enabled()) {
-                    last_stats_at = now;
-                    stats_baseline_valid = false;
+            // Serialize the paused clear with set_background transitions: a resume drain arms
+            // keyframe_wanted_ after clearing pause_control_, and a background tick that acquires
+            // pause_mutex_ afterwards must observe active rather than clearing the new request.
+            bool paused_now = false;
+            {
+                std::lock_guard<std::mutex> pause_lock(pause_mutex_);
+                paused_now = pause_control_.paused();
+                if (paused_now) {
+                    keyframe_wanted_.store(false);
+                    keyframe_retry_pending = false;
+                    cap_retry_at = {};
+                    cap_send_wanted_.store(false, std::memory_order_release);
+                    last_window = now;
+                    if (ports::log_debug_enabled()) {
+                        last_stats_at = now;
+                        stats_baseline_valid = false;
+                    }
                 }
-            } else {
+            }
+            if (!paused_now) {
                 if (auto recovery = recovery_shared()) recovery->tick(steady_ms());
                 if (keyframe_wanted_.exchange(false)) keyframe_retry_pending = true;
                 if (keyframe_retry_pending) {

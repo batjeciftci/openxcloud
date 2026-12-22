@@ -73,6 +73,12 @@ application::MediaJobDisposition Stream::media_disposition(uint64_t item_epoch) 
 }
 
 void Stream::drain_sink_keyframe_request(bool immediate_request_pending) {
+    // While paused, leave the sink keyframe need untouched: app resume calls sink.set_background
+    // before Stream clears pause, and consuming the need here would let the paused background
+    // loop clear keyframe_wanted_ before Stream's resume transition can arm it.
+    if (!application::sink_keyframe_drain_allowed(pause_control_.paused(),
+                                                  media_stopping_.load(std::memory_order_acquire)))
+        return;
     const bool sink_requested = sink_.take_keyframe_request();
     if (application::sink_keyframe_should_arm_retry(sink_requested, immediate_request_pending)) {
         keyframe_wanted_.store(true, std::memory_order_release);
@@ -160,8 +166,6 @@ bool Stream::process_video_frame(const MediaJob &job) {
                 drain_sink_keyframe_request(false);
             return;
         }
-        if (frame_info.width != 0 && frame_info.height != 0)
-            record_delivered_resolution(frame_info.width, frame_info.height, "H264 SPS");
         if (!feed) {
             // Resync-dropped deltas are not counted as fed video frames or keyframes. The
             // immediate resync keyframe request is pending, so only drain the sink flag.
@@ -176,6 +180,13 @@ bool Stream::process_video_frame(const MediaJob &job) {
             drain_sink_keyframe_request(false);
             return;
         }
+        const bool accepted = sink_.video_frame(job.payload.data(), job.payload.size(), key,
+                                                job.rtp_ts, job.epoch);
+        // Game/session side services decoder keyframe needs; the shell loop never polls.
+        drain_sink_keyframe_request(false);
+        if (!accepted) return;
+        if (frame_info.width != 0 && frame_info.height != 0)
+            record_delivered_resolution(frame_info.width, frame_info.height, "H264 SPS");
         bool first = false;
         video_bytes_.fetch_add(job.payload.size(), std::memory_order_relaxed);
         {
@@ -187,9 +198,6 @@ bool Stream::process_video_frame(const MediaJob &job) {
             }
         }
         if (first) LOGI("stream", "First video frame (%zu bytes, key=%d)", job.payload.size(), key);
-        sink_.video_frame(job.payload.data(), job.payload.size(), key, job.rtp_ts, job.epoch);
-        // Game/session side services decoder keyframe needs; the shell loop never polls.
-        drain_sink_keyframe_request(false);
         if (cap_send_wanted_.load(std::memory_order_acquire) &&
             !cap_wake_.exchange(true, std::memory_order_acq_rel))
             cv_.notify_all();
@@ -209,11 +217,10 @@ void Stream::process_audio_packet(const MediaJob &job) {
     timed_debug_call(audio_onframe_timing_, [&] {
         if (media_disposition(job.epoch) != application::MediaJobDisposition::Process) return;
         if (!application::media_pipeline_allowed(pause_control_.paused())) return;
-        {
+        if (sink_.audio_packet(job.payload.data(), job.payload.size(), job.rtp_ts, job.epoch)) {
             std::lock_guard<std::mutex> lock(stats_mutex_);
             stats_.audio_packets++;
         }
-        sink_.audio_packet(job.payload.data(), job.payload.size(), job.rtp_ts, job.epoch);
     });
 }
 

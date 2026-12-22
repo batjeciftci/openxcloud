@@ -53,8 +53,14 @@ inline bool media_feed_epoch_allowed(uint64_t feed_epoch, uint64_t current_epoch
     return feed_epoch == current_epoch;
 }
 
-// Draining sink decoder keyframe requests: a resync/immediate request already pending must
-// consume the sink flag without arming a duplicate background retry.
+// Draining sink decoder keyframe requests is only valid while the stream is active; while
+// paused, leave the sink need untouched so resume can consume and arm it once. A resync or
+// immediate request already pending must consume the sink flag without arming a duplicate
+// background retry.
+inline bool sink_keyframe_drain_allowed(bool paused, bool stopping) {
+    return !paused && !stopping;
+}
+
 inline bool sink_keyframe_should_arm_retry(bool sink_requested, bool immediate_request_pending) {
     return sink_requested && !immediate_request_pending;
 }

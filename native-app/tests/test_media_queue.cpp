@@ -198,6 +198,10 @@ void test_feed_epoch_and_keyframe_drain_policy() {
     CHECK(media_feed_epoch_allowed(2, 2));
     CHECK(!media_feed_epoch_allowed(0, 1));
     CHECK(!media_feed_epoch_allowed(1, 2));
+    CHECK(sink_keyframe_drain_allowed(false, false));
+    CHECK(!sink_keyframe_drain_allowed(true, false));
+    CHECK(!sink_keyframe_drain_allowed(false, true));
+    CHECK(!sink_keyframe_drain_allowed(true, true));
     CHECK(sink_keyframe_should_arm_retry(true, false));
     CHECK(!sink_keyframe_should_arm_retry(true, true));
     CHECK(!sink_keyframe_should_arm_retry(false, false));
@@ -240,6 +244,66 @@ void test_feed_epoch_and_keyframe_drain_policy() {
           MediaJobDisposition::Process);
     CHECK(media_feed_epoch_allowed(fresh_idr.epoch, q.epoch()));
     CHECK(media_feed_epoch_allowed(fresh_audio.epoch, q.epoch()));
+}
+
+void test_resume_keyframe_lifecycle_policy() {
+    // Deterministic model of app sink-resume-before-Stream-resume ordering and the background
+    // loop: app clears sink background/need first while Stream is still paused, a paused worker
+    // drop must not consume or arm the sink need, the paused background loop clears any armed
+    // retry, Stream's resume transition drains the preserved need once, and the active background
+    // loop sends exactly one request.
+    bool paused = true;
+    bool stopping = false;
+    bool sink_need = true;
+    bool keyframe_wanted = false;
+    bool keyframe_retry_pending = false;
+    int requests_sent = 0;
+
+    auto background_tick = [&] {
+        if (paused) {
+            keyframe_wanted = false;
+            keyframe_retry_pending = false;
+            return;
+        }
+        if (keyframe_wanted) {
+            keyframe_wanted = false;
+            keyframe_retry_pending = true;
+            requests_sent++;
+            keyframe_retry_pending = false;
+        }
+    };
+    auto drain = [&](bool immediate) {
+        if (!sink_keyframe_drain_allowed(paused, stopping)) return;
+        const bool requested = sink_need;
+        sink_need = false;
+        if (sink_keyframe_should_arm_retry(requested, immediate)) keyframe_wanted = true;
+    };
+
+    // Paused worker drop paths must leave the resume need untouched; paused background loop
+    // clears keyframe_wanted.
+    drain(false);
+    background_tick();
+    CHECK(sink_need && !keyframe_wanted && requests_sent == 0);
+
+    // Stream resume transition clears paused then drains the preserved sink need once.
+    paused = false;
+    drain(false);
+    background_tick();
+    CHECK(!sink_need && !keyframe_wanted && requests_sent == 1);
+    background_tick();
+    CHECK(requests_sent == 1);
+
+    // A duplicate sink request drained while the background loop is active still arms once.
+    sink_need = true;
+    drain(false);
+    background_tick();
+    CHECK(!sink_need && requests_sent == 2);
+
+    // An immediate resync request consumes the sink flag without arming a duplicate retry.
+    sink_need = true;
+    drain(true);
+    background_tick();
+    CHECK(!sink_need && !keyframe_wanted && requests_sent == 2);
 }
 
 void test_pause_resume_and_stop_policy() {
@@ -294,6 +358,7 @@ int main() {
     test_audio_overflow_drops_oldest();
     test_resync_decision_and_generation_races();
     test_feed_epoch_and_keyframe_drain_policy();
+    test_resume_keyframe_lifecycle_policy();
     test_pause_resume_and_stop_policy();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

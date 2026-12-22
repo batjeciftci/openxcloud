@@ -90,17 +90,17 @@ public:
 
     bool video_flowing() const override { return opened_.load(std::memory_order_acquire) && fed_.load(std::memory_order_relaxed) > 0; }
 
-    void video_frame(const std::byte *data, size_t size, bool keyframe, uint32_t,
+    bool video_frame(const std::byte *data, size_t size, bool keyframe, uint32_t,
                      uint64_t feed_epoch) override {
-        if (!feed_epoch_current(feed_epoch)) return;
+        if (!feed_epoch_current(feed_epoch)) return false;
         if (background_.load()) {
             await_keyframe_ = true;
-            return;
+            return false;
         }
         if (!opened_.load(std::memory_order_acquire)) {
             if (!keyframe) {
                 need_keyframe_ = true;
-                return;
+                return true;
             }
             SS4S_VideoInfo info = {};
             info.codec = SS4S_VIDEO_H264;
@@ -123,7 +123,7 @@ public:
             }
             if (rc != SS4S_VIDEO_OPEN_OK) {
                 if (!failed_.exchange(true)) notify_wake();
-                return;
+                return true;
             }
             opened_.store(true, std::memory_order_release);
             bool custom = false;
@@ -150,8 +150,8 @@ public:
                      rc);
             }
         }
-        if (await_keyframe_.load() && !keyframe) return;
-        if (!feed_epoch_current(feed_epoch)) return;
+        if (await_keyframe_.load() && !keyframe) return true;
+        if (!feed_epoch_current(feed_epoch)) return false;
         int flags = SS4S_VIDEO_FEED_DATA_FRAME_START | SS4S_VIDEO_FEED_DATA_FRAME_END;
         if (keyframe) flags |= SS4S_VIDEO_FEED_DATA_KEYFRAME;
         auto rc = timed_debug_call(video_feed_timing_, [&] {
@@ -159,12 +159,12 @@ public:
                                         static_cast<SS4S_VideoFeedFlags>(flags));
         });
         // A pause/resume racing the feed must not let a stale IDR clear the resume keyframe gate.
-        if (!feed_epoch_current(feed_epoch)) return;
+        if (!feed_epoch_current(feed_epoch)) return false;
         if (rc == SS4S_VIDEO_FEED_OK) {
             fed_++;
             await_keyframe_ = false;
             not_ready_since_ = {};
-            return;
+            return true;
         }
         errors_++;
         if (rc == SS4S_VIDEO_FEED_NOT_READY) {
@@ -176,19 +176,23 @@ public:
             await_keyframe_ = true;
         }
         if (errors_ <= 10) LOGW("video", "Feed result %d (frame %llu)", static_cast<int>(rc), (unsigned long long) fed_);
+        return true;
     }
 
     // Opus -> PCM here (NDL on webOS 4 takes PCM/AAC/AC3, not Opus), then to the TV's audio.
-    void audio_packet(const std::byte *data, size_t size, uint32_t rtp_ts,
+    bool audio_packet(const std::byte *data, size_t size, uint32_t rtp_ts,
                       uint64_t feed_epoch) override {
-        if (!feed_epoch_current(feed_epoch)) return;
+        if (!feed_epoch_current(feed_epoch)) return false;
         if (audio_reset_pending_.exchange(false)) audio_.reset();
-        if (background_.load()) return;
-        if (audio_failed_.load()) return;
-        if (!open_audio_if_needed()) return;
-        audio_.decode(data, size, rtp_ts, [this, feed_epoch](const int16_t *pcm, int samples) {
-            if (!feed_epoch_current(feed_epoch)) return;
-            if (background_.load()) return;
+        if (background_.load()) return false;
+        if (audio_failed_.load()) return true;
+        if (!open_audio_if_needed()) return true;
+        bool accepted = true;
+        audio_.decode(data, size, rtp_ts, [this, feed_epoch, &accepted](const int16_t *pcm, int samples) {
+            if (!feed_epoch_current(feed_epoch) || background_.load()) {
+                accepted = false;
+                return;
+            }
             size_t bytes = static_cast<size_t>(samples) * ports::AudioDecoderPort::kChannels * sizeof(int16_t);
             // Keep NDL's buffer short. The console sends a burst of queued audio when the stream
             // connects, and NDL's "no delay" mode doesn't drain it (measured: a steady ~210 ms
@@ -206,11 +210,17 @@ public:
                 audio_dropped_ += samples;
                 return;
             }
-            if (!feed_epoch_current(feed_epoch)) return;
+            if (!feed_epoch_current(feed_epoch)) {
+                accepted = false;
+                return;
+            }
             auto rc = timed_debug_call(audio_feed_timing_, [&] {
                 return SS4S_PlayerAudioFeed(player_, reinterpret_cast<const unsigned char *>(pcm), bytes);
             });
-            if (!feed_epoch_current(feed_epoch)) return;
+            if (!feed_epoch_current(feed_epoch)) {
+                accepted = false;
+                return;
+            }
             if (rc == SS4S_AUDIO_FEED_OK) {
                 audio_fed_ += samples;
             } else if (rc == SS4S_AUDIO_FEED_ERROR) {
@@ -218,6 +228,7 @@ public:
             }
             // NOT_READY (combined NDL pipeline still loading) and OVERFLOW are transient: drop this block.
         });
+        return accepted;
     }
 
     // After the stream has stopped (no more callbacks): close the decoders and reset for a reconnect.

@@ -271,11 +271,11 @@ int main() {
         sink.set_background(true);
         sink.set_feed_epoch(2);  // pause transition advances the epoch
         sink.set_background(false);  // resume: await a fresh keyframe
-        sink.video_frame(frame, 0, true, 0, 1);  // stale pre-pause IDR
+        check(!sink.video_frame(frame, 0, true, 0, 1), "stale video IDR reports rejected");  // stale pre-pause IDR
         check(g_video_open_calls == 0 && sink.fed() == 0,
               "stale video IDR is rejected before opening the decoder");
         check(sink.take_keyframe_request(), "stale video frame preserves the resume keyframe request");
-        sink.video_frame(frame, 0, true, 0, 2);
+        check(sink.video_frame(frame, 0, true, 0, 2), "fresh epoch IDR reports accepted");
         check(g_video_open_calls == 1 && sink.fed() == 1, "fresh epoch IDR opens and feeds");
 
         sink.set_background(true);
@@ -323,26 +323,26 @@ int main() {
         sink.set_background(true);
         sink.set_feed_epoch(2);
         sink.set_background(false);  // resume schedules audio decoder reset
-        sink.audio_packet(frame, 0, 0, 1);  // stale pre-pause audio
+        check(!sink.audio_packet(frame, 0, 0, 1), "stale pre-pause audio reports rejected");
         check(audio_decoder.reset_calls == 0 && audio_decoder.decode_calls == 0 &&
                   g_audio_feed_calls == 0,
               "stale audio is rejected before reset/decode/feed");
-        sink.audio_packet(frame, 0, 0, 2);
+        check(sink.audio_packet(frame, 0, 0, 2), "fresh audio reports accepted");
         check(audio_decoder.reset_calls == 1 && audio_decoder.decode_calls == 1 &&
                   g_audio_feed_calls == 1,
               "fresh audio resets, decodes and feeds");
-        sink.audio_packet(frame, 0, 0, 1);  // stale packet after resume
+        check(!sink.audio_packet(frame, 0, 0, 1), "stale audio after resume reports rejected");
         check(audio_decoder.decode_calls == 1 && g_audio_feed_calls == 1,
               "stale audio after resume is rejected");
 
         sink.set_feed_epoch(3);
         g_audio_feed_calls = 0;
         audio_decoder.on_decode = [&sink] { sink.set_feed_epoch(4); };
-        sink.audio_packet(frame, 0, 0, 3);
+        check(!sink.audio_packet(frame, 0, 0, 3), "epoch-racing audio reports not accepted");
         audio_decoder.on_decode = nullptr;
         check(audio_decoder.decode_calls == 2 && g_audio_feed_calls == 0,
               "epoch change during decode drops the stale PCM feed");
-        sink.audio_packet(frame, 0, 0, 4);
+        check(sink.audio_packet(frame, 0, 0, 4), "fresh epoch audio reports accepted");
         check(g_audio_feed_calls == 1, "fresh epoch audio feeds after the decode race");
         sink.close();
     }
