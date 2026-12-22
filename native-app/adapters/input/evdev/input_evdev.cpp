@@ -511,16 +511,17 @@ void EvdevGamepad::Impl::discovery_loop() {
     bool periodic = inotify_fd < 0;
     bool fallback_logged = false;
     auto next_scan_at = std::chrono::steady_clock::now();
-    auto next_periodic_at = std::chrono::steady_clock::time_point::max();
+    evdev::DiscoveryBackstop backstop;
     auto enter_fallback = [&](int err) {
         if (inotify_fd >= 0) {
             close(inotify_fd);
             inotify_fd = -1;
         }
         periodic = true;
+        retries.reset_exhausted();
+        backstop.reset();
         reconcile_claimed_nodes();
         const auto now = std::chrono::steady_clock::now();
-        next_periodic_at = now;
         next_scan_at = now;
         if (!fallback_logged) {
             fallback_logged = true;
@@ -553,8 +554,13 @@ void EvdevGamepad::Impl::discovery_loop() {
     auto reschedule_after_scan = [&]() {
         const int64_t due_ms = retries.prune_and_earliest_pending_due_ms(current_nodes);
         auto next = std::chrono::steady_clock::time_point::max();
-        if (claimed.size() < 4 && due_ms != evdev::ProbeRetryTable::kNoDeadline) next = time_from_ms(due_ms);
-        if (periodic && next_periodic_at < next) next = next_periodic_at;
+        const bool slots_available = claimed.size() < evdev::DeviceSlotTable::kMaxSlots;
+        if (slots_available && due_ms != evdev::ProbeRetryTable::kNoDeadline) next = time_from_ms(due_ms);
+        const int64_t backstop_ms = backstop.schedule(slots_available || periodic, steady_now_ms());
+        if (backstop_ms != evdev::DiscoveryBackstop::kNoDeadline) {
+            const auto backstop_at = time_from_ms(backstop_ms);
+            if (backstop_at < next) next = backstop_at;
+        }
         next_scan_at = next;
     };
 
@@ -567,7 +573,7 @@ void EvdevGamepad::Impl::discovery_loop() {
             if (!running.load() || claimed.size() >= 4) break;
             if (claimed.find(path) != claimed.end()) continue;
             const auto identity = node_identity(path);
-            if (evdev::rejected_node_matches(rejected, path, identity)) continue;
+            if (evdev::rejected_node_matches(rejected, path, identity, now_ms)) continue;
             if (retries.should_skip(path, identity, now_ms)) continue;
             const int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
             if (fd < 0) {
@@ -575,9 +581,14 @@ void EvdevGamepad::Impl::discovery_loop() {
                 continue;
             }
             const std::string device_name = read_device_name(fd);
+            if (device_name.empty()) {
+                close(fd);
+                retries.note_failure(path, identity, now_ms);
+                continue;
+            }
             if (is_remote_input_name(device_name)) {
                 close(fd);
-                evdev::remember_rejected_node(rejected, path, identity);
+                evdev::remember_rejected_node(rejected, path, identity, now_ms);
                 retries.reset(path);
                 continue;
             }
@@ -590,7 +601,7 @@ void EvdevGamepad::Impl::discovery_loop() {
             }
             if (probe == GamepadProbe::NotGamepad) {
                 close(fd);
-                evdev::remember_rejected_node(rejected, path, identity);
+                evdev::remember_rejected_node(rejected, path, identity, now_ms);
                 retries.reset(path);
                 continue;
             }
@@ -604,6 +615,7 @@ void EvdevGamepad::Impl::discovery_loop() {
                 continue;  // Slot destructor closes the fd
             }
             retries.reset(path);
+            evdev::forget_rejected_node(rejected, path);
             claimed.emplace(path, node_identity(path));
             DiscoveryUpdate update;
             update.kind = DiscoveryUpdate::Kind::Add;
@@ -642,10 +654,14 @@ void EvdevGamepad::Impl::discovery_loop() {
         }
 
         const auto now = std::chrono::steady_clock::now();
-        if (periodic && now >= next_periodic_at) {
-            // Periodic fallback has no inotify events; give exhausted probes a fresh bounded round.
+        const int64_t now_ms = steady_now_ms();
+        if (backstop.due(now_ms)) {
+            // Pre-created event nodes can change backing device without inotify; retry exhausted
+            // probes, expire rejected cache entries and reconcile claims on the discovery thread.
             retries.reset_exhausted();
-            next_periodic_at = now + 1s;
+            evdev::prune_rejected_nodes(rejected, now_ms);
+            reconcile_claimed_nodes();
+            backstop.advance(now_ms);
             schedule_scan(now);
         }
         if (now >= next_scan_at) {
@@ -733,6 +749,7 @@ void EvdevGamepad::Impl::discovery_loop() {
                         }
                     }
                     if (event->mask & (IN_CREATE | IN_MOVED_TO | IN_ATTRIB)) {
+                        evdev::forget_rejected_node(rejected, path);
                         retries.reset(path);
                         next_scan_at = std::min(next_scan_at, std::chrono::steady_clock::now());
                     }

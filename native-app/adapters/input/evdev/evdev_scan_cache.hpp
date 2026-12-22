@@ -1,6 +1,7 @@
-// Pure rejected-node scan cache keyed by device node identity. A node is skipped only while the
-// same path still refers to the same device node; a removed and recreated node gets a new inode
-// or ctime and is rescanned, while an unchanged non-gamepad node stays skipped.
+// Pure rejected-node scan cache keyed by device node identity and a bounded revalidation TTL.
+// Pre-created /dev/input/eventN nodes keep the same inode/rdev/ctime when their backing device
+// changes, so a rejected node is skipped only until the TTL expires; a recreated node or one
+// whose backing device changed at the same path is rescanned immediately or on expiry.
 #pragma once
 
 #include <cstddef>
@@ -25,29 +26,49 @@ inline bool same_device_node(const DeviceNodeIdentity &a, const DeviceNodeIdenti
            a.ctime_nsec == b.ctime_nsec;
 }
 
+inline constexpr int64_t kRejectedNodeRevalidateMs = 5000;
+
 struct RejectedNode {
     std::string path;
     DeviceNodeIdentity identity;
+    int64_t rejected_at_ms = 0;
 };
 
+inline bool rejected_entry_expired(const RejectedNode &entry, int64_t now_ms) {
+    return now_ms >= entry.rejected_at_ms + kRejectedNodeRevalidateMs;
+}
+
 inline bool rejected_node_matches(const std::vector<RejectedNode> &rejected, const std::string &path,
-                                  const DeviceNodeIdentity &identity) {
+                                  const DeviceNodeIdentity &identity, int64_t now_ms) {
     if (!identity.valid) return false;
     for (const auto &entry : rejected)
-        if (entry.path == path && same_device_node(entry.identity, identity)) return true;
+        if (entry.path == path && same_device_node(entry.identity, identity) &&
+            !rejected_entry_expired(entry, now_ms))
+            return true;
     return false;
 }
 
 inline void remember_rejected_node(std::vector<RejectedNode> &rejected, const std::string &path,
-                                   const DeviceNodeIdentity &identity, size_t max_entries = 64) {
+                                   const DeviceNodeIdentity &identity, int64_t now_ms,
+                                   size_t max_entries = 64) {
     if (!identity.valid || max_entries == 0) return;
     for (auto &entry : rejected) {
         if (entry.path != path) continue;
         entry.identity = identity;  // recreate replaced the old node at this path
+        entry.rejected_at_ms = now_ms;
         return;
     }
     if (rejected.size() >= max_entries) rejected.erase(rejected.begin());
-    rejected.push_back({path, identity});
+    rejected.push_back({path, identity, now_ms});
+}
+
+inline void prune_rejected_nodes(std::vector<RejectedNode> &rejected, int64_t now_ms) {
+    for (size_t i = 0; i < rejected.size();) {
+        if (rejected_entry_expired(rejected[i], now_ms))
+            rejected.erase(rejected.begin() + static_cast<std::ptrdiff_t>(i));
+        else
+            ++i;
+    }
 }
 
 inline void forget_rejected_node(std::vector<RejectedNode> &rejected, const std::string &path) {

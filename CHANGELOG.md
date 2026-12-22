@@ -174,6 +174,13 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Fixed
 
+- Controller hotplug discovery now recovers when `/dev/input/eventN` nodes are pre-created and
+  attaching or detaching a pad leaves node stat identity unchanged with no inotify events:
+  discovery keeps a bounded slow backstop while slots are free, resets exhausted probe retries
+  and revalidates rejected non-gamepad nodes after a short TTL on the discovery thread, treats
+  empty-name/probe/open failures as transient, and forgets rejected state on inotify node
+  events, while gameplay input remains fully event-driven and pad discovery still assigns the
+  lowest free slot.
 - Background shell work now pauses while a cloud/Remote Play session or PiP is active:
   startup refresh and avatar downloads, art metadata/image fetches, cache writes/pruning and
   art decoding stop or are cancelled, pending art queues are cleared and stale decoded results

@@ -1,5 +1,6 @@
 // Bounded retry delays and pure state/table for transient evdev node open/probe/init failures.
-// Attempt is 1-based and exhausted retries wait for an inotify/periodic reset or identity change.
+// Attempt is 1-based and exhausted retries wait for an inotify event, identity change or the
+// discovery backstop tick.
 #pragma once
 
 #include <cstdint>
@@ -17,6 +18,9 @@ public:
     static constexpr int kMaxAttempts = 6;
     static constexpr int kBaseDelayMs = 100;
     static constexpr int kMaxDelayMs = 1000;
+    // Slow discovery backstop interval while slots are available; catches pre-created eventN
+    // nodes whose attach/detach does not change stat identity or emit inotify events.
+    static constexpr int64_t kBackstopIntervalMs = 1000;
 
     static constexpr int delay_ms(int attempt) {
         if (attempt < 1 || attempt >= kMaxAttempts) return -1;
@@ -155,6 +159,42 @@ private:
     }
 
     std::map<std::string, Entry> entries_;
+};
+
+// Monotonic deadline state for the slow discovery backstop. Armed only while discovery still
+// has free slots or when inotify is unavailable, and advanced after each tick.
+class DiscoveryBackstop {
+public:
+    static constexpr int64_t kNoDeadline = ProbeRetryTable::kNoDeadline;
+
+    int64_t schedule(bool needed, int64_t now_ms) {
+        if (!needed) {
+            armed_ = false;
+            return kNoDeadline;
+        }
+        if (!armed_) {
+            armed_ = true;
+            due_ms_ = now_ms + ProbeRetryPolicy::kBackstopIntervalMs;
+        }
+        return due_ms_;
+    }
+
+    bool due(int64_t now_ms) const { return armed_ && now_ms >= due_ms_; }
+
+    int64_t advance(int64_t now_ms) {
+        due_ms_ = now_ms + ProbeRetryPolicy::kBackstopIntervalMs;
+        return due_ms_;
+    }
+
+    bool armed() const { return armed_; }
+    void reset() {
+        armed_ = false;
+        due_ms_ = 0;
+    }
+
+private:
+    bool armed_ = false;
+    int64_t due_ms_ = 0;
 };
 
 }  // namespace xs::evdev
