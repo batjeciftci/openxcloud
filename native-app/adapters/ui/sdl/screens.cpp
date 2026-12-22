@@ -36,12 +36,25 @@ const char *app_version() { return XC_APP_VERSION; }
 std::string ellipsize(Ui &ui, std::string text, int size, Weight w, int max_w) {
     const std::string ell = "\xE2\x80\xA6";
     if (ui.measure(text, size, w) <= max_w) return text;
-    while (!text.empty()) {
-        application::trim_last_utf8_codepoint(text);
-        std::string cand = text + ell;
-        if (ui.measure(cand, size, w) <= max_w) return cand;
+    // Binary search the longest UTF-8 prefix that fits with the ellipsis: a long session-log
+    // line costs O(log n) measurements instead of one full measure per removed character.
+    std::vector<size_t> cuts;
+    for (size_t i = 0; i < text.size();) {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        i += c < 0x80 ? 1 : (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xE ? 3 : 4;
+        cuts.push_back(std::min(i, text.size()));
     }
-    return ell;
+    size_t lo = 0, hi = cuts.size();
+    while (lo < hi) {
+        const size_t mid = (lo + hi + 1) / 2;
+        if (ui.measure(text.substr(0, cuts[mid - 1]) + ell, size, w) <= max_w)
+            lo = mid;
+        else
+            hi = mid - 1;
+    }
+    if (lo == 0) return ell;
+    text.resize(cuts[lo - 1]);
+    return text + ell;
 }
 
 int fit_text(Ui &ui, const std::string &s, int x, int y, int size, int min_size, int max_w, Color c, Weight w,

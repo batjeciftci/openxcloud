@@ -116,10 +116,4 @@ bool open_browser_url(const std::string &url) {
     return parse_luna_ok(raw, nullptr);
 }
 
-bool open_home_app() {
-    const std::string raw = luna_send("luna://com.webos.applicationManager/launch",
-                                      "{\"id\":\"com.webos.app.home\",\"params\":{\"launchType\":\"homeKey\"}}", 2000);
-    return parse_luna_ok(raw, nullptr);
-}
-
 }  // namespace xs::webos

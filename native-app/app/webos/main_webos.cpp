@@ -183,8 +183,13 @@ int main(int argc, char *argv[]) {
     }
     SDL_SetHint(SDL_HINT_WEBOS_ACCESS_POLICY_KEYS_BACK, "true");
     SDL_SetHint(SDL_HINT_WEBOS_ACCESS_POLICY_KEYS_EXIT, "true");
-    SDL_SetHint(SDL_HINT_WEBOS_ACCESS_POLICY_KEYS_HOME, "true");
-    SDL_SetHint(SDL_HINT_WEBOS_ACCESS_POLICY_KEYS_GUIDE, "true");
+    // The TV remote Guide key reaches the app when the Guide access policy is requested
+    // before the window is created (the compositor reads it when the app becomes fullscreen).
+    // Home stays with the TV so its short press and long-press recents/magnifier are untouched.
+    if (webos_remote_guide_key_supported(ver)) {
+        SDL_SetHint(SDL_HINT_WEBOS_ACCESS_POLICY_KEYS_GUIDE, "true");
+        LOGI("main", "webOS remote Guide key claimed");
+    }
 
     SS4S_Config config = {};
     auto [video_module, audio_module] = pick_output_modules();

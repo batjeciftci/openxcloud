@@ -27,6 +27,7 @@ void App::enter_pip_browse() {
     std::unique_lock<std::mutex> lock(m_);
     if (!stream_ || !stream_->running()) return;
     release_pad_locked();
+    reset_remote_holds();
     menu_open_ = false;
     stream_confirm_ = 0;
     session_overlay_ = true;

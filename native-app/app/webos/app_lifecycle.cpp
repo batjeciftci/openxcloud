@@ -142,11 +142,8 @@ void App::guide_timer_loop() {
     std::unique_lock<std::mutex> lock(guide_mutex_);
     auto next_due_locked = [this]() {
         int64_t due = guide_hold_.next_deadline_ms();
-        auto consider = [&](int64_t at) {
-            if (at >= 0 && (due < 0 || at < due)) due = at;
-        };
-        consider(remote_home_hold_.next_deadline_ms());
-        consider(remote_guide_hold_.next_deadline_ms());
+        const int64_t remote = remote_guide_.next_deadline_ms();
+        if (remote >= 0 && (due < 0 || remote < due)) due = remote;
         return due;
     };
     for (;;) {
@@ -165,8 +162,7 @@ void App::guide_timer_loop() {
         }
         const uint8_t mask = physical_guide_mask_.load(std::memory_order_acquire);
         bool triggered = guide_hold_.update(mask, now);
-        if (remote_home_hold_.update(remote_home_held_.load(std::memory_order_acquire), now)) triggered = true;
-        if (remote_guide_hold_.update(remote_guide_held_.load(std::memory_order_acquire), now)) triggered = true;
+        if (remote_guide_.update_holds(now)) triggered = true;
         lock.unlock();
         if (triggered && gameplay_input_active_.load(std::memory_order_acquire)) {
             shell_events_.fetch_or(shell_event::kOpenMenu, std::memory_order_acq_rel);
@@ -203,91 +199,34 @@ void App::open_stream_menu() {
 void App::reset_remote_holds() {
     {
         std::lock_guard<std::mutex> lock(guide_mutex_);
-        remote_home_hold_.reset();
-        remote_guide_hold_.reset();
-        remote_home_held_.store(false, std::memory_order_release);
-        remote_guide_held_.store(false, std::memory_order_release);
-        remote_home_armed_ = false;
+        remote_guide_.reset();
     }
     guide_cv_.notify_all();
-}
-
-// TV remote Home: long-hold opens the stream menu while streaming (the guide timer thread
-// fires it at the hold deadline); a short press keeps the TV's Home behavior by launching the
-// webOS Home app, since the app claims the Home key.
-void App::handle_remote_home_key(bool down, bool repeat) {
-    if (down && repeat) return;
-    const bool streaming = streaming_screen_.load(std::memory_order_acquire);
-    const bool menu = menu_open_;
-    bool fired = false;
-    bool armed = false;
-    {
-        std::lock_guard<std::mutex> lock(guide_mutex_);
-        if (down) {
-            remote_home_held_.store(true, std::memory_order_release);
-            remote_home_armed_ = streaming && !menu;
-            if (remote_home_armed_) remote_home_hold_.update(true, steady_now_ms());
-        } else {
-            remote_home_held_.store(false, std::memory_order_release);
-            fired = remote_home_hold_.fired();
-            armed = remote_home_armed_;
-            remote_home_armed_ = false;
-            remote_home_hold_.reset();
-        }
-    }
-    guide_cv_.notify_all();
-    if (down) return;
-    if (fired) return;
-    if (armed && streaming && menu_open_) return;
-    if (app_backgrounded_) return;
-    launch_webos_home();
 }
 
 // TV remote Guide: while streaming and the menu is closed a short press stays a virtual gamepad
 // Guide tap and a long-hold opens the stream menu; on shell screens it stays the Menu action.
 void App::handle_remote_guide_key(const SDL_KeyboardEvent &k, bool down) {
     const bool streaming = streaming_screen_.load(std::memory_order_acquire);
-    if (streaming && !menu_open_) {
-        if (down) {
-            if (!k.repeat) {
-                {
-                    std::lock_guard<std::mutex> lock(guide_mutex_);
-                    remote_guide_held_.store(true, std::memory_order_release);
-                    remote_guide_hold_.update(true, steady_now_ms());
-                }
-                guide_cv_.notify_all();
-            }
-        } else {
-            bool fired = false;
-            {
-                std::lock_guard<std::mutex> lock(guide_mutex_);
-                remote_guide_held_.store(false, std::memory_order_release);
-                fired = remote_guide_hold_.fired();
-                remote_guide_hold_.reset();
-            }
-            guide_cv_.notify_all();
-            if (fired) return;
-        }
-        stream_key(k, down);
-        return;
-    }
+    application::RemoteGuideKey::Result r;
     {
         std::lock_guard<std::mutex> lock(guide_mutex_);
-        remote_guide_held_.store(false, std::memory_order_release);
-        remote_guide_hold_.reset();
+        r = remote_guide_.key(down, k.repeat, streaming, menu_open_, steady_now_ms());
     }
     guide_cv_.notify_all();
-    if (!down || k.repeat) return;
-    if (streaming) return;  // stream menu open: Guide has no menu action
-    clear_pointer_hover();
-    if (last_input_pad_.exchange(false)) mark_ui_dirty();
-    last_input_ps_ = false;
-    on_key(UiAction::Menu);
-}
-
-void App::launch_webos_home() {
-    LOGI("input", "Home key: opening webOS Home");
-    webos::open_home_app();
+    if (r.menu_requested) {
+        shell_events_.fetch_or(shell_event::kOpenMenu, std::memory_order_acq_rel);
+        wake_ui();
+        return;
+    }
+    if (r.guide_menu) {
+        clear_pointer_hover();
+        if (last_input_pad_.exchange(false)) mark_ui_dirty();
+        last_input_ps_ = false;
+        on_key(UiAction::Menu);
+        return;
+    }
+    if (r.guide_tap) set_pad(remote_pad_.tap(GamepadButton::kGuide, steady_now_us()));
 }
 
 bool App::shell_animating_locked(Screen s) const {
@@ -419,13 +358,15 @@ void App::refresh_stream_wait(application::FrameWaitInputs &in) {
         remote_pad_.pending() ? remote_pad_.release_remaining_ms(steady_now_us()) : -1;
     if (!menu_open_ && in.shell_active) {
         const auto now = std::chrono::steady_clock::now();
-        if (settings_.hud != 0) {
+        const application::StreamOverlayRefresh overlay = application::stream_overlay_refresh(shell);
+        if (overlay.idle_warning) in.idle_warning_remaining_ms = application::kFrameWaitStreamMs;
+        if (overlay.hud) {
             if (last_hud_.time_since_epoch().count() == 0 || now - last_hud_ > kHudRefresh)
                 in.hud_remaining_ms = 0;
             else
                 in.hud_remaining_ms = remaining_ms(last_hud_ + kHudRefresh, now);
         }
-        if (settings_.logs != 0) {
+        if (overlay.logs) {
             if (!drew_log_ || last_logs_.time_since_epoch().count() == 0 || now - last_logs_ > kLogRefresh)
                 in.logs_remaining_ms = 0;
             else
@@ -440,7 +381,6 @@ void App::refresh_stream_wait(application::FrameWaitInputs &in) {
             hint_remaining = 0;
         }
         in.stream_hint_remaining_ms = hint_remaining;
-        if (stream_idle_kick_ > 0) in.idle_warning_remaining_ms = application::kFrameWaitStreamMs;
         if (stream_toast_deadline_ms_ >= 0) {
             const int64_t remaining = stream_toast_deadline_ms_ - steady_now_ms();
             in.toast_remaining_ms = remaining > 0 ? remaining : 0;
@@ -513,10 +453,11 @@ bool App::process_streaming_frame(double t) {
             stream_started_.time_since_epoch().count() != 0 && now - stream_started_ < kStreamStartHint;
         if (drew_stream_hint_ != active_hint) due = true;
     }
-    if (!due && settings_.hud != 0) {
+    const application::StreamOverlayRefresh overlay = application::stream_overlay_refresh(stream_shell_state());
+    if (!due && overlay.hud) {
         if (last_hud_.time_since_epoch().count() == 0 || now - last_hud_ > kHudRefresh) due = true;
     }
-    if (!due && settings_.logs != 0) {
+    if (!due && overlay.logs) {
         if (!drew_log_ || last_logs_.time_since_epoch().count() == 0 || now - last_logs_ > kLogRefresh)
             due = true;
     }
@@ -988,10 +929,6 @@ bool App::handle_sdl_event(const SDL_Event &e) {
     }
     if (e.type != SDL_KEYDOWN && e.type != SDL_KEYUP) return true;
     const bool down = e.type == SDL_KEYDOWN;
-    if (e.key.keysym.scancode == SDL_SCANCODE_WEBOS_HOME) {
-        handle_remote_home_key(down, e.key.repeat);
-        return true;
-    }
     if (e.key.keysym.scancode == SDL_SCANCODE_WEBOS_GUIDE) {
         handle_remote_guide_key(e.key, down);
         return true;

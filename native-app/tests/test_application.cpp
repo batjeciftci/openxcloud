@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "adapters/fake/fake_ports.hpp"
+#include "adapters/platform/webos/webos_platform.hpp"
 #include "adapters/ui/sdl/i18n.hpp"
 #include "app/webos/background_write_gate.hpp"
 #include "core/application/art_lookahead.hpp"
@@ -28,6 +29,7 @@
 #include "core/application/shell_focus.hpp"
 #include "core/application/sign_in_use_case.hpp"
 #include "core/application/stream_profile.hpp"
+#include "core/application/stream_remote_menu.hpp"
 #include "core/application/text_wrap.hpp"
 #include "core/domain/input.hpp"
 
@@ -1374,25 +1376,37 @@ static void test_guide_hold_detector() {
     h.reset();
     CHECK_EQ(h.next_deadline_ms(), int64_t(-1));
     CHECK(!h.fired());
+    // Release race: a release at the threshold before the timer thread runs still classifies
+    // as a long hold once, while a release after the timer fired does not re-fire.
+    CHECK(!h.update(true, th + 4000));
+    CHECK(h.update(false, th + 4650));
+    CHECK(!h.update(false, th + 4700));
+    CHECK(!h.update(true, th + 5000));
+    CHECK(h.update(true, th + 5650));
+    CHECK(!h.release(th + 5800));
 
     GuideHoldDetector d;
     int64_t t = 10000;
     CHECK(!d.update(0, t));
     CHECK_EQ(d.next_deadline_ms(), int64_t(-1));
-    // Short press and release never fires.
+    // Short press and release before the threshold never fires.
     CHECK(!d.update(1, t));
     CHECK_EQ(d.next_deadline_ms(), t + GuideHoldDetector::kHoldMs);
     CHECK(!d.update(1, t + 649));
     CHECK_EQ(d.next_deadline_ms(), t + 650);
-    CHECK(!d.update(0, t + 660));
+    CHECK(!d.update(0, t + 649));
     CHECK_EQ(d.next_deadline_ms(), int64_t(-1));
-    // Exactly at the threshold fires once, then stays latched until release.
+    // A pad release at the threshold before the timer thread runs still fires (release race).
     CHECK(!d.update(1, t + 1000));
-    CHECK_EQ(d.next_deadline_ms(), t + 1650);
-    CHECK(!d.update(1, t + 1649));
-    CHECK(d.update(1, t + 1650));
+    CHECK(d.update(0, t + 1650));
     CHECK_EQ(d.next_deadline_ms(), int64_t(-1));
-    CHECK(!d.update(1, t + 1700));
+    // Exactly at the threshold the timer fires once, then release does not fire again.
+    CHECK(!d.update(1, t + 2000));
+    CHECK_EQ(d.next_deadline_ms(), t + 2650);
+    CHECK(!d.update(1, t + 2649));
+    CHECK(d.update(1, t + 2650));
+    CHECK_EQ(d.next_deadline_ms(), int64_t(-1));
+    CHECK(!d.update(1, t + 2700));
     CHECK(!d.update(1, t + 5000));
     CHECK(!d.update(0, t + 5100));
     // Per-pad holds are independent.
@@ -1406,6 +1420,139 @@ static void test_guide_hold_detector() {
     CHECK(!d.update((1u << 1) | (1u << 2), t + 6751));
     d.reset();
     CHECK_EQ(d.next_deadline_ms(), int64_t(-1));
+}
+
+static void test_stream_remote_menu_keys() {
+    using application::FrameWaitInputs;
+    using application::RemoteGuideKey;
+    using application::StreamOverlayRefresh;
+    using application::StreamShellOverlayState;
+    using application::frame_wait_ms;
+    using application::stream_overlay_refresh;
+    using application::stream_shell_active;
+    using application::stream_shell_needs_wake;
+
+    // HUD and logs toggled on in the stream menu, menu closed: the shell stays active but is
+    // not dirty, and its wait is bounded by the real refresh deadlines, not zero.
+    StreamShellOverlayState shell;
+    shell.hud = true;
+    shell.logs = true;
+    shell.drew_transparent = true;
+    CHECK(stream_shell_active(shell));
+    CHECK(!stream_shell_needs_wake(shell));
+    StreamOverlayRefresh refresh = stream_overlay_refresh(shell);
+    CHECK(!refresh.idle_warning);
+    CHECK(refresh.hud);
+    CHECK(refresh.logs);
+    FrameWaitInputs in;
+    in.streaming = true;
+    in.shell_active = stream_shell_active(shell);
+    in.hud_remaining_ms = 400;
+    in.logs_remaining_ms = 200;
+    CHECK_EQ(frame_wait_ms(in), 200);
+
+    // A long Guide hold opens the stream menu from that state; the release after the timer
+    // fired neither re-requests the menu nor sends a Guide tap to the game.
+    RemoteGuideKey guide;
+    int64_t t = 1000;
+    RemoteGuideKey::Result r = guide.key(true, false, true, false, t);
+    CHECK(!r.menu_requested);
+    CHECK_EQ(guide.next_deadline_ms(), t + RemoteGuideKey::kHoldMs);
+    in.guide_remaining_ms = guide.next_deadline_ms() - t;
+    CHECK_EQ(frame_wait_ms(in), 200);
+    in.hud_remaining_ms = -1;
+    in.logs_remaining_ms = -1;
+    CHECK_EQ(frame_wait_ms(in), RemoteGuideKey::kHoldMs);
+    CHECK(!guide.update_holds(t + RemoteGuideKey::kHoldMs - 1));
+    CHECK(guide.update_holds(t + RemoteGuideKey::kHoldMs));
+    CHECK_EQ(guide.next_deadline_ms(), int64_t(-1));
+    r = guide.key(false, false, true, false, t + 900);
+    CHECK(!r.menu_requested);
+    CHECK(!r.guide_tap);
+    CHECK(!r.guide_menu);
+    // The menu opens with HUD/logs still on and closes back to the same closed-overlay state.
+    shell.menu_open = true;
+    shell.drew_transparent = false;
+    CHECK(!stream_overlay_refresh(shell).hud);
+    CHECK(!stream_overlay_refresh(shell).logs);
+    shell.menu_open = false;
+    shell.drew_transparent = true;
+    CHECK(stream_overlay_refresh(shell).hud);
+
+    // A short Guide press stays a gamepad Guide tap; with the stream menu open Guide is ignored.
+    r = guide.key(true, false, true, false, t + 2000);
+    CHECK(!r.menu_requested);
+    r = guide.key(false, false, true, false, t + 2200);
+    CHECK(r.guide_tap);
+    CHECK(!r.menu_requested);
+    r = guide.key(true, false, true, true, t + 3000);
+    CHECK(!r.menu_requested);
+    CHECK_EQ(guide.next_deadline_ms(), int64_t(-1));
+    r = guide.key(false, false, true, true, t + 3100);
+    CHECK(!r.guide_tap);
+    CHECK(!r.menu_requested);
+    // Repeat keydowns never arm a new hold.
+    r = guide.key(true, true, true, false, t + 4000);
+    CHECK(!r.menu_requested);
+    CHECK_EQ(guide.next_deadline_ms(), int64_t(-1));
+
+    // Release race: a release at or past the threshold classifies as the long hold even when
+    // the timer thread has not run yet; one millisecond earlier is the short Guide tap.
+    guide.key(true, false, true, false, t + 5000);
+    r = guide.key(false, false, true, false, t + 5649);
+    CHECK(r.guide_tap);
+    CHECK(!r.menu_requested);
+    guide.key(true, false, true, false, t + 6000);
+    r = guide.key(false, false, true, false, t + 6650);
+    CHECK(r.menu_requested);
+    CHECK(!r.guide_tap);
+
+    // Shell screens: Guide keeps its app Menu/Guide action and never taps the game.
+    r = guide.key(true, false, false, false, t + 7000);
+    CHECK(r.guide_menu);
+    r = guide.key(false, false, false, false, t + 7100);
+    CHECK(!r.guide_tap);
+    CHECK(!r.menu_requested);
+    guide.reset();
+    CHECK_EQ(guide.next_deadline_ms(), int64_t(-1));
+
+    // Idle warning replaces the HUD/log overlays: their refresh timers are inactive so the
+    // loop waits on the idle countdown instead of spinning at 1 ms.
+    shell = StreamShellOverlayState{};
+    shell.idle_warning = true;
+    shell.hud = true;
+    shell.logs = true;
+    shell.drew_transparent = false;
+    refresh = stream_overlay_refresh(shell);
+    CHECK(refresh.idle_warning);
+    CHECK(!refresh.hud);
+    CHECK(!refresh.logs);
+    in = FrameWaitInputs{};
+    in.streaming = true;
+    in.shell_active = stream_shell_active(shell);
+    in.idle_warning_remaining_ms = application::kFrameWaitStreamMs;
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitStreamMs);
+    shell.menu_open = true;
+    refresh = stream_overlay_refresh(shell);
+    CHECK(!refresh.idle_warning);
+    CHECK(!refresh.hud);
+    CHECK(!refresh.logs);
+}
+
+static void test_webos_remote_key_policy() {
+    using xs::webos_remote_guide_key_supported;
+    // The TV remote Guide key is claimed only where the key filter honors the access policy:
+    // webOS 4.5 (starfish 4.10) and later; webOS 4.0 (starfish 4.4) keeps the TV's Guide action.
+    CHECK(webos_remote_guide_key_supported({4, 10, 2}));
+    CHECK(webos_remote_guide_key_supported({5, 6, 1}));
+    CHECK(webos_remote_guide_key_supported({6, 6, 0}));
+    CHECK(webos_remote_guide_key_supported({9, 2, 1}));
+    CHECK(webos_remote_guide_key_supported({10, 3, 1}));
+    CHECK(webos_remote_guide_key_supported({11, 2, 0}));
+    CHECK(!webos_remote_guide_key_supported({4, 4, 0}));
+    CHECK(!webos_remote_guide_key_supported({3, 9, 0}));
+    CHECK(!webos_remote_guide_key_supported({4}));
+    CHECK(!webos_remote_guide_key_supported({}));
 }
 
 static void test_background_work_policy() {
@@ -1514,6 +1661,8 @@ int main() {
     test_frame_turn_quit_ordering();
     test_runtime_events_and_shell_dormancy();
     test_guide_hold_detector();
+    test_stream_remote_menu_keys();
+    test_webos_remote_key_policy();
     test_paused_pip_and_audio_fallback_policy();
     test_localization_selector_and_fallback();
     test_merge_and_recent();

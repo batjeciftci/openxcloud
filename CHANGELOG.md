@@ -191,14 +191,17 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Fixed
 
-- The in-stream menu now opens from a long press of the TV remote Home or Guide key as well as
-  the physical controller Guide button, including after Performance HUD and Session logs were
-  toggled on and the menu was closed: the app requests the webOS Home and Guide keys, holds on
-  either key open the menu at the same 650 ms threshold, a short Home press still opens the
-  webOS Home app, and a short Guide press still reaches the game as a Guide tap. A drawn
-  full-screen stream overlay (menu, confirm dialog or idle warning) no longer forces a zero
-  wait, so the main loop waits on real overlay deadlines instead of spinning while the menu is
-  open.
+- The in-stream menu now opens from a long press of the TV remote Guide key as well as the
+  physical controller Guide button, including after Performance HUD and Session logs were
+  toggled on and the menu was closed: on webOS 4.5 and later the app requests the Guide access
+  policy before creating its window, so the key reaches the app instead of the TV's guide
+  action, holds open the menu at the same 650 ms threshold (including a release that beats the
+  hold timer), a short press still reaches the game as a Guide tap, and the app shell keeps
+  Guide as its Menu/Guide action. The TV remote Home key stays with the TV, so short Home and
+  long-press recents/magnifier are unchanged. A drawn full-screen stream overlay (menu,
+  confirm dialog or idle warning) no longer forces a zero wait, and the idle warning stops the
+  hidden HUD/log refresh timers, so the main loop waits on real overlay deadlines instead of
+  spinning while the menu or idle warning is up.
 - Controller hotplug discovery now recovers when `/dev/input/eventN` nodes are pre-created and
   attaching or detaching a pad leaves node stat identity unchanged with no inotify events:
   discovery keeps a bounded slow backstop while slots are free, resets exhausted probe retries

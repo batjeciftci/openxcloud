@@ -66,6 +66,20 @@ inline bool stream_shell_needs_wake(const StreamShellOverlayState &state) {
     return !state.drew_transparent && !state.menu_open && !state.stream_confirm && !state.idle_warning;
 }
 
+// Visible overlay refresh state while the stream menu is closed. The idle warning replaces
+// the HUD/log overlays, so their refresh timers do not run while it is showing.
+struct StreamOverlayRefresh {
+    bool idle_warning = false;  // countdown wake at kFrameWaitStreamMs
+    bool hud = false;           // HUD refresh timer applies
+    bool logs = false;          // log refresh timer applies
+};
+
+inline StreamOverlayRefresh stream_overlay_refresh(const StreamShellOverlayState &state) {
+    if (state.menu_open) return {};
+    if (state.idle_warning) return {true, false, false};
+    return {false, state.hud, state.logs};
+}
+
 // One main-loop turn after waiting: drain queued shell input, service the frame, and stop as
 // soon as either step sets quit, before the next blocking wait can start.
 template <typename QuitFn, typename DrainFn, typename FrameFn>

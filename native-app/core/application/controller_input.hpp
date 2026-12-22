@@ -365,10 +365,7 @@ public:
     static constexpr int64_t kHoldMs = 650;
 
     bool update(bool held, int64_t now_ms) {
-        if (!held) {
-            reset();
-            return false;
-        }
+        if (!held) return release(now_ms);
         if (!active_) {
             active_ = true;
             fired_ = false;
@@ -380,6 +377,14 @@ public:
             return true;
         }
         return false;
+    }
+
+    // Ends the hold; true when it crossed the threshold before the timer reported it, since a
+    // key or pad release can beat the timer thread. Always resets so the next press re-arms.
+    bool release(int64_t now_ms) {
+        const bool crossed = active_ && !fired_ && now_ms - start_ms_ >= kHoldMs;
+        reset();
+        return crossed;
     }
 
     // Earliest absolute deadline at which update() can trigger, -1 when no hold is pending.
