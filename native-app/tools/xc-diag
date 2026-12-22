@@ -686,7 +686,7 @@ def scenario_act(bridge, step, lease, last_action_at=None):
     )
 
 
-def save_checkpoint(bridge, out_dir, label, timeout, interval, include_logs=True):
+def save_checkpoint(bridge, out_dir, label, timeout, interval, include_logs=True, capture_screenshots=True):
     label = sanitize_label(label)
     checkpoint_dir = out_dir / "checkpoints" / label
     checkpoint_dir.mkdir(parents=True, exist_ok=True)
@@ -695,13 +695,33 @@ def save_checkpoint(bridge, out_dir, label, timeout, interval, include_logs=True
     if include_logs:
         logs = bridge.call("logs", limit=200)
         (checkpoint_dir / "logs.json").write_text(json_pretty(logs), encoding="utf-8")
-    try:
-        target, meta = screenshot_to_artifact(bridge, "ui", None, default_dir=checkpoint_dir, label="screenshot")
-        meta_path = checkpoint_dir / "screenshot.json"
-        meta_path.write_text(json_pretty(meta), encoding="utf-8")
-    except CliError as exc:
-        (checkpoint_dir / "screenshot-error.txt").write_text(f"{exc.code}: {exc}\n", encoding="utf-8")
+    if capture_screenshots:
+        try:
+            target, meta = screenshot_to_artifact(bridge, "ui", None, default_dir=checkpoint_dir, label="screenshot")
+            meta_path = checkpoint_dir / "screenshot.json"
+            meta_path.write_text(json_pretty(meta), encoding="utf-8")
+        except CliError as exc:
+            (checkpoint_dir / "screenshot-error.txt").write_text(f"{exc.code}: {exc}\n", encoding="utf-8")
     return checkpoint_dir
+
+
+def save_failure_evidence(bridge, out_dir):
+    try:
+        state = bridge.call("state", timeout=3.0)["state"]
+        (out_dir / "failure-state.json").write_text(json_pretty(state), encoding="utf-8")
+    except Exception as exc:
+        try:
+            (out_dir / "failure-state-error.txt").write_text(f"{exc}\n", encoding="utf-8")
+        except OSError:
+            pass
+    try:
+        logs = bridge.call("logs", limit=200, timeout=3.0)
+        (out_dir / "failure-logs.json").write_text(json_pretty(logs), encoding="utf-8")
+    except Exception as exc:
+        try:
+            (out_dir / "failure-logs-error.txt").write_text(f"{exc}\n", encoding="utf-8")
+        except OSError:
+            pass
 
 
 def validate_step_timeout(index, step):
@@ -873,6 +893,7 @@ def cmd_scenario(args):
     interval = float(scenario.get("interval", DEFAULT_INTERVAL))
     bridge = Bridge(parse_socket(args))
     panic_on_fail = bool(scenario.get("panic_on_fail", True))
+    capture_screenshots = args.screenshots is not False
     lease = None
     try:
         lock = bridge.call("lock", owner=args.owner or ("scenario:" + name),
@@ -934,12 +955,14 @@ def cmd_scenario(args):
                 bridge.call("marker", name=str(step["marker"]), detail=step.get("detail"))
             elif "screenshot" in step:
                 label = sanitize_label(str(step["screenshot"]))
-                mode = step.get("mode", "ui")
-                target, meta = screenshot_to_artifact(bridge, mode, None, default_dir=out_dir, label=label)
-                (out_dir / (label + ".json")).write_text(json_pretty(meta), encoding="utf-8")
+                if capture_screenshots:
+                    mode = step.get("mode", "ui")
+                    target, meta = screenshot_to_artifact(bridge, mode, None, default_dir=out_dir, label=label)
+                    (out_dir / (label + ".json")).write_text(json_pretty(meta), encoding="utf-8")
             elif "checkpoint" in step:
                 label = sanitize_label(str(step["checkpoint"]))
-                save_checkpoint(bridge, out_dir, label, timeout, interval)
+                save_checkpoint(bridge, out_dir, label, timeout, interval,
+                                capture_screenshots=capture_screenshots)
             else:
                 raise CliError(f"step {index}: unknown step fields {sorted(step.keys())}", "usage")
         print(json_pretty({"scenario": name, "ok": True, "artifacts": str(out_dir)}))
@@ -951,6 +974,8 @@ def cmd_scenario(args):
             (out_dir / "error.json").write_text(json_pretty(error), encoding="utf-8")
         except OSError:
             pass
+        if lease is not None:
+            save_failure_evidence(bridge, out_dir)
         if panic_on_fail and lease is not None:
             try:
                 bridge.call("panic", timeout=3.0)
@@ -1052,6 +1077,11 @@ def build_parser():
     p.add_argument("--timeout", type=float)
     p.add_argument("--validate", "--dry-run", dest="validate", action="store_true",
                    help="parse and validate the scenario without connecting to a bridge")
+    shots = p.add_mutually_exclusive_group()
+    shots.add_argument("--screenshots", dest="screenshots", action="store_true", default=None,
+                       help="capture checkpoint/screenshot images (default)")
+    shots.add_argument("--no-screenshots", "--assert-only", dest="screenshots", action="store_false",
+                       help="assertion-only mode: skip screenshot capture/transfer; keep state/log evidence")
     p.set_defaults(func=cmd_scenario)
 
     return parser

@@ -200,6 +200,14 @@ fail `log_absent`; pass an explicit `since` (including `0`) to inspect older ent
 - Both paginate the ring (up to 200 records per query) so assertions see more than one page.
 - Checkpoint and screenshot requests retry up to three times on a bridge timeout before
   recording `screenshot-error.txt`; explicit capture refusals fail immediately.
+- Scenario runs default to full evidence with screenshots. Pass `--no-screenshots`
+  (`--assert-only`) to skip checkpoint/screenshot capture, base64 transfer and BMP-to-PNG
+  conversion: checkpoints still wait idle and write `state.json`/`logs.json`, assertions and
+  log checks still run, and explicit screenshot steps are skipped without bridge screenshot
+  requests. Pass `--screenshots` to force full capture explicitly.
+- On a step failure after the lease is acquired, the runner writes `failure-state.json` and
+  `failure-logs.json` (with `-error.txt` notes when capture fails) alongside `error.json`;
+  it does not capture a failure screenshot unless a scenario explicitly requests one.
 - Scenario `act` steps are paced at the bridge's 120 ms minimum interval (tracking the last
   accepted action) and safely retry `rate_limited` with the server's `retry_ms` before
   advancing, so back-to-back actions keep order without relying on sleeps in the scenario.
@@ -243,16 +251,19 @@ tools/e2e-beanjar.sh smoke
 Commands: `run` (default), `up [FIRMWARE]`, `build`, `install`, `enable-debug`,
 `disable-debug`, `launch`, `status`, `down`, `smoke`. Options: `--fast`, `--scenario FILE`
 (repeatable; path or file name under `tools/diagnostics/scenarios/`), `--all`, `--smoke`,
-`--include-live`, `--ipk PATH`, `--build`, `--no-install`, `--keep-debug`, `--keep-vm`
-(default), `--stop-vm`, `--ready-timeout N` (default 45), `--run-name NAME`.
+`--include-live`, `--ipk PATH`, `--build`, `--no-install`, `--screenshots`,
+`--no-screenshots`/`--assert-only`, `--keep-debug`, `--keep-vm` (default), `--stop-vm`,
+`--ready-timeout N` (default 45), `--run-name NAME`.
 
 Behavior:
 
 - **Fast path (`--fast`)**: requires the TV container and Beanjar `tv1` to be running and the
   preview app installed; skips VM boot, IPK build and install. It starts the persistent relay;
-  when `xc-diag ping` already succeeds it skips enabling `conf/debug` and launching, so
-  scenarios run in seconds. If the bridge is not live it creates `conf/debug` only inside the
-  existing preview `conf/` directory (never `mkdir conf`) and relaunches the preview app.
+  when `xc-diag ping` already succeeds it skips enabling `conf/debug` and launching. Fast runs
+  default to `--no-screenshots`/assertion-only scenarios (no checkpoint or final screenshot
+  capture/transfer); pass `--screenshots` with `--fast` for full evidence. If the bridge is not
+  live it creates `conf/debug` only inside the existing preview `conf/` directory (never
+  `mkdir conf`) and relaunches the preview app.
   When the container is running but `tv1` is stopped, `tools/containers.sh tv up` reads
   `beanjar show tv1 --json` (`state` values `Running`, `Off`, `Starting`, `Stopping`), starts
   `tv1` when off, and waits for it without resetting VM state or firmware.
@@ -260,11 +271,13 @@ Behavior:
   when `--build` is passed, installs `--ipk` or the newest
   `dist/io.github.batjeciftci.openxcloud.preview_*_arm.ipk` (reusing an already installed app
   when no IPK exists), then enables debug and launches only if the bridge is not already
-  answering. Before any VM call, `run` and `install` select and verify IPK control, package
+  answering. Warm/cold runs capture screenshots by default; `--no-screenshots`/`--assert-only`
+  skips them. Before any VM call, `run` and `install` select and verify IPK control, package
   and app metadata to target only `io.github.batjeciftci.openxcloud.preview` with the preview
-  title and matching versions, so a release IPK, a renamed package, malformed JSON or a
-  non-object metadata file is refused without starting or touching the VM. Installing never
-  removes or recreates `conf/`, tokens or settings.
+  title and matching versions, and reject absolute/`..` tar member paths, so a release IPK, a
+  renamed package, malformed JSON, non-object metadata or traversal member is refused without
+  starting or touching the VM. Installing never removes or recreates `conf/`, tokens or
+  settings.
 - **Scenarios**: `--all` runs every deterministic scenario in
   `tools/diagnostics/scenarios/` sorted by path and skips scenarios marked `"live": true`.
   `smoke`/`--smoke` runs `app-sweep.json`. Explicit `--scenario streaming-menu` (or
@@ -272,10 +285,11 @@ Behavior:
   before touching the VM. A failed scenario keeps its artifacts, sends `resume` so later
   scenarios can still run, and makes the harness exit nonzero.
 - **Artifacts**: `.local/e2e/<run>/` contains `run.json` (container, IPK, timings, per-scenario
-  exit codes), `final-state.json`, `final-logs.json` and `final-screenshot.png` (sanitized
-  bridge captures), `relay.out` (relay/guest-shell stderr), `scenarios/<name>.log` plus
-  `scenarios/<name>/` with the scenario's `lease.json`, `error.json` on failure, checkpoints,
-  screenshots and logs.
+  exit codes), `final-state.json`, `final-logs.json` and (full mode only)
+  `final-screenshot.png`, `relay.out` (relay/guest-shell stderr), `scenarios/<name>.log` plus
+  `scenarios/<name>/` with the scenario's `lease.json`, `error.json`, `failure-state.json` and
+  `failure-logs.json` on failure, checkpoints (`state.json`/`logs.json`; screenshots in full
+  mode) and any full-mode screenshots.
 - **Prerequisite and diagnostics**: the guest needs a Python interpreter for the relay. The
   relay script is Python 2.7 and Python 3 compatible; the guest wrapper selects `python3`,
   then `python2.7`, `python2` or `python`. WebOS 4.10.2 guests provide Python 2.7 and no
@@ -284,13 +298,14 @@ Behavior:
   `relay.out`.
 - **Relay**: `tools/e2e_beanjar.py relay` exposes the guest diagnostics socket
   `/media/developer/apps/usr/palm/applications/io.github.batjeciftci.openxcloud.preview/conf/diagnostics.sock`
-  on a short mode-0600 host Unix socket `/tmp/xc-e2e-<uid>-<pid>.sock` (the `.local/e2e`
-  path can exceed the Unix socket path limit; the socket is logged in `relay.out` and removed
-  on exit). One persistent `podman exec -i <container> beanjar shell tv1 -- sh -c ...`
-  process forwards newline-delimited JSON frames; polling costs one socket round trip instead
-  of spawning a guest shell per request. The relay forwards only diagnostics protocol frames
-  to that guest socket, adds no commands, writes no guest temp scripts, uses no TCP/LAN
-  listener and removes its socket and guest shell process group on exit.
+  on a host Unix socket inside a unique per-run `mktemp -d` directory under `TMPDIR` (mode
+  0700, socket mode 0600; the `.local/e2e` path can exceed the Unix socket path limit). The
+  socket is logged in `relay.out` and the directory is removed on exit. One persistent
+  `podman exec -i <container> beanjar shell tv1 -- sh -c ...` process forwards
+  newline-delimited JSON frames; polling costs one socket round trip instead of spawning a
+  guest shell per request. The relay forwards only diagnostics protocol frames to that guest
+  socket, adds no commands, writes no guest temp scripts, uses no TCP/LAN listener and removes
+  its socket and guest shell process group on exit.
 - **Cleanup and state**: by default the harness kills the relay, removes the host socket and
   guest shell, releases leases through the scenario runner, and removes `conf/debug` only if
   this run created it (`--keep-debug` leaves it). A pre-existing `conf/debug` is left
@@ -298,6 +313,12 @@ Behavior:
   `--stop-vm` is passed or `down` is invoked; `XC_TV_STATE` is never wiped. The preview app
   must be signed in for Home scenarios; the app itself may refresh `conf/tokens.json` or
   rewrite `conf/settings.json` during launch, while the harness never deletes them.
+
+On the TCG Beanjar webOS 4.10.2 workbench, full-evidence fast runs (with checkpoint
+screenshots) measured about 79 s for `app-sweep` and 181 s for `--all`; screenshot capture,
+base64 transfer and BMP-to-PNG conversion dominate that time. Assertion-only `--fast` skips
+those transfers by default while keeping idle waits, state/log assertions and state/log
+checkpoint artifacts.
 
 Live cloud/BO6 matchmaking and game UI are external and cannot be a deterministic gate. The
 bundled `streaming-menu.json` scenario is marked live and opt-in; it is fixed-step,
@@ -369,10 +390,11 @@ return `frame_too_large` and close the connection. Responses are
 
 Host tests cover redaction, sanitization, log ring/query, JSON framing and limits,
 BMP/PNG/base64 helpers, action validation, lease/rate limits, Unix-socket round trips, CLI
-waits, scenario assertions/validation, paced/retried actions, log baseline defaults, lease
-safety, preview IPK metadata verification, stopped-VM `tv up` recovery, refusal to write
-outside `.local/`, scenario checkpoints, and the E2E relay with a mock diagnostics socket
-and stub podman (no VM needed):
+waits, scenario assertions/validation, assertion-only checkpoints/failure evidence,
+paced/retried actions, log baseline defaults, lease safety, preview IPK metadata and tar
+member verification, stopped-VM `tv up` recovery, refusal to write outside `.local/`,
+scenario checkpoints, and the E2E relay with a mock diagnostics socket and stub podman
+(no VM needed):
 
 ```sh
 cd native-app && ./tests/run-host-tests.sh

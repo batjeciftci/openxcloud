@@ -52,7 +52,8 @@ def process_alive(pid):
     return Path(f"/proc/{pid}").exists()
 
 
-def make_ipk(path, app_id, title, version="0.3.2", appinfo_value=None, packageinfo_value=None):
+def make_ipk(path, app_id, title, version="0.3.2", appinfo_value=None, packageinfo_value=None,
+             extra_members=None):
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode="w") as tar:
         def add_file(name, content):
@@ -75,6 +76,8 @@ def make_ipk(path, app_id, title, version="0.3.2", appinfo_value=None, packagein
         conf.type = tarfile.DIRTYPE
         conf.mode = 0o1770
         tar.addfile(conf)
+        for extra in extra_members or []:
+            add_file(extra, b"unexpected")
     data_tar = gzip.compress(data.getvalue())
     control = io.BytesIO()
     with tarfile.open(fileobj=control, mode="w") as tar:
@@ -291,6 +294,24 @@ esac
         )
         check(r.returncode == 2 and "packageinfo.json is not valid JSON" in r.stderr
               and "Traceback" not in r.stderr, f"malformed packageinfo error: {r.returncode} {r.stderr}")
+        traversal = tmpdir / "traversal.ipk"
+        make_ipk(traversal, "io.github.batjeciftci.openxcloud.preview", "OpenXCloud Preview",
+                 extra_members=["../outside"])
+        r = subprocess.run(
+            [sys.executable, str(HELPER), "verify-ipk", str(traversal)],
+            cwd=str(NATIVE_APP), capture_output=True, text=True,
+        )
+        check(r.returncode == 2 and "unsafe tar member path" in r.stderr
+              and "Traceback" not in r.stderr, f"tar traversal error: {r.returncode} {r.stderr}")
+        absolute = tmpdir / "absolute.ipk"
+        make_ipk(absolute, "io.github.batjeciftci.openxcloud.preview", "OpenXCloud Preview",
+                 extra_members=["/etc/passwd"])
+        r = subprocess.run(
+            [sys.executable, str(HELPER), "verify-ipk", str(absolute)],
+            cwd=str(NATIVE_APP), capture_output=True, text=True,
+        )
+        check(r.returncode == 2 and "unsafe tar member path" in r.stderr
+              and "Traceback" not in r.stderr, f"absolute tar path error: {r.returncode} {r.stderr}")
 
         # Harness install must reject a release IPK before starting a VM or invoking podman.
         dist_dir = NATIVE_APP / "dist"
@@ -439,7 +460,8 @@ esac
         r = subprocess.run(["bash", "-n", str(HARNESS)], capture_output=True, text=True)
         check(r.returncode == 0, f"harness syntax: {r.stderr}")
         r = subprocess.run([str(HARNESS), "--help"], cwd=str(NATIVE_APP), capture_output=True, text=True)
-        check(r.returncode == 0 and "--fast" in r.stdout and "--scenario" in r.stdout,
+        check(r.returncode == 0 and "--fast" in r.stdout and "--scenario" in r.stdout
+              and "--screenshots" in r.stdout and "--no-screenshots" in r.stdout,
               f"harness help: {r.stdout} {r.stderr}")
         for args in (
             ["--unknown-option"],

@@ -33,6 +33,8 @@ relay_pid=""
 run_dir=""
 run_ipk=""
 host_sock=""
+host_tmp=""
+screenshots_mode=auto
 selected_ipk=""
 
 die() { echo "e2e-beanjar: $*" >&2; exit 1; }
@@ -65,6 +67,9 @@ Options:
   --ipk PATH          Preview IPK under native-app/dist to install
   --build             Build the preview IPK before installing
   --no-install        Skip installing an IPK even when not --fast
+  --screenshots       Capture checkpoint/screenshot images (default for warm/cold runs)
+  --no-screenshots    Assertion-only mode without screenshot capture (default for --fast)
+  --assert-only       Alias for --no-screenshots
   --keep-debug        Leave a conf/debug marker created by this run in place
   --keep-vm           Leave the TV container running (default)
   --stop-vm           Stop and remove the TV container after a run
@@ -82,6 +87,8 @@ while (($#)); do
         --fast) fast=1; shift ;;
         --keep-vm) keep_vm=1; shift ;;
         --stop-vm) keep_vm=0; shift ;;
+        --screenshots) screenshots_mode=on; shift ;;
+        --no-screenshots|--assert-only) screenshots_mode=off; shift ;;
         --keep-debug) keep_debug=1; shift ;;
         --ipk) (($# >= 2)) || die "--ipk needs a path"; ipk=$2; shift 2 ;;
         --build) do_build=1; shift ;;
@@ -277,6 +284,9 @@ cleanup() {
     if [[ -n $host_sock ]]; then
         rm -f "$host_sock"
     fi
+    if [[ -n $host_tmp ]]; then
+        rm -rf "$host_tmp"
+    fi
     exit "$rc"
 }
 
@@ -354,13 +364,15 @@ wait_bridge() {
 }
 
 collect_outputs() {
-    local sock=$host_sock
+    local sock=$host_sock capture_screenshots=$1
     "$here/tools/xc-diag" --socket "$sock" state --out "$run_dir/final-state.json" >/dev/null 2>&1 \
         || log "warning: final state capture failed"
     "$here/tools/xc-diag" --socket "$sock" logs --since 0 --limit 200 --out "$run_dir/final-logs.json" >/dev/null 2>&1 \
         || log "warning: final logs capture failed"
-    "$here/tools/xc-diag" --socket "$sock" screenshot --mode ui --out "$run_dir/final-screenshot.png" >/dev/null 2>&1 \
-        || log "warning: final screenshot capture failed"
+    if (( capture_screenshots )); then
+        "$here/tools/xc-diag" --socket "$sock" screenshot --mode ui --out "$run_dir/final-screenshot.png" >/dev/null 2>&1 \
+            || log "warning: final screenshot capture failed"
+    fi
 }
 
 write_run_json() {
@@ -397,10 +409,12 @@ run_harness() {
         run_dir="${run_dir}-$$"
     fi
     mkdir -p "$run_dir/scenarios"
-    host_sock="/tmp/xc-e2e-$(id -u)-$$.sock"
     started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     trap cleanup EXIT
     trap 'exit 130' INT TERM
+    host_tmp=$(mktemp -d "${TMPDIR:-/tmp}/xc-e2e.XXXXXX")
+    chmod 700 "$host_tmp"
+    host_sock="$host_tmp/diag.sock"
 
     if (( ${#scenario_args[@]} == 0 && all_scenarios == 0 && smoke == 0 )); then
         all_scenarios=1
@@ -493,6 +507,16 @@ run_harness() {
         log "diagnostics bridge already ready; skipping launch"
     fi
 
+    local scenario_screenshots=1
+    case "$screenshots_mode" in
+        on) scenario_screenshots=1 ;;
+        off) scenario_screenshots=0 ;;
+        auto) if (( fast )); then scenario_screenshots=0; fi ;;
+    esac
+    local scenario_shot_flag=--screenshots
+    if (( scenario_screenshots == 0 )); then
+        scenario_shot_flag=--no-screenshots
+    fi
     local failed=0
     local scenario_results=()
     local name out rc
@@ -507,7 +531,7 @@ run_harness() {
         log "scenario $name ($path)"
         set +e
         "$here/tools/xc-diag" --socket "$host_sock" scenario "$path" \
-            --out-dir "$out" >"$run_dir/scenarios/$name.log" 2>&1
+            --out-dir "$out" "$scenario_shot_flag" >"$run_dir/scenarios/$name.log" 2>&1
         rc=$?
         set -e
         if (( rc == 0 )); then
@@ -520,7 +544,7 @@ run_harness() {
         scenario_results+=("$name=$rc")
     done
 
-    collect_outputs
+    collect_outputs "$scenario_screenshots"
     finished_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
     if (( failed )); then
         write_run_json failed "${scenario_results[@]}"

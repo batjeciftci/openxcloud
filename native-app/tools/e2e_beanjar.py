@@ -283,10 +283,19 @@ def serve(args):
 
 
 
-def clean_member_name(name):
-    while name.startswith("./"):
-        name = name[2:]
-    return name.lstrip("/")
+def validate_member_name(name):
+    if not isinstance(name, str) or not name or "\x00" in name or name.startswith("/"):
+        raise ValueError(f"unsafe tar member path: {name!r}")
+    parts = []
+    for part in name.split("/"):
+        if part in ("", "."):
+            continue
+        if part == "..":
+            raise ValueError(f"unsafe tar member path: {name!r}")
+        parts.append(part)
+    if not parts:
+        raise ValueError(f"unsafe tar member path: {name!r}")
+    return "/".join(parts)
 
 
 def read_ar_members(data):
@@ -323,11 +332,11 @@ def verify_preview_ipk(path):
             raise ValueError(f"missing {required}")
     try:
         with tarfile.open(fileobj=io.BytesIO(members["control.tar.gz"]), mode="r:gz") as tar:
-            control_member = next(
-                (m for m in tar.getmembers()
-                 if m.isfile() and clean_member_name(m.name) == "control"),
-                None,
-            )
+            control_member = None
+            for member in tar.getmembers():
+                name = validate_member_name(member.name)
+                if member.isfile() and name == "control" and control_member is None:
+                    control_member = member
             if control_member is None:
                 raise ValueError("control file missing from control.tar.gz")
             control = tar.extractfile(control_member).read().decode("utf-8", "replace")
@@ -350,7 +359,7 @@ def verify_preview_ipk(path):
             app_roots = set()
             package_roots = set()
             for member in tar.getmembers():
-                name = clean_member_name(member.name)
+                name = validate_member_name(member.name)
                 parts = name.split("/")
                 if len(parts) >= 4 and parts[0] == "usr" and parts[1] == "palm":
                     if parts[2] == "applications":

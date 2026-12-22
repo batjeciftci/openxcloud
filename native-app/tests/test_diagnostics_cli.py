@@ -382,9 +382,12 @@ def main():
         error = json.loads((fail_dir / "error.json").read_text(encoding="utf-8"))
         check(error.get("code") == "assertion", f"expect error code: {error}")
         cmds = [req["cmd"] for req in bridge.requests[before:]]
-        check(cmds.count("state") == 1, "failed expect must not poll state")
+        check(cmds.count("state") == 2, "failed expect reads state once and once for failure evidence")
         check("panic" in cmds, "failed expect sends panic")
         check("unlock" not in cmds, "panic already released our lease; do not unlock again")
+        check("screenshot" not in cmds, "failure evidence must not capture a screenshot")
+        check((fail_dir / "failure-state.json").is_file(), "failure evidence state")
+        check((fail_dir / "failure-logs.json").is_file(), "failure evidence logs")
 
         # Missing path and non-numeric comparison fail immediately too.
         r, _, _ = run_scenario(
@@ -455,6 +458,67 @@ def main():
         check(r.returncode == 0, f"screenshot retry scenario failed: {r.returncode} {r.stderr}")
         check((retry_dir / "retry-shot.png").is_file(), "screenshot retry must write PNG")
         check(not (retry_dir / "error.json").exists(), "screenshot retry must not fail scenario")
+
+        # Assertion-only mode skips screenshots but keeps idle waits, assertions and state/log checkpoints.
+        before = len(bridge.requests)
+        r, fast_dir, _ = run_scenario(
+            "cli-assert-only-" + pid_suffix,
+            [
+                {"wait_state": {"screen": "home"}},
+                {"marker": "fast-entry"},
+                {"expect": {"screen": "home", "stream.pip": {"eq": False}}},
+                {"checkpoint": "cp-fast"},
+                {"screenshot": "shot-fast"},
+                {"log_contains": "fast-entry"},
+                {"log_absent": {"level": "error"}},
+            ],
+            extra=("--no-screenshots",),
+        )
+        check(r.returncode == 0, f"assertion-only scenario failed: {r.returncode} {r.stderr}")
+        fast_reqs = bridge.requests[before:]
+        check(not any(req["cmd"] == "screenshot" for req in fast_reqs),
+              "assertion-only mode must not send screenshot requests")
+        cp = fast_dir / "checkpoints" / "cp-fast"
+        check((cp / "state.json").is_file(), "assertion-only checkpoint state")
+        check((cp / "logs.json").is_file(), "assertion-only checkpoint logs")
+        check(not (cp / "screenshot.png").exists() and not (cp / "screenshot.json").exists(),
+              "assertion-only checkpoint must not write screenshot artifacts")
+        check(not (fast_dir / "shot-fast.png").exists() and not (fast_dir / "shot-fast.json").exists(),
+              "assertion-only mode must skip screenshot steps")
+        check(not (fast_dir / "error.json").exists(), "assertion-only scenario must pass")
+
+        r, full_dir, _ = run_scenario(
+            "cli-full-opt-in-" + pid_suffix,
+            [{"checkpoint": "cp-full"}],
+            extra=("--screenshots",),
+        )
+        check(r.returncode == 0, f"--screenshots scenario failed: {r.returncode} {r.stderr}")
+        check((full_dir / "checkpoints" / "cp-full" / "screenshot.png").is_file(),
+              "--screenshots must keep full checkpoint capture")
+
+        # Assertion-only failure keeps state/log evidence without screenshot requests.
+        before = len(bridge.requests)
+        r, fast_fail_dir, elapsed = run_scenario(
+            "cli-assert-only-fail-" + pid_suffix,
+            [
+                {"wait_state": {"screen": "home"}},
+                {"checkpoint": "cp-before-fail"},
+                {"expect": {"screen": "wrong"}},
+            ],
+            extra=("--assert-only",),
+        )
+        check(r.returncode == 1, f"assertion-only failure exit: {r.returncode} {r.stderr}")
+        check("state assertion failed" in r.stderr and elapsed < 3.0, f"assertion-only failure: {r.stderr}")
+        fail_cmds = [req["cmd"] for req in bridge.requests[before:]]
+        check("screenshot" not in fail_cmds, "assertion-only failure must not request screenshots")
+        check((fast_fail_dir / "error.json").is_file(), "assertion-only failure error.json")
+        check((fast_fail_dir / "failure-state.json").is_file(), "assertion-only failure state evidence")
+        check((fast_fail_dir / "failure-logs.json").is_file(), "assertion-only failure logs evidence")
+        cp_before = fast_fail_dir / "checkpoints" / "cp-before-fail"
+        check((cp_before / "state.json").is_file() and (cp_before / "logs.json").is_file(),
+              "assertion-only checkpoint evidence before failure")
+        check(not (cp_before / "screenshot.png").exists(),
+              "assertion-only checkpoint before failure must not capture screenshot")
 
         # Scenario acts are paced and rate_limited retries preserve order with no lost actions.
         bridge.action_interval = 0.120
