@@ -116,4 +116,5 @@ bool open_browser_url(const std::string &url) {
     return parse_luna_ok(raw, nullptr);
 }
 
+
 }  // namespace xs::webos
