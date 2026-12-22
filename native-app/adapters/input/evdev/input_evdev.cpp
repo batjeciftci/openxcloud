@@ -93,7 +93,6 @@ struct Slot {
     evdev::FramePolicy frame;
     GamepadState last;
     bool have_last = false;
-    std::chrono::steady_clock::time_point last_spike_log{};
 
     Slot() = default;
     ~Slot() {
@@ -577,27 +576,6 @@ void EvdevGamepad::Impl::input_loop() {
     auto emit_slot = [&](Slot &s) {
         GamepadState st = rebuild(s);
         if (!s.have_last || !gamepad_equal(st, s.last)) {
-            const bool had_last = s.have_last;
-            const int old_mag = std::max(std::abs(static_cast<int>(s.last.rx)), std::abs(static_cast<int>(s.last.ry)));
-            const int new_mag = std::max(std::abs(static_cast<int>(st.rx)), std::abs(static_cast<int>(st.ry)));
-            const bool right_stick_spike =
-                new_mag >= 28000 &&
-                (!had_last || old_mag < 11000 || std::abs(static_cast<int>(st.rx) - static_cast<int>(s.last.rx)) >= 30000 ||
-                 std::abs(static_cast<int>(st.ry) - static_cast<int>(s.last.ry)) >= 30000);
-            const auto now = std::chrono::steady_clock::now();
-            if (right_stick_spike &&
-                (s.last_spike_log.time_since_epoch().count() == 0 || now - s.last_spike_log >= std::chrono::seconds(2))) {
-                s.last_spike_log = now;
-                auto raw = [&](int code) {
-                    return code >= 0 && code <= ABS_MAX && s.axes[code].present ? s.axes[code].value : 0;
-                };
-                LOGI("input",
-                     "Gamepad %d right stick extreme transition rx %d->%d ry %d->%d (layout=%s raw RX=%d RY=%d "
-                     "Z=%d RZ=%d BRAKE=%d GAS=%d)",
-                     s.index, static_cast<int>(s.last.rx), static_cast<int>(st.rx),
-                     static_cast<int>(s.last.ry), static_cast<int>(st.ry), evdev::axis_layout_name(s.layout),
-                     raw(ABS_RX), raw(ABS_RY), raw(ABS_Z), raw(ABS_RZ), raw(ABS_BRAKE), raw(ABS_GAS));
-            }
             s.last = st;
             s.have_last = true;
             if (cb_) cb_(s.index, st, true, s.name);
