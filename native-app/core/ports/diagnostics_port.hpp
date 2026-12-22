@@ -81,6 +81,12 @@ struct DiagnosticStreamView {
     uint64_t video_bytes = 0;
     uint64_t keyframes = 0;
     uint64_t audio_packets = 0;
+    uint64_t video_queue_overflows = 0;
+    uint64_t video_queue_oversize = 0;
+    uint64_t audio_queue_drops = 0;
+    uint64_t resync_dropped_frames = 0;
+    uint64_t resync_keyframe_requests = 0;
+    uint64_t resync_keyframe_request_attempts = 0;
     uint64_t decoded_frames = 0;
     uint64_t decode_errors = 0;
     uint64_t audio_dropped_samples = 0;
