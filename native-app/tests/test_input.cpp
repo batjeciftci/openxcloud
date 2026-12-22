@@ -3238,7 +3238,8 @@ static void test_evdev_frame_and_slot_policy() {
 }
 
 static void test_evdev_scan_cache_and_input_port_sink() {
-    // Rejected non-gamepad event nodes are skipped only while the same node identity remains.
+    // Rejected non-gamepad event nodes are skipped only while the same node identity remains
+    // and the bounded revalidation TTL has not expired.
     std::vector<evdev::RejectedNode> rejected;
     evdev::DeviceNodeIdentity remote_node;
     remote_node.rdev = 13;
@@ -3246,52 +3247,61 @@ static void test_evdev_scan_cache_and_input_port_sink() {
     remote_node.ctime_sec = 1700000000;
     remote_node.ctime_nsec = 12345;
     remote_node.valid = true;
-    evdev::remember_rejected_node(rejected, "/dev/input/event9", remote_node);
-    CHECK(evdev::rejected_node_matches(rejected, "/dev/input/event9", remote_node));
+    const int64_t rejected_at = 10000;
+    evdev::remember_rejected_node(rejected, "/dev/input/event9", remote_node, rejected_at);
+    CHECK(evdev::rejected_node_matches(rejected, "/dev/input/event9", remote_node, rejected_at));
+    CHECK(evdev::rejected_node_matches(rejected, "/dev/input/event9", remote_node,
+                                       rejected_at + evdev::kRejectedNodeRevalidateMs - 1));
+    CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event9", remote_node,
+                                        rejected_at + evdev::kRejectedNodeRevalidateMs));
     CHECK_EQ(rejected.size(), 1u);
+    // Expired rejected entries are pruned so a pre-created node can be revalidated.
+    evdev::prune_rejected_nodes(rejected, rejected_at + evdev::kRejectedNodeRevalidateMs);
+    CHECK(rejected.empty());
+    evdev::remember_rejected_node(rejected, "/dev/input/event9", remote_node, rejected_at);
 
     // Same path and rdev with a recreated node (new inode or ctime) is rescanned, so a
     // gamepad that reuses the node path and device number is never skipped permanently.
     evdev::DeviceNodeIdentity recreated_inode = remote_node;
     recreated_inode.inode = 101;
-    CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event9", recreated_inode));
+    CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event9", recreated_inode, rejected_at));
     evdev::DeviceNodeIdentity recreated_ctime = remote_node;
     recreated_ctime.ctime_nsec = 12346;
-    CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event9", recreated_ctime));
+    CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event9", recreated_ctime, rejected_at));
     evdev::DeviceNodeIdentity recreated_sec = remote_node;
     recreated_sec.ctime_sec = 1700000001;
-    CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event9", recreated_sec));
-    CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event10", remote_node));
+    CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event9", recreated_sec, rejected_at));
+    CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event10", remote_node, rejected_at));
 
     // A different device number at the same path is also rescanned, and recording the new node
     // replaces the old entry for that path instead of growing stale entries.
     evdev::DeviceNodeIdentity replaced = remote_node;
     replaced.rdev = 14;
-    CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event9", replaced));
-    evdev::remember_rejected_node(rejected, "/dev/input/event9", replaced);
+    CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event9", replaced, rejected_at));
+    evdev::remember_rejected_node(rejected, "/dev/input/event9", replaced, rejected_at + 100);
     CHECK_EQ(rejected.size(), 1u);
-    CHECK(evdev::rejected_node_matches(rejected, "/dev/input/event9", replaced));
-    CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event9", remote_node));
+    CHECK(evdev::rejected_node_matches(rejected, "/dev/input/event9", replaced, rejected_at + 100));
+    CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event9", remote_node, rejected_at + 100));
 
     // Invalid identity never proves the node unchanged and is not recorded; the cache is bounded.
     evdev::DeviceNodeIdentity invalid;
-    CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event9", invalid));
-    evdev::remember_rejected_node(rejected, "/dev/input/event9", invalid);
+    CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event9", invalid, rejected_at + 100));
+    evdev::remember_rejected_node(rejected, "/dev/input/event9", invalid, rejected_at + 100);
     CHECK_EQ(rejected.size(), 1u);
     // Node removal forgets only that path's rejection entry.
     evdev::DeviceNodeIdentity other_node = remote_node;
     other_node.rdev = 15;
-    evdev::remember_rejected_node(rejected, "/dev/input/event10", other_node);
+    evdev::remember_rejected_node(rejected, "/dev/input/event10", other_node, rejected_at + 100);
     evdev::forget_rejected_node(rejected, "/dev/input/event9");
     CHECK_EQ(rejected.size(), 1u);
-    CHECK(evdev::rejected_node_matches(rejected, "/dev/input/event10", other_node));
+    CHECK(evdev::rejected_node_matches(rejected, "/dev/input/event10", other_node, rejected_at + 100));
     evdev::forget_rejected_node(rejected, "/dev/input/event10");
     CHECK(rejected.empty());
     std::vector<evdev::RejectedNode> bounded;
     for (int i = 0; i < 70; i++) {
         evdev::DeviceNodeIdentity id = remote_node;
         id.rdev = static_cast<uint64_t>(100 + i);
-        evdev::remember_rejected_node(bounded, "/dev/input/event" + std::to_string(i), id, 64);
+        evdev::remember_rejected_node(bounded, "/dev/input/event" + std::to_string(i), id, i, 64);
     }
     CHECK_EQ(bounded.size(), 64u);
 
@@ -3320,6 +3330,116 @@ static void test_evdev_scan_cache_and_input_port_sink() {
     CHECK_EQ(port.calls, 2);
     CHECK_EQ(port.mask, uint8_t(1));
     CHECK_EQ(port.pads[0].buttons, uint16_t(GamepadButton::kA));
+}
+
+static void test_evdev_hotplug_revalidation_and_backstop() {
+    const std::string path = "/dev/input/event9";
+    evdev::DeviceNodeIdentity node;
+    node.rdev = 13;
+    node.inode = 334;
+    node.ctime_sec = 1797941835;
+    node.ctime_nsec = 0;
+    node.valid = true;
+
+    enum class Backing { Absent, Gamepad, Keyboard, Remote };
+    // Mirrors discovery candidate gating for a pre-created event node whose stat identity never
+    // changes across absent/gamepad transitions.
+    auto probe = [&](Backing backing, evdev::ProbeRetryTable &retries,
+                     std::vector<evdev::RejectedNode> &rejected, int64_t now_ms) {
+        if (evdev::rejected_node_matches(rejected, path, node, now_ms)) return false;
+        if (retries.should_skip(path, node, now_ms)) return false;
+        if (backing == Backing::Absent) {
+            retries.note_failure(path, node, now_ms);
+            return false;
+        }
+        if (backing == Backing::Keyboard || backing == Backing::Remote) {
+            evdev::remember_rejected_node(rejected, path, node, now_ms);
+            retries.reset(path);
+            return false;
+        }
+        retries.reset(path);
+        evdev::forget_rejected_node(rejected, path);
+        return true;
+    };
+    auto drive_until_exhausted = [&](evdev::ProbeRetryTable &retries,
+                                     std::vector<evdev::RejectedNode> &rejected, Backing backing,
+                                     int64_t &now_ms) {
+        for (int i = 0; i < evdev::ProbeRetryPolicy::kMaxAttempts; i++) {
+            CHECK(!probe(backing, retries, rejected, now_ms));
+            const int64_t due = retries.earliest_pending_due_ms();
+            if (due != evdev::ProbeRetryTable::kNoDeadline) now_ms = due;
+        }
+        CHECK(retries.should_skip(path, node, now_ms + 100000));
+    };
+
+    // Absent pre-created node: retries exhaust with no inotify event, then the discovery
+    // backstop resets the round and discovers a pad attached at the same path/identity.
+    evdev::ProbeRetryTable retries;
+    std::vector<evdev::RejectedNode> rejected;
+    evdev::DiscoveryBackstop backstop;
+    int64_t now = 0;
+    drive_until_exhausted(retries, rejected, Backing::Absent, now);
+    CHECK_EQ(backstop.schedule(true, now), now + evdev::ProbeRetryPolicy::kBackstopIntervalMs);
+    const int64_t attach_tick = now + evdev::ProbeRetryPolicy::kBackstopIntervalMs;
+    CHECK(!backstop.due(attach_tick - 1));
+    CHECK(backstop.due(attach_tick));
+    retries.reset_exhausted();
+    backstop.advance(attach_tick);
+    CHECK(!retries.should_skip(path, node, attach_tick));
+    CHECK(probe(Backing::Gamepad, retries, rejected, attach_tick));
+
+    // Detach then reattach with the same stat identity: backstop recovers the exhausted round
+    // again without relying on inotify create/attrib events.
+    retries.reset(path);
+    backstop.reset();
+    now = attach_tick + 100;
+    drive_until_exhausted(retries, rejected, Backing::Absent, now);
+    CHECK_EQ(backstop.schedule(true, now), now + evdev::ProbeRetryPolicy::kBackstopIntervalMs);
+    const int64_t reattach_tick = now + evdev::ProbeRetryPolicy::kBackstopIntervalMs;
+    CHECK(backstop.due(reattach_tick));
+    retries.reset_exhausted();
+    backstop.advance(reattach_tick);
+    CHECK(probe(Backing::Gamepad, retries, rejected, reattach_tick));
+
+    // A rejected non-gamepad node stays skipped for genuinely stable nodes, but revalidates
+    // after the bounded TTL when the backing device becomes a gamepad at the same identity.
+    int64_t t = reattach_tick + 10000;
+    CHECK(!probe(Backing::Keyboard, retries, rejected, t));
+    CHECK(evdev::rejected_node_matches(rejected, path, node, t + 1000));
+    CHECK(!probe(Backing::Gamepad, retries, rejected, t + 1000));
+    const int64_t revalidate_at = t + evdev::kRejectedNodeRevalidateMs;
+    CHECK(!evdev::rejected_node_matches(rejected, path, node, revalidate_at));
+    CHECK(probe(Backing::Gamepad, retries, rejected, revalidate_at));
+    CHECK(rejected.empty());
+
+    // Remote exclusion also revalidates at the same path/identity.
+    t = revalidate_at + 10000;
+    CHECK(!probe(Backing::Remote, retries, rejected, t));
+    CHECK(evdev::rejected_node_matches(rejected, path, node, t + 1000));
+    CHECK(!probe(Backing::Gamepad, retries, rejected, t + 1000));
+    CHECK(probe(Backing::Gamepad, retries, rejected, t + evdev::kRejectedNodeRevalidateMs));
+    CHECK(rejected.empty());
+
+    // Backstop stays armed while any slot is free and disarms when all four are claimed.
+    evdev::DeviceSlotTable slots;
+    evdev::DiscoveryBackstop slot_backstop;
+    for (int i = 0; i < evdev::DeviceSlotTable::kMaxSlots; i++) {
+        CHECK_EQ(slots.admit("/dev/input/event" + std::to_string(i)), i);
+        const bool available = slots.count() < evdev::DeviceSlotTable::kMaxSlots;
+        const int64_t due = slot_backstop.schedule(available, 1000);
+        if (available) {
+            CHECK_EQ(due, 1000 + evdev::ProbeRetryPolicy::kBackstopIntervalMs);
+        } else {
+            CHECK_EQ(due, evdev::DiscoveryBackstop::kNoDeadline);
+            CHECK(!slot_backstop.armed());
+            CHECK(!slot_backstop.due(100000));
+        }
+    }
+    CHECK_EQ(slots.count(), 4);
+    CHECK(slots.release(2));
+    CHECK_EQ(slots.count(), 3);
+    CHECK_EQ(slot_backstop.schedule(slots.count() < evdev::DeviceSlotTable::kMaxSlots, 5000),
+             5000 + evdev::ProbeRetryPolicy::kBackstopIntervalMs);
 }
 
 static void test_v2_ack_floor_retires_through_frame() {
@@ -3543,6 +3663,7 @@ int main() {
     test_v2_lb_burst_sends_immediately_with_queued_datachannel();
     test_evdev_frame_and_slot_policy();
     test_evdev_scan_cache_and_input_port_sink();
+    test_evdev_hotplug_revalidation_and_backstop();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
