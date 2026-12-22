@@ -50,13 +50,6 @@ void Stream::on_input_channel(const uint8_t *data, size_t size, const char *chan
         LOGI("input", "ServerMetadata: %ux%u", w, h);
         record_delivered_resolution(w, h, "ServerMetadata");
     }
-    if ((flags & 128) && size >= flag_bytes + 6) {  // Vibration: flags, type, index, 4 motor %
-        const uint8_t *b = data;
-        const size_t o = flag_bytes;
-        LOGD("input", "Vibration: pad %d motors L=%d R=%d LT=%d RT=%d", static_cast<int>(b[o + 1]),
-             static_cast<int>(b[o + 2]), static_cast<int>(b[o + 3]), static_cast<int>(b[o + 4]),
-             static_cast<int>(b[o + 5]));
-    }
     if (input_config_.modern && !recognized &&
         !logged_unrecognized_feedback_.exchange(true, std::memory_order_relaxed))
         LOGW("input", "Unrecognized modern input feedback on %s (%zu bytes, flags=0x%04x)",
