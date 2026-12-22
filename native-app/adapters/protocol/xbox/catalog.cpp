@@ -122,7 +122,9 @@ ports::HomeCatalogData XboxCatalogClient::home_catalog(int recent_limit) {
         return Result<std::vector<Game>>::failure(
             {"catalog.failed", detail.empty() ? "Cloud catalog request failed" : detail});
     };
-    std::thread game_pass_thread([&] {
+    const auto cancel = http::current_cancel_check();
+    std::thread game_pass_thread([&, cancel] {
+        http::CancelScope cancel_scope(cancel);
         try {
             game_pass = list_games(CatalogOffering::GamePass);
         } catch (const std::exception &e) {
@@ -131,7 +133,8 @@ ports::HomeCatalogData XboxCatalogClient::home_catalog(int recent_limit) {
             game_pass = failed("Cloud catalog request failed");
         }
     });
-    std::thread owned_thread([&] {
+    std::thread owned_thread([&, cancel] {
+        http::CancelScope cancel_scope(cancel);
         try {
             owned = list_games(CatalogOffering::OwnedAndFree);
         } catch (const std::exception &e) {
@@ -140,7 +143,8 @@ ports::HomeCatalogData XboxCatalogClient::home_catalog(int recent_limit) {
             owned = failed("Cloud catalog request failed");
         }
     });
-    std::thread recent_thread([&] {
+    std::thread recent_thread([&, cancel] {
+        http::CancelScope cancel_scope(cancel);
         try {
             recent = recently_played(recent_limit);
         } catch (const std::exception &) {

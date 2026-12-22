@@ -1,4 +1,5 @@
 // Host tests for warm-start snapshot caching/validation, startup decisions and lazy artwork loading.
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -274,6 +275,9 @@ public:
     int meta_calls = 0;
     int active_meta = 0;
     int image_calls = 0;
+    bool block_image = false;
+    bool image_entered = false;
+    bool release_image = false;
     bool cancel_observed = false;
     CancelCheck cancel;
 
@@ -308,8 +312,11 @@ public:
     }
 
     Result<ports::ImageBytes> fetch_image(const std::string &, const std::string &) override {
-        std::lock_guard<std::mutex> lock(mutex);
+        std::unique_lock<std::mutex> lock(mutex);
         image_calls++;
+        image_entered = true;
+        cv.notify_all();
+        if (block_image) cv.wait(lock, [this] { return release_image; });
         return ports::ImageBytes{"image", true};
     }
 
@@ -538,6 +545,43 @@ void test_art_service_stop_cancels_inflight() {
     rmdir(base.c_str());
 }
 
+void test_art_service_suspend_drops_inflight_image() {
+    char dir_template[] = "/tmp/xc-suspend-img-XXXXXX";
+    char *dir = mkdtemp(dir_template);
+    CHECK(dir != nullptr);
+    if (!dir) return;
+    const std::string base(dir);
+    const std::string cache_path = base + "/titles.json";
+    SuspendingArtworkPort port;
+    {
+        std::lock_guard<std::mutex> lock(port.mutex);
+        port.block_image = true;
+    }
+    ArtService service(port, cache_path);
+    service.start();
+    service.request_image("RACE", "https://img.example/race");
+    {
+        std::unique_lock<std::mutex> lock(port.mutex);
+        CHECK(port.cv.wait_for(lock, std::chrono::seconds(2), [&] { return port.image_entered; }));
+    }
+    service.suspend();
+    CHECK(service.suspended());
+    // Release the downloaded bytes after suspend; the worker must drop them without writing.
+    {
+        std::lock_guard<std::mutex> lock(port.mutex);
+        port.block_image = false;
+        port.release_image = true;
+    }
+    port.cv.notify_all();
+    service.stop();
+    CHECK(service.take_image_results().empty());
+    struct stat st {};
+    CHECK(stat((base + "/art-cache").c_str(), &st) != 0);
+    unlink(cache_path.c_str());
+    unlink((cache_path + ".tmp").c_str());
+    rmdir(base.c_str());
+}
+
 }  // namespace
 
 int main() {
@@ -546,6 +590,7 @@ int main() {
     test_lazy_art_service();
     test_art_service_suspend_resume();
     test_art_service_stop_cancels_inflight();
+    test_art_service_suspend_drops_inflight_image();
     if (g_fail) {
         fprintf(stderr, "%d checks, %d failures\n", g_checks, g_fail);
         return 1;

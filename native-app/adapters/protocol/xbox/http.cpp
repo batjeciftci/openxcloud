@@ -101,6 +101,8 @@ CancelScope::CancelScope(std::function<bool()> cancelled) : previous_(std::move(
 
 CancelScope::~CancelScope() { thread_cancel() = std::move(previous_); }
 
+std::function<bool()> current_cancel_check() { return thread_cancel(); }
+
 void global_init() { curl_global_init(CURL_GLOBAL_DEFAULT); }
 
 void set_ca_bundle(const std::string &path) { g_ca_bundle = path; }

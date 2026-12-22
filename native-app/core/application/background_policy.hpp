@@ -27,6 +27,16 @@ bool background_resume_allowed(const BackgroundWorkGate &gate, bool shell_visibl
 // A cancelled background task must not publish shell state or write cache files.
 bool background_task_may_publish(bool cancelled, bool background_allowed);
 
+struct DeferredRefreshTransition {
+    bool refreshing = false;
+    bool deferred = false;
+    bool dismiss_toast = false;
+    bool changed = false;
+};
+
+// Cancels an in-flight startup refresh into a deferred/resumable state and dismisses its toast.
+DeferredRefreshTransition defer_startup_refresh_state(bool refreshing, bool deferred);
+
 // Manual update checks share the automatic check's active-session refusal.
 struct UpdateCheckGate {
     bool check_in_flight = false;

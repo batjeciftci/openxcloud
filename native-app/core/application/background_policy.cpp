@@ -19,6 +19,11 @@ bool background_task_may_publish(bool cancelled, bool background_allowed) {
     return !cancelled && background_allowed;
 }
 
+DeferredRefreshTransition defer_startup_refresh_state(bool refreshing, bool deferred) {
+    if (!refreshing) return {false, deferred, false, false};
+    return {false, true, true, true};
+}
+
 bool update_check_blocked_during_session(const UpdateCheckGate &gate) {
     return gate.active_session || gate.streaming_or_busy || gate.app_backgrounded;
 }

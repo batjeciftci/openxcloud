@@ -651,9 +651,15 @@ void App::resume_background_work() {
 }
 
 void App::begin_background_join() {
-    std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
-    background_epoch_.fetch_add(1, std::memory_order_acq_rel);
-    background_join_blocked_.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        background_epoch_.fetch_add(1, std::memory_order_acq_rel);
+        background_join_blocked_.store(true, std::memory_order_release);
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        defer_startup_refresh_locked();
+    }
 }
 
 void App::end_background_join() {
@@ -662,10 +668,12 @@ void App::end_background_join() {
 }
 
 void App::defer_startup_refresh_locked() {
-    if (!startup_refreshing_) return;
-    startup_refreshing_ = false;
-    startup_refresh_deferred_.store(true, std::memory_order_release);
-    toasts_.dismiss("home_refresh");
+    const auto next = application::defer_startup_refresh_state(
+        startup_refreshing_, startup_refresh_deferred_.load(std::memory_order_acquire));
+    if (!next.changed) return;
+    startup_refreshing_ = next.refreshing;
+    startup_refresh_deferred_.store(next.deferred, std::memory_order_release);
+    if (next.dismiss_toast) toasts_.dismiss("home_refresh");
     mark_ui_dirty();
 }
 
@@ -923,6 +931,7 @@ void App::run(std::function<void()> job, const std::string &busy_title, bool sto
     job_finished_ = false;
     wake_ui();
     worker_ = std::thread([this, job = std::move(job)] {
+        http::CancelScope cancel_scope([this] { return cancel_.load(std::memory_order_acquire); });
         try {
             job();
         } catch (const Stream::Cancelled &) {

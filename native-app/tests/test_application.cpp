@@ -1374,6 +1374,18 @@ static void test_background_work_policy() {
     CHECK(!background_task_may_publish(true, true));
     CHECK(!background_task_may_publish(false, false));
 
+    const auto idle_refresh = defer_startup_refresh_state(false, false);
+    CHECK(!idle_refresh.changed);
+    CHECK(!idle_refresh.dismiss_toast);
+    const auto deferred_refresh = defer_startup_refresh_state(false, true);
+    CHECK(!deferred_refresh.changed);
+    CHECK(deferred_refresh.deferred);
+    const auto cancelled_refresh = defer_startup_refresh_state(true, false);
+    CHECK(cancelled_refresh.changed);
+    CHECK(!cancelled_refresh.refreshing);
+    CHECK(cancelled_refresh.deferred);
+    CHECK(cancelled_refresh.dismiss_toast);
+
     std::vector<std::string> events;
     cancel_background_and_join(
         [&] { events.push_back("cancel"); },

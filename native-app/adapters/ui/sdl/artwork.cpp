@@ -75,8 +75,21 @@ void ArtService::stop() {
     // Graceful shutdown may flush accumulated metadata, but never while suspended by an active
     // session; workers themselves never save or publish while aborting.
     if (was_running && !suspended_.load(std::memory_order_acquire)) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (cache_dirty_ && cache_loaded_) save_cache_locked();
+        std::lock_guard<std::mutex> save_lock(cache_write_mutex_);
+        std::string text;
+        bool have = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (cache_dirty_ && cache_loaded_) {
+                text = serialize_cache_locked();
+                cache_dirty_ = false;
+                have = true;
+            }
+        }
+        if (have && !write_cache_file(text, false)) {
+            std::lock_guard<std::mutex> lock(mutex_);
+            cache_dirty_ = true;
+        }
     }
 }
 
@@ -91,6 +104,11 @@ void ArtService::suspend() {
         image_queue_.clear();
         for (const auto &result : image_results_) requested_images_.erase(result.key);
         image_results_.clear();
+    }
+    // Wait only for a short filesystem critical section, never network/prune scans, so no
+    // cache/image mutation can start or finish after suspend() returns.
+    {
+        std::lock_guard<std::mutex> mutation_lock(fs_mutation_mutex_);
     }
     cv_.notify_all();
 }
@@ -140,26 +158,43 @@ void ArtService::load_cache() {
     LOGI("art", "Loaded %zu cached title metadata entries", loaded.size());
 }
 
-void ArtService::save_cache_locked() {
+std::string ArtService::serialize_cache_locked() const {
     json j = json::object();
     for (const auto &[pid, m] : cache_) {
         if (m.name.empty() && m.tile_url.empty()) continue;
         j[pid] = {{"n", m.name}, {"t", m.tile_url}, {"h", m.hero_url}};
     }
-    std::string dir = cache_path_.substr(0, cache_path_.find_last_of('/'));
-    if (!dir.empty()) {
+    return j.dump();
+}
+
+bool ArtService::write_cache_file(const std::string &text, bool require_live) {
+    std::lock_guard<std::mutex> mutation_lock(fs_mutation_mutex_);
+    if (require_live && aborting()) return false;
+    const size_t slash = cache_path_.find_last_of('/');
+    if (slash != std::string::npos) {
+        const std::string dir = cache_path_.substr(0, slash);
         for (size_t i = 1; i < dir.size(); i++)
             if (dir[i] == '/') mkdir(dir.substr(0, i).c_str(), 0700);
         mkdir(dir.c_str(), 0700);
     }
     std::string tmp = cache_path_ + ".tmp";
     std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
-    if (!f) return;
-    std::string s = j.dump();
-    f.write(s.data(), static_cast<std::streamsize>(s.size()));
+    if (!f) return false;
+    f.write(text.data(), static_cast<std::streamsize>(text.size()));
     f.close();
-    if (f) rename(tmp.c_str(), cache_path_.c_str());
-    cache_dirty_ = false;
+    if (!f) {
+        unlink(tmp.c_str());
+        return false;
+    }
+    if (require_live && aborting()) {
+        unlink(tmp.c_str());
+        return false;
+    }
+    if (rename(tmp.c_str(), cache_path_.c_str()) != 0) {
+        unlink(tmp.c_str());
+        return false;
+    }
+    return true;
 }
 
 void ArtService::request_meta(const std::vector<std::string> &product_ids) {
@@ -272,8 +307,21 @@ void ArtService::loop() {
         if (aborting()) continue;
         auto now = std::chrono::steady_clock::now();
         if (now - last_save > 30s) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (!aborting() && cache_dirty_ && cache_loaded_) save_cache_locked();
+            std::lock_guard<std::mutex> save_lock(cache_write_mutex_);
+            std::string text;
+            bool have = false;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                if (!aborting() && cache_dirty_ && cache_loaded_) {
+                    text = serialize_cache_locked();
+                    cache_dirty_ = false;
+                    have = true;
+                }
+            }
+            if (have && !write_cache_file(text, true)) {
+                std::lock_guard<std::mutex> lock(mutex_);
+                cache_dirty_ = true;
+            }
             last_save = now;
         }
     }
@@ -329,8 +377,11 @@ std::string ArtService::image_path(const std::string &key, const std::string &ur
 void ArtService::prune_images() {
     if (aborting()) return;
     auto now = std::chrono::steady_clock::now();
-    if (now - last_prune_ < std::chrono::seconds(20)) return;
-    last_prune_ = now;
+    {
+        std::lock_guard<std::mutex> schedule_lock(prune_mutex_);
+        if (now - last_prune_ < std::chrono::seconds(20)) return;
+        last_prune_ = now;
+    }
     struct Entry {
         std::string path;
         long long mtime;
@@ -340,6 +391,7 @@ void ArtService::prune_images() {
     size_t total = 0;
     if (DIR *d = opendir(image_dir_.c_str())) {
         while (struct dirent *de = readdir(d)) {
+            if (aborting()) break;
             if (de->d_name[0] == '.') continue;
             std::string path = image_dir_ + "/" + de->d_name;
             struct stat st {};
@@ -350,16 +402,21 @@ void ArtService::prune_images() {
         }
         closedir(d);
     }
-    if (total <= image_cache_bytes_) return;
+    if (total <= image_cache_bytes_ || aborting()) return;
     std::sort(files.begin(), files.end(), [](const Entry &a, const Entry &b) { return a.mtime < b.mtime; });
     size_t target = image_cache_bytes_ * 9 / 10;
+    size_t pruned = 0;
     for (const auto &f : files) {
-        if (aborting() || total <= target) break;
-        if (unlink(f.path.c_str()) == 0) total = total > f.size ? total - f.size : 0;
+        if (total <= target) break;
+        std::lock_guard<std::mutex> mutation_lock(fs_mutation_mutex_);
+        if (aborting()) break;
+        if (unlink(f.path.c_str()) == 0) {
+            total = total > f.size ? total - f.size : 0;
+            pruned++;
+        }
     }
-    LOGD("art", "Pruned image cache to %zu bytes (%zu files)", total, files.size());
+    LOGD("art", "Pruned image cache to %zu bytes (%zu files)", total, pruned);
 }
-
 void ArtService::fetch_one_image(const std::string &key, const std::string &url) {
     const auto drop = [&] {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -397,25 +454,27 @@ void ArtService::fetch_one_image(const std::string &key, const std::string &url)
             LOGD("art", "Image %s downloaded (%zu bytes)", key.c_str(), body.size());
             bool stored = false;
             {
-                std::lock_guard<std::mutex> prune_lock(prune_mutex_);
+                std::lock_guard<std::mutex> mutation_lock(fs_mutation_mutex_);
                 if (!aborting()) {
                     ensure_dirs(image_dir_);
                     std::string tmp = path + ".tmp";
+                    bool written = false;
                     std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
                     if (f) {
                         f.write(body.data(), static_cast<std::streamsize>(body.size()));
                         f.close();
-                        if (f) rename(tmp.c_str(), path.c_str());
-                        else unlink(tmp.c_str());
+                        written = static_cast<bool>(f);
                     }
-                    prune_images();
-                    stored = true;
+                    if (written && !aborting())
+                        stored = rename(tmp.c_str(), path.c_str()) == 0;
+                    if (!stored) unlink(tmp.c_str());
                 }
             }
             if (!stored) {
                 drop();
                 return;
             }
+            prune_images();
         } else {
             LOGD("art", "Image %s failed", key.c_str());
         }
