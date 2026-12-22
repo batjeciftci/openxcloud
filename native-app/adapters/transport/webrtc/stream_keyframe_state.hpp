@@ -20,12 +20,17 @@ public:
     void clear() {
         std::lock_guard<std::mutex> lock(mutex_);
         wanted_ = false;
+        arm_resync_generation_ = 0;
     }
 
-    void arm_retry() {
+    // A resync generation tag is kept when it is already pending so a later sink retry does not
+    // relabel the queued request as non-resync.
+    void arm_retry(uint64_t resync_generation = 0) {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (wanted_ && resync_generation == 0) return;
         wanted_ = true;
         arm_sent_seq_ = sent_seq_;
+        arm_resync_generation_ = resync_generation;
     }
 
     // Resume transition: consume any sink resume keyframe need and arm one coalesced request
@@ -40,6 +45,7 @@ public:
         if (plan.arm_request) {
             wanted_ = true;
             arm_sent_seq_ = sent_seq_;
+            arm_resync_generation_ = 0;
         }
         return plan.arm_request;
     }
@@ -49,7 +55,8 @@ public:
                                                     application::KeyframeSendOutcome outcome,
                                                     bool active_allowed,
                                                     uint64_t admit_pause_generation,
-                                                    uint64_t commit_pause_generation) {
+                                                    uint64_t commit_pause_generation,
+                                                    uint64_t resync_generation = 0) {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto action = application::keyframe_retry_action(
             require_item_epoch, disposition, outcome, active_allowed, admit_pause_generation,
@@ -57,8 +64,10 @@ public:
         if (action == application::KeyframeRetryAction::Arm) {
             wanted_ = true;
             arm_sent_seq_ = sent_seq_;
+            arm_resync_generation_ = resync_generation;
         } else if (action == application::KeyframeRetryAction::Clear) {
             wanted_ = false;
+            arm_resync_generation_ = 0;
         }
         return action;
     }
@@ -70,17 +79,29 @@ public:
 
     // Background loop consumes an armed request and gets the sequence captured when it was
     // armed, not the current sequence, so a concurrent Sent supersedes this pending retry.
-    bool take_background(uint64_t &arm_sent_seq) {
+    bool take_background(uint64_t &arm_sent_seq, uint64_t *resync_generation = nullptr) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!wanted_) return false;
         wanted_ = false;
         arm_sent_seq = arm_sent_seq_;
+        if (resync_generation) *resync_generation = arm_resync_generation_;
+        arm_resync_generation_ = 0;
         return true;
     }
 
     bool superseded(uint64_t pending_sent_seq) const {
         std::lock_guard<std::mutex> lock(mutex_);
         return application::keyframe_retry_superseded(pending_sent_seq, sent_seq_);
+    }
+
+    // A keyframe clearing its resync generation supersedes a pending retry for that generation.
+    void clear_resync_retry(uint64_t resync_generation) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!wanted_ || arm_resync_generation_ == 0 ||
+            arm_resync_generation_ > resync_generation)
+            return;
+        wanted_ = false;
+        arm_resync_generation_ = 0;
     }
 
     // Deterministic seam proving arm_resume/finish hold the state lock across callbacks.
@@ -96,6 +117,7 @@ private:
     bool wanted_ = false;
     uint64_t sent_seq_ = 0;
     uint64_t arm_sent_seq_ = 0;
+    uint64_t arm_resync_generation_ = 0;
 };
 
 }  // namespace xs

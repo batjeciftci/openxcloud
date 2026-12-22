@@ -1,10 +1,10 @@
 // Bounded split media workers: receive callbacks only enqueue video frames or raw audio RTP;
-// H.264 inspection/sink feeding and Opus depacketization/decode/feed run on separate threads
-// and queues, so audio backlog cannot starve video and slow video feeds cannot delay audio.
-// Pause/background clears both queues and advances their feed epoch without waiting for an
-// in-flight sink feed; worker admission and the sink feed epoch both reject stale pre-pause
-// video (including IDR) and audio feeds. Stop joins both workers after draining at most one
-// in-flight sink feed/packet each.
+// H.264 inspection and Opus depacketization/decode run on separate threads and queues, so
+// audio backlog cannot starve video and per-kind queue/depacketization/decode work is isolated
+// (SS4S/NDL hardware calls are serialized inside the sink). Pause/background clears both queues
+// and advances their feed epoch without waiting for an in-flight sink feed; worker admission
+// and the sink feed epoch both reject stale pre-pause video (including IDR) and audio feeds.
+// Stop joins both workers after draining at most one in-flight sink feed/packet per worker.
 #include "adapters/transport/webrtc/stream.hpp"
 
 #include <exception>
@@ -192,6 +192,7 @@ void Stream::process_video_frame(const VideoJob &job) {
         });
         const bool key = frame_info.has_idr;
         bool feed = false;
+        bool cleared_resync = false;
         application::MediaJobDisposition disposition = application::MediaJobDisposition::DropStaleEpoch;
         {
             // Re-check admission after inspection so a pause/resume or stop that raced the
@@ -206,11 +207,12 @@ void Stream::process_video_frame(const VideoJob &job) {
                     resync.active, resync.generation, job.resync_active, job.resync_generation, key);
                 if (decision != application::VideoResyncDecision::DropDelta) {
                     if (decision == application::VideoResyncDecision::ClearResyncAndFeed)
-                        (void)video_queue_.clear_video_resync(job.resync_generation);
+                        cleared_resync = video_queue_.clear_video_resync(job.resync_generation);
                     feed = true;
                 }
             }
         }
+        if (cleared_resync) keyframe_state_.clear_resync_retry(job.resync_generation);
         if (disposition != application::MediaJobDisposition::Process) {
             // Drain a pending sink keyframe state on paused/stale drops so a later fed frame
             // does not duplicate the request; stop leaves sink teardown to the session.

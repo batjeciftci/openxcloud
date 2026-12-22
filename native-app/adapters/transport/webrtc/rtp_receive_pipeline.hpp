@@ -1,6 +1,6 @@
 // Offloads incoming RTP/RTCP from the libdatachannel receive thread into a bounded,
-// pause-aware worker. The receive callback only enqueues raw packets; ordering, RTX/NACK/PLI
-// recovery, RTCP RR/REMB and depacketization run on the worker in chain order.
+// pause-aware worker. The receive callback timestamps and enqueues raw packets; ordering,
+// RTX/NACK/PLI recovery, RTCP RR/REMB and depacketization run on the worker in chain order.
 #pragma once
 
 #include <atomic>
@@ -35,6 +35,8 @@ public:
         size_t max_queued_bytes = 2u * 1024u * 1024u;
         size_t max_batch_packets = 64;
         bool start_paused = false;
+        // Receive-thread timestamp hook (steady-clock milliseconds) for deterministic tests.
+        std::function<int64_t()> now_ms_fn;
     };
 
     explicit RtpReceivePipeline(Config config);
@@ -66,9 +68,14 @@ private:
         rtc::binary data;
         rtc::FrameInfo info;
     };
+    struct QueuedPacket {
+        rtc::message_ptr message;
+        int64_t arrival_ms = 0;
+    };
 
     void worker_loop();
     void process_messages_locked(rtc::message_vector &messages, const rtc::message_callback &send,
+                                 const std::vector<int64_t> &arrival_ms,
                                  std::vector<OutFrame> &frames);
     void reset_depacketizer_locked();
 
@@ -77,7 +84,7 @@ private:
 
     std::mutex queue_mutex_;
     std::condition_variable queue_cv_;
-    std::deque<rtc::message_ptr> pending_;
+    std::deque<QueuedPacket> pending_;
     size_t pending_bytes_ = 0;
     rtc::message_callback send_;
     bool reset_pending_ = false;

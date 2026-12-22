@@ -305,12 +305,12 @@ private:
     std::atomic<EndReason> end_reason_{EndReason::None};
     std::thread background_, keepalive_thread_, input_thread_, video_media_thread_, audio_media_thread_;
     // Video and audio have separate bounded queues, workers and condition variables so audio
-    // decode/feed cannot delay video inspection/feed or vice versa, and audio backlog cannot
-    // starve video behind video-overflow clearing. Callback enqueue and pause/stop transitions
-    // lock media_mutex_; workers check admission/resync under that lock immediately before
-    // feeding and never hold it across sink calls. set_background locks pause_mutex_ ->
-    // media_mutex_ -> mutex_ without waiting for an in-flight sink feed. Only stop joins the
-    // workers and waits for at most one in-flight sink feed/packet.
+    // backlog cannot starve video behind video-overflow clearing and video/audio queue work is
+    // isolated (SS4S/NDL hardware calls are serialized inside the sink). Callback enqueue and
+    // pause/stop transitions lock media_mutex_; workers check admission/resync under that lock
+    // immediately before feeding and never hold it across sink calls. set_background locks
+    // pause_mutex_ -> media_mutex_ -> mutex_ without waiting for an in-flight sink feed. Only
+    // stop joins the workers and waits for at most one in-flight sink feed/packet per worker.
     std::mutex media_mutex_;
     std::condition_variable video_media_cv_;
     std::condition_variable audio_media_cv_;

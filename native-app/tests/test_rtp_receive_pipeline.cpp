@@ -261,6 +261,18 @@ private:
     uint32_t next_ts_ = 0;
 };
 
+class BlockingPassHandler final : public rtc::MediaHandler {
+public:
+    explicit BlockingPassHandler(std::shared_ptr<Gate> gate) : gate_(std::move(gate)) {}
+    void incoming(rtc::message_vector &messages, const rtc::message_callback &) override {
+        if (gate_) gate_->wait();
+        messages.clear();
+    }
+
+private:
+    std::shared_ptr<Gate> gate_;
+};
+
 std::string frame_text(const FrameOut &frame) {
     std::string out;
     out.resize(frame.data.size());
@@ -520,6 +532,54 @@ void test_real_chain_order_nack_rtcp_and_pause() {
     pipeline.stop();
 }
 
+void test_receive_timestamps_preserved_across_batches() {
+    RtpRecovery::Config rc;
+    rc.metrics_enabled = true;
+    rc.max_wait = 200ms;
+    rc.nack_retry = 50ms;
+    rc.max_nacks = 3;
+    rc.max_queue_packets = 16;
+    rc.max_missing_packets = 32;
+    auto recovery = std::make_shared<RtpRecovery>(rc);
+    recovery->set_metrics_enabled(true, 1000);
+
+    auto gate = std::make_shared<Gate>();
+    FrameCollector frames;
+    int64_t fake_ms = 1000;
+    RtpReceivePipeline::Config config;
+    config.recovery = recovery;
+    config.depacketizer = std::make_shared<BlockingPassHandler>(gate);
+    config.on_frame = frames.callback();
+    config.max_batch_packets = 64;
+    config.now_ms_fn = [&] { return fake_ms; };
+    RtpReceivePipeline pipeline(std::move(config));
+    SentCapture sent;
+
+    auto feed = [&](uint16_t seq, uint32_t ts, int64_t arrival_ms) {
+        fake_ms = arrival_ms;
+        rtc::message_vector messages;
+        messages.push_back(make_rtp(seq, 99, ts, 0x1234, true, {0x65, static_cast<uint8_t>(seq)}));
+        pipeline.incoming(messages, sent.callback());
+    };
+
+    // First packet is processed and blocks in the depacketizer; the next two arrive and queue as
+    // a multi-packet worker batch with receive-thread timestamps 1100 and 1200.
+    feed(10, 90000, 1000);
+    CHECK(gate->wait_entered());
+    feed(11, 99000, 1100);
+    feed(12, 108000, 1200);
+    gate->release();
+    CHECK(wait_until([&] { return recovery->stats().packets.load() == uint64_t(3); }));
+    const RecoverySnapshot snap = recovery->snapshot(1300);
+    CHECK_EQ(snap.window.arrival_packets, 3u);
+    CHECK_EQ(snap.window.packets, 3u);
+    CHECK_EQ(snap.window.max_gap_ms, 100u);
+    CHECK_EQ(snap.window.p95_gap_ms, 100u);
+    CHECK(snap.window.jitter_ms <= 1u);
+    CHECK_EQ(recovery->stats().missing.load(), uint64_t(0));
+    pipeline.stop();
+}
+
 }  // namespace
 
 int main() {
@@ -528,6 +588,7 @@ int main() {
     test_pause_clears_queue_and_resets_depacketizer();
     test_pause_discards_inflight_batch();
     test_stop_clears_queue_and_rejects_incoming();
+    test_receive_timestamps_preserved_across_batches();
     test_real_chain_order_nack_rtcp_and_pause();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

@@ -587,6 +587,46 @@ void test_keyframe_state_transactions() {
     CHECK(!state.armed());
 }
 
+void test_keyframe_resync_retry_tags() {
+    xs::StreamKeyframeState state;
+    uint64_t seq = 0;
+    uint64_t generation = 99;
+    // Sink-originated retry is untagged.
+    state.arm_retry();
+    CHECK(state.take_background(seq, &generation));
+    CHECK(generation == uint64_t(0));
+
+    // A rate-limited resync request arms a tagged retry; a later sink need must not relabel it.
+    CHECK(state.finish_request(true, MediaJobDisposition::Process,
+                               KeyframeSendOutcome::RateLimited, true, 1, 1, 7) ==
+          KeyframeRetryAction::Arm);
+    CHECK(state.armed());
+    state.arm_retry();
+    CHECK(state.take_background(seq, &generation));
+    CHECK(generation == uint64_t(7));
+
+    // Clearing an older generation leaves a newer armed retry intact.
+    CHECK(state.finish_request(true, MediaJobDisposition::Process,
+                               KeyframeSendOutcome::RateLimited, true, 1, 1, 8) ==
+          KeyframeRetryAction::Arm);
+    state.clear_resync_retry(7);
+    CHECK(state.armed());
+    CHECK(state.take_background(seq, &generation));
+    CHECK(generation == uint64_t(8));
+
+    // Clearing the matching generation drops the pending retry; sink retries stay untagged.
+    CHECK(state.finish_request(true, MediaJobDisposition::Process, KeyframeSendOutcome::Deferred,
+                               true, 1, 1, 9) == KeyframeRetryAction::Arm);
+    state.clear_resync_retry(9);
+    CHECK(!state.armed());
+    state.arm_retry();
+    state.clear_resync_retry(99);
+    CHECK(state.armed());
+    CHECK(state.take_background(seq, &generation));
+    CHECK(generation == uint64_t(0));
+    CHECK(!state.take_background(seq, &generation));
+}
+
 void test_pause_resume_and_stop_policy() {
     MediaQueueLimits limits;
     limits.video_max_items = 2;
@@ -819,6 +859,7 @@ int main() {
     test_feed_epoch_and_keyframe_drain_policy();
     test_resume_keyframe_lifecycle_policy();
     test_keyframe_state_transactions();
+    test_keyframe_resync_retry_tags();
     test_pause_resume_and_stop_policy();
     test_split_video_audio_queues_are_isolated();
     test_split_video_audio_workers_are_isolated();

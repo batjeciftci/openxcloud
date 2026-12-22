@@ -82,9 +82,13 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   enqueues bounded raw RTP/RTCP for the video RTP pipeline worker (`RtpRecovery ->
   RtcpReceivingSession -> H.264 depacketizer`) and raw audio RTP for a dedicated audio media
   worker, while a separate video media worker handles video inspection/feed and keyframe
-  state; audio backlog cannot starve video and slow video feeds cannot delay audio. The sink
-  serializes decoder open/close/fallback and audio lifecycle operations while allowing
-  concurrent per-frame video and audio feeds. Queues are bounded to 16 video frames/4 MiB and
+  state; audio backlog cannot starve video and media worker queue/inspection/decode work is
+  isolated. Because bundled SS4S/NDL only has per-stream feed guards and cross-stream
+  feed/reload concurrency is not proven safe, the sink serializes every SS4S/NDL call (video
+  and audio open/close/fallback, audio reset, SetArea and both feeds) behind one hardware
+  mutex. Receive-thread packet timestamps are carried through worker batches so recovery
+  gap/jitter metrics and observed-gap waits use arrival time rather than worker batch time.
+  Queues are bounded to 16 video frames/4 MiB and
   64 audio packets/256 KiB; video overflow clears queued video, drops delta frames until a
   keyframe and requests one keyframe once per overflow/oversize resync generation on the
   background thread (rate-limited/deferred first attempts keep the background retry), while
@@ -110,7 +114,7 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   rate-limited/deferred requests keep their retry, and resync-dropped frames drain sink
   needs without duplicate retries. Stop joins the video/audio media workers and RTP pipeline
   worker before closing the peer connection, waiting for at most one in-flight sink
-  feed/packet. Video/audio frame counters count only sink-accepted feeds (resync-dropped
+  feed/packet per worker. Video/audio frame counters count only sink-accepted feeds (resync-dropped
   deltas and stale-epoch rejections are excluded and logged rate-limited), and on-frame
   timings now measure media-worker processing instead of the receive callback, with feed
   timings unchanged. Controller deadzone and input value behavior are unchanged.

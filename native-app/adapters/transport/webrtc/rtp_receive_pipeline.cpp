@@ -1,12 +1,23 @@
 #include "adapters/transport/webrtc/rtp_receive_pipeline.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <exception>
 #include <utility>
 
 #include "core/ports/log_port.hpp"
 
 namespace xs {
+
+namespace {
+
+int64_t steady_now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+}  // namespace
 
 RtpReceivePipeline::RtpReceivePipeline(Config config)
     : config_(std::move(config)), depacketizer_(config_.depacketizer) {
@@ -32,6 +43,8 @@ void RtpReceivePipeline::incoming(rtc::message_vector &messages, const rtc::mess
             messages.clear();
         } else {
             for (auto &message : messages) {
+                const int64_t arrival_ms =
+                    config_.now_ms_fn ? config_.now_ms_fn() : steady_now_ms();
                 if (!message) continue;
                 const size_t bytes = message->size();
                 const bool over_count = config_.max_queued_packets > 0 &&
@@ -44,7 +57,7 @@ void RtpReceivePipeline::incoming(rtc::message_vector &messages, const rtc::mess
                     dropped_bytes_count += bytes;
                     continue;
                 }
-                pending_.push_back(std::move(message));
+                pending_.push_back(QueuedPacket{std::move(message), arrival_ms});
                 pending_bytes_ += bytes;
                 added = true;
             }
@@ -139,9 +152,10 @@ void RtpReceivePipeline::reset_depacketizer_locked() {
 
 void RtpReceivePipeline::process_messages_locked(rtc::message_vector &messages,
                                                  const rtc::message_callback &send,
+                                                 const std::vector<int64_t> &arrival_ms,
                                                  std::vector<OutFrame> &frames) {
     try {
-        if (config_.recovery) config_.recovery->incoming(messages, send);
+        if (config_.recovery) config_.recovery->incoming(messages, send, arrival_ms);
         if (config_.rtcp && !messages.empty()) config_.rtcp->incoming(messages, send);
         if (depacketizer_ && !messages.empty()) depacketizer_->incoming(messages, send);
     } catch (const std::exception &e) {
@@ -158,8 +172,10 @@ void RtpReceivePipeline::process_messages_locked(rtc::message_vector &messages,
 void RtpReceivePipeline::worker_loop() {
     for (;;) {
         rtc::message_vector batch;
+        std::vector<int64_t> batch_arrivals;
         rtc::message_callback send;
         uint64_t batch_epoch = 0;
+        size_t batch_bytes = 0;
         bool reset = false;
         {
             std::unique_lock<std::mutex> lock(queue_mutex_);
@@ -175,15 +191,17 @@ void RtpReceivePipeline::worker_loop() {
             reset_pending_ = false;
             const size_t want = std::min(pending_.size(), config_.max_batch_packets);
             batch.reserve(want);
+            batch_arrivals.reserve(want);
             while (batch.size() < want) {
-                auto message = std::move(pending_.front());
+                QueuedPacket packet = std::move(pending_.front());
                 pending_.pop_front();
-                const size_t bytes = message ? message->size() : 0;
+                const size_t bytes = packet.message ? packet.message->size() : 0;
                 pending_bytes_ = bytes > pending_bytes_ ? 0 : pending_bytes_ - bytes;
-                batch.push_back(std::move(message));
+                batch_bytes += bytes;
+                batch.push_back(std::move(packet.message));
+                batch_arrivals.push_back(packet.arrival_ms);
             }
         }
-        processed_packets_.fetch_add(batch.size(), std::memory_order_relaxed);
 
         std::vector<OutFrame> frames;
         {
@@ -191,9 +209,13 @@ void RtpReceivePipeline::worker_loop() {
             if (reset) reset_depacketizer_locked();
             if (stopping_.load(std::memory_order_acquire) ||
                 paused_.load(std::memory_order_acquire) ||
-                epoch_.load(std::memory_order_acquire) != batch_epoch)
+                epoch_.load(std::memory_order_acquire) != batch_epoch) {
+                dropped_packets_.fetch_add(batch.size(), std::memory_order_relaxed);
+                dropped_bytes_.fetch_add(batch_bytes, std::memory_order_relaxed);
                 continue;
-            process_messages_locked(batch, send, frames);
+            }
+            processed_packets_.fetch_add(batch.size(), std::memory_order_relaxed);
+            process_messages_locked(batch, send, batch_arrivals, frames);
         }
 
         if (frames.empty()) continue;
