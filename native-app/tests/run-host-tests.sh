@@ -81,6 +81,8 @@ compile evdev-lifecycle -I . -I core -pthread \
     adapters/input/evdev/input_evdev.cpp \
     adapters/input/evdev/evdev_mapping.cpp \
     adapters/input/evdev/gamepad_discovery.cpp
+compile webos-release -I . -I core \
+    tests/test_webos_release.cpp
 have_rtp=0
 if [[ -f third_party/install-host/lib/libdatachannel.a ]]; then
     have_rtp=1
@@ -125,6 +127,7 @@ run_test ui-cache
 run_test log-queue
 run_test session-teardown
 run_test evdev-lifecycle
+run_test webos-release
 run_test input
 [[ $have_rtp == 1 ]] && run_test rtp-recovery
 

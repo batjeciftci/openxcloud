@@ -3,8 +3,8 @@
 namespace xs::webos::app_detail {
 
 void App::refresh_settings_rows() {
-    settings_rows_ =
-        settings_.rows(g_modern_tv, auth_.selected_cloud_region(), auth_.cloud_regions(), current_version_);
+    settings_rows_ = settings_.rows(g_modern_tv, g_bluetooth2_pairing, auth_.selected_cloud_region(),
+                                    auth_.cloud_regions(), current_version_);
     sync_settings_selection_locked();
 }
 
@@ -84,7 +84,7 @@ void App::return_to_settings() {
 }
 
 void App::open_controllers() {
-    if (!g_modern_tv) {
+    if (g_bluetooth2_pairing) {
         {
             std::lock_guard<std::mutex> lock(m_);
             pair_return_screen_ = screen_ == Screen::Settings ? Screen::Settings

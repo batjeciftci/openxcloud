@@ -22,7 +22,7 @@ for the shared lock-free debug timing header.
    `MediaSinkPort`, `AudioDecoderPort`, `DiagnosticsPort` and `UpdatePort`.
    `core/ports/log_port.hpp` owns logging contracts; adapters do not include the POSIX logger.
 4. **One platform per binary:** platform selection and capability gates stay in the
-   composition root (webOS 4 NDL v1 vs webOS 5+ NDL v2, Bluetooth2 vs TV pairing,
+   composition root (webOS 3.5-4 NDL v1 vs webOS 5+ NDL v2, Bluetooth2 vs TV pairing,
    `cloudgame_active` only on webOS >= 8.3). Unused adapters are not linked.
 5. **Sibling adapter edges:** `transport/webrtc` includes and links `protocol/xbox` for session
    HTTP/wire helpers; `transport/webrtc` and `platform/webos` include the shared lock-free
@@ -158,4 +158,6 @@ Host tests cover pure domain/application, protocol parsing, network/media/update
 diagnostics redaction/socket/CLI and packaging identity. `check-core-boundaries.sh` rejects
 forbidden core includes and disallowed adapter edges. CMake host and webOS cross-builds verify
 target boundaries. Device behavior (NDL/SS4S, evdev, Bluetooth2, SDL lifecycle) requires TV or
-Beanjar verification and must be reported as not device-tested otherwise.
+Beanjar verification and must be reported as not device-tested otherwise. webOS 3.9.3 is
+container-verified in Beanjar (install, diagnostics, deterministic scenarios and NDL v1 video
+and audio during a live cloud stream); real-TV verification remains pending.

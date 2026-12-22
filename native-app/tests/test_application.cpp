@@ -9,7 +9,6 @@
 #include <vector>
 
 #include "adapters/fake/fake_ports.hpp"
-#include "adapters/platform/webos/webos_platform.hpp"
 #include "adapters/ui/sdl/i18n.hpp"
 #include "app/webos/background_write_gate.hpp"
 #include "core/application/art_lookahead.hpp"
@@ -1539,22 +1538,6 @@ static void test_stream_remote_menu_keys() {
     CHECK(!refresh.logs);
 }
 
-static void test_webos_remote_key_policy() {
-    using xs::webos_remote_guide_key_supported;
-    // The TV remote Guide key is claimed only where the key filter honors the access policy:
-    // webOS 4.5 (starfish 4.10) and later; webOS 4.0 (starfish 4.4) keeps the TV's Guide action.
-    CHECK(webos_remote_guide_key_supported({4, 10, 2}));
-    CHECK(webos_remote_guide_key_supported({5, 6, 1}));
-    CHECK(webos_remote_guide_key_supported({6, 6, 0}));
-    CHECK(webos_remote_guide_key_supported({9, 2, 1}));
-    CHECK(webos_remote_guide_key_supported({10, 3, 1}));
-    CHECK(webos_remote_guide_key_supported({11, 2, 0}));
-    CHECK(!webos_remote_guide_key_supported({4, 4, 0}));
-    CHECK(!webos_remote_guide_key_supported({3, 9, 0}));
-    CHECK(!webos_remote_guide_key_supported({4}));
-    CHECK(!webos_remote_guide_key_supported({}));
-}
-
 static void test_background_work_policy() {
     using namespace application;
     SessionActivity idle;
@@ -1662,7 +1645,6 @@ int main() {
     test_runtime_events_and_shell_dormancy();
     test_guide_hold_detector();
     test_stream_remote_menu_keys();
-    test_webos_remote_key_policy();
     test_paused_pip_and_audio_fallback_policy();
     test_localization_selector_and_fallback();
     test_merge_and_recent();
