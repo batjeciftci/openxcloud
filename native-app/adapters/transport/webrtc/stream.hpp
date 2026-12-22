@@ -28,6 +28,10 @@
 #include "adapters/transport/webrtc/input_handoff.hpp"
 #include "adapters/transport/webrtc/session_teardown.hpp"
 #include "adapters/transport/webrtc/input_transport.hpp"
+#include "adapters/transport/webrtc/rtp_receive_pipeline.hpp"
+#include "adapters/transport/webrtc/rtp_recovery.hpp"
+#include "adapters/transport/webrtc/stream_keyframe_state.hpp"
+#include "adapters/transport/webrtc/stream_pause_control.hpp"
 #include "core/application/control_bootstrap.hpp"
 #include "core/application/input_queue.hpp"
 #include "core/application/media_policy.hpp"
@@ -36,9 +40,6 @@
 #include "core/application/network_policy.hpp"
 #include "core/ports/input_port.hpp"
 #include "core/ports/session_auth_port.hpp"
-#include "adapters/transport/webrtc/rtp_recovery.hpp"
-#include "adapters/transport/webrtc/stream_keyframe_state.hpp"
-#include "adapters/transport/webrtc/stream_pause_control.hpp"
 #include "core/domain/console.hpp"
 #include "core/domain/input.hpp"
 #include "core/domain/stats.hpp"
@@ -162,17 +163,25 @@ private:
     void background_loop();
     void keepalive_loop();
     void input_loop();
-    using MediaQueue = application::BoundedMediaQueue<rtc::binary>;
-    using MediaJob = MediaQueue::Item;
+    struct RawAudioRtp {
+        rtc::message_ptr message;
+        size_t size() const { return message ? message->size() : 0; }
+    };
+    using VideoQueue = application::BoundedMediaQueue<rtc::binary>;
+    using AudioQueue = application::BoundedMediaQueue<RawAudioRtp>;
+    using VideoJob = VideoQueue::Item;
+    using AudioJob = AudioQueue::Item;
     void start_media_worker();
     void stop_media_worker();
-    void media_loop();
-    application::MediaEnqueueResult enqueue_media(application::MediaKind kind, rtc::binary data,
-                                                  uint32_t rtp_ts);
-    void process_media_job(MediaJob job);
-    void process_video_frame(const MediaJob &job);
-    void process_audio_packet(const MediaJob &job);
-    application::MediaJobDisposition media_disposition(uint64_t item_epoch);
+    void video_media_loop();
+    void audio_media_loop();
+    application::MediaEnqueueResult enqueue_video_frame(rtc::binary data, uint32_t rtp_ts);
+    void enqueue_audio_rtp(rtc::message_ptr message);
+    void process_video_job(VideoJob job);
+    void process_audio_job(AudioJob job);
+    void process_video_frame(const VideoJob &job);
+    application::MediaJobDisposition media_disposition(application::MediaKind kind, uint64_t item_epoch);
+    void service_pending_resync_keyframe();
     void drain_sink_keyframe_request(bool immediate_request_pending);
     void log_media_drops_if_needed();
     void wake_input();
@@ -188,6 +197,8 @@ private:
     bool send_bitrate_cap_locked();
     void sample_rtt();
     std::shared_ptr<RtpRecovery> recovery_shared() const;
+    std::shared_ptr<RtpReceivePipeline> video_pipeline_shared() const;
+    void stop_video_pipeline();
     http::RequestOptions http_options(bool abort_on_stop) const;
     void record_delivered_resolution(uint32_t width, uint32_t height, const char *source);
     void fallback_to_1080p();
@@ -273,6 +284,8 @@ private:
     std::atomic<bool> picture_in_picture_{false};
     mutable std::mutex recovery_mutex_;
     std::shared_ptr<RtpRecovery> recovery_;
+    std::shared_ptr<RtpReceivePipeline> video_pipeline_;
+    std::shared_ptr<rtc::OpusRtpDepacketizer> audio_depacketizer_;
     std::atomic<bool> running_{false}, ended_{false}, cancelled_{false};
     std::atomic<int> keepalive_s_{20};
     std::atomic<unsigned> bitrate_cap_kbps_{0};
@@ -290,20 +303,24 @@ private:
     std::string end_detail_;
     std::atomic<int64_t> idle_kick_at_ms_{0}, idle_warned_at_ms_{0};  // steady-clock ms; 0 = no warning
     std::atomic<EndReason> end_reason_{EndReason::None};
-    std::thread background_, keepalive_thread_, input_thread_, media_thread_;
-    // Callback enqueue and pause/stop queue transitions lock media_mutex_; the worker checks
-    // admission/resync under that lock immediately before feeding and never holds it across
-    // sink calls. set_background locks pause_mutex_ -> media_mutex_ -> mutex_ without waiting
-    // for an in-flight sink feed, then propagates the pause epoch to the sink so stale IDR/audio
-    // feeds are rejected; worker calls request_keyframe() without holding media_mutex_. Only
-    // stop joins the worker and waits for at most one in-flight sink feed/packet.
+    std::thread background_, keepalive_thread_, input_thread_, video_media_thread_, audio_media_thread_;
+    // Video and audio have separate bounded queues, workers and condition variables so audio
+    // decode/feed cannot delay video inspection/feed or vice versa, and audio backlog cannot
+    // starve video behind video-overflow clearing. Callback enqueue and pause/stop transitions
+    // lock media_mutex_; workers check admission/resync under that lock immediately before
+    // feeding and never hold it across sink calls. set_background locks pause_mutex_ ->
+    // media_mutex_ -> mutex_ without waiting for an in-flight sink feed. Only stop joins the
+    // workers and waits for at most one in-flight sink feed/packet.
     std::mutex media_mutex_;
-    std::condition_variable media_cv_;
-    MediaQueue media_queue_;
+    std::condition_variable video_media_cv_;
+    std::condition_variable audio_media_cv_;
+    VideoQueue video_queue_;
+    AudioQueue audio_queue_;
     std::atomic<bool> media_stopping_{false};
     bool media_keyframe_needed_ = false;  // guarded by media_mutex_
     uint64_t media_keyframe_needed_epoch_ = 0;  // guarded by media_mutex_
     uint64_t media_keyframe_needed_generation_ = 0;  // guarded by media_mutex_
+    std::atomic<bool> resync_keyframe_wake_{false};
     application::VideoResyncKeyframeRequests resync_keyframe_requests_;  // guarded by media_mutex_
     std::atomic<uint64_t> media_video_overflows_{0};
     std::atomic<uint64_t> media_video_oversize_{0};
@@ -318,6 +335,7 @@ private:
     uint64_t logged_media_resync_keyframe_requests_ = 0;
     uint64_t logged_media_resync_keyframe_request_attempts_ = 0;
     int64_t last_media_drop_log_ms_ = 0;
+    std::mutex media_log_mutex_;
     mutable std::mutex stats_mutex_;
     StreamStats stats_;
     // Per-frame/packet processing on the media worker (not the bounded DTLS receive enqueue):

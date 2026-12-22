@@ -37,17 +37,28 @@ bool candidate_is_ipv6(const std::string &candidate) {
     return fields[4].find(':') != std::string::npos;
 }
 
-// Tail of each media-handler chain: incomingChain runs last-to-first, so this sees packets before
-// RtcpReceivingSession, RtpRecovery and the depacketizers and drops them while paused/backgrounded.
-class PausedMediaGate final : public rtc::MediaHandler {
+// Receive-thread endpoint for audio RTP: only pause-gate and enqueue raw packets. Opus header
+// parsing and sink feeding run on the dedicated audio media worker.
+class AudioRtpHandoff final : public rtc::MediaHandler {
 public:
-    explicit PausedMediaGate(const StreamPauseControl &control) : control_(control) {}
+    using Callback = std::function<void(rtc::message_ptr)>;
+    AudioRtpHandoff(const StreamPauseControl &control, Callback on_packet)
+        : control_(control), on_packet_(std::move(on_packet)) {}
     void incoming(rtc::message_vector &messages, const rtc::message_callback &) override {
-        if (!application::media_pipeline_allowed(control_.paused())) messages.clear();
+        if (!application::media_pipeline_allowed(control_.paused())) {
+            messages.clear();
+            return;
+        }
+        for (auto &message : messages) {
+            if (!message || message->type != rtc::Message::Binary) continue;
+            on_packet_(std::move(message));
+        }
+        messages.clear();
     }
 
 private:
     const StreamPauseControl &control_;
+    Callback on_packet_;
 };
 
 }  // namespace
@@ -386,6 +397,7 @@ void Stream::fetch_configuration() {
 }
 
 void Stream::setup_peer() {
+    audio_depacketizer_ = std::make_shared<rtc::OpusRtpDepacketizer>();
     start_media_worker();
     rtc::Configuration config;
     config.disableAutoNegotiation = true;  // we create the offer once, after adding everything
@@ -447,13 +459,10 @@ void Stream::setup_peer() {
     rtc::Description::Audio audio("0", rtc::Description::Direction::SendRecv);
     audio.addOpusCodec(111, "minptime=10;useinbandfec=1;stereo=1");
     audio_ = pc_->addTrack(audio);
-    auto opus = std::make_shared<rtc::OpusRtpDepacketizer>();
-    audio_->setMediaHandler(opus);
-    audio_->chainMediaHandler(std::make_shared<PausedMediaGate>(pause_control_));
-    audio_->onFrame([this](rtc::binary data, rtc::FrameInfo info) {
-        if (!application::media_pipeline_allowed(pause_control_.paused())) return;  // no audio decode/feed while paused
-        (void)enqueue_media(application::MediaKind::Audio, std::move(data), info.timestamp);
-    });
+    audio_->setMediaHandler(std::make_shared<AudioRtpHandoff>(
+        pause_control_, [this](rtc::message_ptr message) {
+            enqueue_audio_rtp(std::move(message));
+        }));
 
     std::string fps_hint = options_.max_fps > 0 ? ";max-fr=" + std::to_string(options_.max_fps) : "";
     rtc::Description::Video video("1", rtc::Description::Direction::RecvOnly);
@@ -503,20 +512,33 @@ void Stream::setup_peer() {
     recovery->set_metrics_enabled(true, steady_ms());
     if (pause_control_.paused()) recovery->set_paused(true, steady_ms());
     recovery->on_watchdog_needed([this] {
-        recovery_wake_pending_.store(true, std::memory_order_release);
+        {
+            std::lock_guard<std::mutex> wake_lock(mutex_);
+            recovery_wake_pending_.store(true, std::memory_order_release);
+        }
         cv_.notify_all();
     });
+    RtpReceivePipeline::Config pipeline_config;
+    pipeline_config.recovery = recovery;
+    pipeline_config.rtcp = std::make_shared<rtc::RtcpReceivingSession>();
+    pipeline_config.depacketizer = std::make_shared<rtc::H264RtpDepacketizer>();
+    pipeline_config.make_depacketizer = [] { return std::make_shared<rtc::H264RtpDepacketizer>(); };
+    pipeline_config.max_queued_packets = capable_1080p60_ ? 1024 : 512;
+    pipeline_config.max_queued_bytes = 2u * 1024u * 1024u;
+    pipeline_config.max_batch_packets = 64;
+    pipeline_config.start_paused = pause_control_.paused();
+    pipeline_config.on_frame = [this](rtc::binary data, rtc::FrameInfo info) {
+        (void)enqueue_video_frame(std::move(data), info.timestamp);
+    };
+    // Incoming RTP/RTCP is only bounded-enqueued on the libdatachannel receive thread; recovery,
+    // RTCP RR/REMB and H.264 reassembly run on the pipeline worker in the original chain order.
+    auto video_pipeline = std::make_shared<RtpReceivePipeline>(std::move(pipeline_config));
     {
         std::lock_guard<std::mutex> lock(recovery_mutex_);
         recovery_ = recovery;
+        video_pipeline_ = video_pipeline;
     }
-    video_->setMediaHandler(std::make_shared<rtc::H264RtpDepacketizer>());
-    video_->chainMediaHandler(std::make_shared<rtc::RtcpReceivingSession>());
-    video_->chainMediaHandler(recovery);
-    video_->chainMediaHandler(std::make_shared<PausedMediaGate>(pause_control_));
-    video_->onFrame([this](rtc::binary data, rtc::FrameInfo info) {
-        (void)enqueue_media(application::MediaKind::Video, std::move(data), info.timestamp);
-    });
+    video_->setMediaHandler(video_pipeline);
 
     auto make_channel = [this](const char *label, const char *protocol, bool unreliable = false) {
         rtc::DataChannelInit init;

@@ -75,15 +75,22 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   (legacy v1 has no physicality field and skips idle settle). V2 acknowledgements follow the
   official frame-id floor, retiring pending frames through the acknowledged id or the whole
   queue for a newer unknown id.
-- Video and audio packing, H.264 access-unit inspection, statistics and NDL/SS4S feeding now
-  run on a bounded single media worker instead of the DTLS/SCTP receive callback, so slow
-  sink feeds, Opus decode or frame inspection cannot stall incoming RTP, RTCP, data-channel
-  acknowledgements or input. The worker starts before tracks are created, serializes all
-  sink audio/video calls in arrival order, and bounds queues to 16 video frames/4 MiB and
+- RTP recovery, RTCP reception, depacketization, H.264 access-unit inspection, statistics and
+  NDL/SS4S feeding now run on bounded off-receive workers instead of the DTLS/SCTP receive
+  callback, so slow recovery sends, sink feeds, Opus decode or frame inspection cannot stall
+  incoming RTP, RTCP, data-channel acknowledgements or input. The receive callback only
+  enqueues bounded raw RTP/RTCP for the video RTP pipeline worker (`RtpRecovery ->
+  RtcpReceivingSession -> H.264 depacketizer`) and raw audio RTP for a dedicated audio media
+  worker, while a separate video media worker handles video inspection/feed and keyframe
+  state; audio backlog cannot starve video and slow video feeds cannot delay audio. The sink
+  serializes decoder open/close/fallback and audio lifecycle operations while allowing
+  concurrent per-frame video and audio feeds. Queues are bounded to 16 video frames/4 MiB and
   64 audio packets/256 KiB; video overflow clears queued video, drops delta frames until a
-  keyframe and requests one keyframe once per overflow/oversize resync generation through the
-  existing rate-limited keyframe path (rate-limited/deferred first attempts keep the background
-  retry), while audio overflow drops oldest packets. Video overflow resync is generation-scoped
+  keyframe and requests one keyframe once per overflow/oversize resync generation on the
+  background thread (rate-limited/deferred first attempts keep the background retry), while
+  audio overflow drops oldest packets. Pause clears both queues and the raw receive queue,
+  resets recovery ordering and the depacketizer partial access unit, and advances the shared
+  sink feed epoch. Video overflow resync is generation-scoped
   so an older in-flight keyframe may feed but cannot clear a newer overflow's keyframe wait or
   trigger a duplicate request. Cumulative overflow/oversize, audio-drop, resync-dropped,
   sent resync-keyframe-request and resync-generation-attempt counters are exposed in stream
@@ -101,8 +108,9 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   sent sequence so stale or preempted items cannot duplicate the resume request, a
   successfully sent immediate request clears pending resume retry state while
   rate-limited/deferred requests keep their retry, and resync-dropped frames drain sink
-  needs without duplicate retries. Stop joins the worker before closing the peer connection,
-  waiting for at most one in-flight sink feed/packet. Video/audio frame counters count only sink-accepted feeds (resync-dropped
+  needs without duplicate retries. Stop joins the video/audio media workers and RTP pipeline
+  worker before closing the peer connection, waiting for at most one in-flight sink
+  feed/packet. Video/audio frame counters count only sink-accepted feeds (resync-dropped
   deltas and stale-epoch rejections are excluded and logged rate-limited), and on-frame
   timings now measure media-worker processing instead of the receive callback, with feed
   timings unchanged. Controller deadzone and input value behavior are unchanged.

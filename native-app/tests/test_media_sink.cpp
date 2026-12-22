@@ -2,15 +2,20 @@
 // keyframes, the decoder stays open across delta frames (no latency catch-up reopen), and
 // debug-gated timing wires are skipped when debug logging is off. SS4S symbols are stubbed
 // because the background path must not touch the hardware decoder.
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <mutex>
+#include <thread>
 
 #include "adapters/platform/webos/ss4s_media_sink.hpp"
 
 namespace {
+using namespace std::chrono_literals;
 int64_t g_now_ns = 10'000'000'000LL;
 }
 
@@ -35,6 +40,13 @@ int g_video_latency_queries = 0;
 int g_ndl_audio_buffered_calls = 0;
 int g_audio_feed_calls = 0;
 std::function<void()> g_on_video_feed;
+std::function<void()> g_on_audio_feed;
+std::mutex g_gate_mutex;
+std::condition_variable g_gate_cv;
+bool g_video_feed_entered = false;
+bool g_video_feed_release = false;
+bool g_audio_feed_entered = false;
+bool g_audio_feed_release = false;
 alignas(8) unsigned char g_fake_player[8];
 }  // namespace
 
@@ -67,6 +79,7 @@ SS4S_AudioOpenResult SS4S_PlayerAudioOpen(SS4S_Player *, const SS4S_AudioInfo *)
 }
 SS4S_AudioFeedResult SS4S_PlayerAudioFeed(SS4S_Player *, const unsigned char *, size_t) {
     g_audio_feed_calls++;
+    if (g_on_audio_feed) g_on_audio_feed();
     return g_audio_feed_ok ? SS4S_AUDIO_FEED_OK : SS4S_AUDIO_FEED_ERROR;
 }
 bool SS4S_PlayerAudioClose(SS4S_Player *) { return true; }
@@ -110,6 +123,11 @@ void check(bool condition, const char *what) {
         g_fail++;
         fprintf(stderr, "FAIL: %s\n", what);
     }
+}
+
+template <typename Pred>
+bool wait_gate(std::unique_lock<std::mutex> &lock, Pred pred, std::chrono::milliseconds timeout) {
+    return g_gate_cv.wait_for(lock, timeout, pred);
 }
 
 }  // namespace
@@ -346,6 +364,98 @@ int main() {
         check(g_audio_feed_calls == 1, "fresh epoch audio feeds after the decode race");
         sink.close();
     }
+    g_audio_open_ok = g_audio_feed_ok = false;
+
+    // Audio and video workers feed the sink concurrently: a blocked video feed must not hold up
+    // audio decode/feed, and a blocked audio feed must not hold up video feed.
+    {
+        g_video_open_ok = g_video_feed_ok = true;
+        g_audio_open_ok = g_audio_feed_ok = true;
+        FakeDecoder concurrent_decoder;
+        concurrent_decoder.emit_pcm = true;
+        xs::Ss4sSink sink(nullptr, concurrent_decoder);
+        check(sink.video_frame(frame, 0, true, 0, 0), "concurrent video pre-open");
+        check(sink.audio_packet(frame, 0, 0, 0), "concurrent audio pre-open");
+        {
+            std::lock_guard<std::mutex> lock(g_gate_mutex);
+            g_video_feed_entered = g_video_feed_release = false;
+        }
+        g_on_video_feed = [] {
+            std::unique_lock<std::mutex> lock(g_gate_mutex);
+            g_video_feed_entered = true;
+            g_gate_cv.notify_all();
+            g_gate_cv.wait(lock, [] { return g_video_feed_release; });
+        };
+        std::thread video_thread([&] { sink.video_frame(frame, 0, false, 0, 0); });
+        {
+            std::unique_lock<std::mutex> lock(g_gate_mutex);
+            check(wait_gate(lock, [] { return g_video_feed_entered; }, 2000ms),
+                  "video feed entered gate");
+        }
+        bool audio_done = false;
+        bool audio_ok = false;
+        std::thread audio_thread([&] {
+            const bool ok = sink.audio_packet(frame, 0, 0, 0);
+            {
+                std::lock_guard<std::mutex> lock(g_gate_mutex);
+                audio_ok = ok;
+                audio_done = true;
+            }
+            g_gate_cv.notify_all();
+        });
+        {
+            std::unique_lock<std::mutex> lock(g_gate_mutex);
+            check(wait_gate(lock, [&] { return audio_done; }, 2000ms),
+                  "audio feed not blocked behind video feed");
+            check(audio_ok, "audio accepted while video feed blocked");
+            g_video_feed_release = true;
+            g_gate_cv.notify_all();
+        }
+        video_thread.join();
+        audio_thread.join();
+        g_on_video_feed = nullptr;
+
+        {
+            std::lock_guard<std::mutex> lock(g_gate_mutex);
+            g_audio_feed_entered = g_audio_feed_release = false;
+        }
+        g_on_audio_feed = [] {
+            std::unique_lock<std::mutex> lock(g_gate_mutex);
+            g_audio_feed_entered = true;
+            g_gate_cv.notify_all();
+            g_gate_cv.wait(lock, [] { return g_audio_feed_release; });
+        };
+        std::thread audio_block([&] { sink.audio_packet(frame, 0, 0, 0); });
+        {
+            std::unique_lock<std::mutex> lock(g_gate_mutex);
+            check(wait_gate(lock, [] { return g_audio_feed_entered; }, 2000ms),
+                  "audio feed entered gate");
+        }
+        bool video_done = false;
+        bool video_ok = false;
+        std::thread video_feed([&] {
+            const bool ok = sink.video_frame(frame, 0, false, 0, 0);
+            {
+                std::lock_guard<std::mutex> lock(g_gate_mutex);
+                video_ok = ok;
+                video_done = true;
+            }
+            g_gate_cv.notify_all();
+        });
+        {
+            std::unique_lock<std::mutex> lock(g_gate_mutex);
+            check(wait_gate(lock, [&] { return video_done; }, 2000ms),
+                  "video feed not blocked behind audio feed");
+            check(video_ok, "video feed accepted while audio blocked");
+            g_audio_feed_release = true;
+            g_gate_cv.notify_all();
+        }
+        audio_block.join();
+        video_feed.join();
+        g_on_audio_feed = nullptr;
+        sink.close();
+    }
+    g_video_open_ok = g_video_feed_ok = false;
     g_audio_open_ok = g_audio_feed_ok = false;
 
     printf("%d checks, %d failures\n", g_checks, g_fail);
