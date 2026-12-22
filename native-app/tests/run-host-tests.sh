@@ -57,7 +57,7 @@ compile ui-shape -I . \
     tests/test_ui_shape.cpp
 compile ui-cache -I . \
     tests/test_ui_cache.cpp
-compile log-queue -I . -I core \
+compile log-queue -I . -I core -pthread \
     tests/test_log_queue.cpp
 compile input -I . -I core -pthread \
     -I third_party/libdatachannel/deps/json/include \

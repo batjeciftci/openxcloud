@@ -19,12 +19,22 @@ public:
     virtual void log(LogLevel level, const char *tag, const std::string &message) = 0;
 };
 
-inline LogPort *&log_port_slot() {
+namespace detail {
+
+inline LogPort *&log_port_storage() {
     static LogPort *port = nullptr;
     return port;
 }
 
-inline void set_log_port(LogPort *port) { log_port_slot() = port; }
+}  // namespace detail
+
+// Core avoids <atomic>/thread headers; __atomic builtins provide an acquire/release pointer slot
+// for host Clang and webOS GCC ARMv7 builds.
+inline void set_log_port(LogPort *port) {
+    __atomic_store_n(&detail::log_port_storage(), port, __ATOMIC_RELEASE);
+}
+
+inline LogPort *log_port() { return __atomic_load_n(&detail::log_port_storage(), __ATOMIC_ACQUIRE); }
 
 inline bool &log_debug_slot() {
     static bool debug = false;
@@ -222,7 +232,7 @@ std::string format_log(const char *fmt, const Args &... args) {
 
 template <typename... Args>
 inline void log_message(LogLevel level, const char *tag, const char *fmt, const Args &... args) {
-    LogPort *port = log_port_slot();
+    LogPort *port = log_port();
     if (!port) return;
     port->log(level, tag ? tag : "", detail::format_log(fmt, args...));
 }

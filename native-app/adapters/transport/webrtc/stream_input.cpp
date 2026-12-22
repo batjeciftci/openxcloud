@@ -47,7 +47,6 @@ void Stream::on_input_channel(const uint8_t *data, size_t size, const char *chan
         uint32_t h = 0, w = 0;
         memcpy(&h, data + flag_bytes, 4);
         memcpy(&w, data + flag_bytes + 4, 4);
-        LOGI("input", "ServerMetadata: %ux%u", w, h);
         record_delivered_resolution(w, h, "ServerMetadata");
     }
     if (input_config_.modern && !recognized &&

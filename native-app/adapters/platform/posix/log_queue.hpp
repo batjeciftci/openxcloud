@@ -56,12 +56,24 @@ public:
                 dropped_++;
                 return false;
             }
+            // Verify evicting every eligible record is enough before mutating the queue, so a
+            // rejected push never removes existing entries.
+            size_t evictable_count = 0;
+            size_t evictable_bytes = 0;
+            for (const auto &rec : records_) {
+                if (priority(rec.level) <= incoming_priority) {
+                    evictable_count++;
+                    evictable_bytes += record_bytes(rec);
+                }
+            }
+            const size_t min_count = records_.size() - evictable_count;
+            const size_t min_bytes = bytes_ - evictable_bytes;
+            if (min_count >= limits_.max_records || min_bytes + rec_bytes > limits_.max_bytes) {
+                dropped_++;
+                return false;
+            }
             while (!fits()) {
                 auto victim = evictable(incoming_priority);
-                if (victim == records_.end()) {
-                    dropped_++;
-                    return false;
-                }
                 bytes_ -= record_bytes(*victim);
                 records_.erase(victim);
                 dropped_++;

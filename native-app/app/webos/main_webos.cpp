@@ -26,8 +26,8 @@ public:
         queue_.start();
     }
     ~DebugLogSink() override {
+        if (ports::log_port() == this) ports::set_log_port(&posix_);
         queue_.stop();
-        if (ports::log_port_slot() == this) ports::set_log_port(&posix_);
     }
     void log(ports::LogLevel level, const char *tag, const std::string &message) override {
         queue_.log(level, tag, message);
@@ -72,7 +72,7 @@ bool ss4s_log_allowed(SS4S_LogLevel level) {
 
 extern "C" void xcloud_ss4s_log(SS4S_LogLevel level, const char *tag, const char *fmt, ...) {
     if (!fmt || !ss4s_log_allowed(level)) return;
-    ports::LogPort *port = ports::log_port_slot();
+    ports::LogPort *port = ports::log_port();
     if (!port) return;
     char message[512];
     va_list args;
@@ -263,9 +263,12 @@ int main(int argc, char *argv[]) {
         }
         app.shutdown();
         app_ptr = nullptr;
-        // Flush the debug writer before diagnostics teardown, then restore the plain async log.
-        if (debug_log) debug_log->stop();
-        install_posix_log();
+        // Swap to the process-lifetime async log first, then flush the debug writer before
+        // diagnostics teardown so no new caller can reach the debug sink while it shuts down.
+        if (debug_log) {
+            install_posix_log();
+            debug_log->stop();
+        }
         if (diagnostics) diagnostics->stop();
         screens::set_logo(nullptr);
         if (logo) SDL_DestroyTexture(logo);
