@@ -168,6 +168,7 @@ private:
     bool process_streaming_frame(double t);
     bool process_shell_frame(double t, bool toast_due);
     bool stream_shell_active() const;
+    application::StreamShellOverlayState stream_shell_state() const;
     void service_stream_events();
     void service_coop_notice(bool reset = false);
     void sync_stream_toasts(bool advance);
@@ -178,6 +179,10 @@ private:
     void guide_timer_loop();
     void stop_guide_timer();
     void open_stream_menu();
+    void handle_remote_home_key(bool down, bool repeat);
+    void handle_remote_guide_key(const SDL_KeyboardEvent &k, bool down);
+    void launch_webos_home();
+    void reset_remote_holds();
     void mark_stream_dirty() { stream_dirty_.store(true, std::memory_order_release); }
     SDL_Texture *art_texture(const std::string &product_id, bool hero) const;
     static bool has_display_name(const Game &t);
@@ -497,6 +502,13 @@ private:
     std::condition_variable guide_cv_;
     std::thread guide_thread_;
     bool guide_stop_ = false;
+    // TV remote Home/Guide long-hold state: held flags are written on the UI thread, the
+    // detectors are shared with the guide timer thread under guide_mutex_.
+    application::HoldDetector remote_home_hold_;
+    application::HoldDetector remote_guide_hold_;
+    std::atomic<bool> remote_home_held_{false};
+    std::atomic<bool> remote_guide_held_{false};
+    bool remote_home_armed_ = false;
     std::atomic<int> layout_atomic_{0};
     bool cloudgame_on_ = false;
     std::string last_diag_screen_;

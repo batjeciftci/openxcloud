@@ -58,6 +58,14 @@ inline bool stream_shell_active(const StreamShellOverlayState &state) {
            state.pending_screenshot || state.dirty || !state.drew_transparent;
 }
 
+// True when the stream shell has queued work that needs an immediate main-loop turn. A
+// full-screen overlay already drawn (menu, confirm dialog or idle warning) is not queued work:
+// only the closed shell awaits its cleared transparent frame.
+inline bool stream_shell_needs_wake(const StreamShellOverlayState &state) {
+    if (state.shell_events_pending || state.dirty || state.pending_screenshot) return true;
+    return !state.drew_transparent && !state.menu_open && !state.stream_confirm && !state.idle_warning;
+}
+
 // One main-loop turn after waiting: drain queued shell input, service the frame, and stop as
 // soon as either step sets quit, before the next blocking wait can start.
 template <typename QuitFn, typename DrainFn, typename FrameFn>

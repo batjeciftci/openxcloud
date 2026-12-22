@@ -140,12 +140,21 @@ void App::note_guide_hold_input() {
 
 void App::guide_timer_loop() {
     std::unique_lock<std::mutex> lock(guide_mutex_);
+    auto next_due_locked = [this]() {
+        int64_t due = guide_hold_.next_deadline_ms();
+        auto consider = [&](int64_t at) {
+            if (at >= 0 && (due < 0 || at < due)) due = at;
+        };
+        consider(remote_home_hold_.next_deadline_ms());
+        consider(remote_guide_hold_.next_deadline_ms());
+        return due;
+    };
     for (;;) {
         if (guide_stop_) break;
-        const int64_t due = guide_hold_.next_deadline_ms();
+        const int64_t due = next_due_locked();
         if (due < 0) {
-            guide_cv_.wait(lock, [this] {
-                return guide_stop_ || guide_hold_.next_deadline_ms() >= 0;
+            guide_cv_.wait(lock, [this, &next_due_locked] {
+                return guide_stop_ || next_due_locked() >= 0;
             });
             continue;
         }
@@ -155,7 +164,9 @@ void App::guide_timer_loop() {
             continue;
         }
         const uint8_t mask = physical_guide_mask_.load(std::memory_order_acquire);
-        const bool triggered = guide_hold_.update(mask, now);
+        bool triggered = guide_hold_.update(mask, now);
+        if (remote_home_hold_.update(remote_home_held_.load(std::memory_order_acquire), now)) triggered = true;
+        if (remote_guide_hold_.update(remote_guide_held_.load(std::memory_order_acquire), now)) triggered = true;
         lock.unlock();
         if (triggered && gameplay_input_active_.load(std::memory_order_acquire)) {
             shell_events_.fetch_or(shell_event::kOpenMenu, std::memory_order_acq_rel);
@@ -187,6 +198,96 @@ void App::open_stream_menu() {
     mark_stream_dirty();
     mark_ui_dirty();
     LOGI("input", "Stream menu opened");
+}
+
+void App::reset_remote_holds() {
+    {
+        std::lock_guard<std::mutex> lock(guide_mutex_);
+        remote_home_hold_.reset();
+        remote_guide_hold_.reset();
+        remote_home_held_.store(false, std::memory_order_release);
+        remote_guide_held_.store(false, std::memory_order_release);
+        remote_home_armed_ = false;
+    }
+    guide_cv_.notify_all();
+}
+
+// TV remote Home: long-hold opens the stream menu while streaming (the guide timer thread
+// fires it at the hold deadline); a short press keeps the TV's Home behavior by launching the
+// webOS Home app, since the app claims the Home key.
+void App::handle_remote_home_key(bool down, bool repeat) {
+    if (down && repeat) return;
+    const bool streaming = streaming_screen_.load(std::memory_order_acquire);
+    const bool menu = menu_open_;
+    bool fired = false;
+    bool armed = false;
+    {
+        std::lock_guard<std::mutex> lock(guide_mutex_);
+        if (down) {
+            remote_home_held_.store(true, std::memory_order_release);
+            remote_home_armed_ = streaming && !menu;
+            if (remote_home_armed_) remote_home_hold_.update(true, steady_now_ms());
+        } else {
+            remote_home_held_.store(false, std::memory_order_release);
+            fired = remote_home_hold_.fired();
+            armed = remote_home_armed_;
+            remote_home_armed_ = false;
+            remote_home_hold_.reset();
+        }
+    }
+    guide_cv_.notify_all();
+    if (down) return;
+    if (fired) return;
+    if (armed && streaming && menu_open_) return;
+    if (app_backgrounded_) return;
+    launch_webos_home();
+}
+
+// TV remote Guide: while streaming and the menu is closed a short press stays a virtual gamepad
+// Guide tap and a long-hold opens the stream menu; on shell screens it stays the Menu action.
+void App::handle_remote_guide_key(const SDL_KeyboardEvent &k, bool down) {
+    const bool streaming = streaming_screen_.load(std::memory_order_acquire);
+    if (streaming && !menu_open_) {
+        if (down) {
+            if (!k.repeat) {
+                {
+                    std::lock_guard<std::mutex> lock(guide_mutex_);
+                    remote_guide_held_.store(true, std::memory_order_release);
+                    remote_guide_hold_.update(true, steady_now_ms());
+                }
+                guide_cv_.notify_all();
+            }
+        } else {
+            bool fired = false;
+            {
+                std::lock_guard<std::mutex> lock(guide_mutex_);
+                remote_guide_held_.store(false, std::memory_order_release);
+                fired = remote_guide_hold_.fired();
+                remote_guide_hold_.reset();
+            }
+            guide_cv_.notify_all();
+            if (fired) return;
+        }
+        stream_key(k, down);
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(guide_mutex_);
+        remote_guide_held_.store(false, std::memory_order_release);
+        remote_guide_hold_.reset();
+    }
+    guide_cv_.notify_all();
+    if (!down || k.repeat) return;
+    if (streaming) return;  // stream menu open: Guide has no menu action
+    clear_pointer_hover();
+    if (last_input_pad_.exchange(false)) mark_ui_dirty();
+    last_input_ps_ = false;
+    on_key(UiAction::Menu);
+}
+
+void App::launch_webos_home() {
+    LOGI("input", "Home key: opening webOS Home");
+    webos::open_home_app();
 }
 
 bool App::shell_animating_locked(Screen s) const {
@@ -304,6 +405,7 @@ bool App::tick(double t) {
 // Stream wait inputs are lock-free on the main thread: while pure gameplay is dormant the
 // shell sleeps until an input/session event or a real release/overlay deadline.
 void App::refresh_stream_wait(application::FrameWaitInputs &in) {
+    const application::StreamShellOverlayState shell = stream_shell_state();
     in.backgrounded = app_backgrounded_;
     in.streaming = true;
     in.shell_active = stream_shell_active();
@@ -311,11 +413,8 @@ void App::refresh_stream_wait(application::FrameWaitInputs &in) {
     in.controller_present = physical_pads_mask_.load(std::memory_order_acquire) != 0;
     in.pending_input = shell_input_.has_ui_actions() ||
                        (virtual_input_ && virtual_input_->pending() != 0);
-    in.dirty = in.shell_active && (stream_dirty_.load(std::memory_order_acquire) ||
-                                   pending_ui_screenshot_ != nullptr ||
-                                   shell_events_.load(std::memory_order_acquire) != 0 ||
-                                   rejected_.load() || (after_cancel_.load() && job_finished_.load()) ||
-                                   !drew_transparent_);
+    in.dirty = in.shell_active && (application::stream_shell_needs_wake(shell) || rejected_.load() ||
+                                   (after_cancel_.load() && job_finished_.load()));
     in.release_remaining_ms =
         remote_pad_.pending() ? remote_pad_.release_remaining_ms(steady_now_us()) : -1;
     if (!menu_open_ && in.shell_active) {
@@ -349,9 +448,7 @@ void App::refresh_stream_wait(application::FrameWaitInputs &in) {
     }
 }
 
-bool App::stream_shell_active() const {
-    if (!streaming_screen_.load(std::memory_order_acquire)) return true;
-    if (stream_live_.load(std::memory_order_acquire) == nullptr) return true;
+application::StreamShellOverlayState App::stream_shell_state() const {
     application::StreamShellOverlayState state;
     state.shell_events_pending = shell_events_.load(std::memory_order_acquire) != 0;
     state.menu_open = menu_open_;
@@ -364,7 +461,13 @@ bool App::stream_shell_active() const {
     state.pending_screenshot = pending_ui_screenshot_ != nullptr;
     state.dirty = stream_dirty_.load(std::memory_order_acquire);
     state.drew_transparent = drew_transparent_;
-    return application::stream_shell_active(state);
+    return state;
+}
+
+bool App::stream_shell_active() const {
+    if (!streaming_screen_.load(std::memory_order_acquire)) return true;
+    if (stream_live_.load(std::memory_order_acquire) == nullptr) return true;
+    return application::stream_shell_active(stream_shell_state());
 }
 
 bool App::process_streaming_frame(double t) {
@@ -403,8 +506,8 @@ bool App::process_streaming_frame(double t) {
     }
     const auto now = std::chrono::steady_clock::now();
     bool due = stream_dirty_.exchange(false, std::memory_order_acq_rel) || pending_ui_screenshot_ ||
-               !drew_transparent_ || stream_toast_lines_ != drawn_toast_lines_ ||
-               stream_idle_kick_ != drew_idle_;
+               (!drew_transparent_ && stream_idle_kick_ == 0) ||
+               stream_toast_lines_ != drawn_toast_lines_ || stream_idle_kick_ != drew_idle_;
     if (!due) {
         const bool active_hint =
             stream_started_.time_since_epoch().count() != 0 && now - stream_started_ < kStreamStartHint;
@@ -526,6 +629,7 @@ void App::set_app_background(bool background) {
     bool pip_live = false;
     bool have_stream = false;
     if (background) {
+        reset_remote_holds();
         {
             std::lock_guard<std::mutex> lock(m_);
             release_pad_locked();
@@ -883,11 +987,20 @@ bool App::handle_sdl_event(const SDL_Event &e) {
         return true;
     }
     if (e.type != SDL_KEYDOWN && e.type != SDL_KEYUP) return true;
-    if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_) {
-        stream_key(e.key, e.type == SDL_KEYDOWN);
+    const bool down = e.type == SDL_KEYDOWN;
+    if (e.key.keysym.scancode == SDL_SCANCODE_WEBOS_HOME) {
+        handle_remote_home_key(down, e.key.repeat);
         return true;
     }
-    if (e.type != SDL_KEYDOWN) return true;
+    if (e.key.keysym.scancode == SDL_SCANCODE_WEBOS_GUIDE) {
+        handle_remote_guide_key(e.key, down);
+        return true;
+    }
+    if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_) {
+        stream_key(e.key, down);
+        return true;
+    }
+    if (!down) return true;
     clear_pointer_hover();
     if (last_input_pad_.exchange(false)) mark_ui_dirty();
     last_input_ps_ = false;

@@ -1251,6 +1251,7 @@ static void test_runtime_events_and_shell_dormancy() {
     using application::shell_event_bit;
     using application::StreamShellOverlayState;
     using application::stream_shell_active;
+    using application::stream_shell_needs_wake;
     using application::take_shell_events;
     // Distinct typed event bits cross the game -> shell mailbox and coalesce without loss.
     CHECK(shell_event_bit(ShellEvent::SessionEvent) != shell_event_bit(ShellEvent::ShellOpenRequest));
@@ -1303,10 +1304,77 @@ static void test_runtime_events_and_shell_dormancy() {
     state = StreamShellOverlayState{};
     state.drew_transparent = false;
     CHECK(stream_shell_active(state));
+    // A drawn full-screen overlay (menu, confirm dialog or idle warning) needs no immediate
+    // turn; closing it back to the transparent shell does. HUD/logs toggled in the menu keep
+    // the shell active without queuing work, so the loop waits on real deadlines instead of
+    // spinning at wait 0.
+    state = StreamShellOverlayState{};
+    state.menu_open = true;
+    state.hud = true;
+    state.logs = true;
+    state.drew_transparent = false;
+    CHECK(stream_shell_active(state));
+    CHECK(!stream_shell_needs_wake(state));
+    state = StreamShellOverlayState{};
+    state.idle_warning = true;
+    state.drew_transparent = false;
+    CHECK(!stream_shell_needs_wake(state));
+    state = StreamShellOverlayState{};
+    state.stream_confirm = true;
+    state.drew_transparent = false;
+    CHECK(!stream_shell_needs_wake(state));
+    // Closing the menu queues the cleared transparent frame (dirty) and needs an immediate turn.
+    state = StreamShellOverlayState{};
+    state.hud = true;
+    state.logs = true;
+    state.drew_transparent = false;
+    CHECK(stream_shell_needs_wake(state));
+    state.dirty = true;
+    state.drew_transparent = true;
+    CHECK(stream_shell_needs_wake(state));
+    state = StreamShellOverlayState{};
+    state.shell_events_pending = true;
+    CHECK(stream_shell_needs_wake(state));
+    state = StreamShellOverlayState{};
+    state.pending_screenshot = true;
+    CHECK(stream_shell_needs_wake(state));
+    state = StreamShellOverlayState{};
+    state.hud = true;
+    state.logs = true;
+    CHECK(!stream_shell_needs_wake(state));
 }
 
 static void test_guide_hold_detector() {
     using application::GuideHoldDetector;
+    using application::HoldDetector;
+    // Single-source hold (TV remote Home/Guide key): short presses and releases never fire,
+    // exactly at the threshold fires once, stays latched until release, then re-arms.
+    HoldDetector h;
+    int64_t th = 5000;
+    CHECK(!h.update(false, th));
+    CHECK_EQ(h.next_deadline_ms(), int64_t(-1));
+    CHECK(!h.update(true, th));
+    CHECK(!h.fired());
+    CHECK_EQ(h.next_deadline_ms(), th + HoldDetector::kHoldMs);
+    CHECK(!h.update(true, th + 649));
+    CHECK(!h.fired());
+    CHECK(h.update(true, th + 650));
+    CHECK(h.fired());
+    CHECK_EQ(h.next_deadline_ms(), int64_t(-1));
+    CHECK(!h.update(true, th + 900));  // latched until release
+    CHECK(!h.update(false, th + 1000));
+    CHECK(!h.fired());
+    CHECK_EQ(h.next_deadline_ms(), int64_t(-1));
+    // A release before the threshold cancels the hold and the next press re-arms.
+    CHECK(!h.update(true, th + 2000));
+    CHECK(!h.update(false, th + 2649));
+    CHECK(!h.fired());
+    CHECK(!h.update(true, th + 3000));
+    CHECK(h.update(true, th + 3650));
+    h.reset();
+    CHECK_EQ(h.next_deadline_ms(), int64_t(-1));
+    CHECK(!h.fired());
+
     GuideHoldDetector d;
     int64_t t = 10000;
     CHECK(!d.update(0, t));

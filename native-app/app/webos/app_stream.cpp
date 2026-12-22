@@ -1316,6 +1316,7 @@ void App::stop_stream() {
     remote_pad_.clear();
     pad_buttons_ = 0;
     game_input_.set_remote_buttons(0);
+    reset_remote_holds();
     menu_open_ = false;
     stream_confirm_ = 0;
     stream_dialog_focus_ = 1;

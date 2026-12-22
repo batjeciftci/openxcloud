@@ -356,59 +356,80 @@ private:
     bool live_ = false;
 };
 
-// Pure long-press detector for Home/Guide. Only a hold crossing the threshold fires once per
-// pad hold; short presses and releases never fire. The host timer calls update at the deadline
-// returned by next_deadline_ms(), so the shell loop does not poll per frame.
-class GuideHoldDetector {
+// Pure long-press detector for one Home/Guide source (physical pad or TV remote key). Only a
+// hold crossing the threshold fires once per hold; short presses and releases never fire. The
+// caller calls update() at the deadline returned by next_deadline_ms(), so the shell loop does
+// not poll per frame.
+class HoldDetector {
 public:
     static constexpr int64_t kHoldMs = 650;
 
-    bool update(uint8_t guide_held_mask, int64_t now_ms) {
-        bool triggered = false;
-        for (int i = 0; i < 4; i++) {
-            const bool held = (guide_held_mask & (1u << i)) != 0;
-            if (!held) {
-                active_[static_cast<size_t>(i)] = false;
-                fired_[static_cast<size_t>(i)] = false;
-                continue;
-            }
-            if (!active_[static_cast<size_t>(i)]) {
-                active_[static_cast<size_t>(i)] = true;
-                fired_[static_cast<size_t>(i)] = false;
-                start_ms_[static_cast<size_t>(i)] = now_ms;
-                continue;
-            }
-            if (!fired_[static_cast<size_t>(i)] &&
-                now_ms - start_ms_[static_cast<size_t>(i)] >= kHoldMs) {
-                fired_[static_cast<size_t>(i)] = true;
-                triggered = true;
-            }
+    bool update(bool held, int64_t now_ms) {
+        if (!held) {
+            reset();
+            return false;
         }
-        return triggered;
+        if (!active_) {
+            active_ = true;
+            fired_ = false;
+            start_ms_ = now_ms;
+            return false;
+        }
+        if (!fired_ && now_ms - start_ms_ >= kHoldMs) {
+            fired_ = true;
+            return true;
+        }
+        return false;
     }
 
     // Earliest absolute deadline at which update() can trigger, -1 when no hold is pending.
     int64_t next_deadline_ms() const {
+        if (!active_ || fired_) return -1;
+        return start_ms_ + kHoldMs;
+    }
+
+    bool fired() const { return fired_; }
+
+    void reset() {
+        active_ = false;
+        fired_ = false;
+        start_ms_ = 0;
+    }
+
+private:
+    bool active_ = false;
+    bool fired_ = false;
+    int64_t start_ms_ = 0;
+};
+
+// Per-pad detector for physical controller Home/Guide holds (up to four pads).
+class GuideHoldDetector {
+public:
+    static constexpr int64_t kHoldMs = HoldDetector::kHoldMs;
+
+    bool update(uint8_t guide_held_mask, int64_t now_ms) {
+        bool triggered = false;
+        for (int i = 0; i < 4; i++)
+            if (pads_[static_cast<size_t>(i)].update((guide_held_mask & (1u << i)) != 0, now_ms))
+                triggered = true;
+        return triggered;
+    }
+
+    int64_t next_deadline_ms() const {
         int64_t best = -1;
-        for (int i = 0; i < 4; i++) {
-            const size_t idx = static_cast<size_t>(i);
-            if (!active_[idx] || fired_[idx]) continue;
-            const int64_t due = start_ms_[idx] + kHoldMs;
-            if (best < 0 || due < best) best = due;
+        for (const auto &pad : pads_) {
+            const int64_t due = pad.next_deadline_ms();
+            if (due >= 0 && (best < 0 || due < best)) best = due;
         }
         return best;
     }
 
     void reset() {
-        active_.fill(false);
-        fired_.fill(false);
-        start_ms_.fill(0);
+        for (auto &pad : pads_) pad.reset();
     }
 
 private:
-    std::array<bool, 4> active_{};
-    std::array<bool, 4> fired_{};
-    std::array<int64_t, 4> start_ms_{};
+    std::array<HoldDetector, 4> pads_{};
 };
 
 }  // namespace xs::application

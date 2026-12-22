@@ -23,5 +23,7 @@ std::vector<BluetoothDevice> parse_bt_devices(const std::string &raw, bool want_
 bool parse_luna_ok(const std::string &raw, std::string *error = nullptr);
 // Launches the TV browser for a validated release page URL only.
 bool open_browser_url(const std::string &url);
+// Launches the webOS Home app; used when the app claims the remote Home key.
+bool open_home_app();
 
 }  // namespace xs::webos

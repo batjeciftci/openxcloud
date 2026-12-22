@@ -183,6 +183,8 @@ int main(int argc, char *argv[]) {
     }
     SDL_SetHint(SDL_HINT_WEBOS_ACCESS_POLICY_KEYS_BACK, "true");
     SDL_SetHint(SDL_HINT_WEBOS_ACCESS_POLICY_KEYS_EXIT, "true");
+    SDL_SetHint(SDL_HINT_WEBOS_ACCESS_POLICY_KEYS_HOME, "true");
+    SDL_SetHint(SDL_HINT_WEBOS_ACCESS_POLICY_KEYS_GUIDE, "true");
 
     SS4S_Config config = {};
     auto [video_module, audio_module] = pick_output_modules();
