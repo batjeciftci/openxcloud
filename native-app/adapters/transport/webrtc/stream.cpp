@@ -394,8 +394,7 @@ void Stream::background_loop() {
     auto last_window = std::chrono::steady_clock::now();
     auto keyframe_retry_at = std::chrono::steady_clock::time_point{};
     auto cap_retry_at = std::chrono::steady_clock::time_point{};
-    bool keyframe_retry_pending = false;
-    uint64_t keyframe_retry_resync_generation = 0;
+    application::BackgroundKeyframeRetry keyframe_retry;
     uint64_t keyframe_pending_sent_seq = 0;
     auto last_stats_at = std::chrono::steady_clock::now();
     uint64_t last_stats_frames = 0, last_stats_bytes = 0;
@@ -409,7 +408,8 @@ void Stream::background_loop() {
     while (running_ && !ended_) {
         try {
             auto wait_until = last_window + 1s;
-            if (keyframe_retry_pending && keyframe_retry_at < wait_until) wait_until = keyframe_retry_at;
+            if (keyframe_retry.pending && keyframe_retry_at < wait_until)
+                wait_until = keyframe_retry_at;
             if (cap_retry_at.time_since_epoch().count() != 0 && cap_retry_at < wait_until)
                 wait_until = cap_retry_at;
             if (auto recovery = recovery_shared()) {
@@ -446,8 +446,7 @@ void Stream::background_loop() {
                     if (application::background_paused_keyframe_clear(
                             paused_before_lock, paused_now, keyframe_state_.armed()))
                         keyframe_state_.clear();
-                    keyframe_retry_pending = false;
-                    keyframe_retry_resync_generation = 0;
+                    keyframe_retry.clear();
                     keyframe_retry_at = {};
                     cap_retry_at = {};
                     cap_send_wanted_.store(false, std::memory_order_release);
@@ -466,16 +465,11 @@ void Stream::background_loop() {
                     std::lock_guard<std::mutex> pause_lock(pause_mutex_);
                     uint64_t taken_resync_generation = 0;
                     if (keyframe_state_.take_background(keyframe_pending_sent_seq,
-                                                        &taken_resync_generation)) {
-                        keyframe_retry_pending = true;
-                        if (taken_resync_generation != 0 ||
-                            keyframe_retry_resync_generation == 0)
-                            keyframe_retry_resync_generation = taken_resync_generation;
-                    }
-                    if (keyframe_retry_pending) {
+                                                        &taken_resync_generation))
+                        keyframe_retry.note_taken(taken_resync_generation);
+                    if (keyframe_retry.pending) {
                         if (keyframe_state_.superseded(keyframe_pending_sent_seq)) {
-                            keyframe_retry_pending = false;
-                            keyframe_retry_resync_generation = 0;
+                            keyframe_retry.clear();
                             keyframe_retry_at = {};
                         } else {
                             application::VideoResyncState resync = {};
@@ -483,28 +477,23 @@ void Stream::background_loop() {
                                 std::lock_guard<std::mutex> media_lock(media_mutex_);
                                 resync = video_queue_.video_resync();
                             }
-                            if (keyframe_retry_resync_generation != 0 &&
-                                (!resync.active ||
-                                 resync.generation != keyframe_retry_resync_generation)) {
+                            if (keyframe_retry.stale_for(resync.active, resync.generation)) {
                                 // The keyframe that cleared this resync generation superseded
                                 // its pending retry; do not send a stale request later.
-                                keyframe_retry_pending = false;
-                                keyframe_retry_resync_generation = 0;
+                                keyframe_retry.clear();
                                 keyframe_retry_at = {};
                             } else {
                                 const auto result = try_request_keyframe_locked();
                                 if (result == KeyframeRequestResult::Sent &&
-                                    keyframe_retry_resync_generation != 0)
+                                    keyframe_retry.resync_generation != 0)
                                     media_resync_keyframe_requests_.fetch_add(
                                         1, std::memory_order_relaxed);
                                 if (result == KeyframeRequestResult::Sent ||
                                     result == KeyframeRequestResult::Paused) {
-                                    keyframe_retry_pending = false;
-                                    keyframe_retry_resync_generation = 0;
+                                    keyframe_retry.clear();
                                     keyframe_retry_at = {};
                                 } else if (keyframe_state_.superseded(keyframe_pending_sent_seq)) {
-                                    keyframe_retry_pending = false;
-                                    keyframe_retry_resync_generation = 0;
+                                    keyframe_retry.clear();
                                     keyframe_retry_at = {};
                                 } else if (result == KeyframeRequestResult::RateLimited) {
                                     const int64_t retry_ms =

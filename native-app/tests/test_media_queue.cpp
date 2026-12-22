@@ -625,6 +625,56 @@ void test_keyframe_resync_retry_tags() {
     CHECK(state.take_background(seq, &generation));
     CHECK(generation == uint64_t(0));
     CHECK(!state.take_background(seq, &generation));
+
+    // A non-resync arm (0) must preserve an already-armed resync generation tag.
+    CHECK(state.finish_request(true, MediaJobDisposition::Process,
+                               KeyframeSendOutcome::RateLimited, true, 1, 1, 11) ==
+          KeyframeRetryAction::Arm);
+    CHECK(state.finish_request(true, MediaJobDisposition::Process, KeyframeSendOutcome::Deferred,
+                               true, 1, 1, 0) == KeyframeRetryAction::Arm);
+    CHECK(state.take_background(seq, &generation));
+    CHECK(generation == uint64_t(11));
+}
+
+void test_background_keyframe_retry_merge() {
+    // Regression: resync retry already taken by the background loop, keyframe clears resync
+    // (clear_resync_retry no-ops on the empty state), sink NOT_READY on that keyframe arms a
+    // fresh untagged retry. The untagged request must survive stale-generation cancellation.
+    xs::StreamKeyframeState state;
+    BackgroundKeyframeRetry retry;
+    uint64_t seq = 0;
+    uint64_t taken = 0;
+    CHECK(state.finish_request(true, MediaJobDisposition::Process,
+                               KeyframeSendOutcome::RateLimited, true, 1, 1, 13) ==
+          KeyframeRetryAction::Arm);
+    CHECK(state.take_background(seq, &taken));
+    CHECK(taken == uint64_t(13));
+    retry.note_taken(taken);
+    state.clear_resync_retry(13);  // already taken: state is not armed
+    CHECK(!state.armed());
+    CHECK(retry.stale_for(false, 0));
+    state.arm_retry();  // sink need armed after keyframe: untagged
+    CHECK(state.take_background(seq, &taken));
+    CHECK(taken == uint64_t(0));
+    retry.note_taken(taken);
+    CHECK(retry.pending && retry.resync_generation == uint64_t(0));
+    CHECK(!retry.stale_for(false, 0));
+    CHECK(!retry.stale_for(true, 14));
+
+    // A tagged resync request still supersedes earlier origin and stale combinations drop.
+    retry.note_taken(12);
+    CHECK(retry.resync_generation == uint64_t(12));
+    CHECK(!retry.stale_for(true, 12));
+    CHECK(retry.stale_for(true, 14));
+    CHECK(retry.stale_for(false, 12));
+    retry.clear();
+    CHECK(!retry.pending && retry.resync_generation == 0);
+
+    // Fresh untagged replaces an older tagged origin even without a state clear.
+    retry.note_taken(7);
+    retry.note_taken(0);
+    CHECK(retry.pending && retry.resync_generation == 0);
+    CHECK(!retry.stale_for(false, 0));
 }
 
 void test_pause_resume_and_stop_policy() {
@@ -860,6 +910,7 @@ int main() {
     test_resume_keyframe_lifecycle_policy();
     test_keyframe_state_transactions();
     test_keyframe_resync_retry_tags();
+    test_background_keyframe_retry_merge();
     test_pause_resume_and_stop_policy();
     test_split_video_audio_queues_are_isolated();
     test_split_video_audio_workers_are_isolated();

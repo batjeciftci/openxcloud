@@ -62,9 +62,11 @@ public:
             require_item_epoch, disposition, outcome, active_allowed, admit_pause_generation,
             commit_pause_generation);
         if (action == application::KeyframeRetryAction::Arm) {
+            const bool preserve_resync_tag =
+                wanted_ && arm_resync_generation_ != 0 && resync_generation == 0;
             wanted_ = true;
             arm_sent_seq_ = sent_seq_;
-            arm_resync_generation_ = resync_generation;
+            if (!preserve_resync_tag) arm_resync_generation_ = resync_generation;
         } else if (action == application::KeyframeRetryAction::Clear) {
             wanted_ = false;
             arm_resync_generation_ = 0;

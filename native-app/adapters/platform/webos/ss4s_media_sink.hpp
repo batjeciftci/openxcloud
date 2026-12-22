@@ -107,8 +107,8 @@ public:
                 need_keyframe_ = true;
                 return true;
             }
-            // All SS4S/NDL calls share one hardware lock because bundled NDL cross-stream
-            // feed/reload concurrency is not proven safe.
+            // Sink SS4S player and NDL calls share one hardware lock because bundled NDL
+            // cross-stream feed/reload concurrency is not proven safe.
             bool open_failed = false;
             bool failed_wake = false;
             {
@@ -454,9 +454,11 @@ private:
     std::atomic<bool> audio_reset_pending_{false};
     std::atomic<uint64_t> fed_{0}, errors_{0};
     std::atomic<bool> audio_opened_{false}, audio_failed_{false};
-    // Serializes every SS4S/NDL call (open/close/fallback, SetArea, audio reset and both feeds):
-    // bundled SS4S only has per-stream feed guards and NDL v1/v2 cross-stream feed/reload
-    // concurrency is not proven safe.
+    // Serializes the sink's stateful SS4S player and NDL calls (video/audio open, close,
+    // fallback, audio reset, SetArea, audio buffer query and both feeds). Bundled SS4S only has
+    // per-stream feed guards and NDL v1/v2 cross-stream feed/reload concurrency is not proven
+    // safe. Static module-name lookup and UI diagnostics buffer queries remain outside this lock;
+    // feed timings wrap the serialized SS4S call itself and exclude hardware-lock wait.
     mutable std::mutex hardware_mutex_;
     std::atomic<uint64_t> audio_feed_errors_{0}, audio_fed_{0}, audio_dropped_{0};
     std::atomic<unsigned> audio_target_bytes_{0};
