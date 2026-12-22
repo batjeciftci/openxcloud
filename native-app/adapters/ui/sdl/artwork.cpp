@@ -66,13 +66,6 @@ void ArtService::stop() {
     const bool was_running = running_.exchange(false, std::memory_order_acq_rel);
     stopping_.store(true, std::memory_order_release);
     if (was_running) {
-        // Wait for any disk critical section that passed its abort check before abort was set.
-        {
-            std::lock_guard<std::mutex> prune_lock(prune_mutex_);
-        }
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-        }
         cv_.notify_all();
         for (auto &t : threads_)
             if (t.joinable()) t.join();
@@ -98,9 +91,6 @@ void ArtService::suspend() {
         image_queue_.clear();
         for (const auto &result : image_results_) requested_images_.erase(result.key);
         image_results_.clear();
-    }
-    {
-        std::lock_guard<std::mutex> prune_lock(prune_mutex_);
     }
     cv_.notify_all();
 }
@@ -136,8 +126,8 @@ void ArtService::load_cache() {
         auto existing = cache_.find(pid);
         if (existing != cache_.end()) continue;
         cache_[pid] = meta;
-        if (quiet) continue;  // no result publication while suspended or stopping
         attempted_meta_.insert(pid);
+        if (quiet) continue;  // no result publication while suspended or stopping
         meta_updates_.push_back({pid, std::move(meta)});
     }
     if (!quiet && !loaded.empty()) {
@@ -384,11 +374,6 @@ void ArtService::fetch_one_image(const std::string &key, const std::string &url)
     std::string path = image_path(key, url);
     std::string body;
     {
-        std::lock_guard<std::mutex> prune_lock(prune_mutex_);
-        if (aborting()) {
-            drop();
-            return;
-        }
         std::ifstream f(path, std::ios::binary);
         if (f) {
             std::stringstream ss;

@@ -9,13 +9,22 @@ namespace xs {
 
 StreamSessionAdapter::StreamSessionAdapter(ports::SessionAuthPort &auth, MediaSink &sink)
     : auth_(auth), sink_(sink),
-      teardown_([](const SessionDeleteRequest &request) {
+      teardown_([](const SessionDeleteRequest &request, const SessionTeardown::CancelCheck &cancelled) {
+          const char *kind = request.home ? "Remote Play" : "Cloud";
+          if (cancelled && cancelled()) {
+              LOGI("stream", "%s session delete cancelled at shutdown", kind);
+              return;
+          }
           try {
               http::RequestOptions options;
               options.timeout_ms = 5000;
               options.connect_timeout_ms = 3000;
+              options.cancelled = cancelled;
               Response r = http::request("DELETE", request.url, request.headers, {}, options);
-              LOGI("stream", "%s session deleted -> %ld", request.home ? "Remote Play" : "Cloud", r.status);
+              if (cancelled && cancelled())
+                  LOGI("stream", "%s session delete cancelled at shutdown", kind);
+              else
+                  LOGI("stream", "%s session deleted -> %ld", kind, r.status);
           } catch (const std::exception &e) {
               LOGW("stream", "Session delete failed: %s", e.what());
           }
@@ -23,8 +32,10 @@ StreamSessionAdapter::StreamSessionAdapter(ports::SessionAuthPort &auth, MediaSi
 
 StreamSessionAdapter::~StreamSessionAdapter() {
     release_stream();
-    teardown_.shutdown();
+    shutdown_teardown();
 }
+
+void StreamSessionAdapter::shutdown_teardown() { teardown_.shutdown(); }
 
 void StreamSessionAdapter::release_stream() {
     if (stream_) {

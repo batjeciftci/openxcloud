@@ -108,6 +108,10 @@ void set_ca_bundle(const std::string &path) { g_ca_bundle = path; }
 Response request(const std::string &method, const std::string &url, const Headers &headers,
                  const std::string &body, const RequestOptions &options) {
     Response res;
+    if ((options.cancelled && options.cancelled()) || (thread_cancel() && thread_cancel()())) {
+        res.error = "cancelled";
+        return res;
+    }
     BodySink sink;
     CURL *curl = thread_curl();
     if (!curl) {

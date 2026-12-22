@@ -297,6 +297,8 @@ private:
     void refresh_background_gate();
     void suspend_background_work();
     void resume_background_work();
+    void begin_background_join();
+    void end_background_join();
     void quiesce_shell_background_for_session();
     bool startup_background_cancelled(uint32_t background_epoch) const;
     void defer_startup_refresh_locked();
@@ -346,6 +348,7 @@ private:
     std::atomic<bool> startup_bg_done_{true};
     std::atomic<bool> background_allowed_{true};
     std::atomic<bool> background_suspended_{false};
+    std::atomic<bool> background_join_blocked_{false};
     struct PendingHomeRefresh {
         PlayerProfile profile;
         std::vector<Game> titles;

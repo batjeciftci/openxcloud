@@ -1373,6 +1373,18 @@ static void test_background_work_policy() {
     CHECK(background_task_may_publish(false, true));
     CHECK(!background_task_may_publish(true, true));
     CHECK(!background_task_may_publish(false, false));
+
+    std::vector<std::string> events;
+    cancel_background_and_join(
+        [&] { events.push_back("cancel"); },
+        [&] { events.push_back("join"); },
+        [&] { events.push_back("unblock"); });
+    CHECK(events.size() == 3u);
+    if (events.size() == 3u) {
+        CHECK(events[0] == "cancel");
+        CHECK(events[1] == "join");
+        CHECK(events[2] == "unblock");
+    }
 }
 
 int main() {

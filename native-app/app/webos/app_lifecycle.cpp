@@ -650,6 +650,17 @@ void App::resume_background_work() {
     art_decode_cv_.notify_all();
 }
 
+void App::begin_background_join() {
+    std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+    background_epoch_.fetch_add(1, std::memory_order_acq_rel);
+    background_join_blocked_.store(true, std::memory_order_release);
+}
+
+void App::end_background_join() {
+    std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+    background_join_blocked_.store(false, std::memory_order_release);
+}
+
 void App::defer_startup_refresh_locked() {
     if (!startup_refreshing_) return;
     startup_refreshing_ = false;
@@ -808,11 +819,17 @@ void App::shutdown() {
         cancel_ = true;
         if (stream_) stream_->cancel();
     }
-    finish_worker();
-    stop_startup_background();
+    application::cancel_background_and_join(
+        [this] { begin_background_join(); },
+        [this] {
+            finish_worker();
+            stop_startup_background();
+        },
+        [] {});
     update_port_.cancel();
     if (update_thread_.joinable()) update_thread_.join();
     stop_stream();
+    stream_adapter_.shutdown_teardown();
     stream_adapter_.set_stream_observer({});
     sink_.set_wake_callback({});
     if (diagnostics_) diagnostics_->set_wake_callback({});
@@ -887,7 +904,10 @@ void App::set_screen(App::Screen s) {
 // Starts `job` on the worker thread (after the previous one), showing a busy screen titled
 // `busy_title` unless it is empty.
 void App::run(std::function<void()> job, const std::string &busy_title, bool stop_session, bool show_log) {
-    finish_worker();
+    application::cancel_background_and_join(
+        [this] { begin_background_join(); },
+        [this] { finish_worker(); },
+        [this] { end_background_join(); });
     if (stop_session) stop_stream();  // a failed attempt may have left a session open
     {
         std::lock_guard<std::mutex> lock(m_);
@@ -1097,7 +1117,8 @@ void App::maybe_refresh() {
     {
         std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
         if (!background_allowed_.load(std::memory_order_acquire) ||
-            background_suspended_.load(std::memory_order_acquire))
+            background_suspended_.load(std::memory_order_acquire) ||
+            background_join_blocked_.load(std::memory_order_acquire))
             return;
         epoch = background_epoch_.load(std::memory_order_acquire);
     }

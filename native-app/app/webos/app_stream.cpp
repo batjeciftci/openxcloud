@@ -191,8 +191,13 @@ void App::restart_console(ConsoleId console_id) {
 
 void App::sign_out() {
     LOGI("main", "Signing out");
-    finish_worker();
-    stop_startup_background();
+    application::cancel_background_and_join(
+        [this] { begin_background_join(); },
+        [this] {
+            finish_worker();
+            stop_startup_background();
+        },
+        [this] { end_background_join(); });
     stop_stream();
     sign_in_.sign_out();
     {
@@ -360,7 +365,8 @@ std::string App::fetch_gamerpic(const std::string &picture_url, uint32_t backgro
 bool App::startup_background_cancelled(uint32_t background_epoch) const {
     return background_epoch_.load(std::memory_order_acquire) != background_epoch ||
            !background_allowed_.load(std::memory_order_acquire) ||
-           background_suspended_.load(std::memory_order_acquire);
+           background_suspended_.load(std::memory_order_acquire) ||
+           background_join_blocked_.load(std::memory_order_acquire);
 }
 
 void App::stop_startup_background() {
@@ -376,7 +382,8 @@ void App::stop_startup_background() {
 bool App::spawn_startup_background_locked(std::function<void(uint32_t)> task) {
     // Caller holds startup_bg_mutex_ and background_gate_mutex_.
     if (!background_allowed_.load(std::memory_order_acquire) ||
-        background_suspended_.load(std::memory_order_acquire))
+        background_suspended_.load(std::memory_order_acquire) ||
+        background_join_blocked_.load(std::memory_order_acquire))
         return false;
     if (startup_bg_thread_.joinable()) {
         // Never block the UI on a finishing cancelled task; callers retry after startup_bg_done_.
@@ -419,15 +426,24 @@ void App::job_fetch_avatar(std::string picture_url, uint32_t background_epoch) {
     if (!session) return;
     std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
     if (startup_background_cancelled(background_epoch)) return;
-    std::lock_guard<std::mutex> lock(m_);
-    if (startup_background_cancelled(background_epoch) ||
-        application::session_is_active(session_activity_locked()))
-        return;
-    avatar_bytes_ = pic;
-    avatar_dirty_ = true;
-    storage::StartupCacheStore store(storage_);
-    if (!store.save_avatar(pic)) LOGW("main", "Startup avatar cache not saved");
-    if (!startup_background_cancelled(background_epoch)) wake_ui();
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        if (startup_background_cancelled(background_epoch) ||
+            application::session_is_active(session_activity_locked()))
+            return;
+        avatar_bytes_ = pic;
+        avatar_dirty_ = true;
+    }
+    if (!startup_background_cancelled(background_epoch)) {
+        storage::StartupCacheStore store(storage_);
+        if (!store.save_avatar(pic)) LOGW("main", "Startup avatar cache not saved");
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        if (!startup_background_cancelled(background_epoch) &&
+            !application::session_is_active(session_activity_locked()))
+            wake_ui();
+    }
 }
 
 void App::handle_startup_refresh_failure(application::StartupRefreshOutcome outcome, bool cached_home_visible,
@@ -440,18 +456,26 @@ void App::handle_startup_refresh_failure(application::StartupRefreshOutcome outc
     }
     const auto action = application::startup_refresh_action(outcome, cached_home_visible);
     if (action == application::StartupRefreshAction::ClearCacheAndSignIn) {
-        std::lock_guard<std::mutex> lock(m_);
-        if (startup_background_cancelled(background_epoch) ||
-            application::session_is_active(session_activity_locked()))
-            return;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            if (startup_background_cancelled(background_epoch) ||
+                application::session_is_active(session_activity_locked()))
+                return;
+        }
         LOGW("main", "Startup: saved session rejected; clearing cached Home");
         sign_in_.sign_out();
         storage::StartupCacheStore store(storage_);
         store.clear();
         art_.clear_images();
-        clear_account_state_locked();
-        rejected_ = true;
-        wake_ui();
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            if (startup_background_cancelled(background_epoch) ||
+                application::session_is_active(session_activity_locked()))
+                return;
+            clear_account_state_locked();
+            rejected_ = true;
+            wake_ui();
+        }
         return;
     }
     if (action == application::StartupRefreshAction::KeepCachedWithRetry) {
@@ -645,14 +669,23 @@ void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std
         }
         if (!cancelled() && !pic.empty()) {
             std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
-            std::lock_guard<std::mutex> lock(m_);
-            if (!startup_background_cancelled(background_epoch) &&
-                !application::session_is_active(session_activity_locked())) {
-                avatar_bytes_ = pic;
-                avatar_dirty_ = true;
+            bool updated = false;
+            {
+                std::lock_guard<std::mutex> lock(m_);
+                if (!startup_background_cancelled(background_epoch) &&
+                    !application::session_is_active(session_activity_locked())) {
+                    avatar_bytes_ = pic;
+                    avatar_dirty_ = true;
+                    updated = true;
+                }
+            }
+            if (updated) {
                 storage::StartupCacheStore store(storage_);
                 if (!store.save_avatar(pic)) LOGW("main", "Startup avatar cache not saved");
-                if (!startup_background_cancelled(background_epoch)) wake_ui();
+                std::lock_guard<std::mutex> lock(m_);
+                if (!startup_background_cancelled(background_epoch) &&
+                    !application::session_is_active(session_activity_locked()))
+                    wake_ui();
             }
         }
     }

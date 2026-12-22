@@ -38,4 +38,14 @@ struct UpdateCheckGate {
 bool update_check_blocked_during_session(const UpdateCheckGate &gate);
 bool should_start_manual_update_check(const UpdateCheckGate &gate);
 
+// Orders background cancellation/blocks before joining a worker so a blocked refresh HTTP
+// request is aborted before the UI waits on the join, and re-enables starts afterwards when
+// requested by the caller.
+template <typename BeginCancelFn, typename JoinFn, typename EndFn>
+inline void cancel_background_and_join(BeginCancelFn &&begin_cancel, JoinFn &&join, EndFn &&end_cancel) {
+    begin_cancel();
+    join();
+    end_cancel();
+}
+
 }  // namespace xs::application

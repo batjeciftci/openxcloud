@@ -14,12 +14,13 @@ struct SessionTeardown::State {
     bool accepting = true;
     bool exit_when_empty = false;
     bool done = false;
+    std::atomic<bool> cancel{false};
 };
 
 SessionTeardown::SessionTeardown(DeleteFn delete_fn)
     : state_(std::make_shared<State>(std::move(delete_fn))) {
-    std::shared_ptr<State> state = state_;
-    thread_ = std::thread([state] { worker(state); });
+    State *state = state_.get();
+    thread_ = std::thread([state] { worker(*state); });
 }
 
 SessionTeardown::~SessionTeardown() { shutdown(); }
@@ -43,49 +44,48 @@ void SessionTeardown::quiesce() {
 }
 
 void SessionTeardown::shutdown() {
-    std::shared_ptr<State> state = std::move(state_);
-    if (!state) return;
+    if (!state_) return;
     {
-        std::lock_guard<std::mutex> lock(state->mutex);
-        state->accepting = false;
-        state->exit_when_empty = true;
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        state_->accepting = false;
+        state_->exit_when_empty = true;
+        state_->cancel.store(true, std::memory_order_release);
     }
-    state->cv.notify_all();
-    // Never join on the caller thread: the worker owns shared state and drains queued/in-flight
-    // DELETEs before exiting, so the adapter object can be destroyed safely without UI blocking.
-    if (thread_.joinable()) thread_.detach();
+    state_->cv.notify_all();
+    if (thread_.joinable()) thread_.join();
+    state_.reset();
 }
 
-void SessionTeardown::worker(std::shared_ptr<State> state) {
+void SessionTeardown::worker(State &state) {
     for (;;) {
         SessionDeleteRequest job;
         {
-            std::unique_lock<std::mutex> lock(state->mutex);
-            state->cv.wait(lock, [&] { return !state->queue.empty() || state->exit_when_empty; });
-            if (state->queue.empty()) {
-                state->done = true;
-                state->idle_cv.notify_all();
+            std::unique_lock<std::mutex> lock(state.mutex);
+            state.cv.wait(lock, [&] { return !state.queue.empty() || state.exit_when_empty; });
+            if (state.queue.empty()) {
+                state.done = true;
+                state.idle_cv.notify_all();
                 return;
             }
-            job = std::move(state->queue.front());
-            state->queue.pop_front();
-            state->active = true;
+            job = std::move(state.queue.front());
+            state.queue.pop_front();
+            state.active = true;
         }
-        if (state->delete_fn) {
+        if (state.delete_fn) {
             try {
-                state->delete_fn(job);
+                state.delete_fn(job, [&state] { return state.cancel.load(std::memory_order_acquire); });
             } catch (...) {
             }
         }
         {
-            std::lock_guard<std::mutex> lock(state->mutex);
-            state->active = false;
-            if (state->queue.empty() && state->exit_when_empty) {
-                state->done = true;
-                state->idle_cv.notify_all();
+            std::lock_guard<std::mutex> lock(state.mutex);
+            state.active = false;
+            if (state.queue.empty() && state.exit_when_empty) {
+                state.done = true;
+                state.idle_cv.notify_all();
                 return;
             }
-            if (state->queue.empty()) state->idle_cv.notify_all();
+            if (state.queue.empty()) state.idle_cv.notify_all();
         }
     }
 }

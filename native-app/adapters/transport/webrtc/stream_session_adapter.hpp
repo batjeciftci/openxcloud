@@ -30,6 +30,8 @@ public:
     void set_options(StreamOptions options) { options_ = std::move(options); }
     void set_stream_observer(StreamObserver observer) { observer_ = std::move(observer); }
     Stream *stream() { return stream_.get(); }
+    // Cancels and joins the tracked session-DELETE worker before process/static teardown.
+    void shutdown_teardown();
 
     // SessionPort
     Result<Session> start_cloud(const GameId &game_id) override;
