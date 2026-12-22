@@ -28,8 +28,10 @@ struct InputTransportConfig {
 enum class InputChannel : uint8_t { Input, ReliableInput, UnreliableInput, Control };
 
 enum class InputSendDisposition : uint8_t {
-    Accepted,  // handed to libdatachannel/usrsctp or queued for delivery
-    Closed,    // channel missing/closed or send rejected
+    Accepted,       // handed directly to libdatachannel/usrsctp
+    Queued,         // accepted into libdatachannel's local send queue; channel now backpressured
+    Backpressured,  // channel already has a queued backlog; message was not handed to it
+    Closed,         // channel missing/closed or send rejected
 };
 
 struct InputTransportChannels {
@@ -43,8 +45,7 @@ using InputSendFn = std::function<InputSendDisposition(InputChannel, const uint8
 
 // rtc::DataChannel::send(binary) returns false when the message was queued behind a full SCTP
 // send buffer (bufferedAmount grew) or dropped because SCTP is not connected; closed channels
-// throw. A nonzero buffered amount after false identifies the accepted/queued case. Like the
-// official browser client, input sends have no client-side bufferedAmount gate.
+// throw. A nonzero buffered amount after false identifies the accepted/queued case.
 inline bool datachannel_send_accepted(bool send_result, bool channel_open, bool channel_closed,
                                       size_t buffered_after) {
     if (send_result) return true;
@@ -52,14 +53,18 @@ inline bool datachannel_send_accepted(bool send_result, bool channel_open, bool 
     return buffered_after > 0;
 }
 
-// Hands one message to an open input channel. Matches the official browser client: there is no
-// client-side bufferedAmount gate, queued sends are accepted and libdatachannel/SCTP owns the
-// queue; closed channels, dropped sends and send exceptions return Closed.
+// Hands one message to an open input channel. Any existing local queued backlog (bufferedAmount
+// > 0) is real backpressure: refuse to append another message so callers keep only the newest
+// state instead of growing a stale queue. There is no byte-size threshold. A message that
+// libdatachannel itself queues (send() false with bufferedAmount > 0) is reported as Queued.
+// libdatachannel exposes only its own send queue; bytes already accepted by usrsctp but still
+// unacknowledged are invisible here, so that case has no reliable backpressure signal.
 template <typename Channel, typename MakeText, typename MakeBinary>
 InputSendDisposition send_input_channel_message(InputChannel channel, Channel &dc,
                                                 const uint8_t *data, size_t size,
                                                 MakeText &&make_text, MakeBinary &&make_binary) {
     if (!dc.isOpen() || !data || size == 0) return InputSendDisposition::Closed;
+    if (dc.bufferedAmount() > 0) return InputSendDisposition::Backpressured;
     bool sent = false;
     try {
         if (channel == InputChannel::Control)
@@ -71,9 +76,9 @@ InputSendDisposition send_input_channel_message(InputChannel channel, Channel &d
         return InputSendDisposition::Closed;
     }
     const bool open_after = dc.isOpen();
-    return datachannel_send_accepted(sent, open_after, !open_after, dc.bufferedAmount())
-               ? InputSendDisposition::Accepted
-               : InputSendDisposition::Closed;
+    if (!datachannel_send_accepted(sent, open_after, !open_after, dc.bufferedAmount()))
+        return InputSendDisposition::Closed;
+    return sent ? InputSendDisposition::Accepted : InputSendDisposition::Queued;
 }
 
 class InputTransport {
@@ -84,7 +89,10 @@ public:
     static constexpr int64_t kRetransmitIntervalUs = 16000;
     static constexpr int64_t kPhysicalitySettleUs = 16000;   // idle settle after the last input change
     static constexpr int64_t kMetadataSettleUs = 8000;       // metadata must precede first report
+    static constexpr int64_t kBackpressureRetryUs = 8000;    // queued send backlog retry/poll
     static constexpr int64_t kClosedRetryUs = 50000;
+    static constexpr int64_t kLegacyStallTrimUs = 100000;    // sustained backpressure before trim
+    static constexpr int64_t kLegacyStallRecentUs = 100000;  // keep snapshots captured this recently
     static constexpr int64_t kSampleSendSpikeThresholdUs = 50000;  // 50 ms sample->send
     static constexpr int64_t kAckRttSpikeThresholdUs = 250000;     // 250 ms ack RTT
 
@@ -95,6 +103,9 @@ public:
         uint64_t reports_acked = 0;
         uint64_t retransmits = 0;
         uint64_t frames_built = 0;
+        uint64_t queued_sends = 0;          // accepted into libdatachannel's local queue
+        uint64_t backpressure_skips = 0;    // deferred while the channel already had a queue
+        uint64_t stale_states_dropped = 0;  // coalesced/trimmed stale intermediate input states
         int64_t last_sample_to_send_us = -1;  // capture -> accepted report, latest sample
         int64_t max_sample_to_send_us = 0;
         uint64_t sample_send_spikes = 0;
@@ -153,13 +164,18 @@ private:
     bool input_state_changed(const GamepadState pads[4], uint8_t mask) const;
     void normalize_input(const GamepadState pads[4], uint8_t mask);
     void sync_modern_slots();
+    void sync_modern_slots_state(const GamepadState pads[4], uint8_t mask);
+    void drain_modern_backlog(int64_t now_us);
     bool modern_trackable() const;
     bool registration_diff(uint8_t &diff) const;
     bool flush_registration(int64_t now_us);
-    bool same_legacy_edge_key(const LegacyQueuedState &state, const GamepadState pads[4], uint8_t mask) const;
-    void enqueue_legacy_state(const GamepadState pads[4], uint8_t mask, int64_t captured_us);
-    void push_legacy_state(LegacyQueuedState next);
+    bool same_pending_edge_key(const LegacyQueuedState &state, const GamepadState pads[4], uint8_t mask) const;
+    bool enqueue_pending_state(const GamepadState pads[4], uint8_t mask, int64_t captured_us);
+    void push_pending_state(LegacyQueuedState next);
     void reset_physicality_settle_schedule();
+    void note_backpressured(int64_t now_us);
+    void note_send_accepted();
+    void trim_legacy_stalled_queue(int64_t now_us);
     void maybe_schedule_modern_settle(int64_t now_us);
     void maybe_schedule_legacy_settle(int64_t now_us);
     void apply_legacy_settle();
@@ -177,6 +193,7 @@ private:
 
     bool handshake_done_ = false;
     bool media_ready_ = true;
+    bool backpressured_ = false;  // gameplay channel last reported Queued/Backpressured
     InputTransportChannels channels_;
 
     // Registration is part of the control-channel bootstrap.
@@ -219,11 +236,12 @@ private:
     // Legacy v1 state.
     bool legacy_metadata_sent_ = false;
     bool legacy_have_sent_ = false;
+    int64_t legacy_backpressure_since_us_ = 0;
     GamepadState legacy_last_sent_[4] = {};
     uint32_t legacy_last_sent_phys_[4] = {};
     uint8_t legacy_last_sent_mask_ = 0;
     int64_t legacy_metadata_retry_at_us_ = 0;
-    std::deque<LegacyQueuedState> legacy_queue_;
+    std::deque<LegacyQueuedState> pending_states_;  // legacy history or V2 edges during backpressure
     uint32_t acknowledged_frame_id_ = 0;
 };
 

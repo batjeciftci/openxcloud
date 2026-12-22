@@ -178,11 +178,15 @@ webosbrew/SDL-webOS 2.30.12-webos.5, stb, Nayuki qrcodegen v1.8.0.
   `authorizationRequest`/`gamepadChanged`, and system UI/install/orientation/touch/capability/
   dimension envelopes. V2 input sends metadata on `reliableinput` and change-driven,
   transition-counted gamepad frames immediately on `unreliableinput` with server frame acks
-  (only an unchanged newest frame retries at 16 ms). No input channel applies a client-side
-  bufferedAmount gate: `input`, `reliableinput` metadata, `control` and `unreliableinput` send
-  while open and rely on libdatachannel/SCTP queuing like the browser for long stalls; failed
-  or closed sends retry at the closed-channel interval. Legacy `input` is the ordered,
-  change-driven fallback that sends changed per-pad snapshots in arrival order.
+  (only an unchanged newest frame retries at 16 ms). Input sends have no byte-size
+  bufferedAmount threshold: any existing libdatachannel queued backlog (`bufferedAmount > 0`)
+  defers new messages, V2 preserves button/trigger/mask edges while coalescing stale
+  intermediate analog stick states and cumulative transition counters, legacy ordered input
+  trims stale history only under sustained backpressure, and recovery sends current/recent
+  state once. Closed sends retry at the closed-channel interval; queued/backpressure/stale-drop
+  counters appear in stream stats, the debug line and rate-limited warnings. Bytes already
+  accepted by usrsctp but unacknowledged are invisible to libdatachannel. Legacy `input` is
+  the ordered, change-driven fallback that sends changed per-pad snapshots in arrival order.
 - Input: raw `/dev/input/eventN` only; capability-based discovery, up to four pads, hotplug,
   ghost-pad filtering, `SYN_DROPPED` resync, Chromium joydev center/flat stick mapping
   (including kernel `flat`), official trigger/physicality mapping and idle settle, optional

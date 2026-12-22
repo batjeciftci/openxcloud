@@ -113,6 +113,9 @@ InputSendDisposition Stream::send_input_bytes(InputChannel channel, const uint8_
 void Stream::input_loop() {
     int64_t next_deadline_us = InputTransport::kNoDeadline;
     int64_t control_auth_retry_us = 0;
+    uint64_t logged_input_queued = 0;
+    uint64_t logged_input_backpressure = 0;
+    uint64_t logged_input_stale_drops = 0;
     control_bootstrap_.configure(!options_.resolution_alias.empty());
     std::deque<InputSample> samples;
     std::deque<PendingAck> acks;
@@ -165,11 +168,13 @@ void Stream::input_loop() {
                 const std::string msg = make_user_requested_resolution_update_message(options_.resolution_alias);
                 const auto disposition = send_input_bytes(InputChannel::Control,
                                                           reinterpret_cast<const uint8_t *>(msg.data()), msg.size());
-                if (disposition == InputSendDisposition::Accepted) {
+                if (disposition == InputSendDisposition::Accepted || disposition == InputSendDisposition::Queued) {
                     control_bootstrap_.mark_resolution_sent();
                     control_resolution_retry_us_ = 0;
                     LOGI("input", "Preferred resolution update queued (alias=%s)",
                          options_.resolution_alias.c_str());
+                } else if (disposition == InputSendDisposition::Backpressured) {
+                    control_resolution_retry_us_ = now_us + InputTransport::kBackpressureRetryUs;
                 } else {
                     control_resolution_retry_us_ = now_us + InputTransport::kClosedRetryUs;
                 }
@@ -178,10 +183,12 @@ void Stream::input_loop() {
                 const std::string msg = make_authorization_request_message();
                 const auto disposition = send_input_bytes(InputChannel::Control,
                                                           reinterpret_cast<const uint8_t *>(msg.data()), msg.size());
-                if (disposition == InputSendDisposition::Accepted) {
+                if (disposition == InputSendDisposition::Accepted || disposition == InputSendDisposition::Queued) {
                     control_bootstrap_.mark_authorization_sent();
                     control_auth_retry_us = 0;
                     LOGI("input", "Control authorization queued");
+                } else if (disposition == InputSendDisposition::Backpressured) {
+                    control_auth_retry_us = now_us + InputTransport::kBackpressureRetryUs;
                 } else {
                     control_auth_retry_us = now_us + InputTransport::kClosedRetryUs;
                 }
@@ -232,6 +239,9 @@ void Stream::input_loop() {
             snapshot.reports_acked = stats.reports_acked;
             snapshot.retransmits = stats.retransmits;
             snapshot.frames_built = stats.frames_built;
+            snapshot.queued_sends = stats.queued_sends;
+            snapshot.backpressure_skips = stats.backpressure_skips;
+            snapshot.stale_states_dropped = stats.stale_states_dropped;
             snapshot.last_sample_to_send_us = stats.last_sample_to_send_us;
             snapshot.max_sample_to_send_us = stats.max_sample_to_send_us;
             snapshot.sample_send_spikes = stats.sample_send_spikes;
@@ -248,8 +258,24 @@ void Stream::input_loop() {
             const bool ack_spike = stats.ack_rtt_spikes > logged_input_ack_spikes_;
             const uint64_t dropped_count = dropped_input_samples_.load(std::memory_order_relaxed);
             const bool dropped = dropped_count > logged_dropped_input_samples_;
-            if (sample_spike || ack_spike || dropped) {
+            const bool backpressure = stats.queued_sends > logged_input_queued ||
+                                      stats.backpressure_skips > logged_input_backpressure;
+            const bool stale_dropped = stats.stale_states_dropped > logged_input_stale_drops;
+            if (sample_spike || ack_spike || dropped || backpressure || stale_dropped) {
                 last_input_stall_log_us_ = now_us;
+                if (backpressure || stale_dropped) {
+                    logged_input_queued = stats.queued_sends;
+                    logged_input_backpressure = stats.backpressure_skips;
+                    logged_input_stale_drops = stats.stale_states_dropped;
+                    LOGW("input",
+                         "Input send backpressure (queued %llu, skips %llu, stale dropped %llu, mode=%s, "
+                         "frame=%u, unacked=%lld ms)",
+                         static_cast<unsigned long long>(stats.queued_sends),
+                         static_cast<unsigned long long>(stats.backpressure_skips),
+                         static_cast<unsigned long long>(stats.stale_states_dropped),
+                         modern ? "modern" : "legacy", input_transport_->modern_pending_frame_id(),
+                         static_cast<long long>(unacked_ms));
+                }
                 if (sample_spike) {
                     logged_input_sample_spikes_ = stats.sample_send_spikes;
                     LOGW("input",

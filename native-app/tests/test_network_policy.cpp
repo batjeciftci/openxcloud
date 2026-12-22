@@ -825,6 +825,9 @@ static void test_stream_debug_format() {
     s.input.reports_sent = 12;
     s.input.reports_acked = 11;
     s.input.retransmits = 2;
+    s.input.queued_sends = 3;
+    s.input.backpressure_skips = 4;
+    s.input.stale_states_dropped = 5;
     s.input.last_sample_to_send_us = 12000;
     s.input.max_sample_to_send_us = 68000;
     s.input.sample_send_spikes = 1;
@@ -884,7 +887,8 @@ static void test_stream_debug_format() {
     const std::string line = format_stream_debug_stats(s, iv);
     CHECK(line.find("stream win=1000ms fps=59.9 kbit=12345 cap=15000 frames=100 key=3 audio=50 "
                     "qov=2 qovs=1 qad=4 rdrop=7 rreq=2 ratt=5") != std::string::npos);
-    CHECK(line.find("| input=v2 meta=1 reg=2 built=10 sent=12 acked=11 retx=2") != std::string::npos);
+    CHECK(line.find("| input=v2 meta=1 reg=2 built=10 sent=12 acked=11 retx=2 q=3 bp=4 drop=5") !=
+          std::string::npos);
     CHECK(line.find("s2s=12/68ms sp=1 ack=45/260ms asp=2 pend=89ms") != std::string::npos);
     CHECK(line.find("| rtp hold=6 rec=2 wait=1 nackx=1 mem=1 overdue=1 max=150ms last=120ms") !=
           std::string::npos);
@@ -903,6 +907,7 @@ static void test_stream_debug_format() {
     const std::string blank = format_stream_debug_stats(empty, StreamDebugInterval{});
     CHECK(blank.find("audio=0 qov=0 qovs=0 qad=0 rdrop=0 rreq=0 ratt=0") != std::string::npos);
     CHECK(blank.find("input=legacy") != std::string::npos);
+    CHECK(blank.find("retx=0 q=0 bp=0 drop=0") != std::string::npos);
     CHECK(blank.find("s2s=-/0ms sp=0 ack=-/0ms asp=0 pend=-") != std::string::npos);
     CHECK(blank.find("| rtpwin maxgap=0ms p95=0ms jitter=0ms loss=0pm") != std::string::npos);
     CHECK(blank.find("feed video calls=0 slow=0 last=-/max=0ms audio calls=0 slow=0 last=-/max=0ms") !=
