@@ -6,7 +6,8 @@ libdatachannel WebRTC, SS4S/NDL hardware decode, Opus to PCM audio, SDL2 UI.
 - App ids: release `io.github.batjeciftci.openxcloud`; preview
   `io.github.batjeciftci.openxcloud.preview` (`OpenXCloud Preview`); binary `bin/xcloud-native`
 - Version: `0.3.1` in [`../VERSION`](../VERSION); `1.0.0` is the first stable release
-- Targets: webOS 4.x ARMv7 (NDL v1, 30 fps cap) and webOS 5+/11.x (`ndl-webos5`, up to 1080p60)
+- Targets: webOS 3.5+ ARMv7 (legacy NDL v1 via `ndl-webos4`, 720p30 target) and webOS 5+/11.x
+  (`ndl-webos5`, up to 1080p60)
 - Licence: MIT, forked from TDGalea/xbStreamTV; notices in
   [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and `licenses/`
 
@@ -112,7 +113,8 @@ cmake --build build/host --target xcloud-native-host
   assertion-only scenario loop, persistent guest diagnostics relay, `.local/e2e/<run>/`
   artifacts and cleanup). On the TCG Beanjar webOS 4.10.2 workbench the warm assertion-only
   loop measured ~8 s for `app-sweep` and ~14 s for all deterministic scenarios, with cold VM
-  boot, preview install and first app launch separate; see
+  boot, preview install and first app launch separate; webOS 3.9.3 runs the same deterministic
+  scenarios against `ndl-webos4`; see
   [`docs/DIAGNOSTICS.md`](../docs/DIAGNOSTICS.md).
 
 Dependency provenance: libdatachannel v0.25.0, SS4S @ `dfba721`, Opus v1.5.2,
@@ -184,9 +186,10 @@ webosbrew/SDL-webOS 2.30.12-webos.5, stb, Nayuki qrcodegen v1.8.0.
 - Input: raw `/dev/input/eventN` only; capability-based discovery, up to four pads, hotplug,
   ghost-pad filtering, `SYN_DROPPED` resync, Chromium joydev center/flat stick mapping
   (including kernel `flat`), official trigger/physicality mapping and idle settle, optional
-  radial deadzone (default Off = official raw axes), webOS 4 HID remap, remote scancodes to
+  radial deadzone (default Off = official raw axes), legacy webOS HID remap, remote scancodes to
   semantic actions and PlayStation prompt detection.
-- SS4S/NDL loads `ndl-webos4` or `ndl-webos5` at runtime. PiP moves the hardware plane via
+- SS4S/NDL loads `ndl-webos4` (webOS 3.5-4.x) or `ndl-webos5` (webOS 5+) at runtime; 2017
+  `m16p` SoC direct NDL audio stays disabled by SS4S. PiP moves the hardware plane via
   `NDL_DirectVideoSetArea`; fallback pauses the stream. Background pauses media/RTCP and
   cap sends while keepalive continues; resume reapplies the current cap and requests one keyframe.
 
@@ -207,9 +210,9 @@ webosbrew/SDL-webOS 2.30.12-webos.5, stb, Nayuki qrcodegen v1.8.0.
 - Navigation: Guide/brand button, centered Home/Consoles/Library header, controllers and
   profile avatar. LB/RB cycles header/categories; Back closes overlays/returns; Search rows
   open Library search with keyboard focus.
-- Platform rules: webOS 4 uses NDL v1 and 30 fps; webOS 5+ up to 60 fps;
-  `SDL_HINT_WEBOS_CLOUDGAME_ACTIVE` only on webOS >= 8.3 while streaming; legacy Bluetooth2
-  pairing only on webOS < 5.
+- Platform rules: webOS 3.5-4 uses NDL v1 with a 720p30 legacy target; webOS 5+ up to 60 fps;
+  `SDL_HINT_WEBOS_CLOUDGAME_ACTIVE` only on webOS >= 8.3 while streaming; in-app Bluetooth2
+  pairing only on webOS 4.x (webOS 3.x has no bluetooth2 Luna service).
 - Profile/UI never shows the Microsoft account email; use gamertag, display name, real name
   and gamerpic. Cloud playability is decided once in core and drives shelves, badges and
   launch guards.
@@ -228,6 +231,8 @@ Host tests cover protocol parsing, catalog/filter/scroll logic, focus/navigation
 state, media/network policy, preview identity, input mapping, diagnostics redaction/CLI,
 update decision/manifest parsing and packaging identity. `tools/check-core-boundaries.sh`
 enforces core purity. Cross-builds produce the IPK under `dist/`. TV behavior (NDL, evdev,
-Bluetooth2, SDL lifecycle) must be verified on a TV or reported as not device-tested. Formal
-webOS 4.10.2 and current-release real-TV verification remain release gates; webOS 11.2.0 on
-LG OLED65G45LW is verified for install, catalog, cloud/Remote Play, controllers and overlays.
+Bluetooth2, SDL lifecycle) must be verified on a TV or reported as not device-tested. webOS
+3.9.3 is container-verified in Beanjar for install, diagnostics, deterministic scenarios and a
+live cloud stream on `ndl-webos4` video/audio; webOS 3.5 hardware, webOS 4.10.2 and
+current-release real-TV verification remain release gates. webOS 11.2.0 on LG OLED65G45LW is
+verified for install, catalog, cloud/Remote Play, controllers and overlays.

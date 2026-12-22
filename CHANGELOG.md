@@ -10,6 +10,13 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Added
 
+- Legacy webOS 3.5+ support on the NDL v1 (`ndl-webos4`) 720p30 path: release probing
+  falls back to `/etc/starfish-release` when `/var/run/nyx/os_info.json` is absent, packaging
+  preserves the `conf/` group 5000 on webOS 3.x GNU tar 1.17, and the guest E2E relay runs
+  without the guest Python `json` module. webOS 3.9.3 is container-verified in Beanjar for
+  deterministic scenarios, diagnostics and a live cloud stream with NDL v1 video/audio;
+  real-TV verification and webOS 3.5 hardware remain pending, and 2017 `m16p` direct NDL
+  audio stays disabled by SS4S.
 - Warm start from a versioned, bounded, atomic private snapshot (`conf/cache/startup.json`
   plus a separate avatar file) of the profile, catalog and linked consoles. When a sign-in
   session is present Home is published from that snapshot without waiting for profile,

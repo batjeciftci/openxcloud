@@ -19,7 +19,7 @@ int ndl_audio_buffered(unsigned int *remain) {
     return fn ? fn(remain) : -1;
 }
 
-// NDL's common SetArea API is exported by both NDL v1 (webOS 4) and v2 (webOS 5+), but SS4S's
+// NDL's common SetArea API is exported by both NDL v1 (webOS 3.5-4) and v2 (webOS 5+), but SS4S's
 // NDL modules do not expose SetDisplayArea. Look it up at runtime so PiP degrades gracefully where
 // the symbol is missing; coordinates use NDL's 1920x1080 reference plane.
 int ndl_video_set_area(int x, int y, int w, int h) {

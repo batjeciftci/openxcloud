@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build Xbox Cloud Native for webOS 4.x (ARMv7 EABI5 soft-float), package the IPK, write the
+# Build Xbox Cloud Native for webOS 3.5+ (ARMv7 EABI5 soft-float), package the IPK, write the
 # Homebrew repo manifest (homebrew/apps.json) and copy key deliverables to dist/.
 # Usage: tools/build-webos.sh [--preview] [version]   (default: repository VERSION)
 #   --preview (or PREVIEW_BUILD=1) stages the preview app identity

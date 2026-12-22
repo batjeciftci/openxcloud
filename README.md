@@ -7,17 +7,19 @@
 <p align="center">
   <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-2ea44f.svg"></a>
   <img alt="C++17" src="https://img.shields.io/badge/C%2B%2B-17-00599C.svg">
-  <img alt="webOS 4.x to 11.x" src="https://img.shields.io/badge/webOS-4.x%20to%2011.x-0B1115.svg">
+  <img alt="webOS 3.5 to 11.x" src="https://img.shields.io/badge/webOS-3.5%20to%2011.x-0B1115.svg">
   <img alt="No Chromium" src="https://img.shields.io/badge/Chromium-none-2ea44f.svg">
   <img alt="0% telemetry" src="https://img.shields.io/badge/telemetry-0%25-2ea44f.svg">
 </p>
 
 OpenXCloud is a native C++17 cloud gaming and Remote Play client for LG webOS TVs, built for
-webOS 4.x ARMv7 through webOS 11.x. It renders through SDL2 and uses hardware video decoding,
+webOS 3.5 ARMv7 through webOS 11.x. It renders through SDL2 and uses hardware video decoding,
 Opus audio and raw controller input, with no Chromium, Electron or browser runtime.
 
 > **Status:** 0.3.1 public preview. Verified on LG OLED65G45LW (webOS 11.2.0). Legacy webOS
-> 4.x end-to-end verification and the remaining 1.0.0 exit criteria are still pending.
+> 3.9.3 is container-verified in Beanjar (ndl-webos4, 720p30 target, diagnostics and live cloud
+> stream); real-TV verification for webOS 3.5-4.10.2 and the remaining 1.0.0 exit criteria are
+> still pending.
 
 ## Screenshots
 
@@ -54,8 +56,8 @@ OpenXCloud is an independent, non-commercial project.
 
 ## Why OpenXCloud
 
-- **Built for the TV you own.** Runs natively on old webOS 4 ARMv7 hardware and modern webOS
-  11 TVs, without throwing away older displays.
+- **Built for the TV you own.** Runs natively on old webOS 3.5/4 ARMv7 hardware and modern
+  webOS 11 TVs, without throwing away older displays.
 - **Native by design.** C++17, NDL/SS4S hardware H.264 decode, Opus audio and libdatachannel
   WebRTC. No Chromium, no Electron, no browser runtime.
 - **Cloud and console gaming.** Xbox Cloud Gaming and Remote Play over xHome, with linked
@@ -66,9 +68,9 @@ OpenXCloud is an independent, non-commercial project.
 - **Library tools that keep up.** Merged catalog, instant search, multi-select filters,
   playability badges, cached cover art and lookahead prefetch.
 - **Controller-ready.** Up to four raw evdev controllers, DualSense/DS4/Xbox/Switch/third-party
-  layouts, TV remote and Magic Remote input, and in-app Bluetooth pairing on webOS 4. Stick
-  axes default to the official web client's raw values (Controller deadzone Off); an optional
-  4/8/15% radial deadzone remains configurable.
+  layouts, TV remote and Magic Remote input, and in-app Bluetooth2 pairing on webOS 4 (webOS
+  3.x uses the system Bluetooth menu). Stick axes default to the official web client's raw
+  values (Controller deadzone Off); an optional 4/8/15% radial deadzone remains configurable.
 - **Private and local.** No OpenXCloud backend, no telemetry, no analytics. Tokens and settings
   stay in the app's private storage.
 
@@ -84,7 +86,7 @@ Sign-in uses the device code shown on the TV at `microsoft.com/link`.
 | Stable (`main`, `v*` releases) | OpenXCloud | `https://github.com/batjeciftci/openxcloud/releases/latest/download/apps.json` |
 | Preview (`preview` branch) | OpenXCloud Preview | `https://github.com/batjeciftci/openxcloud/releases/download/preview/apps.json` |
 
-1. Install webOS Homebrew Channel on the TV (Developer Mode, or a rooted webOS 4 TV).
+1. Install webOS Homebrew Channel on the TV (Developer Mode, or a rooted legacy webOS TV).
    The IPK does not require root.
 2. Add the Stable URL, the Preview URL, or both as custom Homebrew repositories.
 3. Install **OpenXCloud** for stable releases or **OpenXCloud Preview** for test builds, then
@@ -105,7 +107,7 @@ it through Homebrew Channel, webOS Dev Manager or `luna-send`.
 
 | Platform | Status | Notes |
 |---|---|---|
-| LG webOS 4.x (ARMv7) | Primary target | 720p/30 NDL v1 path, raw evdev input, in-app Bluetooth pairing; formal end-to-end verification pending |
+| LG webOS 3.5-4.x (ARMv7) | Legacy target (720p30, NDL v1) | Container-verified on webOS 3.9.3 (`ndl-webos4` video/audio and live cloud stream in Beanjar); real-TV verification pending, webOS 3.5 hardware untested. In-app Bluetooth2 pairing on webOS 4.x only; 2017 `m16p` SoC direct NDL audio is disabled by SS4S (use `m16plite` or later) |
 | LG webOS 5+ / 11.x | Verified on LG OLED65G45LW (webOS 11.2.0) | `ndl-webos5`, up to 1080p60, cloud game active hint on webOS 8.3+ |
 | Samsung Tizen | Planned | Shared core; platform media/input adapters needed |
 | Android TV / Android | Planned | Shared core; platform media/input adapters needed |

@@ -2,7 +2,7 @@
 """Host-side helpers for the Beanjar E2E harness.
 
 `relay` exposes the preview app's guest diagnostics Unix socket as a host Unix socket.
-One persistent `podman exec ... beanjar shell tv1 -- python3` process is kept open and
+One persistent `podman exec ... beanjar shell tv1 -- python3|python2.7` process is kept open and
 requests are forwarded as newline-delimited JSON, so polling costs one socket round trip
 instead of spawning a guest shell per request. The relay stays local-only and forwards
 only diagnostics protocol frames to the guest socket.
@@ -29,7 +29,7 @@ PREVIEW_DIAG_SOCKET = (
 )
 
 GUEST_RELAY_CODE = r'''
-import json, socket, sys
+import socket, sys
 
 try:
     stdin = sys.stdin.buffer
@@ -46,6 +46,58 @@ def write_line(payload):
     stdout.flush()
 
 
+def quote(text):
+    out = []
+    for ch in text:
+        if ch == "\\":
+            out.append("\\\\")
+        elif ch == '"':
+            out.append('\\"')
+        elif ch == "\n":
+            out.append("\\n")
+        elif ch == "\r":
+            out.append("\\r")
+        elif ch == "\t":
+            out.append("\\t")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def encode(text):
+    try:
+        return text.encode("utf-8")
+    except AttributeError:
+        return text
+
+
+def request_id(request):
+    try:
+        text = request.decode("utf-8")
+    except Exception:
+        return 1
+    idx = text.find('"id"')
+    if idx < 0:
+        return 1
+    i = idx + 4
+    while i < len(text) and text[i] in " \t\r\n:":
+        i += 1
+    j = i
+    while j < len(text) and "0" <= text[j] <= "9":
+        j += 1
+    if j == i:
+        return 1
+    try:
+        return int(text[i:j])
+    except Exception:
+        return 1
+
+
+def error_line(rid, code, message):
+    payload = '{"id":%d,"ok":false,"error":"%s","message":"%s"}' % (rid, quote(code), quote(message))
+    return encode(payload) + b"\n"
+
+
 while True:
     line = stdin.readline()
     if not line:
@@ -53,13 +105,7 @@ while True:
     request = line.strip()
     if not request:
         continue
-    rid = 1
-    try:
-        decoded = json.loads(request.decode("utf-8"))
-        if isinstance(decoded, dict) and isinstance(decoded.get("id"), int):
-            rid = decoded["id"]
-    except Exception:
-        pass
+    rid = request_id(request)
     try:
         sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         sock.settimeout(20)
@@ -82,8 +128,7 @@ while True:
         write_line(buf.split(b"\n", 1)[0] + b"\n")
     except Exception as exc:
         message = str(exc) or exc.__class__.__name__
-        response = {"id": rid, "ok": False, "error": "relay_error", "message": message}
-        write_line(json.dumps(response, separators=(",", ":")).encode("utf-8") + b"\n")
+        write_line(error_line(rid, "relay_error", message))
 '''
 
 

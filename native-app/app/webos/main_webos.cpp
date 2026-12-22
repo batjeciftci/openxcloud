@@ -170,7 +170,7 @@ int main(int argc, char *argv[]) {
         http::set_ca_bundle(ca_bundle);
     }
 
-    // Capability probe: cloudgame_active window hint only on webOS 8.3+ (not on webOS 4.x).
+    // Capability probe: cloudgame_active window hint only on webOS 8.3+ (not on legacy webOS 3.5-4).
     std::string release = webos_release();
     std::vector<int> ver = version_parts(release);
     g_modern_tv = !ver.empty() && ver[0] >= 5;
@@ -207,7 +207,7 @@ int main(int argc, char *argv[]) {
 
     SS4S_Player *player = SS4S_PlayerOpen();
     // webOS 5+ NDL v2 loads audio+video as one media unit; the sink has a bounded audio-open
-    // fallback so video still loads if audio never opens (webOS 4 is a no-op).
+    // fallback so video still loads if audio never opens (legacy webOS is a no-op).
     SS4S_PlayerSetWaitAudioVideoReady(player, true);
     int ret = 0;
     {

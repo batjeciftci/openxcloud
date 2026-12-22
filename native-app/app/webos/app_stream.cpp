@@ -712,7 +712,7 @@ StreamOptions App::make_stream_options(bool console) {
         if (!supports_1440)
             LOGW("main", "Video decoder capabilities do not support 2560x1440; falling back to 1080p profile");
     } else if (settings_.resolution == 4 && !g_modern_tv) {
-        LOGW("main", "webOS 4 cannot request 1440p; falling back to existing %s profile",
+        LOGW("main", "Legacy webOS cannot request 1440p; falling back to existing %s profile",
              console ? "720p" : "1080p");
     }
     const application::StreamProfile profile =

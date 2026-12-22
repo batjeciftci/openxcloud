@@ -1,4 +1,5 @@
 #include "adapters/platform/webos/webos_platform.hpp"
+#include "adapters/platform/webos/webos_release.hpp"
 
 #include <dlfcn.h>
 #include <unistd.h>
@@ -40,18 +41,35 @@ void app_setup() {
     if (!getenv("XDG_RUNTIME_DIR")) setenv("XDG_RUNTIME_DIR", "/tmp/xdg", 0);
 }
 
-// webOS release from /var/run/nyx/os_info.json ("webos_release": "4.10.2"); empty if unknown.
+// webOS release from /var/run/nyx/os_info.json ("webos_release": "4.10.2"), or
+// /etc/starfish-release on webOS 3.x/4.x images without the nyx file; empty if unknown.
 std::string webos_release() {
-    FILE *f = fopen("/var/run/nyx/os_info.json", "r");
-    if (!f) return "";
-    std::string text;
-    char buf[2048];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
-    fclose(f);
-    json j = json::parse(text, nullptr, false);
-    std::string rel = j.is_object() ? j.value("webos_release", "") : "";
-    LOGI("main", "webOS release %s (%s)", rel.c_str(), j.is_object() ? j.value("webos_name", "").c_str() : "?");
+    std::string rel, name;
+    bool from_os_info = false;
+    if (FILE *f = fopen("/var/run/nyx/os_info.json", "r")) {
+        from_os_info = true;
+        std::string text;
+        char buf[2048];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
+        fclose(f);
+        json j = json::parse(text, nullptr, false);
+        if (j.is_object()) {
+            rel = j.value("webos_release", "");
+            name = j.value("webos_name", "?");
+        }
+    }
+    if (rel.empty()) {
+        std::ifstream sf("/etc/starfish-release");
+        if (sf) {
+            std::stringstream ss;
+            ss << sf.rdbuf();
+            rel = parse_starfish_release(ss.str());
+            if (!rel.empty()) name = "starfish-release";
+        }
+    }
+    if (from_os_info || !rel.empty())
+        LOGI("main", "webOS release %s (%s)", rel.c_str(), name.c_str());
     return rel;
 }
 
