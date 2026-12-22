@@ -146,7 +146,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   cap so low manual caps are never lifted. The service still decides the actual bitrate.
 - Streaming debug logging now emits a compact 1 s stats line while media is active, independent
   of shell overlays and skipped while paused/backgrounded: stream fps/bitrate, input sender
-  sample-to-send delay, ack RTT, retransmits, frames sent/acked and pending age, RTP recovery
+  sample-to-send delay, ack RTT, retransmits, frames sent/acked, queued/backpressure/stale-drop
+  counters and pending age, RTP recovery
   hold durations with recovery/wait-expiry/NACK-exhausted/memory-bound/overdue reasons, current
   RTP window max/p95 gap, jitter and loss, plus debug-gated timings for full video/audio
   onFrame callbacks, H.264 access-unit inspection, NDL audio-buffer queries and SS4S video/audio
@@ -155,11 +156,15 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 - Input now negotiates Xbox's V2 transport (`unreliableinput` + `reliableinput` 2.0) by
   default when Local co-op is off, sending transition-counted frames immediately on an
   unordered, zero-retransmit channel with server frame acknowledgements (immediate changed
-  frames, unchanged newest frame retried at 16 ms). No input channel applies a client-side
-  bufferedAmount gate: legacy `input`, reliable metadata, `control` and V2 unreliable reports
-  send while open and rely on libdatachannel/SCTP queuing like the browser under very long
-  stalls; failed or closed sends use the existing closed-channel retry. This avoids ordered
-  SCTP head-of-line stalls and stale input queuing under packet loss. All active
+  frames, unchanged newest frame retried at 16 ms). Input sends have no byte-size bufferedAmount
+  threshold: any existing libdatachannel queued backlog (`bufferedAmount > 0`) defers new
+  messages, V2 preserves every button/trigger/mask edge while coalescing stale intermediate
+  analog stick states and cumulative transition counters, legacy ordered input trims stale
+  history only under sustained backpressure, and recovery sends current/recent state once.
+  Closed sends keep the closed-channel retry; bytes already accepted by usrsctp but
+  unacknowledged remain invisible to the client, which is documented with queued/backpressure/
+  stale-drop stream stats, debug logs and rate-limited warnings. The unordered V2 channel
+  avoids ordered SCTP head-of-line stalls and stale input queuing under packet loss. All active
   physical controllers aggregate deterministically into V2 wire slot 0 (buttons OR, triggers
   max, sticks sum clamped, releases recomputed; a sole pad at any local slot maps to slot 0),
   and two or more pads show a shared-Player-1 notice explaining how to enable Local co-op.
@@ -221,20 +226,27 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   so the app never enters a blocking stream wait before shutdown.
 - Legacy/co-op ordered input is now event-driven: changed per-pad snapshots (up to four
   physical slots) drain in arrival order immediately without 40/50 ms edge dwell, release
-  priority, 8 ms analog cadence, 100 ms stall trim or 500 ms heartbeat timers. Same-edge
-  analog updates coalesce to the newest snapshot, history stays bounded at 64 snapshots, and a
-  closed-channel send failure retries the pending ordered edge at the existing closed interval
-  without replaying stale state.
+  priority, 8 ms analog cadence or 500 ms heartbeat timers. Same-edge analog updates coalesce
+  to the newest snapshot and history stays bounded at 64 snapshots; short backpressure keeps
+  every queued edge, sustained backpressure (>=100 ms) trims stale history older than the recent
+  100 ms window while preserving recent edges and the newest state, and recovery sends only
+  those recent edges/newest state once. A closed-channel send failure retries the pending
+  ordered edge at the existing closed interval without replaying stale state.
 - Gameplay controller input keeps V2 on the plain changed-frame path: every changed edge
   updates the cumulative transition counters/state and sends immediately on the next input
-  tick, the unchanged newest unacknowledged frame retries every 16 ms until acknowledged or
-  replaced, and no input channel applies a client-side bufferedAmount gate or bounded 1 KiB
-  queued backlog: open channels always hand messages to libdatachannel/SCTP, which queue
-  frames like the browser (accepted residual: a very long stall relies on the native queue to
-  drain). Release-only timers and multi-stage retry backoff are removed so rapid L1/LB presses
-  and camera releases are delivered without artificial delays or collapsed edges; legacy/co-op
-  snapshots use the same immediate ordered path, and periodic controller scans no longer reopen
-  unchanged non-gamepad input devices while rescanning recreated nodes.
+  tick while the channel is not backpressured, the unchanged newest unacknowledged frame
+  retries every 16 ms until acknowledged or replaced, and any libdatachannel queued backlog
+  (`bufferedAmount > 0`, no byte-size threshold) defers new messages. During backpressure V2
+  preserves every button, trigger press/release and pad-mask edge in order, coalesces only
+  stale intermediate analog stick states into the newest edge state, and recovers with
+  cumulative transition counters and the latest state; libdatachannel-queued sends are counted
+  and reported through stream stats/debug logs and rate-limited backpressure/stale-drop
+  warnings. Residual: bytes already accepted by usrsctp but unacknowledged are not visible to
+  libdatachannel, so ack-silent service sessions still rely on the unordered zero-retransmit
+  channel and this coalescing. Release-only timers and multi-stage retry backoff are removed so
+  rapid L1/LB presses and camera releases are delivered without artificial delays or collapsed
+  edges; legacy/co-op snapshots use the same immediate ordered path, and periodic controller
+  scans no longer reopen unchanged non-gamepad input devices while rescanning recreated nodes.
 - Gameplay streaming no longer runs shell housekeeping on the main loop. The shell sleeps
   while a session is active and closed (no draw/SDL present, no toast/log/HUD/art/update/
   catalog locks or copies) and wakes only for explicit events: a Guide/Home 650 ms long hold,

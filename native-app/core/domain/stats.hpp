@@ -68,6 +68,9 @@ struct InputMetrics {
     uint64_t reports_acked = 0;
     uint64_t retransmits = 0;
     uint64_t frames_built = 0;
+    uint64_t queued_sends = 0;          // accepted into libdatachannel's local queue
+    uint64_t backpressure_skips = 0;    // deferred while the channel already had a queue
+    uint64_t stale_states_dropped = 0;  // coalesced/trimmed stale intermediate input states
     int64_t last_sample_to_send_us = -1;
     int64_t max_sample_to_send_us = 0;
     uint64_t sample_send_spikes = 0;
