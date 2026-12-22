@@ -13,12 +13,16 @@ std::vector<std::string> App::evdev_names() {
 }
 
 void App::job_refresh_bt() {
-    auto names = evdev_names();
-    std::string raw = luna_send("luna://com.webos.service.bluetooth2/device/getStatus", "{}", 5000);
-    auto paired = to_pair_devices(parse_bt_devices(raw, true, names));
+    std::vector<screens::PairDevice> paired;
+    // webOS 5+ lists paired controllers read-only via bluetooth2; webOS 3.x has no bluetooth2 service.
+    if (g_modern_tv || g_bluetooth2_pairing) {
+        auto names = evdev_names();
+        std::string raw = luna_send("luna://com.webos.service.bluetooth2/device/getStatus", "{}", 5000);
+        paired = to_pair_devices(parse_bt_devices(raw, true, names));
+    }
     std::lock_guard<std::mutex> lock(m_);
     pair_state_.paired = paired;
-    if (g_modern_tv) {
+    if (!g_bluetooth2_pairing) {
         pair_state_.status.clear();
         pair_state_.scanning = false;
         LOGI("pair", "Loaded %zu paired controllers (read-only)", paired.size());
@@ -34,7 +38,7 @@ void App::job_refresh_bt() {
 }
 
 void App::start_bt_scan() {
-    if (g_modern_tv) return;
+    if (!g_bluetooth2_pairing) return;
     {
         std::lock_guard<std::mutex> lock(m_);
         if (!pair_state_.can_pair || pair_state_.scanning) return;
@@ -96,7 +100,7 @@ void App::job_scan_bt() {
 
 void App::pair_key(UiAction k) {
     std::unique_lock<std::mutex> lock(m_);
-    if (g_modern_tv || !pair_state_.can_pair) {
+    if (!g_bluetooth2_pairing || !pair_state_.can_pair) {
         if (k == UiAction::Back || k == UiAction::Exit || k == UiAction::Menu) {
             lock.unlock();
             return_to_settings();

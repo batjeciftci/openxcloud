@@ -247,7 +247,7 @@ if (XC_PREVIEW_BUILD)
     target_compile_definitions(xcloud-native PRIVATE XC_PREVIEW_BUILD=1)
 endif()
 # Output modules the app ships (tools/stage-app.sh copies the same list); picked at runtime by webOS version.
-# webOS 4+ only: ndl-esplayer targets webOS 2.2-3.5 and is incompatible with every 4+ firmware.
+# webOS 3.5+ only: ndl-esplayer targets webOS 2.2-3.5; ndl-webos4 covers 3.5-4.x, ndl-webos5 5+.
 set(XC_SS4S_MODULES ndl-webos4 ndl-webos5)
 foreach (m ${XC_SS4S_MODULES})
     add_dependencies(xcloud-native ss4s-module-${m})

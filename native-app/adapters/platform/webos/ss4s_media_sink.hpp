@@ -29,7 +29,7 @@ public:
         set_audio_target_ms(40);
     }
 
-    // Video decoder open hints (legacy webOS 4: 720p30/1080p30; modern: up to 2560x1440);
+    // Video decoder open hints (legacy webOS 3.5-4: 720p30/1080p30; modern: up to 2560x1440);
     // set before a stream starts. The NDL display area stays on the 1920x1080 logical contract.
     void set_video_info(int width, int height, int fps) override {
         video_width_ = width;
@@ -179,7 +179,7 @@ public:
         return true;
     }
 
-    // Opus -> PCM here (NDL on webOS 4 takes PCM/AAC/AC3, not Opus), then to the TV's audio.
+    // Opus -> PCM here (NDL v1 on webOS 3.5-4 takes PCM/AAC/AC3, not Opus), then to the TV's audio.
     bool audio_packet(const std::byte *data, size_t size, uint32_t rtp_ts,
                       uint64_t feed_epoch) override {
         if (!feed_epoch_current(feed_epoch)) return false;

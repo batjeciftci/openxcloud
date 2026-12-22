@@ -403,7 +403,7 @@ void App::dispatch_pointer(int hit_id) {
         }
         case Screen::Pair: {
             std::unique_lock<std::mutex> lock(m_);
-            if (g_modern_tv || !pair_state_.can_pair) return;
+            if (!g_bluetooth2_pairing || !pair_state_.can_pair) return;
             if (pair_state_.confirm_unpair) {
                 if (hit_id == kDialogConfirm) {
                     pair_state_.confirm_focus = 0;

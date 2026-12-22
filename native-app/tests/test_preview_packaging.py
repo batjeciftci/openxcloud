@@ -123,7 +123,7 @@ def assert_single_app(files, dirs, app_id, title, expected_version):
     assert package_info["version"] == expected_version
     conf = dirs[app_prefix + "conf"]
     assert stat.S_IMODE(conf.mode) == 0o1770
-    assert (conf.uid, conf.gid) == (0, 5000)
+    assert (conf.uid, conf.gid, conf.uname, conf.gname) == (0, 5000, "root", "5000")
     return app_prefix, info
 
 

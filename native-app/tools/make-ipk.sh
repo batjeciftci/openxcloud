@@ -117,13 +117,15 @@ def add_data(t):
     ti.uname, ti.gname = "root", "root"
     t.addfile(ti, io.BytesIO(package_info_bytes))
     # conf/ is writable by the app's jail group: ship root:5000 mode 1770 (as xbStreamTV/moonlight).
+    # webOS 3.x opkg (libbb get_header_tar/update_gnamecache) resolves the group by name and
+    # extracts an empty gname as gid 0, so ship the numeric group name "5000".
     conf = "usr/palm/applications/" + app_id + "/conf"
     ensure_dir("usr/palm/applications/" + app_id)
     ti = tarfile.TarInfo(conf)
     ti.type = tarfile.DIRTYPE
     ti.mode = 0o1770
     ti.uid, ti.gid = 0, 5000
-    ti.uname, ti.gname = "root", ""
+    ti.uname, ti.gname = "root", "5000"
     ti.mtime = build_time
     t.addfile(ti)
 data_tar_gz = write_tar_gz(add_data)

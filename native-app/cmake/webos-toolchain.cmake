@@ -1,4 +1,4 @@
-# Corrected cross toolchain for webOS 4.x (ARMv7 EABI5 soft-float, glibc 2.12.2 sysroot)
+# Corrected cross toolchain for webOS 3.5+ (ARMv7 EABI5 soft-float, glibc 2.12.2 sysroot)
 # Host-agnostic: point WEBOS_TOOLCHAIN at a webOS native-toolchain buildroot.
 # Uses the real compiler (bin/arm-webos-linux-gnueabi-gcc.br_real) to avoid the wrapper
 # sysroot mismatch on some hosts (e.g. macOS arm64).
