@@ -1,9 +1,11 @@
 // Deterministic host tests for evdev axis/trigger math, controller state routing, negotiated input
 // transport encoding/registration/ack/coalescing and legacy fallback behaviour.
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -3180,6 +3182,31 @@ static void test_evdev_frame_and_slot_policy() {
     CHECK(!exhausted_table.should_skip("/dev/input/event3", retry_node0, 99999));
     exhausted_table.note_failure("/dev/input/event3", retry_node0, 5000);
     CHECK_EQ(exhausted_table.earliest_pending_due_ms(), 5100);
+
+    // Fallback reconciliation removes vanished claims and recreated node identities once;
+    // unchanged claims and new arrivals are left for normal scanning.
+    std::map<std::string, evdev::DeviceNodeIdentity> claims;
+    claims["/dev/input/event0"] = retry_node0;
+    claims["/dev/input/event1"] = retry_node1;
+    claims["/dev/input/event2"] = retry_node2;
+    evdev::DeviceNodeIdentity changed_claim2 = retry_node2;
+    changed_claim2.inode = 999;
+    const std::set<std::string> present_paths{"/dev/input/event1", "/dev/input/event2",
+                                              "/dev/input/event3"};
+    const auto stale = evdev::stale_claim_paths(
+        claims, present_paths, [&](const std::string &path) -> evdev::DeviceNodeIdentity {
+            if (path == "/dev/input/event1") return retry_node1;
+            if (path == "/dev/input/event2") return changed_claim2;
+            return retry_node0;
+        });
+    CHECK_EQ(stale.size(), 2u);
+    CHECK(std::find(stale.begin(), stale.end(), "/dev/input/event0") != stale.end());
+    CHECK(std::find(stale.begin(), stale.end(), "/dev/input/event2") != stale.end());
+    CHECK(std::find(stale.begin(), stale.end(), "/dev/input/event1") == stale.end());
+    for (const auto &path : stale) claims.erase(path);
+    CHECK(evdev::stale_claim_paths(claims, present_paths, [&](const std::string &) { return retry_node1; })
+              .empty());
+    CHECK_EQ(evdev::stale_claim_paths(claims, {}, [&](const std::string &) { return retry_node1; }).size(), 1u);
 
     // Pads are assigned the lowest free slot 0..3; duplicates and a fifth pad are rejected;
     // releasing any slot makes the lowest freed index available again.

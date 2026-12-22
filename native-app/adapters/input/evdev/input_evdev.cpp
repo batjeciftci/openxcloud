@@ -479,6 +479,22 @@ void EvdevGamepad::Impl::discovery_loop() {
     evdev::ProbeRetryTable retries;
     std::vector<evdev::RejectedNode> rejected;
 
+    auto reconcile_claimed_nodes = [&]() {
+        const auto paths = list_event_nodes();
+        const std::set<std::string> current(paths.begin(), paths.end());
+        const auto stale = evdev::stale_claim_paths(
+            claimed, current, [](const std::string &path) { return node_identity(path); });
+        for (const auto &path : stale) {
+            retries.reset(path);
+            claimed.erase(path);
+            DiscoveryUpdate update;
+            update.kind = DiscoveryUpdate::Kind::Remove;
+            update.path = path;
+            queue_update(std::move(update));
+        }
+        retries.reconcile(current, [](const std::string &path) { return node_identity(path); });
+    };
+
     int inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
     int setup_err = 0;
     if (inotify_fd >= 0) {
@@ -502,8 +518,7 @@ void EvdevGamepad::Impl::discovery_loop() {
             inotify_fd = -1;
         }
         periodic = true;
-        const auto paths = list_event_nodes();
-        (void)retries.prune_and_earliest_pending_due_ms(std::set<std::string>(paths.begin(), paths.end()));
+        reconcile_claimed_nodes();
         const auto now = std::chrono::steady_clock::now();
         next_periodic_at = now;
         next_scan_at = now;
@@ -599,27 +614,6 @@ void EvdevGamepad::Impl::discovery_loop() {
     };
 
     bool reconcile_claimed = false;
-    auto reconcile = [&]() {
-        const auto paths = list_event_nodes();
-        const std::set<std::string> current(paths.begin(), paths.end());
-        for (auto it = claimed.begin(); it != claimed.end();) {
-            const std::string &path = it->first;
-            const auto identity = node_identity(path);
-            const bool present = current.find(path) != current.end();
-            const bool same = present && identity.valid && evdev::same_device_node(identity, it->second);
-            if (!same) {
-                DiscoveryUpdate update;
-                update.kind = DiscoveryUpdate::Kind::Remove;
-                update.path = path;
-                queue_update(std::move(update));
-                retries.reset(path);
-                it = claimed.erase(it);
-            } else {
-                ++it;
-            }
-        }
-        retries.reconcile(current, [](const std::string &path) { return node_identity(path); });
-    };
 
     while (running.load()) {
         {
@@ -644,7 +638,7 @@ void EvdevGamepad::Impl::discovery_loop() {
 
         if (reconcile_claimed) {
             reconcile_claimed = false;
-            reconcile();
+            reconcile_claimed_nodes();
         }
 
         const auto now = std::chrono::steady_clock::now();
