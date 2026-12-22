@@ -6,9 +6,21 @@ namespace xs::evdev {
 
 // Healthy input polls block indefinitely; only a SYN_DROPPED awaits a bounded report deadline.
 inline constexpr int kDroppedReportTimeoutMs = 20;
+inline constexpr int kWakeFallbackPollMs = 50;
 
-inline int input_poll_timeout_ms(bool any_slot_dropped) {
-    return any_slot_dropped ? kDroppedReportTimeoutMs : -1;
+// Returns the poll timeout from the earliest dropped-slot deadline and optional wake-fd
+// fallback cap: -1 stays fully blocking when healthy and woken by a channel.
+inline int input_poll_timeout_ms(bool has_deadline, long long remaining_ms, int wake_fallback_ms = -1) {
+    int timeout = -1;
+    if (has_deadline) {
+        if (remaining_ms <= 0)
+            timeout = 0;
+        else
+            timeout = remaining_ms > kDroppedReportTimeoutMs ? kDroppedReportTimeoutMs
+                                                             : static_cast<int>(remaining_ms);
+    }
+    if (wake_fallback_ms >= 0 && (timeout < 0 || timeout > wake_fallback_ms)) timeout = wake_fallback_ms;
+    return timeout;
 }
 
 enum class SynAction {

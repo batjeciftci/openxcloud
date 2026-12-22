@@ -3064,22 +3064,31 @@ static void test_evdev_frame_and_slot_policy() {
     CHECK(frame.note_report() == evdev::SynAction::ResyncAndEmit);
     CHECK(frame.note_report() == evdev::SynAction::None);
 
-    // Healthy input polls stay fully blocking; only a pending SYN_DROPPED gets a bounded deadline
-    // and recovers on expiry even when no SYN_REPORT follows.
-    CHECK_EQ(evdev::input_poll_timeout_ms(false), -1);
-    CHECK(evdev::input_poll_timeout_ms(true) > 0);
+    // Healthy input polls stay fully blocking; only a pending SYN_DROPPED gets a bounded
+    // deadline, capped by the earliest pending slot and optional wake-fallback timeout.
+    CHECK_EQ(evdev::input_poll_timeout_ms(false, 0), -1);
+    CHECK_EQ(evdev::input_poll_timeout_ms(false, 123), -1);
+    CHECK_EQ(evdev::input_poll_timeout_ms(false, 0, evdev::kWakeFallbackPollMs), evdev::kWakeFallbackPollMs);
+    CHECK_EQ(evdev::input_poll_timeout_ms(true, evdev::kDroppedReportTimeoutMs), evdev::kDroppedReportTimeoutMs);
+    CHECK_EQ(evdev::input_poll_timeout_ms(true, 7), 7);
+    CHECK_EQ(evdev::input_poll_timeout_ms(true, 0), 0);
+    CHECK_EQ(evdev::input_poll_timeout_ms(true, -5), 0);
+    CHECK_EQ(evdev::input_poll_timeout_ms(true, 500), evdev::kDroppedReportTimeoutMs);
+    CHECK_EQ(evdev::input_poll_timeout_ms(true, 7, evdev::kWakeFallbackPollMs), 7);
+    CHECK_EQ(evdev::input_poll_timeout_ms(true, 100, evdev::kWakeFallbackPollMs), evdev::kDroppedReportTimeoutMs);
     evdev::FramePolicy interrupted;
     interrupted.note_dropped();
-    CHECK_EQ(evdev::input_poll_timeout_ms(interrupted.drops_events()), evdev::kDroppedReportTimeoutMs);
+    CHECK_EQ(evdev::input_poll_timeout_ms(interrupted.drops_events(), 0), 0);
     CHECK(interrupted.recover_dropped() == evdev::SynAction::ResyncAndEmit);
     CHECK(!interrupted.drops_events());
     CHECK(interrupted.recover_dropped() == evdev::SynAction::None);
-    CHECK_EQ(evdev::input_poll_timeout_ms(interrupted.drops_events()), -1);
+    CHECK_EQ(evdev::input_poll_timeout_ms(interrupted.drops_events(), 0), -1);
     interrupted.note_data();
     CHECK(interrupted.recover_dropped() == evdev::SynAction::None);
     CHECK(interrupted.note_report() == evdev::SynAction::Emit);
 
-    // Probe retry delays back off and stop after a bounded number of attempts.
+    // Probe retry delays back off, stop after a bounded number of attempts and reset on
+    // periodic/overflow events.
     CHECK_EQ(evdev::ProbeRetryPolicy::delay_ms(0), -1);
     CHECK_EQ(evdev::ProbeRetryPolicy::delay_ms(1), 100);
     CHECK_EQ(evdev::ProbeRetryPolicy::delay_ms(2), 200);
@@ -3087,6 +3096,35 @@ static void test_evdev_frame_and_slot_policy() {
     CHECK_EQ(evdev::ProbeRetryPolicy::delay_ms(4), 800);
     CHECK_EQ(evdev::ProbeRetryPolicy::delay_ms(5), 1000);
     CHECK_EQ(evdev::ProbeRetryPolicy::delay_ms(evdev::ProbeRetryPolicy::kMaxAttempts), -1);
+    evdev::ProbeRetryState retry;
+    CHECK(!retry.pending());
+    CHECK(!retry.exhausted());
+    retry.note_failure(1000);
+    CHECK(retry.pending());
+    CHECK_EQ(retry.due_ms(), 1100);
+    CHECK(!retry.due(1099));
+    CHECK(retry.due(1100));
+    retry.note_failure(1100);
+    CHECK_EQ(retry.due_ms(), 1300);
+    retry.note_failure(1300);
+    CHECK_EQ(retry.due_ms(), 1700);
+    retry.note_failure(1700);
+    CHECK_EQ(retry.due_ms(), 2500);
+    retry.note_failure(2500);
+    CHECK_EQ(retry.due_ms(), 3500);
+    retry.note_failure(3500);
+    CHECK(retry.exhausted());
+    CHECK(!retry.pending());
+    CHECK(!retry.due(100000));
+    CHECK(retry.reset_if_exhausted());
+    CHECK(!retry.exhausted());
+    CHECK(!retry.pending());
+    CHECK(!retry.reset_if_exhausted());
+    retry.note_failure(100);
+    CHECK(retry.pending());
+    CHECK_EQ(retry.due_ms(), 200);
+    retry.reset();
+    CHECK(!retry.pending());
 
     // Pads are assigned the lowest free slot 0..3; duplicates and a fifth pad are rejected;
     // releasing any slot makes the lowest freed index available again.
