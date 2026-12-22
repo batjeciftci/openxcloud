@@ -51,7 +51,8 @@ inline std::string format_stream_debug_stats(const StreamStats &s, const StreamD
            " qovs=" + std::to_string(s.video_queue_oversize) +
            " qad=" + std::to_string(s.audio_queue_drops) +
            " rdrop=" + std::to_string(s.resync_dropped_frames) +
-           " rreq=" + std::to_string(s.resync_keyframe_requests);
+           " rreq=" + std::to_string(s.resync_keyframe_requests) +
+           " ratt=" + std::to_string(s.resync_keyframe_request_attempts);
     const InputMetrics &in = s.input;
     out += " | input=";
     out += in.modern ? "v2" : "legacy";

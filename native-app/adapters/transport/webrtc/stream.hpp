@@ -303,11 +303,13 @@ private:
     std::atomic<uint64_t> media_audio_drops_{0};
     std::atomic<uint64_t> media_resync_drops_{0};
     std::atomic<uint64_t> media_resync_keyframe_requests_{0};
+    std::atomic<uint64_t> media_resync_keyframe_request_attempts_{0};
     uint64_t logged_media_video_overflows_ = 0;
     uint64_t logged_media_video_oversize_ = 0;
     uint64_t logged_media_audio_drops_ = 0;
     uint64_t logged_media_resync_drops_ = 0;
     uint64_t logged_media_resync_keyframe_requests_ = 0;
+    uint64_t logged_media_resync_keyframe_request_attempts_ = 0;
     int64_t last_media_drop_log_ms_ = 0;
     mutable std::mutex stats_mutex_;
     StreamStats stats_;

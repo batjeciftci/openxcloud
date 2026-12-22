@@ -183,6 +183,7 @@ static void test_protocol() {
     st.stream.audio_queue_drops = 3;
     st.stream.resync_dropped_frames = 5;
     st.stream.resync_keyframe_requests = 2;
+    st.stream.resync_keyframe_request_attempts = 5;
     std::string json = json_state(st);
     CHECK(json.find("\"screen\":\"home\"") != std::string::npos);
     CHECK(json.find("\"id\":\"title:1\"") != std::string::npos);
@@ -194,6 +195,7 @@ static void test_protocol() {
     CHECK(json.find("\"audio_queue_drops\":3") != std::string::npos);
     CHECK(json.find("\"resync_dropped_frames\":5") != std::string::npos);
     CHECK(json.find("\"resync_keyframe_requests\":2") != std::string::npos);
+    CHECK(json.find("\"resync_keyframe_request_attempts\":5") != std::string::npos);
     CHECK(json.find("auto_update_check") == std::string::npos);
     CHECK(json.find("\"update\":{") != std::string::npos);
     CHECK(json.find("\"dialog\":\"none\"") != std::string::npos);

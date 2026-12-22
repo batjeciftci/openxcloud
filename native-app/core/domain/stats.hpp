@@ -101,7 +101,8 @@ struct StreamStats {
     uint64_t video_queue_oversize = 0;        // oversized video access units dropped at enqueue
     uint64_t audio_queue_drops = 0;           // audio drop events (oldest-dropped/oversize)
     uint64_t resync_dropped_frames = 0;       // deltas dropped while awaiting a resync keyframe
-    uint64_t resync_keyframe_requests = 0;    // keyframe request transitions per resync generation
+    uint64_t resync_keyframe_requests = 0;    // actual wire keyframe requests sent for resync
+    uint64_t resync_keyframe_request_attempts = 0;  // resync generation request attempts
 
     // Transport / session labels (plain, non-secret; formatter sanitizes before display).
     bool rtt_valid = false;             // SCTP data-channel SRTT (not RTP/ICMP RTT)

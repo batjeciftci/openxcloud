@@ -239,26 +239,32 @@ void Stream::log_media_drops_if_needed() {
     const uint64_t audio = media_audio_drops_.load(std::memory_order_relaxed);
     const uint64_t resync = media_resync_drops_.load(std::memory_order_relaxed);
     const uint64_t requests = media_resync_keyframe_requests_.load(std::memory_order_relaxed);
+    const uint64_t attempts =
+        media_resync_keyframe_request_attempts_.load(std::memory_order_relaxed);
     if (overflows == logged_media_video_overflows_ &&
         oversize == logged_media_video_oversize_ && audio == logged_media_audio_drops_ &&
         resync == logged_media_resync_drops_ &&
-        requests == logged_media_resync_keyframe_requests_)
+        requests == logged_media_resync_keyframe_requests_ &&
+        attempts == logged_media_resync_keyframe_request_attempts_)
         return;
     const int64_t now = steady_ms();
     if (last_media_drop_log_ms_ != 0 && now - last_media_drop_log_ms_ < 1000) return;
     LOGW("stream",
          "Media queue drops: %llu video overflow(s), %llu oversized video drop(s), "
-         "%llu audio drop(s), %llu resync delta frame(s) dropped, %llu resync keyframe request(s)",
+         "%llu audio drop(s), %llu resync delta frame(s) dropped, %llu resync keyframe request(s) "
+         "sent, %llu resync request attempt(s)",
          (unsigned long long)(overflows - logged_media_video_overflows_),
          (unsigned long long)(oversize - logged_media_video_oversize_),
          (unsigned long long)(audio - logged_media_audio_drops_),
          (unsigned long long)(resync - logged_media_resync_drops_),
-         (unsigned long long)(requests - logged_media_resync_keyframe_requests_));
+         (unsigned long long)(requests - logged_media_resync_keyframe_requests_),
+         (unsigned long long)(attempts - logged_media_resync_keyframe_request_attempts_));
     logged_media_video_overflows_ = overflows;
     logged_media_video_oversize_ = oversize;
     logged_media_audio_drops_ = audio;
     logged_media_resync_drops_ = resync;
     logged_media_resync_keyframe_requests_ = requests;
+    logged_media_resync_keyframe_request_attempts_ = attempts;
     last_media_drop_log_ms_ = now;
 }
 

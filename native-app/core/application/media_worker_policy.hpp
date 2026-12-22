@@ -30,18 +30,25 @@ inline VideoResyncDecision video_resync_decision(bool queue_resync, uint64_t que
 }
 
 // Transition-based resync keyframe requests: each overflow/oversize resync generation requests
-// once. A stale candidate or an already-requested generation is rejected; a later generation is
-// due again. A rate-limited/deferred first attempt stays covered by the background retry path.
+// once. Claim validates and marks the candidate under the same queue generation guard before the
+// wire send so a stale generation cannot be admitted or retried. A rate-limited/deferred first
+// attempt stays covered by the background retry path only while its claimed generation remains
+// the active resync generation; a newer overflow/oversize or keyframe clear supersedes it.
 class VideoResyncKeyframeRequests {
 public:
-    bool due(bool resync_active, uint64_t current_generation, uint64_t candidate_generation) const {
-        return resync_active && candidate_generation != 0 &&
-               candidate_generation == current_generation &&
-               candidate_generation > requested_generation_;
+    bool claim(bool resync_active, uint64_t current_generation, uint64_t candidate_generation) {
+        if (!resync_active || candidate_generation == 0 ||
+            candidate_generation != current_generation ||
+            candidate_generation <= requested_generation_)
+            return false;
+        requested_generation_ = candidate_generation;
+        return true;
     }
 
-    void mark_requested(uint64_t generation) {
-        if (generation > requested_generation_) requested_generation_ = generation;
+    bool outcome_applies(bool resync_active, uint64_t current_generation,
+                         uint64_t claimed_generation) const {
+        return resync_active && claimed_generation != 0 &&
+               current_generation == claimed_generation;
     }
 
     uint64_t requested_generation() const { return requested_generation_; }

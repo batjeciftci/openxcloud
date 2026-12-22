@@ -459,6 +459,8 @@ std::string json_state(const ports::DiagnosticState &s) {
         stats += join_field("audio_queue_drops", std::to_string(s.stream.audio_queue_drops), sf);
         stats += join_field("resync_dropped_frames", std::to_string(s.stream.resync_dropped_frames), sf);
         stats += join_field("resync_keyframe_requests", std::to_string(s.stream.resync_keyframe_requests), sf);
+        stats += join_field("resync_keyframe_request_attempts",
+                            std::to_string(s.stream.resync_keyframe_request_attempts), sf);
         stats += join_field("decoded_frames", std::to_string(s.stream.decoded_frames), sf);
         stats += join_field("decode_errors", std::to_string(s.stream.decode_errors), sf);
         stats += join_field("audio_dropped_samples", std::to_string(s.stream.audio_dropped_samples), sf);
