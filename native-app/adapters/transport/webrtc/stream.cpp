@@ -220,7 +220,7 @@ Stream::KeyframeRequestResult Stream::try_request_keyframe_locked() {
     }
     if (!sent) return KeyframeRequestResult::Deferred;
     last_keyframe_request_ms_.store(now);
-    keyframe_sent_seq_.fetch_add(1, std::memory_order_acq_rel);
+    keyframe_state_.note_sent();
     return KeyframeRequestResult::Sent;
 }
 
@@ -234,7 +234,7 @@ void Stream::request_keyframe_impl(bool require_item_epoch, uint64_t item_epoch)
     bool notify = false;
     {
         // Hold pause_mutex_ across the epoch check, request send, outcome classification and
-        // keyframe_wanted_ update so pause/resume cannot interleave and a stale pre-pause item
+        // keyframe wanted update so pause/resume cannot interleave and a stale pre-pause item
         // cannot arm or clear state after resume.
         std::lock_guard<std::mutex> pause_lock(pause_mutex_);
         const uint64_t admit_generation = pause_generation_.load(std::memory_order_acquire);
@@ -247,19 +247,12 @@ void Stream::request_keyframe_impl(bool require_item_epoch, uint64_t item_epoch)
             if (!application::keyframe_immediate_request_allowed(disposition)) return;
         }
         const KeyframeRequestResult result = try_request_keyframe_locked();
-        const auto action = application::keyframe_retry_action(
+        std::lock_guard<std::mutex> wake_lock(mutex_);
+        const auto action = keyframe_state_.finish_request(
             require_item_epoch, disposition, result,
             application::keyframe_request_allowed(pause_control_.paused()), admit_generation,
             pause_generation_.load(std::memory_order_acquire));
-        if (action != application::KeyframeRetryAction::None) {
-            std::lock_guard<std::mutex> lock(mutex_);
-            if (action == application::KeyframeRetryAction::Arm) {
-                keyframe_wanted_ = true;
-                notify = true;
-            } else {
-                keyframe_wanted_ = false;
-            }
-        }
+        notify = action == application::KeyframeRetryAction::Arm;
     }
     if (notify) cv_.notify_all();
 }
@@ -267,6 +260,7 @@ void Stream::request_keyframe_impl(bool require_item_epoch, uint64_t item_epoch)
 void Stream::set_background(bool enabled) {
     bool changed = false;
     bool resumed = false;
+    bool resume_notify = false;
     {
         std::lock_guard<std::mutex> pause_lock(pause_mutex_);
         if (pause_control_.paused() == enabled) return;
@@ -290,7 +284,7 @@ void Stream::set_background(bool enabled) {
             changed = transition != StreamPauseControl::Transition::None;
             if (changed) pause_generation_.fetch_add(1, std::memory_order_acq_rel);
             if (transition == StreamPauseControl::Transition::Paused) {
-                keyframe_wanted_ = false;
+                keyframe_state_.clear();
                 cap_send_wanted_.store(false, std::memory_order_release);
                 network_policy_.reset_clean_window();
             }
@@ -301,18 +295,16 @@ void Stream::set_background(bool enabled) {
                 resumed = true;
             }
         }
+        if (resumed) {
+            // Stay under pause_mutex_ for the resume consume/arm transaction: a post-resume
+            // immediate Sent cannot interleave between sink consume and the coalesced arm.
+            std::lock_guard<std::mutex> wake_lock(mutex_);
+            resume_notify = keyframe_state_.arm_resume(
+                resumed, pause_control_.paused(), media_stopping_.load(std::memory_order_acquire),
+                [this] { (void)sink_.take_keyframe_request(); });
+        }
     }
-    const auto resume_plan = application::plan_resume_keyframe_request(
-        resumed, pause_control_.paused(), media_stopping_.load(std::memory_order_acquire));
-    if (resume_plan.consume_sink_need) (void)sink_.take_keyframe_request();
-    if (resume_plan.arm_request) {
-        // The sink resumes before Stream clears pause_control_; arm one coalesced post-resume
-        // keyframe request after pause_control_ is active so a paused background tick cannot
-        // clear it and stale resync jobs cannot issue a duplicate immediate request.
-        keyframe_wanted_.store(true, std::memory_order_release);
-        cv_.notify_all();
-    }
-    if (changed) {
+    if (resume_notify || changed) {
         std::lock_guard<std::mutex> wake_lock(mutex_);
         cv_.notify_all();
     }
@@ -357,7 +349,7 @@ void Stream::background_loop() {
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 cv_.wait_until(lock, wait_until, [this] {
-                    return !running_ || ended_.load() || keyframe_wanted_.load() ||
+                    return !running_ || ended_.load() || keyframe_state_.armed() ||
                            cap_wake_.load(std::memory_order_acquire) ||
                            recovery_wake_pending_.load(std::memory_order_acquire);
                 });
@@ -367,9 +359,9 @@ void Stream::background_loop() {
             if (!running_ || ended_) break;
             sample_rtt();
             auto now = std::chrono::steady_clock::now();
-            // Serialize the paused clear with set_background transitions: a resume drain arms
-            // keyframe_wanted_ after clearing pause_control_, and a background tick that acquires
-            // pause_mutex_ afterwards must observe active rather than clearing the new request.
+            // Serialize the paused clear with set_background transitions: the resume transition
+            // arms the keyframe state after clearing pause_control_, and a background tick that
+            // acquires pause_mutex_ afterwards must observe active rather than clearing it.
             const bool paused_before_lock = pause_control_.paused();
             bool paused_now = false;
             {
@@ -377,8 +369,8 @@ void Stream::background_loop() {
                 paused_now = pause_control_.paused();
                 if (paused_now) {
                     if (application::background_paused_keyframe_clear(
-                            paused_before_lock, paused_now, keyframe_wanted_.load(std::memory_order_acquire)))
-                        keyframe_wanted_.store(false, std::memory_order_release);
+                            paused_before_lock, paused_now, keyframe_state_.armed()))
+                        keyframe_state_.clear();
                     keyframe_retry_pending = false;
                     keyframe_retry_at = {};
                     cap_retry_at = {};
@@ -392,34 +384,34 @@ void Stream::background_loop() {
             }
             if (!paused_now) {
                 if (auto recovery = recovery_shared()) recovery->tick(steady_ms());
-                if (keyframe_wanted_.exchange(false)) {
-                    keyframe_retry_pending = true;
-                    keyframe_pending_sent_seq = keyframe_sent_seq_.load(std::memory_order_acquire);
-                }
-                if (keyframe_retry_pending) {
-                    if (application::keyframe_retry_superseded(
-                            keyframe_pending_sent_seq, keyframe_sent_seq_.load(std::memory_order_acquire))) {
-                        keyframe_retry_pending = false;
-                        keyframe_retry_at = {};
-                    } else {
-                        const auto result = try_request_keyframe();
-                        if (result == KeyframeRequestResult::Sent ||
-                            result == KeyframeRequestResult::Paused) {
+                {
+                    // Serialize background wanted snapshot/try/superseded decision under
+                    // pause_mutex_ with resume arm and Sent updates.
+                    std::lock_guard<std::mutex> pause_lock(pause_mutex_);
+                    if (keyframe_state_.take_background(keyframe_pending_sent_seq))
+                        keyframe_retry_pending = true;
+                    if (keyframe_retry_pending) {
+                        if (keyframe_state_.superseded(keyframe_pending_sent_seq)) {
                             keyframe_retry_pending = false;
                             keyframe_retry_at = {};
-                        } else if (application::keyframe_retry_superseded(
-                                       keyframe_pending_sent_seq,
-                                       keyframe_sent_seq_.load(std::memory_order_acquire))) {
-                            keyframe_retry_pending = false;
-                            keyframe_retry_at = {};
-                        } else if (result == KeyframeRequestResult::RateLimited) {
-                            const int64_t retry_ms =
-                                last_keyframe_request_ms_.load() + kKeyframeMinIntervalMs;
-                            keyframe_retry_at =
-                                std::chrono::steady_clock::time_point(std::chrono::milliseconds(retry_ms));
-                            if (keyframe_retry_at <= now) keyframe_retry_at = now + 20ms;
                         } else {
-                            keyframe_retry_at = now + 20ms;
+                            const auto result = try_request_keyframe_locked();
+                            if (result == KeyframeRequestResult::Sent ||
+                                result == KeyframeRequestResult::Paused) {
+                                keyframe_retry_pending = false;
+                                keyframe_retry_at = {};
+                            } else if (keyframe_state_.superseded(keyframe_pending_sent_seq)) {
+                                keyframe_retry_pending = false;
+                                keyframe_retry_at = {};
+                            } else if (result == KeyframeRequestResult::RateLimited) {
+                                const int64_t retry_ms =
+                                    last_keyframe_request_ms_.load() + kKeyframeMinIntervalMs;
+                                keyframe_retry_at = std::chrono::steady_clock::time_point(
+                                    std::chrono::milliseconds(retry_ms));
+                                if (keyframe_retry_at <= now) keyframe_retry_at = now + 20ms;
+                            } else {
+                                keyframe_retry_at = now + 20ms;
+                            }
                         }
                     }
                 }

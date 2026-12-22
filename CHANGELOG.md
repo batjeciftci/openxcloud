@@ -64,10 +64,11 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   clear resume `await_keyframe`, and Opus PCM callback blocks after decode), while the sink
   background gate stops an in-flight feed. Pending sink keyframe needs are left untouched
   while paused and consumed once by the resume transition, which arms a single coalesced
-  post-resume keyframe request; the background loop paused clear is serialized against
-  resume, resync/oversize request admission and retry-state updates stay under the pause
-  lock with pause-generation checks so stale items cannot duplicate the resume request,
-  a successfully sent immediate request clears pending resume retry state while
+  post-resume keyframe request; the background loop paused clear, resume consume/arm and
+  background pending snapshot are serialized with resync/oversize request admission and
+  retry-state updates under the pause lock, with pause-generation checks and an arm-time
+  sent sequence so stale or preempted items cannot duplicate the resume request, a
+  successfully sent immediate request clears pending resume retry state while
   rate-limited/deferred requests keep their retry, and resync-dropped frames drain sink
   needs without duplicate retries. Stop joins the worker before closing the peer connection,
   waiting for at most one in-flight sink feed/packet. Video/audio frame counters count only sink-accepted feeds (resync-dropped

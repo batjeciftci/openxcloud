@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "adapters/transport/webrtc/stream_keyframe_state.hpp"
 #include "core/application/media_queue.hpp"
 #include "core/application/media_worker_policy.hpp"
 
@@ -321,6 +322,65 @@ void test_resume_keyframe_lifecycle_policy() {
     CHECK(!keyframe_immediate_request_allowed(stale));
 }
 
+void test_keyframe_state_transactions() {
+    xs::StreamKeyframeState state;
+    // Resume consume/arm happens under the state transaction lock: a nested Sent probe
+    // cannot acquire the state, and the sink need was consumed before the arm is visible.
+    bool consumed = false;
+    bool nested_sent = false;
+    const bool armed = state.arm_resume(true, false, false, [&] {
+        consumed = true;
+        nested_sent = state.try_note_sent_for_test();
+    });
+    CHECK(armed && consumed && !nested_sent && state.armed());
+    CHECK(!state.arm_resume(false, false, false, [&] { consumed = false; }));
+    CHECK(consumed && state.armed());
+
+    // Background take captures the arm-time sent sequence. A Sent after the arm (even before
+    // a later clear) supersedes the pending retry; the old consume-time snapshot would not.
+    uint64_t pending_seq = 99;
+    CHECK(state.take_background(pending_seq));
+    CHECK(pending_seq == 0);
+    CHECK(!state.armed());
+    state.note_sent();
+    CHECK(state.superseded(pending_seq));
+
+    CHECK(state.arm_resume(true, false, false, [&] { consumed = true; }));  // arm at seq 1
+    state.note_sent();                                                       // seq 2 before clear
+    uint64_t race_seq = 99;
+    CHECK(state.take_background(race_seq));
+    CHECK(race_seq == 1);
+    CHECK(state.superseded(race_seq));
+
+    // Sent clears an armed resume request and clears pending retry state; RateLimited and
+    // Deferred arm retry at the current sent sequence; stale generation/disposition no-op.
+    state.clear();
+    CHECK(state.arm_resume(true, false, false, [&] {}));  // arm at seq 2
+    state.note_sent();                                    // seq 3
+    CHECK(state.finish_request(true, MediaJobDisposition::Process, KeyframeSendOutcome::Sent,
+                               true, 5, 5) == KeyframeRetryAction::Clear);
+    CHECK(!state.armed());
+    CHECK(state.finish_request(true, MediaJobDisposition::Process,
+                               KeyframeSendOutcome::RateLimited, true, 5, 5) ==
+          KeyframeRetryAction::Arm);
+    CHECK(state.armed());
+    uint64_t retry_seq = 99;
+    CHECK(state.take_background(retry_seq));
+    CHECK(retry_seq == 3 && !state.superseded(retry_seq));
+    CHECK(state.finish_request(true, MediaJobDisposition::Process,
+                               KeyframeSendOutcome::Deferred, true, 5, 5) ==
+          KeyframeRetryAction::Arm);
+    CHECK(state.armed());
+    CHECK(state.finish_request(true, MediaJobDisposition::Process, KeyframeSendOutcome::Sent,
+                               true, 5, 6) == KeyframeRetryAction::None);
+    CHECK(state.armed());
+    state.clear();
+    CHECK(state.finish_request(true, MediaJobDisposition::DropStaleEpoch,
+                               KeyframeSendOutcome::Sent, true, 6, 6) ==
+          KeyframeRetryAction::None);
+    CHECK(!state.armed());
+}
+
 void test_pause_resume_and_stop_policy() {
     MediaQueueLimits limits;
     limits.video_max_items = 2;
@@ -374,6 +434,7 @@ int main() {
     test_resync_decision_and_generation_races();
     test_feed_epoch_and_keyframe_drain_policy();
     test_resume_keyframe_lifecycle_policy();
+    test_keyframe_state_transactions();
     test_pause_resume_and_stop_policy();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

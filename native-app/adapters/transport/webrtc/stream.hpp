@@ -35,6 +35,7 @@
 #include "core/ports/input_port.hpp"
 #include "core/ports/session_auth_port.hpp"
 #include "adapters/transport/webrtc/rtp_recovery.hpp"
+#include "adapters/transport/webrtc/stream_keyframe_state.hpp"
 #include "adapters/transport/webrtc/stream_pause_control.hpp"
 #include "core/domain/console.hpp"
 #include "core/domain/input.hpp"
@@ -255,7 +256,8 @@ private:
     std::atomic<bool> ice_late_pending_{false};
     std::atomic<bool> recovery_wake_pending_{false};
     std::atomic<uint64_t> delivered_resolution_{0};  // width << 32 | height, 0 = unknown
-    std::atomic<bool> handshake_done_{false}, keyframe_wanted_{false};
+    std::atomic<bool> handshake_done_{false};
+    StreamKeyframeState keyframe_state_;
     std::atomic<bool> input_channel_open_{false}, reliable_channel_open_{false};
     std::atomic<bool> unreliable_channel_open_{false}, control_channel_open_{false};
     std::atomic<bool> media_ready_{false};  // first decoded video frame reached the sink
@@ -272,7 +274,6 @@ private:
     std::atomic<int64_t> last_keyframe_ms_{0};
     std::atomic<int64_t> last_keyframe_request_ms_{0};
     std::atomic<uint64_t> pause_generation_{0};
-    std::atomic<uint64_t> keyframe_sent_seq_{0};
     std::atomic<uint64_t> video_bytes_{0};
     std::atomic<bool> cap_send_wanted_{false};
     std::atomic<bool> cap_wake_{false};

@@ -75,17 +75,24 @@ application::MediaJobDisposition Stream::media_disposition(uint64_t item_epoch) 
 }
 
 void Stream::drain_sink_keyframe_request(bool immediate_request_pending) {
-    // While paused, leave the sink keyframe need untouched: app resume calls sink.set_background
-    // before Stream clears pause, and consuming the need here would let the paused background
-    // loop clear keyframe_wanted_ before Stream's resume transition can arm it.
-    if (!application::sink_keyframe_drain_allowed(pause_control_.paused(),
-                                                  media_stopping_.load(std::memory_order_acquire)))
-        return;
-    const bool sink_requested = sink_.take_keyframe_request();
-    if (application::sink_keyframe_should_arm_retry(sink_requested, immediate_request_pending)) {
-        keyframe_wanted_.store(true, std::memory_order_release);
-        cv_.notify_all();
+    bool notify = false;
+    {
+        std::lock_guard<std::mutex> pause_lock(pause_mutex_);
+        // While paused, leave the sink keyframe need untouched: app resume calls
+        // sink.set_background before Stream clears pause, and consuming the need here would
+        // let the paused background loop clear the request before resume can arm it.
+        if (!application::sink_keyframe_drain_allowed(
+                pause_control_.paused(), media_stopping_.load(std::memory_order_acquire)))
+            return;
+        const bool sink_requested = sink_.take_keyframe_request();
+        if (application::sink_keyframe_should_arm_retry(sink_requested,
+                                                        immediate_request_pending)) {
+            std::lock_guard<std::mutex> wake_lock(mutex_);
+            keyframe_state_.arm_retry();
+            notify = true;
+        }
     }
+    if (notify) cv_.notify_all();
 }
 
 void Stream::media_loop() {
