@@ -39,6 +39,8 @@ compile media-sink -I . -I core -I third_party/ss4s/include \
     tests/test_media_sink.cpp
 compile network -I . -I core \
     tests/test_network_policy.cpp
+compile media-queue -I . -I core -pthread \
+    tests/test_media_queue.cpp
 compile update -I . -I core \
     -I third_party/libdatachannel/deps/json/include \
     tests/test_update_check.cpp \
@@ -110,6 +112,7 @@ run_test application
 run_test startup-cache
 run_test media-sink
 run_test network
+run_test media-queue
 run_test update
 run_test diagnostics
 run_test ui-shape

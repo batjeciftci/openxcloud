@@ -198,6 +198,10 @@ void Stream::after_handshake() {
 
 Stream::KeyframeRequestResult Stream::try_request_keyframe() {
     std::lock_guard<std::mutex> lock(pause_mutex_);
+    return try_request_keyframe_locked();
+}
+
+Stream::KeyframeRequestResult Stream::try_request_keyframe_locked() {
     if (!application::keyframe_request_allowed(pause_control_.paused()))
         return KeyframeRequestResult::Paused;
     const int64_t now = steady_ms();
@@ -216,36 +220,71 @@ Stream::KeyframeRequestResult Stream::try_request_keyframe() {
     }
     if (!sent) return KeyframeRequestResult::Deferred;
     last_keyframe_request_ms_.store(now);
+    keyframe_state_.note_sent();
     return KeyframeRequestResult::Sent;
 }
 
-void Stream::request_keyframe() {
-    const KeyframeRequestResult result = try_request_keyframe();
-    if (result == KeyframeRequestResult::Sent || result == KeyframeRequestResult::Paused) return;
-    bool armed = false;
+void Stream::request_keyframe() { request_keyframe_impl(false, 0); }
+
+void Stream::request_keyframe_for_epoch(uint64_t item_epoch) {
+    request_keyframe_impl(true, item_epoch);
+}
+
+void Stream::request_keyframe_impl(bool require_item_epoch, uint64_t item_epoch) {
+    bool notify = false;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (application::keyframe_request_allowed(pause_control_.paused())) {
-            keyframe_wanted_ = true;
-            armed = true;
+        // Hold pause_mutex_ across the epoch check, request send, outcome classification and
+        // keyframe wanted update so pause/resume cannot interleave and a stale pre-pause item
+        // cannot arm or clear state after resume.
+        std::lock_guard<std::mutex> pause_lock(pause_mutex_);
+        const uint64_t admit_generation = pause_generation_.load(std::memory_order_acquire);
+        application::MediaJobDisposition disposition = application::MediaJobDisposition::Process;
+        if (require_item_epoch) {
+            std::lock_guard<std::mutex> media_lock(media_mutex_);
+            disposition = application::media_job_disposition(
+                media_stopping_.load(std::memory_order_acquire), pause_control_.paused(),
+                media_queue_.epoch(), item_epoch);
+            if (!application::keyframe_immediate_request_allowed(disposition)) return;
         }
+        const KeyframeRequestResult result = try_request_keyframe_locked();
+        std::lock_guard<std::mutex> wake_lock(mutex_);
+        const auto action = keyframe_state_.finish_request(
+            require_item_epoch, disposition, result,
+            application::keyframe_request_allowed(pause_control_.paused()), admit_generation,
+            pause_generation_.load(std::memory_order_acquire));
+        notify = action == application::KeyframeRetryAction::Arm;
     }
-    if (armed) cv_.notify_all();
+    if (notify) cv_.notify_all();
 }
 
 void Stream::set_background(bool enabled) {
     bool changed = false;
+    bool resumed = false;
+    bool resume_notify = false;
     {
         std::lock_guard<std::mutex> pause_lock(pause_mutex_);
         if (pause_control_.paused() == enabled) return;
         // Update recovery before opening/closing the media gate so no packet sees a mixed state.
         if (auto recovery = recovery_shared()) recovery->set_paused(enabled, steady_ms());
+        // Clear queued media and advance the pause epoch without waiting for an in-flight sink
+        // feed; the worker and sink both reject feeds carrying the stale epoch, and the sink
+        // background gate drops a feed already in flight.
+        uint64_t feed_epoch = 0;
+        {
+            std::lock_guard<std::mutex> media_lock(media_mutex_);
+            media_queue_.set_paused(enabled);
+            media_keyframe_needed_ = false;
+            feed_epoch = media_queue_.epoch();
+        }
+        sink_.set_feed_epoch(feed_epoch);
+        media_cv_.notify_all();
         {
             std::lock_guard<std::mutex> wake_lock(mutex_);
             const auto transition = pause_control_.set_background(enabled);
             changed = transition != StreamPauseControl::Transition::None;
+            if (changed) pause_generation_.fetch_add(1, std::memory_order_acq_rel);
             if (transition == StreamPauseControl::Transition::Paused) {
-                keyframe_wanted_ = false;
+                keyframe_state_.clear();
                 cap_send_wanted_.store(false, std::memory_order_release);
                 network_policy_.reset_clean_window();
             }
@@ -253,10 +292,19 @@ void Stream::set_background(bool enabled) {
                 last_keyframe_request_ms_.store(0);
                 cap_send_wanted_.store(true, std::memory_order_release);
                 cap_wake_.store(true, std::memory_order_release);
+                resumed = true;
             }
         }
+        if (resumed) {
+            // Stay under pause_mutex_ for the resume consume/arm transaction: a post-resume
+            // immediate Sent cannot interleave between sink consume and the coalesced arm.
+            std::lock_guard<std::mutex> wake_lock(mutex_);
+            resume_notify = keyframe_state_.arm_resume(
+                resumed, pause_control_.paused(), media_stopping_.load(std::memory_order_acquire),
+                [this] { (void)sink_.take_keyframe_request(); });
+        }
     }
-    if (changed) {
+    if (resume_notify || changed) {
         std::lock_guard<std::mutex> wake_lock(mutex_);
         cv_.notify_all();
     }
@@ -275,6 +323,7 @@ void Stream::background_loop() {
     auto keyframe_retry_at = std::chrono::steady_clock::time_point{};
     auto cap_retry_at = std::chrono::steady_clock::time_point{};
     bool keyframe_retry_pending = false;
+    uint64_t keyframe_pending_sent_seq = 0;
     auto last_stats_at = std::chrono::steady_clock::now();
     uint64_t last_stats_frames = 0, last_stats_bytes = 0;
     bool stats_baseline_valid = false;
@@ -300,7 +349,7 @@ void Stream::background_loop() {
             {
                 std::unique_lock<std::mutex> lock(mutex_);
                 cv_.wait_until(lock, wait_until, [this] {
-                    return !running_ || ended_.load() || keyframe_wanted_.load() ||
+                    return !running_ || ended_.load() || keyframe_state_.armed() ||
                            cap_wake_.load(std::memory_order_acquire) ||
                            recovery_wake_pending_.load(std::memory_order_acquire);
                 });
@@ -310,30 +359,60 @@ void Stream::background_loop() {
             if (!running_ || ended_) break;
             sample_rtt();
             auto now = std::chrono::steady_clock::now();
-            if (pause_control_.paused()) {
-                keyframe_wanted_.store(false);
-                keyframe_retry_pending = false;
-                cap_retry_at = {};
-                cap_send_wanted_.store(false, std::memory_order_release);
-                last_window = now;
-                if (ports::log_debug_enabled()) {
-                    last_stats_at = now;
-                    stats_baseline_valid = false;
+            // Serialize the paused clear with set_background transitions: the resume transition
+            // arms the keyframe state after clearing pause_control_, and a background tick that
+            // acquires pause_mutex_ afterwards must observe active rather than clearing it.
+            const bool paused_before_lock = pause_control_.paused();
+            bool paused_now = false;
+            {
+                std::lock_guard<std::mutex> pause_lock(pause_mutex_);
+                paused_now = pause_control_.paused();
+                if (paused_now) {
+                    if (application::background_paused_keyframe_clear(
+                            paused_before_lock, paused_now, keyframe_state_.armed()))
+                        keyframe_state_.clear();
+                    keyframe_retry_pending = false;
+                    keyframe_retry_at = {};
+                    cap_retry_at = {};
+                    cap_send_wanted_.store(false, std::memory_order_release);
+                    last_window = now;
+                    if (ports::log_debug_enabled()) {
+                        last_stats_at = now;
+                        stats_baseline_valid = false;
+                    }
                 }
-            } else {
+            }
+            if (!paused_now) {
                 if (auto recovery = recovery_shared()) recovery->tick(steady_ms());
-                if (keyframe_wanted_.exchange(false)) keyframe_retry_pending = true;
-                if (keyframe_retry_pending) {
-                    const auto result = try_request_keyframe();
-                    if (result == KeyframeRequestResult::Sent || result == KeyframeRequestResult::Paused) {
-                        keyframe_retry_pending = false;
-                    } else if (result == KeyframeRequestResult::RateLimited) {
-                        const int64_t retry_ms = last_keyframe_request_ms_.load() + kKeyframeMinIntervalMs;
-                        keyframe_retry_at =
-                            std::chrono::steady_clock::time_point(std::chrono::milliseconds(retry_ms));
-                        if (keyframe_retry_at <= now) keyframe_retry_at = now + 20ms;
-                    } else {
-                        keyframe_retry_at = now + 20ms;
+                {
+                    // Serialize background wanted snapshot/try/superseded decision under
+                    // pause_mutex_ with resume arm and Sent updates.
+                    std::lock_guard<std::mutex> pause_lock(pause_mutex_);
+                    if (keyframe_state_.take_background(keyframe_pending_sent_seq))
+                        keyframe_retry_pending = true;
+                    if (keyframe_retry_pending) {
+                        if (keyframe_state_.superseded(keyframe_pending_sent_seq)) {
+                            keyframe_retry_pending = false;
+                            keyframe_retry_at = {};
+                        } else {
+                            const auto result = try_request_keyframe_locked();
+                            if (result == KeyframeRequestResult::Sent ||
+                                result == KeyframeRequestResult::Paused) {
+                                keyframe_retry_pending = false;
+                                keyframe_retry_at = {};
+                            } else if (keyframe_state_.superseded(keyframe_pending_sent_seq)) {
+                                keyframe_retry_pending = false;
+                                keyframe_retry_at = {};
+                            } else if (result == KeyframeRequestResult::RateLimited) {
+                                const int64_t retry_ms =
+                                    last_keyframe_request_ms_.load() + kKeyframeMinIntervalMs;
+                                keyframe_retry_at = std::chrono::steady_clock::time_point(
+                                    std::chrono::milliseconds(retry_ms));
+                                if (keyframe_retry_at <= now) keyframe_retry_at = now + 20ms;
+                            } else {
+                                keyframe_retry_at = now + 20ms;
+                            }
+                        }
                     }
                 }
                 const bool window_reset = pause_control_.window_reset_pending();
@@ -519,7 +598,8 @@ void Stream::end(EndReason why) {
 }
 
 void Stream::stop() {
-    if (running_.exchange(false)) {
+    const bool active = running_.exchange(false);
+    if (active) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
         }
@@ -528,6 +608,12 @@ void Stream::stop() {
             std::lock_guard<std::mutex> lock(input_wake_mutex_);
         }
         input_wake_cv_.notify_all();
+    }
+    // Stop and join the media worker before closing the peer connection so no callback can feed
+    // the sink into destroyed state. This stop path intentionally waits for at most one in-flight
+    // sink feed/packet; set_background never waits on worker processing.
+    stop_media_worker();
+    if (active) {
         if (background_.joinable()) background_.join();
         if (input_thread_.joinable()) input_thread_.join();
         if (keepalive_thread_.joinable()) keepalive_thread_.join();

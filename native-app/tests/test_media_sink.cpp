@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 
 #include "adapters/platform/webos/ss4s_media_sink.hpp"
 
@@ -32,6 +33,8 @@ int g_video_open_calls = 0;
 int g_video_close_calls = 0;
 int g_video_latency_queries = 0;
 int g_ndl_audio_buffered_calls = 0;
+int g_audio_feed_calls = 0;
+std::function<void()> g_on_video_feed;
 alignas(8) unsigned char g_fake_player[8];
 }  // namespace
 
@@ -52,6 +55,7 @@ SS4S_VideoOpenResult SS4S_PlayerVideoOpen(SS4S_Player *, const SS4S_VideoInfo *)
 }
 SS4S_VideoFeedResult SS4S_PlayerVideoFeed(SS4S_Player *, const unsigned char *, size_t,
                                           SS4S_VideoFeedFlags) {
+    if (g_on_video_feed) g_on_video_feed();
     return g_video_feed_ok ? SS4S_VIDEO_FEED_OK : SS4S_VIDEO_FEED_ERROR;
 }
 bool SS4S_PlayerVideoClose(SS4S_Player *) {
@@ -62,6 +66,7 @@ SS4S_AudioOpenResult SS4S_PlayerAudioOpen(SS4S_Player *, const SS4S_AudioInfo *)
     return g_audio_open_ok ? SS4S_AUDIO_OPEN_OK : SS4S_AUDIO_OPEN_ERROR;
 }
 SS4S_AudioFeedResult SS4S_PlayerAudioFeed(SS4S_Player *, const unsigned char *, size_t) {
+    g_audio_feed_calls++;
     return g_audio_feed_ok ? SS4S_AUDIO_FEED_OK : SS4S_AUDIO_FEED_ERROR;
 }
 bool SS4S_PlayerAudioClose(SS4S_Player *) { return true; }
@@ -80,8 +85,12 @@ namespace {
 
 struct FakeDecoder : xs::ports::AudioDecoderPort {
     int reset_calls = 0;
+    int decode_calls = 0;
     bool emit_pcm = false;
+    std::function<void()> on_decode;
     void decode(const std::byte *, size_t, uint32_t, const Output &out) override {
+        decode_calls++;
+        if (on_decode) on_decode();
         if (!emit_pcm) return;
         const int16_t pcm[4] = {};
         out(pcm, 2);
@@ -111,14 +120,14 @@ int main() {
     FakeDecoder decoder;
     xs::Ss4sSink paused(nullptr, decoder);
     paused.set_background(true);
-    paused.video_frame(frame, 0, true, 0);
+    paused.video_frame(frame, 0, true, 0, 0);
     check(!paused.take_keyframe_request(), "background frames must not request keyframes");
-    paused.video_frame(frame, 0, false, 0);
+    paused.video_frame(frame, 0, false, 0, 0);
     check(!paused.take_keyframe_request(), "repeated background frames must not request keyframes");
 
     FakeDecoder decoder2;
     xs::Ss4sSink resumed(nullptr, decoder2);
-    resumed.video_frame(frame, 0, false, 0);  // pre-open delta frame requests one keyframe
+    resumed.video_frame(frame, 0, false, 0, 0);  // pre-open delta frame requests one keyframe
     resumed.set_background(true);
     check(!resumed.take_keyframe_request(), "paused background must suppress pending keyframe requests");
     resumed.set_background(false);
@@ -136,17 +145,17 @@ int main() {
         FakeDecoder open_decoder;
         SS4S_Player *player = reinterpret_cast<SS4S_Player *>(g_fake_player);
         xs::Ss4sSink open_sink(player, open_decoder);
-        open_sink.video_frame(frame, 0, false, 0);
+        open_sink.video_frame(frame, 0, false, 0, 0);
         check(g_video_open_calls == 0, "delta before open waits for a keyframe");
-        open_sink.video_frame(frame, 0, true, 0);
+        open_sink.video_frame(frame, 0, true, 0, 0);
         check(g_video_open_calls == 1, "first keyframe opens the decoder");
-        for (int i = 0; i < 6; ++i) open_sink.video_frame(frame, 0, false, 0);
+        for (int i = 0; i < 6; ++i) open_sink.video_frame(frame, 0, false, 0, 0);
         check(g_video_open_calls == 1 && g_video_close_calls == 0,
               "delta frames keep the opened decoder without reopening");
         g_now_ns += 2'000'000'000LL;
-        open_sink.video_frame(frame, 0, false, 0);
+        open_sink.video_frame(frame, 0, false, 0, 0);
         g_now_ns += 3'100'000'000LL;
-        open_sink.video_frame(frame, 0, false, 0);
+        open_sink.video_frame(frame, 0, false, 0, 0);
         check(g_video_latency_queries == 0, "video frames never poll SS4S video latency");
         check(g_video_open_calls == 1 && g_video_close_calls == 0,
               "advanced frames keep the opened decoder without latency reopen");
@@ -206,16 +215,16 @@ int main() {
         xs::Ss4sSink sink(nullptr, timed_decoder);
         xs::ports::set_log_debug(false);
         g_ndl_audio_buffered_calls = 0;
-        sink.video_frame(frame, 0, true, 0);
-        sink.audio_packet(frame, 0, 0);
+        sink.video_frame(frame, 0, true, 0, 0);
+        sink.audio_packet(frame, 0, 0, 0);
         check(sink.video_feed_timing().calls == 0, "video feed timing skipped when debug is off");
         check(sink.audio_feed_timing().calls == 0, "audio feed timing skipped when debug is off");
         check(sink.audio_buffer_query_timing().calls == 0,
               "audio buffer query timing skipped when debug is off");
         check(g_ndl_audio_buffered_calls == 1, "audio buffer query still runs for trim when debug is off");
         xs::ports::set_log_debug(true);
-        sink.video_frame(frame, 0, true, 0);
-        sink.audio_packet(frame, 0, 0);
+        sink.video_frame(frame, 0, true, 0, 0);
+        sink.audio_packet(frame, 0, 0, 0);
         const xs::FeedTimingStats vs = sink.video_feed_timing();
         const xs::FeedTimingStats as = sink.audio_feed_timing();
         const xs::FeedTimingStats bs = sink.audio_buffer_query_timing();
@@ -245,10 +254,99 @@ int main() {
     xs::Ss4sSink resumed_audio(nullptr, decoder3);
     resumed_audio.set_background(true);
     resumed_audio.set_background(false);
-    resumed_audio.audio_packet(frame, 0, 0);
+    resumed_audio.audio_packet(frame, 0, 0, 0);
     check(decoder3.reset_calls == 1, "resume from background resets the audio decoder before decode");
-    resumed_audio.audio_packet(frame, 0, 0);
+    resumed_audio.audio_packet(frame, 0, 0, 0);
     check(decoder3.reset_calls == 1, "audio decoder reset is consumed once");
+
+    // Stale background epochs are rejected by the sink, including preventing a stale IDR
+    // from clearing await_keyframe after resume.
+    g_video_open_ok = g_video_feed_ok = true;
+    g_video_open_calls = 0;
+    {
+        FakeDecoder epoch_decoder;
+        SS4S_Player *player = reinterpret_cast<SS4S_Player *>(g_fake_player);
+        xs::Ss4sSink sink(player, epoch_decoder);
+        sink.set_feed_epoch(1);
+        sink.set_background(true);
+        sink.set_feed_epoch(2);  // pause transition advances the epoch
+        sink.set_background(false);  // resume: await a fresh keyframe
+        check(!sink.video_frame(frame, 0, true, 0, 1), "stale video IDR reports rejected");  // stale pre-pause IDR
+        check(g_video_open_calls == 0 && sink.fed() == 0,
+              "stale video IDR is rejected before opening the decoder");
+        check(sink.take_keyframe_request(), "stale video frame preserves the resume keyframe request");
+        check(sink.video_frame(frame, 0, true, 0, 2), "fresh epoch IDR reports accepted");
+        check(g_video_open_calls == 1 && sink.fed() == 1, "fresh epoch IDR opens and feeds");
+
+        sink.set_background(true);
+        sink.set_feed_epoch(3);
+        sink.set_background(false);
+        const uint64_t fed_before = sink.fed();
+        sink.video_frame(frame, 0, true, 0, 2);  // stale IDR from the prior epoch
+        check(sink.fed() == fed_before, "stale IDR does not feed after resume");
+        sink.video_frame(frame, 0, false, 0, 2);  // stale delta
+        check(sink.fed() == fed_before, "stale delta does not feed after resume");
+        sink.video_frame(frame, 0, false, 0, 3);  // fresh delta must still wait for a keyframe
+        check(sink.fed() == fed_before, "stale IDR does not clear await_keyframe for a fresh delta");
+        sink.video_frame(frame, 0, true, 0, 3);
+        check(sink.fed() == fed_before + 1, "fresh IDR feeds after resume");
+        sink.video_frame(frame, 0, false, 0, 3);
+        check(sink.fed() == fed_before + 2, "fresh delta feeds after the fresh resume keyframe");
+
+        // A pause/resume epoch change racing the feed must not let a stale IDR clear await_keyframe.
+        sink.set_background(true);
+        sink.set_feed_epoch(4);
+        sink.set_background(false);
+        const uint64_t fed_race = sink.fed();
+        g_on_video_feed = [&sink] { sink.set_feed_epoch(5); };
+        sink.video_frame(frame, 0, true, 0, 4);
+        g_on_video_feed = nullptr;
+        check(sink.fed() == fed_race, "epoch change during feed does not count the stale IDR");
+        sink.video_frame(frame, 0, false, 0, 5);
+        check(sink.fed() == fed_race, "epoch-racing stale IDR does not clear await_keyframe");
+        sink.video_frame(frame, 0, true, 0, 5);
+        check(sink.fed() == fed_race + 1, "new epoch IDR feeds after the feed race");
+        sink.close();
+    }
+    g_video_open_ok = g_video_feed_ok = false;
+
+    // Stale audio packets are rejected before reset/decode, and a resume epoch change during
+    // Opus decode drops the stale PCM callback before NDL feed.
+    g_audio_open_ok = g_audio_feed_ok = true;
+    g_audio_feed_calls = 0;
+    {
+        FakeDecoder audio_decoder;
+        audio_decoder.emit_pcm = true;
+        SS4S_Player *player = reinterpret_cast<SS4S_Player *>(g_fake_player);
+        xs::Ss4sSink sink(player, audio_decoder);
+        sink.set_feed_epoch(1);
+        sink.set_background(true);
+        sink.set_feed_epoch(2);
+        sink.set_background(false);  // resume schedules audio decoder reset
+        check(!sink.audio_packet(frame, 0, 0, 1), "stale pre-pause audio reports rejected");
+        check(audio_decoder.reset_calls == 0 && audio_decoder.decode_calls == 0 &&
+                  g_audio_feed_calls == 0,
+              "stale audio is rejected before reset/decode/feed");
+        check(sink.audio_packet(frame, 0, 0, 2), "fresh audio reports accepted");
+        check(audio_decoder.reset_calls == 1 && audio_decoder.decode_calls == 1 &&
+                  g_audio_feed_calls == 1,
+              "fresh audio resets, decodes and feeds");
+        check(!sink.audio_packet(frame, 0, 0, 1), "stale audio after resume reports rejected");
+        check(audio_decoder.decode_calls == 1 && g_audio_feed_calls == 1,
+              "stale audio after resume is rejected");
+
+        sink.set_feed_epoch(3);
+        g_audio_feed_calls = 0;
+        audio_decoder.on_decode = [&sink] { sink.set_feed_epoch(4); };
+        check(!sink.audio_packet(frame, 0, 0, 3), "epoch-racing audio reports not accepted");
+        audio_decoder.on_decode = nullptr;
+        check(audio_decoder.decode_calls == 2 && g_audio_feed_calls == 0,
+              "epoch change during decode drops the stale PCM feed");
+        check(sink.audio_packet(frame, 0, 0, 4), "fresh epoch audio reports accepted");
+        check(g_audio_feed_calls == 1, "fresh epoch audio feeds after the decode race");
+        sink.close();
+    }
+    g_audio_open_ok = g_audio_feed_ok = false;
 
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

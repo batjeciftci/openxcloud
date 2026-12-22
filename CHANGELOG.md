@@ -49,6 +49,32 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   (legacy v1 has no physicality field and skips idle settle). V2 acknowledgements follow the
   official frame-id floor, retiring pending frames through the acknowledged id or the whole
   queue for a newer unknown id.
+- Video and audio packing, H.264 access-unit inspection, statistics and NDL/SS4S feeding now
+  run on a bounded single media worker instead of the DTLS/SCTP receive callback, so slow
+  sink feeds, Opus decode or frame inspection cannot stall incoming RTP, RTCP, data-channel
+  acknowledgements or input. The worker starts before tracks are created, serializes all
+  sink audio/video calls in arrival order, and bounds queues to 16 video frames/4 MiB and
+  64 audio packets/256 KiB; video overflow clears queued video, drops delta frames until a
+  keyframe and requests one through the existing rate-limited keyframe path, while audio
+  overflow drops oldest packets. Video overflow resync is generation-scoped so an older
+  in-flight keyframe may feed but cannot clear a newer overflow's keyframe wait.
+  Background/pause clears queued media and advances the monotonic pause epoch without
+  waiting for an in-flight sink feed; the worker passes the item epoch to both video and
+  audio sink feeds and the sink rejects stale pre-pause feeds (including an IDR before it can
+  clear resume `await_keyframe`, and Opus PCM callback blocks after decode), while the sink
+  background gate stops an in-flight feed. Pending sink keyframe needs are left untouched
+  while paused and consumed once by the resume transition, which arms a single coalesced
+  post-resume keyframe request; the background loop paused clear, resume consume/arm and
+  background pending snapshot are serialized with resync/oversize request admission and
+  retry-state updates under the pause lock, with pause-generation checks and an arm-time
+  sent sequence so stale or preempted items cannot duplicate the resume request, a
+  successfully sent immediate request clears pending resume retry state while
+  rate-limited/deferred requests keep their retry, and resync-dropped frames drain sink
+  needs without duplicate retries. Stop joins the worker before closing the peer connection,
+  waiting for at most one in-flight sink feed/packet. Video/audio frame counters count only sink-accepted feeds (resync-dropped
+  deltas and stale-epoch rejections are excluded and logged rate-limited), and on-frame
+  timings now measure media-worker processing instead of the receive callback, with feed
+  timings unchanged. Controller deadzone and input value behavior are unchanged.
 - Controller event discovery now runs on a separate inotify-driven thread that opens and
   initializes pads before handing them to the input thread, retries transient node/probe
   failures with bounded backoff, reconciles claimed pads after inotify overflow, and falls
@@ -61,8 +87,7 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   routes incoming RTX packets to the video track; RTP recovery retries NACKs up to a bounded
   10 attempts and on watchdog expiry skips all expired missing sequences while keeping later
   buffered packets and ordering instead of clearing them. Full receiver jitter/playout
-  buffering, A/V sync and decoupling the NDL feed from the DTLS receive path remain follow-up
-  work.
+  buffering and A/V sync remain follow-up work.
 - Startup no longer blocks first Home on the gamerpic download or on an 18-title Store
   metadata prefetch. Profile refresh, catalog, consoles and avatar requests run concurrently
   where safe; catalog scopes are fetched in parallel; MSA, Xbox user, XSTS and cloud/xHome

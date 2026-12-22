@@ -88,6 +88,9 @@ struct FeedTimingStats {
 };
 
 struct StreamStats {
+    // Video access units handed to the media sink (queue overflow/resync drops excluded), their
+    // bytes and IDR count; dropped frames are logged separately. Audio is Opus packets handed to
+    // the audio sink after queue drops.
     uint64_t video_frames = 0;
     uint64_t video_bytes = 0;
     uint64_t keyframes = 0;
@@ -115,6 +118,7 @@ struct StreamStats {
     InputMetrics input;
     FeedTimingStats video_feed;
     FeedTimingStats audio_feed;
+    // Media worker per-frame/packet processing (not the bounded DTLS receive enqueue).
     FeedTimingStats video_onframe;
     FeedTimingStats audio_onframe;
     FeedTimingStats h264_inspect;
