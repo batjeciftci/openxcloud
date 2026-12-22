@@ -25,6 +25,16 @@ enum class MediaEnqueueResult : uint8_t {
     AudioDroppedOversize,
 };
 
+inline bool media_result_starts_video_resync(MediaEnqueueResult result) {
+    return result == MediaEnqueueResult::VideoOverflowCleared ||
+           result == MediaEnqueueResult::VideoDroppedOversize;
+}
+
+inline bool media_result_is_audio_drop(MediaEnqueueResult result) {
+    return result == MediaEnqueueResult::AudioDroppedOldest ||
+           result == MediaEnqueueResult::AudioDroppedOversize;
+}
+
 struct MediaQueueLimits {
     size_t video_max_items = 16;
     size_t video_max_bytes = 4u * 1024u * 1024u;

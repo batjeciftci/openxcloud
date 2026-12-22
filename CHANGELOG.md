@@ -55,9 +55,14 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   acknowledgements or input. The worker starts before tracks are created, serializes all
   sink audio/video calls in arrival order, and bounds queues to 16 video frames/4 MiB and
   64 audio packets/256 KiB; video overflow clears queued video, drops delta frames until a
-  keyframe and requests one through the existing rate-limited keyframe path, while audio
-  overflow drops oldest packets. Video overflow resync is generation-scoped so an older
-  in-flight keyframe may feed but cannot clear a newer overflow's keyframe wait.
+  keyframe and requests one keyframe once per overflow/oversize resync generation through the
+  existing rate-limited keyframe path (rate-limited/deferred first attempts keep the background
+  retry), while audio overflow drops oldest packets. Video overflow resync is generation-scoped
+  so an older in-flight keyframe may feed but cannot clear a newer overflow's keyframe wait or
+  trigger a duplicate request. Cumulative overflow/oversize, audio-drop, resync-dropped,
+  sent resync-keyframe-request and resync-generation-attempt counters are exposed in stream
+  stats, the periodic debug stats line and diagnostics state while the drop log stays
+  rate-limited.
   Background/pause clears queued media and advances the monotonic pause epoch without
   waiting for an in-flight sink feed; the worker passes the item epoch to both video and
   audio sink feeds and the sink rejects stale pre-pause feeds (including an IDR before it can
