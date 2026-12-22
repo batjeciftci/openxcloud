@@ -24,7 +24,7 @@ compile model -I . -I core \
     adapters/protocol/xbox/xbox_h264.cpp \
     adapters/input/evdev/gamepad_discovery.cpp \
     -I third_party/libdatachannel/deps/json/include
-compile application -I . -I core \
+compile application -I . -I core -pthread \
     tests/test_application.cpp \
     core/application/background_policy.cpp \
     core/application/catalog_use_case.cpp \

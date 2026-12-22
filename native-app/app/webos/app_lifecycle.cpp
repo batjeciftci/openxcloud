@@ -627,6 +627,7 @@ void App::suspend_background_work() {
         background_allowed_.store(false, std::memory_order_release);
         background_suspended_.store(true, std::memory_order_release);
     }
+    background_writes_.drain();
     art_.suspend();
     {
         std::lock_guard<std::mutex> lock(art_decode_mutex_);
@@ -656,6 +657,7 @@ void App::begin_background_join() {
         background_epoch_.fetch_add(1, std::memory_order_acq_rel);
         background_join_blocked_.store(true, std::memory_order_release);
     }
+    background_writes_.drain();
     {
         std::lock_guard<std::mutex> lock(m_);
         defer_startup_refresh_locked();
@@ -929,6 +931,7 @@ void App::run(std::function<void()> job, const std::string &busy_title, bool sto
         }
     }
     job_finished_ = false;
+    if (std::this_thread::get_id() == ui_thread_id_) refresh_background_gate();
     wake_ui();
     worker_ = std::thread([this, job = std::move(job)] {
         http::CancelScope cancel_scope([this] { return cancel_.load(std::memory_order_acquire); });
@@ -948,7 +951,6 @@ void App::run(std::function<void()> job, const std::string &busy_title, bool sto
         job_finished_ = true;
         wake_ui();
     });
-    if (std::this_thread::get_id() == ui_thread_id_) refresh_background_gate();
 }
 
 void App::on_key(UiAction k) {

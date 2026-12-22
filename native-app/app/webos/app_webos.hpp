@@ -92,6 +92,7 @@
 #include "ss4s/module.h"
 
 #include "app/webos/app_webos_support.hpp"
+#include "app/webos/background_write_gate.hpp"
 
 namespace xs::webos::app_detail {
 
@@ -287,8 +288,12 @@ private:
                              const std::vector<Console> &consoles, bool initial,
                              const std::string *avatar);
     void clear_account_state_locked();
-    void save_startup_cache(const PlayerProfile &p, const std::vector<Game> &titles,
-                            const std::vector<Console> &consoles);
+    BackgroundWriteLease admit_cache_write(uint32_t background_epoch, bool require_active_gate);
+    bool save_startup_cache(const PlayerProfile &p, const std::vector<Game> &titles,
+                            const std::vector<Console> &consoles, uint32_t background_epoch,
+                            bool require_active_gate);
+    bool save_startup_avatar(const std::string &pic, uint32_t background_epoch, bool require_active_gate);
+    bool clear_startup_cache(uint32_t background_epoch, bool require_active_gate);
     void handle_startup_refresh_failure(application::StartupRefreshOutcome outcome, bool cached_home_visible,
                                         uint32_t background_epoch);
     void apply_pending_home_refresh();
@@ -344,6 +349,7 @@ private:
     // Background task lock order: startup_bg_mutex_ -> background_gate_mutex_ -> m_.
     std::mutex startup_bg_mutex_;
     std::mutex background_gate_mutex_;
+    BackgroundWriteTracker background_writes_;
     std::atomic<uint32_t> background_epoch_{0};
     std::atomic<bool> startup_bg_done_{true};
     std::atomic<bool> background_allowed_{true};

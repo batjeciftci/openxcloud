@@ -1,13 +1,16 @@
 // Host tests for pure application/domain behavior and deterministic fake ports.
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "adapters/fake/fake_ports.hpp"
 #include "adapters/ui/sdl/i18n.hpp"
+#include "app/webos/background_write_gate.hpp"
 #include "core/application/art_lookahead.hpp"
 #include "core/application/background_policy.hpp"
 #include "core/application/catalog_use_case.hpp"
@@ -1399,8 +1402,46 @@ static void test_background_work_policy() {
     }
 }
 
+static void test_background_write_admission_interleaving() {
+    using namespace webos::app_detail;
+    BackgroundWriteTracker tracker;
+    bool gate_open = true;
+    auto admitted = try_admit_background_write(tracker, [&] { return gate_open; });
+    CHECK(static_cast<bool>(admitted));
+    CHECK_EQ(tracker.in_flight(), 1u);
+
+    std::atomic<int> phase{0};
+    std::thread joiner([&] {
+        phase.store(1, std::memory_order_release);
+        tracker.drain();
+        phase.store(3, std::memory_order_release);
+    });
+    while (phase.load(std::memory_order_acquire) != 1) std::this_thread::yield();
+    while (tracker.waiting_drainers() == 0 && phase.load(std::memory_order_acquire) != 3) std::this_thread::yield();
+    CHECK_EQ(tracker.waiting_drainers(), 1u);
+    CHECK_EQ(phase.load(std::memory_order_acquire), 1);
+
+    // Suspend/join closes admission, but the already admitted writer must finish before drain returns.
+    gate_open = false;
+    auto rejected = try_admit_background_write(tracker, [&] { return gate_open; });
+    CHECK(!static_cast<bool>(rejected));
+    int mutations = 0;
+    ++mutations;
+    admitted.reset();
+    while (phase.load(std::memory_order_acquire) != 3) std::this_thread::yield();
+    CHECK_EQ(mutations, 1);
+    CHECK_EQ(tracker.in_flight(), 0u);
+
+    // Once drain returns, no new mutation can be admitted.
+    auto after_join = try_admit_background_write(tracker, [&] { return gate_open; });
+    CHECK(!static_cast<bool>(after_join));
+    CHECK_EQ(mutations, 1);
+    joiner.join();
+}
+
 int main() {
     test_background_work_policy();
+    test_background_write_admission_interleaving();
     test_frame_wait_policy();
     test_frame_turn_quit_ordering();
     test_runtime_events_and_shell_dormancy();

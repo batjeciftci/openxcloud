@@ -39,6 +39,19 @@ uint64_t fnv1a(const std::string &s) {
     return h;
 }
 
+template <typename AbortingFn>
+bool write_chunked(std::ofstream &f, const std::string &data, AbortingFn &&aborting) {
+    constexpr size_t kChunk = 64u * 1024u;
+    if (aborting()) return false;
+    for (size_t offset = 0; offset < data.size(); offset += kChunk) {
+        if (aborting()) return false;
+        const size_t count = std::min(kChunk, data.size() - offset);
+        f.write(data.data() + offset, static_cast<std::streamsize>(count));
+        if (!f) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 ArtService::ArtService(ports::ArtworkPort &artwork, std::string cache_path, size_t image_cache_bytes)
@@ -180,13 +193,9 @@ bool ArtService::write_cache_file(const std::string &text, bool require_live) {
     std::string tmp = cache_path_ + ".tmp";
     std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
     if (!f) return false;
-    f.write(text.data(), static_cast<std::streamsize>(text.size()));
+    const bool written = write_chunked(f, text, [this, require_live] { return require_live && aborting(); });
     f.close();
-    if (!f) {
-        unlink(tmp.c_str());
-        return false;
-    }
-    if (require_live && aborting()) {
+    if (!written || !f || (require_live && aborting())) {
         unlink(tmp.c_str());
         return false;
     }
@@ -461,9 +470,9 @@ void ArtService::fetch_one_image(const std::string &key, const std::string &url)
                     bool written = false;
                     std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
                     if (f) {
-                        f.write(body.data(), static_cast<std::streamsize>(body.size()));
+                        written = write_chunked(f, body, [this] { return aborting(); });
                         f.close();
-                        written = static_cast<bool>(f);
+                        written = written && static_cast<bool>(f);
                     }
                     if (written && !aborting())
                         stored = rename(tmp.c_str(), path.c_str()) == 0;
