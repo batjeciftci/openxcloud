@@ -44,13 +44,23 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   (legacy v1 has no physicality field and skips idle settle). V2 acknowledgements follow the
   official frame-id floor, retiring pending frames through the acknowledged id or the whole
   queue for a newer unknown id.
+- Video and audio packing, H.264 access-unit inspection, statistics and NDL/SS4S feeding now
+  run on a bounded single media worker instead of the DTLS/SCTP receive callback, so slow
+  sink feeds, Opus decode or frame inspection cannot stall incoming RTP, RTCP, data-channel
+  acknowledgements or input. The worker starts before tracks are created, serializes all
+  sink audio/video calls in arrival order, and bounds queues to 16 video frames/4 MiB and
+  64 audio packets/256 KiB; video overflow clears queued video, drops delta frames until a
+  keyframe and requests one through the existing rate-limited keyframe path, while audio
+  overflow drops oldest packets. Background/pause clears queued media, rejects stale
+  in-flight frames after resume and keeps the existing resume keyframe request; on-frame
+  timings now measure media-worker processing instead of the receive callback, with feed
+  timings unchanged. Controller deadzone and input value behavior are unchanged.
 - Video recovery now adds missing explicit `a=ssrc:<rtx>` lines from remote SDP
   `a=ssrc-group:FID` pairs per media section before `setRemoteDescription`, so libdatachannel
   routes incoming RTX packets to the video track; RTP recovery retries NACKs up to a bounded
   10 attempts and on watchdog expiry skips all expired missing sequences while keeping later
   buffered packets and ordering instead of clearing them. Full receiver jitter/playout
-  buffering, A/V sync and decoupling the NDL feed from the DTLS receive path remain follow-up
-  work.
+  buffering and A/V sync remain follow-up work.
 - Startup no longer blocks first Home on the gamerpic download or on an 18-title Store
   metadata prefetch. Profile refresh, catalog, consoles and avatar requests run concurrently
   where safe; catalog scopes are fetched in parallel; MSA, Xbox user, XSTS and cloud/xHome

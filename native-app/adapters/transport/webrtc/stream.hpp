@@ -29,6 +29,7 @@
 #include "core/application/control_bootstrap.hpp"
 #include "core/application/input_queue.hpp"
 #include "core/application/media_policy.hpp"
+#include "core/application/media_queue.hpp"
 #include "core/application/network_policy.hpp"
 #include "core/ports/input_port.hpp"
 #include "core/ports/session_auth_port.hpp"
@@ -153,6 +154,17 @@ private:
     void background_loop();
     void keepalive_loop();
     void input_loop();
+    using MediaQueue = application::BoundedMediaQueue<rtc::binary>;
+    using MediaJob = MediaQueue::Item;
+    void start_media_worker();
+    void stop_media_worker();
+    void media_loop();
+    application::MediaEnqueueResult enqueue_media(application::MediaKind kind, rtc::binary data,
+                                                  uint32_t rtp_ts);
+    void process_media_job(MediaJob job);
+    bool process_video_frame(const MediaJob &job);
+    void process_audio_packet(const MediaJob &job);
+    void log_media_drops_if_needed();
     void wake_input();
     InputSendDisposition send_input_bytes(InputChannel channel, const uint8_t *data, size_t size);
     void wait_cancelable(std::chrono::milliseconds d);
@@ -261,9 +273,28 @@ private:
     std::string end_detail_;
     std::atomic<int64_t> idle_kick_at_ms_{0}, idle_warned_at_ms_{0};  // steady-clock ms; 0 = no warning
     std::atomic<EndReason> end_reason_{EndReason::None};
-    std::thread background_, keepalive_thread_, input_thread_;
+    std::thread background_, keepalive_thread_, input_thread_, media_thread_;
+    // Callback enqueue takes media_mutex_; worker processing takes media_process_mutex_ so pause
+    // clearing / resume cannot race an in-flight NDL feed. set_background locks pause_mutex_ ->
+    // media_process_mutex_ -> media_mutex_ -> mutex_; worker never holds media_process_mutex_
+    // while calling request_keyframe() (which takes pause_mutex_).
+    std::mutex media_mutex_;
+    std::condition_variable media_cv_;
+    std::mutex media_process_mutex_;
+    MediaQueue media_queue_;
+    std::atomic<bool> media_stopping_{false};
+    bool media_keyframe_needed_ = false;  // guarded by media_mutex_
+    std::atomic<uint64_t> media_video_drops_{0};
+    std::atomic<uint64_t> media_audio_drops_{0};
+    std::atomic<uint64_t> media_resync_drops_{0};
+    uint64_t logged_media_video_drops_ = 0;
+    uint64_t logged_media_audio_drops_ = 0;
+    uint64_t logged_media_resync_drops_ = 0;
+    int64_t last_media_drop_log_ms_ = 0;
     mutable std::mutex stats_mutex_;
     StreamStats stats_;
+    // Per-frame/packet processing on the media worker (not the bounded DTLS receive enqueue):
+    // video_onframe covers H.264 inspection + sink feed; audio_onframe covers Opus decode/feed.
     FeedTimingCounter video_onframe_timing_;
     FeedTimingCounter audio_onframe_timing_;
     FeedTimingCounter h264_inspect_timing_;

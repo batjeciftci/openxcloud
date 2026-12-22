@@ -240,6 +240,14 @@ void Stream::set_background(bool enabled) {
         if (pause_control_.paused() == enabled) return;
         // Update recovery before opening/closing the media gate so no packet sees a mixed state.
         if (auto recovery = recovery_shared()) recovery->set_paused(enabled, steady_ms());
+        // Wait for an in-flight media worker feed to finish, clear queued media and prevent
+        // feeding while paused; paused entries cannot be replayed after resume.
+        std::lock_guard<std::mutex> process_lock(media_process_mutex_);
+        {
+            std::lock_guard<std::mutex> media_lock(media_mutex_);
+            media_queue_.set_paused(enabled);
+            media_keyframe_needed_ = false;
+        }
         {
             std::lock_guard<std::mutex> wake_lock(mutex_);
             const auto transition = pause_control_.set_background(enabled);
@@ -255,6 +263,7 @@ void Stream::set_background(bool enabled) {
                 cap_wake_.store(true, std::memory_order_release);
             }
         }
+        media_cv_.notify_all();
     }
     if (changed) {
         std::lock_guard<std::mutex> wake_lock(mutex_);
@@ -519,7 +528,8 @@ void Stream::end(EndReason why) {
 }
 
 void Stream::stop() {
-    if (running_.exchange(false)) {
+    const bool active = running_.exchange(false);
+    if (active) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
         }
@@ -528,6 +538,11 @@ void Stream::stop() {
             std::lock_guard<std::mutex> lock(input_wake_mutex_);
         }
         input_wake_cv_.notify_all();
+    }
+    // Stop the media worker before closing the peer connection so no callback can feed the sink
+    // into destroyed state and no teardown path waits on a worker blocked in pause/stop.
+    stop_media_worker();
+    if (active) {
         if (background_.joinable()) background_.join();
         if (input_thread_.joinable()) input_thread_.join();
         if (keepalive_thread_.joinable()) keepalive_thread_.join();

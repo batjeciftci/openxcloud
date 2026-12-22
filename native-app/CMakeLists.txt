@@ -103,6 +103,7 @@ add_library(xc_transport_webrtc STATIC
     adapters/transport/webrtc/rtp_recovery.cpp
     adapters/transport/webrtc/stream.cpp
     adapters/transport/webrtc/stream_input.cpp
+    adapters/transport/webrtc/stream_media.cpp
     adapters/transport/webrtc/stream_session.cpp
     adapters/transport/webrtc/stream_session_adapter.cpp)
 target_include_directories(xc_transport_webrtc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

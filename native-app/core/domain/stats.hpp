@@ -115,6 +115,7 @@ struct StreamStats {
     InputMetrics input;
     FeedTimingStats video_feed;
     FeedTimingStats audio_feed;
+    // Media worker per-frame/packet processing (not the bounded DTLS receive enqueue).
     FeedTimingStats video_onframe;
     FeedTimingStats audio_onframe;
     FeedTimingStats h264_inspect;
