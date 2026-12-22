@@ -1,6 +1,7 @@
 // HTTP port: wire-neutral request/response over the protocol adapter.
 #pragma once
 
+#include <functional>
 #include <map>
 #include <string>
 
@@ -15,6 +16,7 @@ struct HttpRequest {
     std::string url;
     HttpHeaders headers;
     std::string body;
+    std::function<bool()> cancelled;  // optional abort predicate polled by the HTTP adapter
 };
 
 struct HttpResponse {

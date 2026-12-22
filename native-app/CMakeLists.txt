@@ -49,6 +49,7 @@ endif ()
 
 # ---- core ring: pure C++17, platform-agnostic, no third-party headers -------------------------
 add_library(xc_core STATIC
+    core/application/background_policy.cpp
     core/application/catalog_use_case.cpp
     core/application/diagnostics_redaction.cpp
     core/application/startup_cache.cpp
@@ -101,6 +102,7 @@ add_library(xc_transport_webrtc STATIC
     adapters/transport/webrtc/audio_decoder.cpp
     adapters/transport/webrtc/input_transport.cpp
     adapters/transport/webrtc/rtp_recovery.cpp
+    adapters/transport/webrtc/session_teardown.cpp
     adapters/transport/webrtc/stream.cpp
     adapters/transport/webrtc/stream_input.cpp
     adapters/transport/webrtc/stream_media.cpp

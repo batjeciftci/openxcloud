@@ -51,6 +51,7 @@ ArtService::~ArtService() { stop(); }
 
 void ArtService::start() {
     if (running_.exchange(true)) return;
+    artwork_.set_cancel_check([this] { return suspended_.load(std::memory_order_acquire); });
     for (int i = 0; i < 3; i++) threads_.emplace_back([this] { loop(); });
 }
 
@@ -61,6 +62,27 @@ void ArtService::stop() {
             if (t.joinable()) t.join();
         threads_.clear();
     }
+    artwork_.set_cancel_check({});
+}
+
+void ArtService::suspend() {
+    suspended_.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto &pid : meta_queue_)
+            if (cache_.count(pid) == 0) attempted_meta_.erase(pid);
+        meta_queue_.clear();
+        for (const auto &item : image_queue_) requested_images_.erase(item.first);
+        image_queue_.clear();
+        for (const auto &result : image_results_) requested_images_.erase(result.key);
+        image_results_.clear();
+    }
+    cv_.notify_all();
+}
+
+void ArtService::resume() {
+    suspended_.store(false, std::memory_order_release);
+    cv_.notify_all();
 }
 
 void ArtService::load_cache() {
@@ -125,6 +147,7 @@ void ArtService::save_cache_locked() {
 
 void ArtService::request_meta(const std::vector<std::string> &product_ids) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (suspended_.load(std::memory_order_acquire)) return;
     for (const auto &pid : product_ids) {
         if (pid.empty() || attempted_meta_.count(pid)) continue;
         attempted_meta_.insert(pid);
@@ -137,6 +160,7 @@ void ArtService::request_image(const std::string &key, const std::string &url) {
     if (key.empty() || url.empty()) return;
     {
         std::lock_guard<std::mutex> lock(mutex_);
+        if (suspended_.load(std::memory_order_acquire)) return;
         if (!requested_images_.insert(key).second) return;
         image_queue_.emplace_back(key, url);
     }
@@ -201,8 +225,16 @@ void ArtService::loop() {
         bool have_image = false;
         {
             std::unique_lock<std::mutex> lock(mutex_);
-            cv_.wait_for(lock, 200ms, [this] { return !running_ || !image_queue_.empty() || !meta_queue_.empty(); });
+            if (suspended_.load(std::memory_order_acquire)) {
+                cv_.wait(lock, [this] { return !running_ || !suspended_.load(std::memory_order_acquire); });
+                if (!running_) break;
+            }
+            cv_.wait_for(lock, 200ms, [this] {
+                return !running_ || suspended_.load(std::memory_order_acquire) || !image_queue_.empty() ||
+                       !meta_queue_.empty();
+            });
             if (!running_) break;
+            if (suspended_.load(std::memory_order_acquire)) continue;
             if (!image_queue_.empty()) {
                 image = image_queue_.front();
                 image_queue_.pop_front();
@@ -219,10 +251,12 @@ void ArtService::loop() {
         } else if (!meta_batch.empty()) {
             fetch_meta_batch(meta_batch);
         }
+        if (suspended_.load(std::memory_order_acquire)) continue;
         auto now = std::chrono::steady_clock::now();
         if (now - last_save > 30s) {
             std::lock_guard<std::mutex> lock(mutex_);
-            if (cache_dirty_ && cache_loaded_) save_cache_locked();
+            if (!suspended_.load(std::memory_order_acquire) && cache_dirty_ && cache_loaded_)
+                save_cache_locked();
             last_save = now;
         }
     }
@@ -250,9 +284,20 @@ std::vector<MetaUpdate> ArtService::fetch_meta_for(const std::vector<std::string
 }
 
 void ArtService::fetch_meta_batch(const std::vector<std::string> &ids) {
+    if (suspended_.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        for (const auto &id : ids)
+            if (cache_.count(id) == 0) attempted_meta_.erase(id);
+        return;
+    }
     auto updates = fetch_meta_for(ids);
-    if (updates.empty()) return;
     std::lock_guard<std::mutex> lock(mutex_);
+    if (suspended_.load(std::memory_order_acquire)) {
+        for (const auto &id : ids)
+            if (cache_.count(id) == 0) attempted_meta_.erase(id);
+        return;
+    }
+    if (updates.empty()) return;
     for (const auto &u : updates) {
         cache_[u.product_id] = u.meta;
         cache_dirty_ = true;
@@ -267,6 +312,7 @@ std::string ArtService::image_path(const std::string &key, const std::string &ur
 }
 
 void ArtService::prune_images() {
+    if (suspended_.load(std::memory_order_acquire)) return;
     auto now = std::chrono::steady_clock::now();
     if (now - last_prune_ < std::chrono::seconds(20)) return;
     last_prune_ = now;
@@ -300,6 +346,14 @@ void ArtService::prune_images() {
 }
 
 void ArtService::fetch_one_image(const std::string &key, const std::string &url) {
+    const auto drop = [&] {
+        std::lock_guard<std::mutex> lock(mutex_);
+        requested_images_.erase(key);
+    };
+    if (suspended_.load(std::memory_order_acquire)) {
+        drop();
+        return;
+    }
     ImageResult out;
     out.key = key;
     std::string path = image_path(key, url);
@@ -313,8 +367,16 @@ void ArtService::fetch_one_image(const std::string &key, const std::string &url)
             if (!body.empty()) LOGD("art", "Image %s from disk cache (%zu bytes)", key.c_str(), body.size());
         }
     }
+    if (suspended_.load(std::memory_order_acquire)) {
+        drop();
+        return;
+    }
     if (body.empty()) {
         auto fetched = artwork_.fetch_image(key, url);
+        if (suspended_.load(std::memory_order_acquire)) {
+            drop();
+            return;
+        }
         if (fetched && fetched->ok && !fetched->bytes.empty()) {
             body = std::move(fetched->bytes);
             LOGD("art", "Image %s downloaded (%zu bytes)", key.c_str(), body.size());
@@ -336,6 +398,10 @@ void ArtService::fetch_one_image(const std::string &key, const std::string &url)
     out.ok = !body.empty();
     out.bytes = std::move(body);
     std::lock_guard<std::mutex> lock(mutex_);
+    if (suspended_.load(std::memory_order_acquire)) {
+        requested_images_.erase(key);
+        return;
+    }
     if (image_results_.size() >= 64) {
         requested_images_.erase(image_results_.front().key);
         image_results_.erase(image_results_.begin());

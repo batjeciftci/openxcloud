@@ -43,6 +43,7 @@ Result<std::vector<ports::ArtworkMeta>> XboxArtworkClient::fetch_meta(const std:
     request.method = "GET";
     request.url = url;
     request.headers["Accept"] = "application/json";
+    request.cancelled = cancel_check_;
     auto r = http_.send(request);
     if (!r || !r->ok()) {
         LOGD("art", "Store metadata batch failed (%ld)", r ? r->status : 0);
@@ -80,6 +81,7 @@ Result<ports::ImageBytes> XboxArtworkClient::fetch_image(const std::string &, co
     request.method = "GET";
     request.url = url;
     request.headers["Accept"] = "image/*";
+    request.cancelled = cancel_check_;
     auto r = http_.send(request);
     if (!r) return Result<ports::ImageBytes>::failure(r.error());
     ports::ImageBytes image;

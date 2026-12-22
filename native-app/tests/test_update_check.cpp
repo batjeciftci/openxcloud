@@ -9,6 +9,7 @@
 #include "adapters/protocol/update/homebrew_manifest.hpp"
 #include "adapters/storage/file/settings_store.hpp"
 #include "adapters/ui/sdl/i18n.hpp"
+#include "core/application/background_policy.hpp"
 #include "core/application/settings.hpp"
 #include "core/application/toast.hpp"
 #include "core/application/update_check.hpp"
@@ -199,6 +200,33 @@ static void test_auto_check_gate() {
     auto active_session = gate;
     active_session.active_session = true;
     CHECK(!should_start_auto_update_check(active_session));
+}
+
+static void test_manual_update_gate() {
+    using namespace application;
+    UpdateCheckGate gate;
+    CHECK(!update_check_blocked_during_session(gate));
+    CHECK(should_start_manual_update_check(gate));
+
+    auto in_flight = gate;
+    in_flight.check_in_flight = true;
+    CHECK(!should_start_manual_update_check(in_flight));
+    CHECK(!update_check_blocked_during_session(in_flight));
+
+    auto streaming = gate;
+    streaming.active_session = true;
+    CHECK(update_check_blocked_during_session(streaming));
+    CHECK(!should_start_manual_update_check(streaming));
+
+    auto busy = gate;
+    busy.streaming_or_busy = true;
+    CHECK(update_check_blocked_during_session(busy));
+    CHECK(!should_start_manual_update_check(busy));
+
+    auto hidden = gate;
+    hidden.app_backgrounded = true;
+    CHECK(update_check_blocked_during_session(hidden));
+    CHECK(!should_start_manual_update_check(hidden));
 }
 
 static void test_toast_queue() {
@@ -465,6 +493,7 @@ static void test_update_translations() {
         "Update through Homebrew Channel on your TV instead.",
         "Open release page",
         "Update {version} available",
+        "Update checks are unavailable during a game session.",
     };
     static const char *const codes[] = {"en-US", "nl-NL", "tr-TR", "fr-FR", "de-DE",
                                         "es-ES", "it-IT", "pt-PT", "pl-PL", "ru-RU"};
@@ -488,6 +517,7 @@ int main() {
     test_version_parsing_and_compare();
     test_update_decisions_and_port_mapping();
     test_auto_check_gate();
+    test_manual_update_gate();
     test_toast_queue();
     test_homebrew_manifest_fixtures();
     test_settings_backward_compat();

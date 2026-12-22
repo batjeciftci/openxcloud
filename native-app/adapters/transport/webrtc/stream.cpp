@@ -624,31 +624,27 @@ void Stream::stop() {
             }
         }
         if (!session_path_.empty()) {
-            const std::string url = resolve_session_url(base_, session_path_, transfer_uri_, "");
-            const Headers h = gssv_headers();
-            const bool home = home_mode_;
+            SessionDeleteRequest request;
+            request.url = resolve_session_url(base_, session_path_, transfer_uri_, "");
+            request.headers = gssv_headers();
+            request.home = home_mode_;
             session_path_.clear();
-            try {
-                std::thread([url, h, home] {
-                    try {
-                        http::RequestOptions options;
-                        options.timeout_ms = 5000;
-                        options.connect_timeout_ms = 3000;
-                        Response r = http::request("DELETE", url, h, {}, options);
-                        LOGI("stream", "%s session deleted -> %ld", home ? "Remote Play" : "Cloud", r.status);
-                    } catch (const std::exception &e) {
-                        LOGW("stream", "Session delete failed: %s", e.what());
-                    }
-                }).detach();
-            } catch (const std::exception &e) {
-                LOGW("stream", "Session delete spawn failed: %s", e.what());
-            }
+            std::lock_guard<std::mutex> lock(mutex_);
+            pending_session_delete_ = std::move(request);
         }
     }
     if (auth_pinned_) {
         auth_pinned_ = false;
         auth_.end_session();
     }
+}
+
+std::optional<SessionDeleteRequest> Stream::take_session_delete() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!pending_session_delete_) return std::nullopt;
+    SessionDeleteRequest request = std::move(*pending_session_delete_);
+    pending_session_delete_.reset();
+    return request;
 }
 
 }  // namespace xs

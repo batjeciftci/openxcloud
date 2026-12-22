@@ -271,10 +271,15 @@ static void test_art_visibility() {
     changes([](ViewState &v) { v.ui_height = 720; });
 
     const std::set<std::string> visible = {"P1|t", "P2|h"};
-    CHECK(decoded_upload_wanted("P1|t", false, visible));
-    CHECK(!decoded_upload_wanted("P1|t", true, visible));
-    CHECK(!decoded_upload_wanted("P9|t", false, visible));
-    CHECK(!decoded_upload_wanted("P1|t", false, {}));
+    CHECK(decoded_upload_wanted("P1|t", false, visible, true));
+    CHECK(!decoded_upload_wanted("P1|t", true, visible, true));
+    CHECK(!decoded_upload_wanted("P9|t", false, visible, true));
+    CHECK(!decoded_upload_wanted("P1|t", false, {}, true));
+    CHECK(!decoded_upload_wanted("P1|t", false, visible, false));  // suspended during gameplay/PiP
+    CHECK(art_decode_allowed(true, false));
+    CHECK(!art_decode_allowed(false, false));
+    CHECK(!art_decode_allowed(true, true));
+    CHECK(!art_decode_allowed(false, true));
 
     CHECK(should_refilter_library(true, true));
     CHECK(!should_refilter_library(false, true));

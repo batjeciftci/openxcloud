@@ -8,6 +8,7 @@
 #include <cstring>
 #include <fstream>
 #include <set>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -265,6 +266,54 @@ std::set<std::string> drain_meta_updates(ArtService &service) {
     return ids;
 }
 
+class SuspendingArtworkPort : public ports::ArtworkPort {
+public:
+    mutable std::mutex mutex;
+    std::condition_variable cv;
+    bool block_meta = false;
+    int meta_calls = 0;
+    int active_meta = 0;
+    int image_calls = 0;
+    bool cancel_observed = false;
+    CancelCheck cancel;
+
+    void set_cancel_check(CancelCheck cancelled) override {
+        std::lock_guard<std::mutex> lock(mutex);
+        cancel = std::move(cancelled);
+    }
+
+    Result<std::vector<ports::ArtworkMeta>> fetch_meta(const std::vector<ProductId> &ids) override {
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            meta_calls++;
+            active_meta++;
+            cv.notify_all();
+            if (block_meta) cv.wait(lock, [this] { return !block_meta; });
+            if (cancel && cancel()) cancel_observed = true;
+            active_meta--;
+            cv.notify_all();
+        }
+        std::vector<ports::ArtworkMeta> out;
+        for (const auto &id : ids)
+            out.push_back({id, "Name " + id, "https://tile.example/" + id, "https://hero.example/" + id});
+        return out;
+    }
+
+    Result<ports::ImageBytes> fetch_image(const std::string &, const std::string &) override {
+        std::lock_guard<std::mutex> lock(mutex);
+        image_calls++;
+        return ports::ImageBytes{"image", true};
+    }
+
+    void release_meta_block() {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            block_meta = false;
+        }
+        cv.notify_all();
+    }
+};
+
 void test_lazy_art_service() {
     char dir_template[] = "/tmp/xc-startup-art-XXXXXX";
     char *dir = mkdtemp(dir_template);
@@ -358,12 +407,101 @@ void test_lazy_art_service() {
     rmdir(base.c_str());
 }
 
+void test_art_service_suspend_resume() {
+    char dir_template[] = "/tmp/xc-suspend-art-XXXXXX";
+    char *dir = mkdtemp(dir_template);
+    CHECK(dir != nullptr);
+    if (!dir) return;
+    const std::string base(dir);
+    const std::string cache_path = base + "/titles.json";
+    {
+        std::ofstream f(cache_path, std::ios::binary | std::ios::trunc);
+        f << "{\"CACHED\":{\"n\":\"Cached Name\",\"t\":\"https://tile.example/cached\",\"h\":\"\"}}";
+    }
+
+    SuspendingArtworkPort port;
+    ArtService service(port, cache_path);
+    service.start();
+    CHECK(wait_until([&] { return service.has_meta("CACHED"); }));
+    drain_meta_updates(service);
+
+    std::vector<std::string> ids;
+    for (int i = 0; i < 40; i++) ids.push_back("M" + std::to_string(i));
+    {
+        std::lock_guard<std::mutex> lock(port.mutex);
+        port.block_meta = true;
+    }
+    // 3 workers saturate on 12-id batches (36 ids); 4 ids remain queued for later workers.
+    service.request_meta(ids);
+    {
+        std::unique_lock<std::mutex> lock(port.mutex);
+        CHECK(port.cv.wait_for(lock, std::chrono::seconds(2), [&] { return port.active_meta >= 3; }));
+    }
+    service.request_image("K1", "https://img.example/1");
+
+    service.suspend();
+    CHECK(service.suspended());
+    // Requests issued while suspended are dropped instead of queuing network work.
+    service.request_meta({"E"});
+    service.request_image("K2", "https://img.example/2");
+    port.release_meta_block();
+    {
+        std::unique_lock<std::mutex> lock(port.mutex);
+        CHECK(port.cv.wait_for(lock, std::chrono::seconds(2), [&] { return port.active_meta == 0; }));
+    }
+    // Stop joins the workers so we can assert no in-flight result was cached/published.
+    service.stop();
+    CHECK(port.cancel_observed);
+    CHECK(!service.has_meta("M0"));
+    CHECK(!service.has_meta("M39"));
+    CHECK(!service.has_meta("E"));
+    CHECK(service.take_meta_updates().empty());
+    CHECK(service.take_image_results().empty());
+    CHECK_EQ(port.image_calls, 0);
+    {
+        std::ifstream f(cache_path, std::ios::binary);
+        std::stringstream ss;
+        ss << f.rdbuf();
+        CHECK(ss.str().find("\"M0\"") == std::string::npos);
+    }
+
+    // Resume/restart clears the suspend gate and restores requestability of dropped keys.
+    service.start();
+    service.resume();
+    CHECK(!service.suspended());
+    service.request_meta(ids);
+    std::set<std::string> got;
+    CHECK(wait_until([&] {
+        for (const auto &id : drain_meta_updates(service)) got.insert(id);
+        return got.size() == ids.size();
+    }));
+    CHECK_EQ(got.count("E"), size_t{0});
+    service.request_image("K3", "https://img.example/3");
+    bool image_ok = false;
+    bool stale_k2 = false;
+    CHECK(wait_until([&] {
+        for (const auto &result : service.take_image_results()) {
+            if (result.key == "K2") stale_k2 = true;
+            if (result.key == "K3" && result.ok) image_ok = true;
+        }
+        return image_ok;
+    }));
+    CHECK(!stale_k2);
+    CHECK_EQ(port.image_calls, 1);
+    service.stop();
+
+    unlink(cache_path.c_str());
+    unlink((cache_path + ".tmp").c_str());
+    rmdir(base.c_str());
+}
+
 }  // namespace
 
 int main() {
     test_startup_decisions();
     test_store_roundtrip_versioning_privacy();
     test_lazy_art_service();
+    test_art_service_suspend_resume();
     if (g_fail) {
         fprintf(stderr, "%d checks, %d failures\n", g_checks, g_fail);
         return 1;

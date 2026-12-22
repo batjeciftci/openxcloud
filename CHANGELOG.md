@@ -169,6 +169,13 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Fixed
 
+- Background shell work now pauses while a cloud/Remote Play session or PiP is active:
+  startup refresh and avatar downloads, art metadata/image fetches, cache writes/pruning and
+  art decoding stop or are cancelled, pending art queues are cleared and stale decoded results
+  are dropped. Nonessential refresh resumes after the session is fully inactive and a shell
+  screen is visible again; manual Check for updates is refused during an active session, and
+  the session DELETE request runs on a tracked teardown worker that is quiesced before the next
+  session instead of a detached thread that could overlap gameplay.
 - Quitting from the in-stream menu now closes the app immediately instead of leaving the
   stream dormant and the app unresponsive. A quit confirmed by controller, remote, pointer or
   virtual input is checked before the main loop waits and after input and frame processing,

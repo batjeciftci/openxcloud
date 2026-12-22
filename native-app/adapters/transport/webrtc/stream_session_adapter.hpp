@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "adapters/transport/webrtc/session_teardown.hpp"
 #include "adapters/transport/webrtc/stream.hpp"
 #include "core/ports/media_ports.hpp"
 #include "core/ports/session_auth_port.hpp"
@@ -23,8 +24,7 @@ class StreamSessionAdapter : public ports::SessionPort,
 public:
     using StreamObserver = std::function<void(Stream *)>;
 
-    StreamSessionAdapter(ports::SessionAuthPort &auth, MediaSink &sink)
-        : auth_(auth), sink_(sink) {}
+    StreamSessionAdapter(ports::SessionAuthPort &auth, MediaSink &sink);
     ~StreamSessionAdapter() override;
 
     void set_options(StreamOptions options) { options_ = std::move(options); }
@@ -61,6 +61,7 @@ private:
     ports::SessionAuthPort &auth_;
     MediaSink &sink_;
     StreamOptions options_;
+    SessionTeardown teardown_;
     std::unique_ptr<Stream> stream_;
     StreamObserver observer_;
     Session session_;

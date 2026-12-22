@@ -47,6 +47,11 @@ public:
 
     void start();
     void stop();
+    // Active-session gate: suspends worker HTTP/disk work and clears pending requests. Queued
+    // keys become requestable again after resume(); cached metadata and textures are preserved.
+    void suspend();
+    void resume();
+    bool suspended() const { return suspended_.load(std::memory_order_acquire); }
 
     // Queue metadata lookups for visible/new product ids (deduplicated, persisted to cache_path).
     void request_meta(const std::vector<std::string> &product_ids);
@@ -84,6 +89,7 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable cv_;
     std::atomic<bool> running_{false};
+    std::atomic<bool> suspended_{false};
     std::vector<std::thread> threads_;
 
     std::map<std::string, TitleMeta> cache_;

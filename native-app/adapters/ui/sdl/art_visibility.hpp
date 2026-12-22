@@ -68,10 +68,15 @@ inline uint64_t view_fingerprint(const ViewState &v) {
     return h & ~kLibraryDirtyFlag;
 }
 
-// Drop decoded uploads that are stale, no longer needed, or already resident.
+// Decode worker gate: stopped workers drain/exit; active-session suspension blocks decoding.
+inline bool art_decode_allowed(bool background_allowed, bool stopped) {
+    return background_allowed && !stopped;
+}
+
+// Drop decoded uploads that are stale, no longer needed, already resident or gate-blocked.
 inline bool decoded_upload_wanted(const std::string &key, bool have_texture,
-                                  const std::set<std::string> &visible_keys) {
-    return !have_texture && visible_keys.count(key) != 0;
+                                  const std::set<std::string> &visible_keys, bool background_allowed) {
+    return background_allowed && !have_texture && visible_keys.count(key) != 0;
 }
 
 // Metadata name updates require refiltering Library only while it is the active screen;

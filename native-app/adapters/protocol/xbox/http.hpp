@@ -52,6 +52,19 @@ struct RequestOptions {
     std::function<bool()> cancelled;      // optional abort predicate polled by libcurl
 };
 
+// Installs a thread-scoped abort predicate for HTTP issued on this thread (auth/catalog/profile
+// background work). Nested scopes restore the previous predicate when they leave scope.
+class CancelScope {
+public:
+    explicit CancelScope(std::function<bool()> cancelled);
+    ~CancelScope();
+    CancelScope(const CancelScope &) = delete;
+    CancelScope &operator=(const CancelScope &) = delete;
+
+private:
+    std::function<bool()> previous_;
+};
+
 void global_init();
 void set_ca_bundle(const std::string &path);  // empty = curl's default
 

@@ -9,7 +9,9 @@
 namespace xs {
 
 Result<ports::HttpResponse> CurlHttpClient::send(const ports::HttpRequest &request) {
-    Response raw = http::request(request.method, request.url, request.headers, request.body);
+    http::RequestOptions options;
+    options.cancelled = request.cancelled;
+    Response raw = http::request(request.method, request.url, request.headers, request.body, options);
     if (raw.status == 0 && !raw.error.empty())
         return Result<ports::HttpResponse>::failure({"http.transport", "http.transport"});
     return ports::HttpResponse{raw.status, raw.body, raw.error};
@@ -66,9 +68,22 @@ CURL *thread_curl() {
     return cached.reset();
 }
 
+struct ActiveCancel {
+    const std::function<bool()> *option = nullptr;
+    const std::function<bool()> *thread = nullptr;
+};
+
+std::function<bool()> &thread_cancel() {
+    static thread_local std::function<bool()> cancelled;
+    return cancelled;
+}
+
 int progress_cb(void *userdata, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
-    const auto *options = static_cast<const RequestOptions *>(userdata);
-    return options && options->cancelled && options->cancelled() ? 1 : 0;
+    const auto *active = static_cast<const ActiveCancel *>(userdata);
+    if (!active) return 0;
+    if (active->option && *active->option && (*active->option)()) return 1;
+    if (active->thread && *active->thread && (*active->thread)()) return 1;
+    return 0;
 }
 
 std::string urlencode(CURL *curl, const std::string &s) {
@@ -79,6 +94,12 @@ std::string urlencode(CURL *curl, const std::string &s) {
 }
 
 }  // namespace
+
+CancelScope::CancelScope(std::function<bool()> cancelled) : previous_(std::move(thread_cancel())) {
+    thread_cancel() = std::move(cancelled);
+}
+
+CancelScope::~CancelScope() { thread_cancel() = std::move(previous_); }
 
 void global_init() { curl_global_init(CURL_GLOBAL_DEFAULT); }
 
@@ -116,10 +137,13 @@ Response request(const std::string &method, const std::string &url, const Header
     if (options.connect_timeout_ms > 0)
         curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, options.connect_timeout_ms);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
-    if (options.cancelled) {
+    ActiveCancel active_cancel;
+    active_cancel.option = &options.cancelled;
+    active_cancel.thread = &thread_cancel();
+    if (options.cancelled || thread_cancel()) {
         curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
         curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, progress_cb);
-        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &options);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &active_cancel);
     }
     if (!g_ca_bundle.empty()) curl_easy_setopt(curl, CURLOPT_CAINFO, g_ca_bundle.c_str());
 
