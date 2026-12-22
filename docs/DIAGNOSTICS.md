@@ -148,10 +148,13 @@ further actions and ends the active stream/busy job; `resume` clears the latch.
 
 Steps: `wait_screen` (optional `modal` or `no_modal`), `wait_state`, `wait_idle`, `act`,
 `expect`, `log_contains`, `log_absent`, `sleep`, `marker`, `screenshot`, `checkpoint`.
-Checkpoints write `state.json`, `logs.json`, `screenshot.png` and `screenshot.json` under
-`<out-dir>/checkpoints/<label>/` (default `.local/diagnostics/<scenario>/`), or
-`screenshot-error.txt` when capture is refused. Labels are sanitized and path traversal is
-rejected. On failure the tool writes `error.json` and sends `panic` unless
+In full screenshot mode checkpoints write `state.json`, `logs.json`, `screenshot.png` and
+`screenshot.json` under `<out-dir>/checkpoints/<label>/` (default
+`.local/diagnostics/<scenario>/`), or `screenshot-error.txt` when capture is refused or
+times out after retries. In assertion-only mode (`--no-screenshots`/`--assert-only`)
+checkpoints write only `state.json` and `logs.json` and never request a screenshot, so no
+screenshot artifacts or `screenshot-error.txt` are produced. Labels are sanitized and path
+traversal is rejected. On failure the tool writes `error.json` and sends `panic` unless
 `"panic_on_fail": false`. Scenario top-level fields may also include `description`, `live`,
 `live_reason` and `tags`; `live: true` marks scenarios that need external services and the
 Beanjar harness skips them for `--all`.
@@ -198,8 +201,9 @@ fail `log_absent`; pass an explicit `since` (including `0`) to inspect older ent
 - `log_absent` needs at least one of `grep`, `level` or `tag` and is checked immediately;
   it fails with the matching sequence numbers/levels/tags/messages.
 - Both paginate the ring (up to 200 records per query) so assertions see more than one page.
-- Checkpoint and screenshot requests retry up to three times on a bridge timeout before
-  recording `screenshot-error.txt`; explicit capture refusals fail immediately.
+- Full-mode checkpoint and screenshot requests retry up to three times on a bridge timeout
+  before recording `screenshot-error.txt`; explicit capture refusals fail immediately.
+  Assertion-only mode sends no screenshot requests and records no `screenshot-error.txt`.
 - Scenario runs default to full evidence with screenshots. Pass `--no-screenshots`
   (`--assert-only`) to skip checkpoint/screenshot capture, base64 transfer and BMP-to-PNG
   conversion: checkpoints still wait idle and write `state.json`/`logs.json`, assertions and
@@ -249,7 +253,8 @@ tools/e2e-beanjar.sh smoke
 ```
 
 Commands: `run` (default), `up [FIRMWARE]`, `build`, `install`, `enable-debug`,
-`disable-debug`, `launch`, `status`, `down`, `smoke`. Options: `--fast`, `--scenario FILE`
+`disable-debug`, `launch`, `status`, `down`, `smoke` (implies `--smoke --fast`).
+Options: `--fast`, `--scenario FILE`
 (repeatable; path or file name under `tools/diagnostics/scenarios/`), `--all`, `--smoke`,
 `--include-live`, `--ipk PATH`, `--build`, `--no-install`, `--screenshots`,
 `--no-screenshots`/`--assert-only`, `--keep-debug`, `--keep-vm` (default), `--stop-vm`,
@@ -280,10 +285,12 @@ Behavior:
   settings.
 - **Scenarios**: `--all` runs every deterministic scenario in
   `tools/diagnostics/scenarios/` sorted by path and skips scenarios marked `"live": true`.
-  `smoke`/`--smoke` runs `app-sweep.json`. Explicit `--scenario streaming-menu` (or
-  `--all --include-live`) opts into live scenarios. Every scenario is validated on the host
-  before touching the VM. A failed scenario keeps its artifacts, sends `resume` so later
-  scenarios can still run, and makes the harness exit nonzero.
+  `smoke`/`--smoke` runs `app-sweep.json` and implies `--fast` plus assertion-only scenarios
+  (add `--screenshots` for full evidence); it therefore requires a running VM and installed
+  app. Explicit `--scenario streaming-menu` (or `--all --include-live`) opts into live
+  scenarios. Every scenario is validated on the host before touching the VM. A failed
+  scenario keeps its artifacts, sends `resume` so later scenarios can still run, and makes the
+  harness exit nonzero.
 - **Artifacts**: `.local/e2e/<run>/` contains `run.json` (container, IPK, timings, per-scenario
   exit codes), `final-state.json`, `final-logs.json` and (full mode only)
   `final-screenshot.png`, `relay.out` (relay/guest-shell stderr), `scenarios/<name>.log` plus

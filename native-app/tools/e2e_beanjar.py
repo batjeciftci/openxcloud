@@ -298,6 +298,13 @@ def validate_member_name(name):
     return "/".join(parts)
 
 
+def validate_tar_member(member):
+    name = validate_member_name(member.name)
+    if member.issym() or member.islnk():
+        raise ValueError(f"archive link member is not allowed: {member.name!r}")
+    return name
+
+
 def read_ar_members(data):
     if not data.startswith(b"!<arch>\n"):
         raise ValueError("not an ar/IPK archive")
@@ -334,7 +341,7 @@ def verify_preview_ipk(path):
         with tarfile.open(fileobj=io.BytesIO(members["control.tar.gz"]), mode="r:gz") as tar:
             control_member = None
             for member in tar.getmembers():
-                name = validate_member_name(member.name)
+                name = validate_tar_member(member)
                 if member.isfile() and name == "control" and control_member is None:
                     control_member = member
             if control_member is None:
@@ -359,7 +366,7 @@ def verify_preview_ipk(path):
             app_roots = set()
             package_roots = set()
             for member in tar.getmembers():
-                name = validate_member_name(member.name)
+                name = validate_tar_member(member)
                 parts = name.split("/")
                 if len(parts) >= 4 and parts[0] == "usr" and parts[1] == "palm":
                     if parts[2] == "applications":

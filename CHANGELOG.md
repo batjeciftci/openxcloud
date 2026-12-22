@@ -42,10 +42,11 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   limit, log assertions baseline at scenario start, lease-busy failures do not disturb another
   worker, and IPK installs verify preview-only package metadata before any VM call. Scenario
   `--no-screenshots`/`--assert-only` skips screenshot capture/transfer while keeping
-  state/log assertions and failure evidence; `--fast` uses it by default and `--screenshots`
-  opts back into full evidence. The guest relay works with Python 2.7 (webOS 4) and Python 3,
-  uses a unique per-run host socket directory, retries transient screenshot timeouts, rejects
-  traversal tar members, and `tools/containers.sh tv up` recovers a stopped `tv1` in a running
+  state/log assertions and failure evidence; `--fast` and `smoke`/`--smoke` use it by default
+  and `--screenshots` opts back into full evidence. The guest relay works with Python 2.7
+  (webOS 4) and Python 3, uses a unique per-run host socket directory, retries transient
+  screenshot timeouts, rejects traversal and link tar members, and `tools/containers.sh tv up`
+  recovers a stopped `tv1` in a running
   container. Live streaming scenarios are opt-in and matchmaking/game UI remains external.
 
 ### Changed

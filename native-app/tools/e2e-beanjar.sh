@@ -56,13 +56,13 @@ Commands (default: run):
   launch          Close and relaunch the preview app, wait for its guest diagnostics socket
   status          Print container, VM, app, debug marker and guest socket readiness
   down            Stop and remove the TV container (VM state under XC_TV_STATE is preserved)
-  smoke           Shortcut for run --smoke
+  smoke           Shortcut for run --smoke --fast (assertion-only app-sweep; add --screenshots for full)
 
 Options:
   --fast              Reuse running VM and installed app; skip VM boot, IPK build and install
   --scenario FILE     Scenario JSON path or file name under tools/diagnostics/scenarios (repeatable)
   --all               Run every deterministic scenario (skips scenarios marked "live": true)
-  --smoke             Run the fast read-only app-sweep scenario
+  --smoke             Run the fast read-only app-sweep scenario (implies --fast/assertion-only)
   --include-live      With --all, also run scenarios marked "live": true (external services)
   --ipk PATH          Preview IPK under native-app/dist to install
   --build             Build the preview IPK before installing
@@ -109,6 +109,9 @@ done
 if [[ $command == smoke ]]; then
     command=run
     smoke=1
+fi
+if (( smoke )); then
+    fast=1
 fi
 [[ $ready_timeout =~ ^[0-9]+$ ]] && (( ready_timeout > 0 )) || die "--ready-timeout must be a positive integer"
 if [[ $command != run ]] && ((${#scenario_args[@]} > 0)); then

@@ -53,7 +53,7 @@ def process_alive(pid):
 
 
 def make_ipk(path, app_id, title, version="0.3.2", appinfo_value=None, packageinfo_value=None,
-             extra_members=None):
+             extra_members=None, extra_links=None):
     data = io.BytesIO()
     with tarfile.open(fileobj=data, mode="w") as tar:
         def add_file(name, content):
@@ -78,6 +78,11 @@ def make_ipk(path, app_id, title, version="0.3.2", appinfo_value=None, packagein
         tar.addfile(conf)
         for extra in extra_members or []:
             add_file(extra, b"unexpected")
+        for kind, name, target in extra_links or []:
+            info = tarfile.TarInfo(name)
+            info.type = tarfile.SYMTYPE if kind == "sym" else tarfile.LNKTYPE
+            info.linkname = target
+            tar.addfile(info)
     data_tar = gzip.compress(data.getvalue())
     control = io.BytesIO()
     with tarfile.open(fileobj=control, mode="w") as tar:
@@ -312,6 +317,26 @@ esac
         )
         check(r.returncode == 2 and "unsafe tar member path" in r.stderr
               and "Traceback" not in r.stderr, f"absolute tar path error: {r.returncode} {r.stderr}")
+        symlink_ipk = tmpdir / "symlink.ipk"
+        make_ipk(symlink_ipk, "io.github.batjeciftci.openxcloud.preview", "OpenXCloud Preview",
+                 extra_links=[("sym", "usr/palm/applications/io.github.batjeciftci.openxcloud.preview/conf/tokens.json",
+                               "/etc/passwd")])
+        r = subprocess.run(
+            [sys.executable, str(HELPER), "verify-ipk", str(symlink_ipk)],
+            cwd=str(NATIVE_APP), capture_output=True, text=True,
+        )
+        check(r.returncode == 2 and "archive link member is not allowed" in r.stderr
+              and "Traceback" not in r.stderr, f"symlink member error: {r.returncode} {r.stderr}")
+        hardlink_ipk = tmpdir / "hardlink.ipk"
+        make_ipk(hardlink_ipk, "io.github.batjeciftci.openxcloud.preview", "OpenXCloud Preview",
+                 extra_links=[("hard", "usr/palm/applications/io.github.batjeciftci.openxcloud.preview/conf/hard",
+                               "usr/palm/applications/io.github.batjeciftci.openxcloud/appinfo.json")])
+        r = subprocess.run(
+            [sys.executable, str(HELPER), "verify-ipk", str(hardlink_ipk)],
+            cwd=str(NATIVE_APP), capture_output=True, text=True,
+        )
+        check(r.returncode == 2 and "archive link member is not allowed" in r.stderr
+              and "Traceback" not in r.stderr, f"hardlink member error: {r.returncode} {r.stderr}")
 
         # Harness install must reject a release IPK before starting a VM or invoking podman.
         dist_dir = NATIVE_APP / "dist"
@@ -349,6 +374,108 @@ esac
             shutil.rmtree(dist_tmp, ignore_errors=True)
             if not dist_existed and dist_dir.is_dir() and not any(dist_dir.iterdir()):
                 dist_dir.rmdir()
+
+        # --smoke implies fast/assertion-only; --screenshots overrides it. Stub podman + mock bridge.
+        smoke_bridge = MockBridge(
+            {"screen": "home", "modal": "none", "idle": True,
+             "input": {"pending_virtual": 0}, "stream": {"active": False}},
+            [{"seq": 1, "time": "t1", "level": "info", "tag": "diag", "message": "ready"}],
+        )
+        smoke_tmp = tmpdir / "smoke"
+        smoke_tmp.mkdir()
+        smoke_calls = smoke_tmp / "calls.log"
+        smoke_podman = smoke_tmp / "podman"
+        smoke_podman.write_text(
+            f"""#!/bin/sh
+printf '%s\\n' "$*" >> '{smoke_calls}'
+case "$1" in
+inspect) echo true; exit 0 ;;
+exec)
+    shift
+    if [ "$1" = "-i" ]; then
+        shift; shift; shift; shift; shift; shift
+        exec sh -c "$3" "$4" "$5" '{smoke_bridge.socket_path}'
+    fi
+    exit 0
+    ;;
+*) exit 2 ;;
+esac
+""",
+            encoding="utf-8",
+        )
+        smoke_podman.chmod(0o755)
+        smoke_scenario = smoke_tmp / "smoke-scenario.json"
+        smoke_scenario.write_text(
+            json.dumps(
+                {
+                    "name": "smoke-check-" + str(os.getpid()),
+                    "timeout": 10,
+                    "steps": [
+                        {"wait_state": {"screen": "home"}},
+                        {"expect": {"screen": "home", "stream.active": {"eq": False}}},
+                        {"marker": "smoke-marker"},
+                        {"log_contains": "smoke-marker"},
+                        {"checkpoint": "cp-smoke"},
+                        {"screenshot": "shot-smoke"},
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        smoke_env = dict(os.environ)
+        smoke_env["XC_E2E_PODMAN"] = str(smoke_podman)
+        smoke_env["TMPDIR"] = str(smoke_tmp)
+        run_dir = REPO_ROOT / ".local" / "e2e" / ("smoke-fast-test-" + str(os.getpid()))
+        shutil.rmtree(run_dir, ignore_errors=True)
+        before_reqs = len(smoke_bridge.requests)
+        try:
+            r = subprocess.run(
+                [str(HARNESS), "smoke", "--scenario", str(smoke_scenario),
+                 "--run-name", run_dir.name],
+                cwd=str(NATIVE_APP), env=smoke_env, capture_output=True, text=True, timeout=30,
+            )
+            check(r.returncode == 0, f"smoke fast run failed: {r.stdout} {r.stderr}")
+            meta = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+            check(meta.get("fast") is True and meta["ok"] is True, f"smoke must imply fast: {meta}")
+            check(not any(req["cmd"] == "screenshot" for req in smoke_bridge.requests[before_reqs:]),
+                  "smoke fast must not send screenshot requests")
+            cp = run_dir / "scenarios" / ("smoke-check-" + str(os.getpid())) / "checkpoints" / "cp-smoke"
+            check((cp / "state.json").is_file() and (cp / "logs.json").is_file(),
+                  "smoke fast checkpoint state/logs")
+            check(not (cp / "screenshot.png").exists() and not (cp / "screenshot-error.txt").exists(),
+                  "smoke fast must skip checkpoint screenshots")
+            check(not (run_dir / "final-screenshot.png").exists(),
+                  "smoke fast must skip final screenshot")
+            relay_output = (run_dir / "relay.out").read_text(encoding="utf-8")
+            socket_lines = [line for line in relay_output.splitlines() if "listening on " in line]
+            check(socket_lines, f"relay socket log missing: {relay_output}")
+            sock_path = Path(socket_lines[-1].split("listening on ", 1)[1].split(" ->", 1)[0])
+            check(not sock_path.exists() and not sock_path.parent.exists(),
+                  f"host socket temp dir must be cleaned: {sock_path}")
+            calls_text = smoke_calls.read_text(encoding="utf-8")
+            check("ares-install" not in calls_text and "ares-launch" not in calls_text,
+                  f"smoke fast must not install/launch: {calls_text}")
+        finally:
+            shutil.rmtree(run_dir, ignore_errors=True)
+
+        run_dir = REPO_ROOT / ".local" / "e2e" / ("smoke-full-test-" + str(os.getpid()))
+        shutil.rmtree(run_dir, ignore_errors=True)
+        before_reqs = len(smoke_bridge.requests)
+        try:
+            r = subprocess.run(
+                [str(HARNESS), "--smoke", "--screenshots", "--scenario", str(smoke_scenario),
+                 "--run-name", run_dir.name],
+                cwd=str(NATIVE_APP), env=smoke_env, capture_output=True, text=True, timeout=30,
+            )
+            check(r.returncode == 0, f"smoke --screenshots run failed: {r.stdout} {r.stderr}")
+            cp = run_dir / "scenarios" / ("smoke-check-" + str(os.getpid())) / "checkpoints" / "cp-smoke"
+            check((cp / "screenshot.png").is_file(), "smoke --screenshots must capture checkpoint screenshot")
+            check((run_dir / "final-screenshot.png").is_file(), "smoke --screenshots must capture final screenshot")
+            check(any(req["cmd"] == "screenshot" for req in smoke_bridge.requests[before_reqs:]),
+                  "smoke --screenshots must send screenshot requests")
+        finally:
+            shutil.rmtree(run_dir, ignore_errors=True)
+        smoke_bridge.close()
 
         # containers.sh tv up must start a stopped tv1 when the TV container already runs.
         fake_bin = tmpdir / "bin"
