@@ -19,7 +19,7 @@ tv_state=${XC_TV_STATE:-$root/.local/beanjar}
 die() { echo "containers: $*" >&2; exit 1; }
 usage() {
     echo "usage: tools/containers.sh host up|down|run CMD..." >&2
-    echo "       tools/containers.sh tv up [FIRMWARE]|down|reset|preview [IPK]|screenshot [FILE]|run CMD..." >&2
+    echo "       tools/containers.sh tv up [FIRMWARE]|down|reset|name|preview [IPK]|screenshot [FILE]|run CMD..." >&2
     exit 2
 }
 running() { podman inspect -f '{{.State.Running}}' "$1" 2>/dev/null | grep -qx true; }
@@ -42,8 +42,46 @@ host_up() {
     echo "host container ready: $host_name"
 }
 
+tv_vm_state() {
+    local out
+    out=$(podman exec "$tv_name" beanjar show tv1 --json 2>/dev/null || true)
+    [[ -n $out ]] || return 0
+    python3 -c 'import json, sys; d = json.load(sys.stdin); print(str(d.get("state", "")).strip().lower() if isinstance(d, dict) else "")' <<<"$out" 2>/dev/null || true
+}
+
+tv_wait_ready() {
+    local slept=0 limit=${XC_TV_BOOT_TIMEOUT:-600}
+    while ! podman exec "$tv_name" beanjar ares-shell -d tv1 -r true >/dev/null 2>&1; do
+        slept=$((slept + 2))
+        ((slept < limit)) || die "tv1 not ready after ${limit}s; check: tools/containers.sh tv run -- beanjar log show tv1 logs/webos.log"
+        sleep 2
+    done
+}
+
 tv_up() {
-    if running "$tv_name"; then return; fi
+    if running "$tv_name"; then
+        local state
+        state=$(tv_vm_state)
+        if [[ $state == running ]] && podman exec "$tv_name" beanjar ares-shell -d tv1 -r true >/dev/null 2>&1; then
+            return
+        fi
+        if [[ $state == stopping ]]; then
+            local slept=0 limit=${XC_TV_BOOT_TIMEOUT:-600}
+            while [[ $(tv_vm_state) == stopping ]]; do
+                slept=$((slept + 2))
+                ((slept < limit)) || die "tv1 still stopping after ${limit}s"
+                sleep 2
+            done
+            state=$(tv_vm_state)
+        fi
+        if [[ $state == off || -z $state ]]; then
+            podman exec "$tv_name" beanjar start tv1
+        fi
+        tv_wait_ready
+        podman exec "$tv_name" beanjar vnc start tv1 >/dev/null 2>&1 || true
+        echo "tv container ready: $tv_name (beanjar tv1, state $tv_state)"
+        return
+    fi
     local fw=${1:-${XC_FIRMWARE:-}}
     local fresh=1
     [[ -d $tv_state/vms/tv1 ]] && fresh=0
@@ -76,12 +114,7 @@ tv_up() {
     # A NAT VM needs LAN access for console discovery and Remote Play ICE.
     podman exec "$tv_name" beanjar config set tv1 lan_access=on >/dev/null
     podman exec "$tv_name" beanjar start tv1
-    local slept=0 limit=${XC_TV_BOOT_TIMEOUT:-600}
-    while ! podman exec "$tv_name" beanjar ares-shell -d tv1 -r true >/dev/null 2>&1; do
-        slept=$((slept + 2))
-        ((slept < limit)) || die "tv1 not ready after ${limit}s; check: tools/containers.sh tv run -- beanjar log show tv1 logs/webos.log"
-        sleep 2
-    done
+    tv_wait_ready
     podman exec "$tv_name" beanjar vnc start tv1 >/dev/null
     echo "tv container ready: $tv_name (beanjar tv1, state $tv_state)"
 }
@@ -124,6 +157,7 @@ case "$service:$action" in
     tv:up) tv_up "$@" ;;
     tv:down) tv_stop; drop "$tv_name" ;;
     tv:reset) tv_stop; drop "$tv_name"; rm -rf "$tv_state" ;;
+    tv:name) echo "$tv_name" ;;
     tv:preview) tv_preview "$@" ;;
     tv:screenshot) tv_screenshot "$@" ;;
     tv:run)
