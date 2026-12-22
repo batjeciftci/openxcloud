@@ -10,6 +10,7 @@ int64_t steady_now_ms() {
                std::chrono::steady_clock::now().time_since_epoch())
         .count();
 }
+
 }  // namespace
 
 void App::set_ndl_display_rect(const screens::PipRect &r) {
@@ -141,6 +142,7 @@ void App::connect_cloud(const Game &t) {
     if (session_use_case_.active())
         LOGI("main", "Stopping active session before starting requested cloud session");
     set_failure_title("Couldn\xE2\x80\x99t start cloud session");
+    quiesce_shell_background_for_session();
     run([this, t] { job_connect_cloud(t); }, std::string(i18n::tr("Starting")) + " " + game_label(t));
     on_error_ok_ = [this, t] { connect_cloud(t); };
     on_error_back_ = [this] { set_screen(Screen::Home); };
@@ -152,10 +154,20 @@ void App::connect_console(const Console &c) {
     if (session_use_case_.active())
         LOGI("main", "Stopping active session before starting requested Remote Play session");
     set_failure_title("Couldn\xE2\x80\x99t start Remote Play");
+    quiesce_shell_background_for_session();
     run([this, c] { job_connect_console(c); }, std::string(i18n::tr("Connecting to")) + " " + console_label(c),
         true, true);
     on_error_ok_ = [this, c] { connect_console(c); };
     on_error_back_ = [this] { set_screen(Screen::Home); };
+}
+
+void App::quiesce_shell_background_for_session() {
+    suspend_background_work();
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        defer_startup_refresh_locked();
+    }
+    mark_ui_dirty();
 }
 
 void App::restart_console(ConsoleId console_id) {
@@ -179,8 +191,13 @@ void App::restart_console(ConsoleId console_id) {
 
 void App::sign_out() {
     LOGI("main", "Signing out");
-    finish_worker();
-    stop_startup_background();
+    application::cancel_background_and_join(
+        [this] { begin_background_join(); },
+        [this] {
+            finish_worker();
+            stop_startup_background();
+        },
+        [this] { end_background_join(); });
     stop_stream();
     sign_in_.sign_out();
     {
@@ -195,6 +212,12 @@ void App::sign_out() {
         std::lock_guard<std::mutex> lock(art_decode_mutex_);
         art_decode_in_.clear();
         art_decode_out_.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        startup_refresh_deferred_.store(false, std::memory_order_release);
+        startup_refresh_started_ = {};
+        startup_refresh_cached_picture_url_.clear();
     }
     load_home();
 }
@@ -221,6 +244,9 @@ void App::clear_account_state_locked() {
     art_hash_valid_ = false;
     art_req_dirty_.store(true);
     startup_refreshing_ = false;
+    startup_refresh_deferred_.store(false, std::memory_order_release);
+    startup_refresh_started_ = {};
+    startup_refresh_cached_picture_url_.clear();
     toasts_.clear();
     {
         std::lock_guard<std::mutex> pending_lock(startup_pending_mutex_);
@@ -230,6 +256,7 @@ void App::clear_account_state_locked() {
 }
 
 void App::apply_pending_home_refresh() {
+    if (!background_allowed_.load(std::memory_order_acquire)) return;
     PlayerProfile p;
     std::vector<Game> titles;
     std::vector<Console> consoles;
@@ -306,126 +333,215 @@ void App::publish_home_locked(const PlayerProfile &p, const std::vector<Game> &t
     normalize_shell_focus_locked();
 }
 
-void App::save_startup_cache(const PlayerProfile &p, const std::vector<Game> &titles,
-                             const std::vector<Console> &consoles) {
+BackgroundWriteLease App::admit_cache_write(uint32_t background_epoch, bool require_active_gate) {
+    return try_admit_background_write(background_writes_, [this, background_epoch, require_active_gate] {
+        if (require_active_gate) {
+            if (startup_background_cancelled(background_epoch)) return false;
+        } else if (background_epoch_.load(std::memory_order_acquire) != background_epoch ||
+                   background_join_blocked_.load(std::memory_order_acquire)) {
+            return false;
+        }
+        if (streaming_screen_.load(std::memory_order_acquire) ||
+            stream_live_.load(std::memory_order_acquire) != nullptr)
+            return false;
+        std::lock_guard<std::mutex> lock(m_);
+        return !application::session_is_active(session_activity_locked());
+    });
+}
+
+bool App::save_startup_cache(const PlayerProfile &p, const std::vector<Game> &titles,
+                             const std::vector<Console> &consoles, uint32_t background_epoch,
+                             bool require_active_gate) {
     application::StartupSnapshot snapshot;
     snapshot.profile = p;
     snapshot.titles = titles;
     snapshot.consoles = consoles;
+    auto write = admit_cache_write(background_epoch, require_active_gate);
+    if (!write) return false;
     storage::StartupCacheStore store(storage_);
     if (!store.save_snapshot(snapshot))
         LOGW("main", "Startup snapshot not saved");
     else
         LOGI("main", "Startup snapshot saved (%zu titles, %zu consoles)", titles.size(), consoles.size());
+    return true;
 }
 
-std::string App::fetch_gamerpic(const std::string &picture_url) {
+bool App::save_startup_avatar(const std::string &pic, uint32_t background_epoch, bool require_active_gate) {
+    auto write = admit_cache_write(background_epoch, require_active_gate);
+    if (!write) return false;
+    storage::StartupCacheStore store(storage_);
+    if (!store.save_avatar(pic)) LOGW("main", "Startup avatar cache not saved");
+    return true;
+}
+
+bool App::clear_startup_cache(uint32_t background_epoch, bool require_active_gate) {
+    auto write = admit_cache_write(background_epoch, require_active_gate);
+    if (!write) return false;
+    storage::StartupCacheStore store(storage_);
+    store.clear();
+    return true;
+}
+
+std::string App::fetch_gamerpic(const std::string &picture_url, uint32_t background_epoch) {
     if (picture_url.empty()) return "";
     ports::HttpRequest request;
     request.method = "GET";
     request.url = picture_url + (picture_url.find('?') == std::string::npos ? "?" : "&") +
                   "w=208&h=208&format=png";
     request.headers["Accept"] = "image/*";
+    request.cancelled = [this, background_epoch] {
+        return startup_background_cancelled(background_epoch);
+    };
     auto r = http_.send(request);
     if (r && r->ok()) return r->body;
     LOGW("main", "Gamerpic download failed (%ld)", r ? r->status : 0);
     return "";
 }
 
+bool App::startup_background_cancelled(uint32_t background_epoch) const {
+    return background_epoch_.load(std::memory_order_acquire) != background_epoch ||
+           !background_allowed_.load(std::memory_order_acquire) ||
+           background_suspended_.load(std::memory_order_acquire) ||
+           background_join_blocked_.load(std::memory_order_acquire);
+}
+
 void App::stop_startup_background() {
     std::lock_guard<std::mutex> lock(startup_bg_mutex_);
-    startup_bg_cancel_.store(true);
-    if (startup_bg_thread_.joinable()) startup_bg_thread_.join();
-    startup_bg_cancel_.store(false);
-}
-
-void App::start_startup_background(std::function<void()> task) {
-    std::lock_guard<std::mutex> lock(startup_bg_mutex_);
-    startup_bg_cancel_.store(true);
-    if (startup_bg_thread_.joinable()) startup_bg_thread_.join();
-    startup_bg_cancel_.store(false);
-    startup_bg_thread_ = std::thread([this, task = std::move(task)] {
-        try {
-            task();
-        } catch (const std::exception &e) {
-            LOGW("main", "Startup background task failed: %s", e.what());
-            {
-                std::lock_guard<std::mutex> lock(m_);
-                startup_refreshing_ = false;
-            }
-            wake_ui();
-        }
-    });
-}
-
-void App::job_fetch_avatar(std::string picture_url) {
-    std::string pic = fetch_gamerpic(picture_url);
-    if (pic.empty() || startup_bg_cancel_.load()) return;
-    const bool session = sign_in_.has_session();
-    if (!session) return;
     {
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        background_epoch_.fetch_add(1, std::memory_order_acq_rel);
+    }
+    if (startup_bg_thread_.joinable()) startup_bg_thread_.join();
+    startup_bg_done_.store(true, std::memory_order_release);
+}
+
+bool App::spawn_startup_background_locked(std::function<void(uint32_t)> task) {
+    // Caller holds startup_bg_mutex_ and background_gate_mutex_.
+    if (!background_allowed_.load(std::memory_order_acquire) ||
+        background_suspended_.load(std::memory_order_acquire) ||
+        background_join_blocked_.load(std::memory_order_acquire))
+        return false;
+    if (startup_bg_thread_.joinable()) {
+        // Never block the UI on a finishing cancelled task; callers retry after startup_bg_done_.
+        if (!startup_bg_done_.load(std::memory_order_acquire)) return false;
+        startup_bg_thread_.join();
+    }
+    const uint32_t epoch = background_epoch_.load(std::memory_order_acquire);
+    startup_bg_done_.store(false, std::memory_order_release);
+    startup_bg_thread_ = std::thread([this, task = std::move(task), epoch] {
+        {
+            http::CancelScope cancel_scope([this, epoch] { return startup_background_cancelled(epoch); });
+            try {
+                task(epoch);
+            } catch (const std::exception &e) {
+                LOGW("main", "Startup background task failed: %s", e.what());
+                std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+                std::lock_guard<std::mutex> lock(m_);
+                if (!startup_background_cancelled(epoch) &&
+                    !application::session_is_active(session_activity_locked())) {
+                    startup_refreshing_ = false;
+                    wake_ui();
+                }
+            }
+        }
+        startup_bg_done_.store(true, std::memory_order_release);
+    });
+    return true;
+}
+
+bool App::start_startup_background(std::function<void(uint32_t)> task) {
+    std::lock_guard<std::mutex> thread_lock(startup_bg_mutex_);
+    std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+    return spawn_startup_background_locked(std::move(task));
+}
+
+void App::job_fetch_avatar(std::string picture_url, uint32_t background_epoch) {
+    std::string pic = fetch_gamerpic(picture_url, background_epoch);
+    if (pic.empty()) return;
+    if (!sign_in_.has_session()) return;
+    if (!save_startup_avatar(pic, background_epoch, true)) return;
+    {
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        if (startup_background_cancelled(background_epoch)) return;
         std::lock_guard<std::mutex> lock(m_);
-        if (startup_bg_cancel_.load()) return;
+        if (startup_background_cancelled(background_epoch) ||
+            application::session_is_active(session_activity_locked()))
+            return;
         avatar_bytes_ = pic;
         avatar_dirty_ = true;
+        wake_ui();
     }
-    if (startup_bg_cancel_.load(std::memory_order_acquire)) return;
-    storage::StartupCacheStore store(storage_);
-    if (!store.save_avatar(pic)) LOGW("main", "Startup avatar cache not saved");
-    wake_ui();
 }
 
-void App::handle_startup_refresh_failure(application::StartupRefreshOutcome outcome, bool cached_home_visible) {
-    if (startup_bg_cancel_.load(std::memory_order_acquire) ||
-        streaming_screen_.load(std::memory_order_acquire) || stream_live_.load(std::memory_order_acquire) != nullptr) {
-        // A game session started while the warm refresh was in flight: do not touch shell state
-        // or cache files during gameplay; cached Home stays active.
-        std::lock_guard<std::mutex> lock(m_);
-        startup_refreshing_ = false;
-        return;
-    }
-    const auto action = application::startup_refresh_action(outcome, cached_home_visible);
-    if (action == application::StartupRefreshAction::ClearCacheAndSignIn) {
+void App::handle_startup_refresh_failure(application::StartupRefreshOutcome outcome, bool cached_home_visible,
+                                         uint32_t background_epoch) {
+    if (application::startup_refresh_action(outcome, cached_home_visible) ==
+        application::StartupRefreshAction::ClearCacheAndSignIn) {
+        auto write = admit_cache_write(background_epoch, true);
+        if (!write) return;
         LOGW("main", "Startup: saved session rejected; clearing cached Home");
         sign_in_.sign_out();
-        storage::StartupCacheStore store(storage_);
-        store.clear();
-        art_.clear_images();
         {
             std::lock_guard<std::mutex> lock(m_);
             clear_account_state_locked();
         }
-        rejected_ = true;
+        {
+            storage::StartupCacheStore store(storage_);
+            store.clear();
+        }
+        art_.clear_images();
+        rejected_.store(true, std::memory_order_release);
         wake_ui();
         return;
     }
+    std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+    if (startup_background_cancelled(background_epoch) ||
+        streaming_screen_.load(std::memory_order_acquire) || stream_live_.load(std::memory_order_acquire) != nullptr) {
+        // Cancelled by a session start: drop shell/cache writes; the gate owns deferred resume.
+        return;
+    }
+    const auto action = application::startup_refresh_action(outcome, cached_home_visible);
     if (action == application::StartupRefreshAction::KeepCachedWithRetry) {
         LOGW("main", "Startup: refresh failed transiently; keeping cached Home");
         {
             std::lock_guard<std::mutex> lock(m_);
+            if (startup_background_cancelled(background_epoch) ||
+                application::session_is_active(session_activity_locked()))
+                return;
             startup_refreshing_ = false;
             toasts_.push("home_refresh",
                          i18n::tr("Couldn't refresh Home. Showing saved data; retrying automatically."),
                          clock_.monotonic_ms(), 8000);
+            wake_ui();
         }
-        wake_ui();
         return;
     }
     {
         std::lock_guard<std::mutex> lock(m_);
+        if (startup_background_cancelled(background_epoch)) return;
         startup_refreshing_ = false;
     }
     show_error("Couldn't refresh Home", "Check your connection and try again.", "Try again");
 }
 
-void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std::string cached_picture_url) {
+void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std::string cached_picture_url,
+                              uint32_t background_epoch) {
     auto elapsed_ms = [](std::chrono::steady_clock::time_point since) {
         return std::chrono::duration_cast<std::chrono::milliseconds>(
                    std::chrono::steady_clock::now() - since)
             .count();
     };
-    const auto cancelled = [this] { return startup_bg_cancel_.load(); };
-    set_failure_title("Couldn't load your profile");
+    http::CancelScope cancel_scope([this, background_epoch] {
+        return startup_background_cancelled(background_epoch);
+    });
+    const auto cancelled = [this, background_epoch] {
+        return startup_background_cancelled(background_epoch);
+    };
+    {
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        if (startup_background_cancelled(background_epoch)) return;
+        set_failure_title("Couldn't load your profile");
+    }
     auto session = sign_in_.restore_session();
     if (cancelled()) return;
     if (!session) {
@@ -433,7 +549,7 @@ void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std
         handle_startup_refresh_failure(
             rejected ? application::StartupRefreshOutcome::AuthRejected
                      : application::StartupRefreshOutcome::TransientError,
-            true);
+            true, background_epoch);
         return;
     }
     PlayerProfile p;
@@ -445,7 +561,11 @@ void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std
     std::string pic;
     const std::string avatar_url = cached_picture_url;
     const auto parallel_started = std::chrono::steady_clock::now();
-    std::thread profile_thread([this, &p, &profile_ok, &profile_error] {
+    std::thread profile_thread([this, &p, &profile_ok, &profile_error, background_epoch] {
+        http::CancelScope thread_cancel([this, background_epoch] {
+            return startup_background_cancelled(background_epoch);
+        });
+        if (startup_background_cancelled(background_epoch)) return;
         auto restored = sign_in_.refresh_profile();
         if (restored) {
             p = *restored;
@@ -454,7 +574,12 @@ void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std
             profile_error = restored.error();
         }
     });
-    std::thread con_thread([this, &consoles] {
+    JoinGuard profile_join(profile_thread);
+    std::thread con_thread([this, &consoles, background_epoch] {
+        http::CancelScope thread_cancel([this, background_epoch] {
+            return startup_background_cancelled(background_epoch);
+        });
+        if (startup_background_cancelled(background_epoch)) return;
         try {
             auto result = catalog_.consoles();
             if (result) consoles = *result;
@@ -463,7 +588,12 @@ void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std
             LOGW("main", "Remote Play consoles unavailable: %s", e.what());
         }
     });
-    std::thread cat_thread([this, &titles, &catalog_error] {
+    JoinGuard con_join(con_thread);
+    std::thread cat_thread([this, &titles, &catalog_error, background_epoch] {
+        http::CancelScope thread_cancel([this, background_epoch] {
+            return startup_background_cancelled(background_epoch);
+        });
+        if (startup_background_cancelled(background_epoch)) return;
         try {
             auto loaded = catalog_.load_home(25);
             if (loaded) titles = std::move(*loaded);
@@ -472,17 +602,20 @@ void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std
             catalog_error = e.what();
         }
     });
-    std::thread pic_thread([this, &pic, avatar_url] {
-        if (!avatar_url.empty()) pic = fetch_gamerpic(avatar_url);
+    JoinGuard cat_join(cat_thread);
+    std::thread pic_thread([this, &pic, avatar_url, background_epoch] {
+        http::CancelScope thread_cancel([this, background_epoch] {
+            return startup_background_cancelled(background_epoch);
+        });
+        if (!avatar_url.empty() && !startup_background_cancelled(background_epoch))
+            pic = fetch_gamerpic(avatar_url, background_epoch);
     });
+    JoinGuard pic_join(pic_thread);
     profile_thread.join();
     cat_thread.join();
     con_thread.join();
     const auto parallel_ms = elapsed_ms(parallel_started);
-    if (cancelled()) {
-        pic_thread.join();
-        return;
-    }
+    if (cancelled()) return;
     if (!profile_ok) {
         pic_thread.join();
         const bool rejected = !sign_in_.has_session() ||
@@ -490,7 +623,7 @@ void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std
         handle_startup_refresh_failure(
             rejected ? application::StartupRefreshOutcome::AuthRejected
                      : application::StartupRefreshOutcome::TransientError,
-            true);
+            true, background_epoch);
         return;
     }
     if (!catalog_error.empty()) {
@@ -499,7 +632,7 @@ void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std
         handle_startup_refresh_failure(
             rejected ? application::StartupRefreshOutcome::AuthRejected
                      : application::StartupRefreshOutcome::TransientError,
-            true);
+            true, background_epoch);
         return;
     }
 #if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
@@ -509,47 +642,59 @@ void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std
     if (cancelled()) return;
     const size_t title_count = titles.size();
     const size_t console_count = consoles.size();
-    save_startup_cache(p, titles, consoles);
+    if (!save_startup_cache(p, titles, consoles, background_epoch, true)) return;
     bool stopped = false;
     {
-        std::lock_guard<std::mutex> lock(startup_pending_mutex_);
-        if (cancelled()) {
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        if (startup_background_cancelled(background_epoch)) {
             stopped = true;
         } else {
-            startup_pending_.profile = p;
-            startup_pending_.titles = std::move(titles);
-            startup_pending_.consoles = std::move(consoles);
-            startup_pending_.valid = true;
+            std::lock_guard<std::mutex> lock(m_);
+            if (startup_background_cancelled(background_epoch) ||
+                application::session_is_active(session_activity_locked())) {
+                stopped = true;
+            } else {
+                std::lock_guard<std::mutex> pending_lock(startup_pending_mutex_);
+                startup_pending_.profile = p;
+                startup_pending_.titles = std::move(titles);
+                startup_pending_.consoles = std::move(consoles);
+                startup_pending_.valid = true;
+            }
         }
     }
     pic_thread.join();
-    if (stopped) return;
-    wake_ui();
+    if (stopped || cancelled()) return;
+    {
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        std::lock_guard<std::mutex> lock(m_);
+        if (startup_background_cancelled(background_epoch) ||
+            application::session_is_active(session_activity_locked()))
+            return;
+        wake_ui();
+    }
     LOGI("main",
          "Startup: warm refresh ready in %lld ms (parallel load %lld ms, %zu titles, %zu consoles)",
          elapsed_ms(started), parallel_ms, title_count, console_count);
     if (!cancelled()) {
         if (!p.picture_url.empty() && p.picture_url != avatar_url) {
-            std::string fresh_pic = fetch_gamerpic(p.picture_url);
+            std::string fresh_pic = fetch_gamerpic(p.picture_url, background_epoch);
             if (!fresh_pic.empty()) pic = std::move(fresh_pic);
         }
-        if (!cancelled() && !pic.empty()) {
-            {
+        if (!cancelled() && !pic.empty() && save_startup_avatar(pic, background_epoch, true)) {
+            std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+            if (!startup_background_cancelled(background_epoch)) {
                 std::lock_guard<std::mutex> lock(m_);
-                if (!cancelled()) {
+                if (!startup_background_cancelled(background_epoch) &&
+                    !application::session_is_active(session_activity_locked())) {
                     avatar_bytes_ = pic;
                     avatar_dirty_ = true;
+                    wake_ui();
                 }
-            }
-            if (!cancelled()) {
-                if (startup_bg_cancel_.load(std::memory_order_acquire)) return;
-                storage::StartupCacheStore store(storage_);
-                if (!store.save_avatar(pic)) LOGW("main", "Startup avatar cache not saved");
-                wake_ui();
             }
         }
     }
-    LOGI("main", "Startup: refresh complete in %lld ms (avatar %zu bytes)", elapsed_ms(started), pic.size());
+    if (!cancelled())
+        LOGI("main", "Startup: refresh complete in %lld ms (avatar %zu bytes)", elapsed_ms(started), pic.size());
 }
 
 std::string App::effective_locale() const {
@@ -613,6 +758,16 @@ void App::job_home() {
             .count();
     };
     stop_startup_background();
+    uint32_t job_epoch = 0;
+    {
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        job_epoch = background_epoch_.load(std::memory_order_acquire);
+    }
+    auto job_cancelled = [this] {
+        return cancel_.load(std::memory_order_acquire) ||
+               background_join_blocked_.load(std::memory_order_acquire);
+    };
+    http::CancelScope job_cancel(job_cancelled);
     set_failure_title("Couldn\xE2\x80\x99t sign in");
     PlayerProfile p;
     bool have_profile = false;
@@ -638,11 +793,14 @@ void App::job_home() {
 #endif
             {
                 std::lock_guard<std::mutex> lock(m_);
-                if (cancel_) throw Stream::Cancelled();
+                if (job_cancelled()) throw Stream::Cancelled();
                 const std::string *avatar =
                     cached_avatar && !cached_avatar->empty() ? &*cached_avatar : nullptr;
                 publish_home_locked(cached_profile, cached_titles, cached_consoles, true, avatar);
                 startup_refreshing_ = true;
+                startup_refresh_deferred_.store(false, std::memory_order_release);
+                startup_refresh_started_ = startup_started;
+                startup_refresh_cached_picture_url_ = cached_profile.picture_url;
                 toasts_.push("home_refresh", i18n::tr("Refreshing Home..."), clock_.monotonic_ms(), 15000);
             }
             wake_ui();
@@ -650,20 +808,28 @@ void App::job_home() {
                  "Startup: warm Home published in %lld ms (cache read %lld ms, %zu titles, %zu consoles)",
                  elapsed_ms(startup_started), cache_read_ms, cached_titles.size(), cached_consoles.size());
             std::string cached_picture_url = cached_profile.picture_url;
-            start_startup_background([this, startup_started, cached_picture_url = std::move(cached_picture_url)] {
-                job_startup_refresh(startup_started, cached_picture_url);
-            });
+            if (!start_startup_background(
+                    [this, startup_started, cached_picture_url = std::move(cached_picture_url)](uint32_t epoch) {
+                        job_startup_refresh(startup_started, cached_picture_url, epoch);
+                    })) {
+                std::lock_guard<std::mutex> lock(m_);
+                defer_startup_refresh_locked();
+            }
             return;
         }
         if (snapshot || cached_avatar) {
-            store.clear();
-            LOGI("main", "Startup: discarded unusable startup cache");
+            if (clear_startup_cache(job_epoch, false))
+                LOGI("main", "Startup: discarded unusable startup cache");
+            else if (job_cancelled())
+                throw Stream::Cancelled();
         }
     } else {
-        storage::StartupCacheStore store(storage_);
-        store.clear();
-        LOGI("main", "Startup: no saved session; cleared startup cache and showing sign-in");
+        if (clear_startup_cache(job_epoch, false))
+            LOGI("main", "Startup: no saved session; cleared startup cache and showing sign-in");
+        else if (job_cancelled())
+            throw Stream::Cancelled();
     }
+    if (job_cancelled()) throw Stream::Cancelled();
 
     if (!sign_in_.has_session()) {
         {
@@ -684,7 +850,8 @@ void App::job_home() {
                     code_deadline_ =
                         std::chrono::steady_clock::now() + std::chrono::seconds(request.expires_in_seconds);
                 },
-                [this] { return cancel_.load(); });
+                job_cancelled);
+            if (job_cancelled()) throw Stream::Cancelled();
             if (signed_in) {
                 p = *signed_in;
                 have_profile = true;
@@ -709,6 +876,7 @@ void App::job_home() {
     set_failure_title("Couldn\xE2\x80\x99t load your profile");
     if (needs_profile) {
         auto session = sign_in_.restore_session();
+        if (job_cancelled()) throw Stream::Cancelled();
         if (!session) {
             if (session.error().code == "rejected") {
                 rejected_ = true;
@@ -722,7 +890,9 @@ void App::job_home() {
     std::vector<Game> titles;
     std::string catalog_error;
     const auto parallel_started = std::chrono::steady_clock::now();
-    std::thread con_thread([this, &consoles] {
+    std::thread con_thread([this, &consoles, job_cancelled] {
+        http::CancelScope thread_cancel(job_cancelled);
+        if (job_cancelled()) return;
         try {
             auto result = catalog_.consoles();
             if (result) consoles = *result;
@@ -731,7 +901,10 @@ void App::job_home() {
             LOGW("main", "Remote Play consoles unavailable: %s", e.what());
         }
     });
-    std::thread cat_thread([this, &titles, &catalog_error] {
+    JoinGuard con_join(con_thread);
+    std::thread cat_thread([this, &titles, &catalog_error, job_cancelled] {
+        http::CancelScope thread_cancel(job_cancelled);
+        if (job_cancelled()) return;
         try {
             auto loaded = catalog_.load_home(25);
             if (loaded) titles = std::move(*loaded);
@@ -740,10 +913,14 @@ void App::job_home() {
             catalog_error = e.what();
         }
     });
+    JoinGuard cat_join(cat_thread);
     std::optional<DomainError> profile_error;
     std::thread profile_thread;
+    JoinGuard profile_join(profile_thread);
     if (needs_profile) {
-        profile_thread = std::thread([this, &p, &profile_error] {
+        profile_thread = std::thread([this, &p, &profile_error, job_cancelled] {
+            http::CancelScope thread_cancel(job_cancelled);
+            if (job_cancelled()) return;
             auto restored = sign_in_.refresh_profile();
             if (restored) p = *restored;
             else profile_error = restored.error();
@@ -752,6 +929,7 @@ void App::job_home() {
         if (profile_error) {
             con_thread.join();
             cat_thread.join();
+            if (job_cancelled()) throw Stream::Cancelled();
             if (profile_error->code == "rejected") {
                 rejected_ = true;
                 return;
@@ -765,10 +943,12 @@ void App::job_home() {
 #endif
     if (!p.picture_url.empty()) {
         std::string url = p.picture_url;
-        start_startup_background([this, url = std::move(url)] { job_fetch_avatar(url); });
+        (void)start_startup_background(
+            [this, url = std::move(url)](uint32_t epoch) { job_fetch_avatar(url, epoch); });
     }
     con_thread.join();
     cat_thread.join();
+    if (job_cancelled()) throw Stream::Cancelled();
     const auto parallel_ms = elapsed_ms(parallel_started);
 #if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
     application::apply_preview_identity(consoles);
@@ -794,11 +974,12 @@ void App::job_home() {
 #endif
     {
         std::lock_guard<std::mutex> lock(m_);
-        if (cancel_) throw Stream::Cancelled();
+        if (job_cancelled()) throw Stream::Cancelled();
         publish_home_locked(p, titles, consoles, true, nullptr);
     }
     wake_ui();
-    save_startup_cache(p, titles, consoles);
+    if (!save_startup_cache(p, titles, consoles, job_epoch, false) && job_cancelled())
+        throw Stream::Cancelled();
     LOGI("main",
          "Startup: fresh Home published in %lld ms (cache read %lld ms, parallel load %lld ms, %zu titles, "
          "%zu consoles)",
@@ -831,7 +1012,7 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
     drawn_toast_lines_.clear();
     last_hud_ = {};
     // Starting a stream suspends non-game shell background refresh.
-    startup_bg_cancel_.store(true, std::memory_order_release);
+    suspend_background_work();
     bool cancelled = false;
     {
         std::lock_guard<std::mutex> lock(m_);
@@ -893,6 +1074,7 @@ void App::job_connect_cloud(const Game &t) {
         if (cancel_) throw Stream::Cancelled();
     }
     auto wait = catalog_.wait_text(t.id);
+    if (cancel_.load(std::memory_order_acquire)) throw Stream::Cancelled();
     if (wait && !wait->empty()) {
         std::lock_guard<std::mutex> lock(m_);
         busy_detail_ = *wait;

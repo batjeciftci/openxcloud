@@ -1,6 +1,7 @@
 // Artwork port: cover/hero metadata and image bytes with cache limits.
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -23,7 +24,10 @@ struct ImageBytes {
 
 class ArtworkPort {
 public:
+    using CancelCheck = std::function<bool()>;
     virtual ~ArtworkPort() = default;
+    // Installed by the artwork service so an active HTTP fetch can abort on suspend.
+    virtual void set_cancel_check(CancelCheck cancelled) { (void)cancelled; }
     virtual Result<std::vector<ArtworkMeta>> fetch_meta(const std::vector<ProductId> &ids) = 0;
     virtual Result<ImageBytes> fetch_image(const std::string &key, const std::string &url) = 0;
 };

@@ -11,7 +11,10 @@ void App::draw(App::Screen screen, double t) {
     }
     if (after_cancel_ && job_finished_) {
         after_cancel_ = false;
-        finish_worker();
+        application::cancel_background_and_join(
+            [this] { begin_background_join(); },
+            [this] { finish_worker(); },
+            [this] { end_background_join(); });
         stop_stream();
         std::lock_guard<std::mutex> lock(m_);
         if (shell_.gamertag.empty()) {

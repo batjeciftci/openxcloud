@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -25,6 +26,7 @@
 #include "adapters/protocol/xbox/http.hpp"
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "adapters/transport/webrtc/input_handoff.hpp"
+#include "adapters/transport/webrtc/session_teardown.hpp"
 #include "adapters/transport/webrtc/input_transport.hpp"
 #include "core/application/control_bootstrap.hpp"
 #include "core/application/input_queue.hpp"
@@ -90,8 +92,12 @@ public:
     std::vector<Console> list_consoles();
     // Starts a Remote Play session on the console with server_id and connects.
     void start_console(const std::string &server_id);
-    // Ends the session (also called by the destructor): stops threads, closes peer, DELETE session.
+    // Ends the session (also called by the destructor): stops threads and closes the peer, and
+    // records the session DELETE request for the owning adapter's tracked teardown worker instead
+    // of detaching an HTTP thread. Never blocks on session-delete HTTP.
     void stop();
+    // Returns the pending session DELETE recorded by stop() so the adapter can dispatch it.
+    std::optional<SessionDeleteRequest> take_session_delete();
 
     // Abandons start() from another thread: its waits throw Cancelled soon after.
     struct Cancelled : std::runtime_error {
@@ -197,6 +203,7 @@ private:
     bool home_mode_ = false;  // false = xCloud session, true = xHome Remote Play session
     bool capable_1080p60_ = false;
     std::string base_, session_path_, transfer_uri_;
+    std::optional<SessionDeleteRequest> pending_session_delete_;
 
     // Declared before pc_ so media-handler gates referencing it cannot outlive it on teardown.
     StreamPauseControl pause_control_;

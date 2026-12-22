@@ -24,8 +24,9 @@ compile model -I . -I core \
     adapters/protocol/xbox/xbox_h264.cpp \
     adapters/input/evdev/gamepad_discovery.cpp \
     -I third_party/libdatachannel/deps/json/include
-compile application -I . -I core \
+compile application -I . -I core -pthread \
     tests/test_application.cpp \
+    core/application/background_policy.cpp \
     core/application/catalog_use_case.cpp \
     adapters/ui/sdl/i18n.cpp
 compile startup-cache -I . -I core -pthread \
@@ -44,6 +45,7 @@ compile media-queue -I . -I core -pthread \
 compile update -I . -I core \
     -I third_party/libdatachannel/deps/json/include \
     tests/test_update_check.cpp \
+    core/application/background_policy.cpp \
     core/application/update_check.cpp \
     adapters/protocol/update/homebrew_manifest.cpp \
     adapters/storage/file/settings_store.cpp \
@@ -61,6 +63,9 @@ compile ui-cache -I . \
     tests/test_ui_cache.cpp
 compile log-queue -I . -I core -pthread \
     tests/test_log_queue.cpp
+compile session-teardown -I . -I core -pthread \
+    tests/test_session_teardown.cpp \
+    adapters/transport/webrtc/session_teardown.cpp
 compile input -I . -I core -pthread \
     -I third_party/libdatachannel/deps/json/include \
     tests/test_input.cpp \
@@ -118,6 +123,7 @@ run_test diagnostics
 run_test ui-shape
 run_test ui-cache
 run_test log-queue
+run_test session-teardown
 run_test evdev-lifecycle
 run_test input
 [[ $have_rtp == 1 ]] && run_test rtp-recovery

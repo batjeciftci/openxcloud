@@ -46,7 +46,14 @@ public:
     ArtService &operator=(const ArtService &) = delete;
 
     void start();
+    // Stops workers, cancels in-flight fetches and joins them. A graceful stop flushes dirty
+    // metadata only when not suspended by gameplay; workers never save or publish while aborting.
     void stop();
+    // Active-session gate: suspends worker HTTP/disk work and clears pending requests. Queued
+    // keys become requestable again after resume(); cached metadata and textures are preserved.
+    void suspend();
+    void resume();
+    bool suspended() const { return suspended_.load(std::memory_order_acquire); }
 
     // Queue metadata lookups for visible/new product ids (deduplicated, persisted to cache_path).
     void request_meta(const std::vector<std::string> &product_ids);
@@ -65,9 +72,11 @@ public:
     bool did_attempt_meta(const std::string &product_id) const;
 
 private:
+    bool aborting() const;
     void loop();
     void load_cache();
-    void save_cache_locked();
+    std::string serialize_cache_locked() const;
+    bool write_cache_file(const std::string &text, bool require_live);
     void fetch_meta_batch(const std::vector<std::string> &ids);
     std::vector<MetaUpdate> fetch_meta_for(const std::vector<std::string> &ids);
     void fetch_one_image(const std::string &key, const std::string &url);
@@ -80,10 +89,14 @@ private:
     std::string image_dir_;
     size_t image_cache_bytes_ = 24u * 1024u * 1024u;
     std::mutex prune_mutex_;
+    std::mutex fs_mutation_mutex_;
+    std::mutex cache_write_mutex_;
     std::chrono::steady_clock::time_point last_prune_{};
     mutable std::mutex mutex_;
     std::condition_variable cv_;
     std::atomic<bool> running_{false};
+    std::atomic<bool> suspended_{false};
+    std::atomic<bool> stopping_{false};
     std::vector<std::thread> threads_;
 
     std::map<std::string, TitleMeta> cache_;

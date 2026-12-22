@@ -116,18 +116,34 @@ void App::start_update_check(bool automatic) {
 }
 
 void App::start_manual_update_check() {
-    bool running = false;
+    bool refused = false;
+    bool start_new = false;
     {
         std::lock_guard<std::mutex> lock(m_);
-        manual_check_pending_ = true;
-        update_dialog_ = screens::update_dialog::kChecking;
-        update_dialog_focus_ = 0;
-        update_latest_version_.clear();
-        update_dialog_url_.clear();
-        running = update_check_running_.load();
+        application::UpdateCheckGate gate;
+        gate.check_in_flight = update_check_running_.load();
+        gate.active_session = application::session_is_active(session_activity_locked());
+        gate.streaming_or_busy = screen_ == Screen::Streaming || screen_ == Screen::Busy;
+        gate.app_backgrounded = app_backgrounded_;
+        if (application::update_check_blocked_during_session(gate)) {
+            refused = true;
+            toasts_.push("update_busy", i18n::tr("Update checks are unavailable during a game session."),
+                         clock_.monotonic_ms(), 5000);
+        } else {
+            manual_check_pending_ = true;
+            update_dialog_ = screens::update_dialog::kChecking;
+            update_dialog_focus_ = 0;
+            update_latest_version_.clear();
+            update_dialog_url_.clear();
+            start_new = application::should_start_manual_update_check(gate);
+        }
     }
     mark_ui_dirty();
-    if (!running) start_update_check(false);
+    if (refused) {
+        LOGI("main", "Manual update check refused during active session");
+        return;
+    }
+    if (start_new) start_update_check(false);
 }
 
 void App::poll_update_check() {
@@ -182,8 +198,7 @@ void App::maybe_auto_update_check() {
         gate.streaming_or_busy = screen_ == Screen::Streaming || screen_ == Screen::Busy ||
                                  screen_ == Screen::SignIn || screen_ == Screen::Pair ||
                                  screen_ == Screen::Error;
-        gate.active_session = stream_ != nullptr || session_overlay_ || pip_live_ || pip_paused_ ||
-                              session_use_case_.active();
+        gate.active_session = application::session_is_active(session_activity_locked());
         if (!application::should_start_auto_update_check(gate)) return;
         auto_update_attempted_ = true;
     }

@@ -9,23 +9,43 @@ void App::art_decode_loop() {
         ImageResult job;
         {
             std::unique_lock<std::mutex> lock(art_decode_mutex_);
-            art_decode_cv_.wait(lock, [this] { return art_decode_stop_ || !art_decode_in_.empty(); });
-            if (art_decode_stop_ && art_decode_in_.empty()) break;
+            art_decode_cv_.wait(lock, [this] {
+                return art_decode_stop_ ||
+                       (art::art_decode_allowed(background_allowed_.load(std::memory_order_acquire), false) &&
+                        !art_decode_in_.empty());
+            });
+            if (art_decode_stop_) break;
+            if (!art::art_decode_allowed(background_allowed_.load(std::memory_order_acquire), false)) continue;
             job = std::move(art_decode_in_.front());
             art_decode_in_.pop_front();
         }
-        if (!job.ok || job.bytes.empty()) continue;
+        if (!job.ok || job.bytes.empty()) {
+            art_.release_image(job.key);
+            continue;
+        }
         ui::DecodedImage im = ui::decode_image(job.bytes);
-        if (im.rgba.empty()) continue;
+        if (im.rgba.empty()) {
+            art_.release_image(job.key);
+            continue;
+        }
+        bool dropped = false;
         {
             std::lock_guard<std::mutex> lock(art_decode_mutex_);
-            // Main thread uploads one texture per frame; bound the decoded backlog on legacy TVs.
-            if (art_decode_out_.size() >= 12) {
-                art_.release_image(art_decode_out_.front().key);
-                art_decode_out_.pop_front();
-                art_req_dirty_ = true;
+            if (!art::art_decode_allowed(background_allowed_.load(std::memory_order_acquire), art_decode_stop_)) {
+                dropped = true;
+            } else {
+                // Main thread uploads one texture per frame; bound the decoded backlog on legacy TVs.
+                if (art_decode_out_.size() >= 12) {
+                    art_.release_image(art_decode_out_.front().key);
+                    art_decode_out_.pop_front();
+                    art_req_dirty_ = true;
+                }
+                art_decode_out_.push_back({job.key, im.width, im.height, std::move(im.rgba)});
             }
-            art_decode_out_.push_back({job.key, im.width, im.height, std::move(im.rgba)});
+        }
+        if (dropped) {
+            art_.release_image(job.key);
+            continue;
         }
         wake_ui();
     }
@@ -39,6 +59,8 @@ void App::stop_art_decoder() {
     art_decode_cv_.notify_all();
     if (art_decode_thread_.joinable()) art_decode_thread_.join();
     std::lock_guard<std::mutex> lock(art_decode_mutex_);
+    for (const auto &job : art_decode_in_) art_.release_image(job.key);
+    for (const auto &dec : art_decode_out_) art_.release_image(dec.key);
     art_decode_in_.clear();
     art_decode_out_.clear();
 }
@@ -251,6 +273,7 @@ void App::evict_art_locked() {
 }
 
 void App::request_visible_art_locked(bool force) {
+    if (!background_allowed_.load(std::memory_order_acquire)) return;
     if (screen_ == Screen::Library && (art_visible_hash_ & art::kLibraryDirtyFlag)) {
         apply_filter_locked();
         art_visible_hash_ &= ~art::kLibraryDirtyFlag;
@@ -307,6 +330,18 @@ void App::request_visible_art_locked(bool force) {
 }
 
 void App::update_art() {
+    if (!background_allowed_.load(std::memory_order_acquire)) {
+        std::deque<ImageResult> drop_in;
+        std::deque<DecodedArt> drop_out;
+        {
+            std::lock_guard<std::mutex> lock(art_decode_mutex_);
+            drop_in.swap(art_decode_in_);
+            drop_out.swap(art_decode_out_);
+        }
+        for (const auto &job : drop_in) art_.release_image(job.key);
+        for (const auto &dec : drop_out) art_.release_image(dec.key);
+        return;
+    }
     apply_pending_home_refresh();
     auto metas = art_.take_meta_updates();
     auto images = art_.take_image_results();
@@ -349,7 +384,8 @@ void App::update_art() {
             while (!art_decode_out_.empty()) {
                 DecodedArt next = std::move(art_decode_out_.front());
                 art_decode_out_.pop_front();
-                if (!art::decoded_upload_wanted(next.key, art_tex_.count(next.key) != 0, visible)) {
+                if (!art::decoded_upload_wanted(next.key, art_tex_.count(next.key) != 0, visible,
+                                                background_allowed_.load(std::memory_order_acquire))) {
                     art_.release_image(next.key);
                     continue;
                 }
@@ -371,7 +407,8 @@ void App::update_art() {
         dec = DecodedArt{};
         lock.lock();
         if (new_tex) {
-            if (art::decoded_upload_wanted(dec_key, art_tex_.count(dec_key) != 0, visible)) {
+            if (art::decoded_upload_wanted(dec_key, art_tex_.count(dec_key) != 0, visible,
+                                           background_allowed_.load(std::memory_order_acquire))) {
                 art_tex_[dec_key] = new_tex;
                 art_order_.push_front(dec_key);
                 decoded = true;

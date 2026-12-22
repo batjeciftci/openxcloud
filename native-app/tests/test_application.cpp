@@ -1,14 +1,18 @@
 // Host tests for pure application/domain behavior and deterministic fake ports.
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "adapters/fake/fake_ports.hpp"
 #include "adapters/ui/sdl/i18n.hpp"
+#include "app/webos/background_write_gate.hpp"
 #include "core/application/art_lookahead.hpp"
+#include "core/application/background_policy.hpp"
 #include "core/application/catalog_use_case.hpp"
 #include "core/application/connected_controllers.hpp"
 #include "core/application/control_bootstrap.hpp"
@@ -1336,7 +1340,108 @@ static void test_guide_hold_detector() {
     CHECK_EQ(d.next_deadline_ms(), int64_t(-1));
 }
 
+static void test_background_work_policy() {
+    using namespace application;
+    SessionActivity idle;
+    CHECK(!session_is_active(idle));
+    BackgroundWorkGate gate;
+    gate.session = idle;
+    CHECK(background_work_allowed(gate));
+    CHECK(background_resume_allowed(gate, true));
+    CHECK(!background_resume_allowed(gate, false));
+
+    BackgroundWorkGate hidden = gate;
+    hidden.app_backgrounded = true;
+    CHECK(!background_work_allowed(hidden));
+    CHECK(!background_resume_allowed(hidden, true));
+
+    SessionActivity cloud;
+    cloud.stream_present = true;
+    SessionActivity pip = cloud;
+    pip.session_overlay = true;
+    pip.pip_live = true;
+    SessionActivity pip_paused = pip;
+    pip_paused.pip_live = false;
+    pip_paused.pip_paused = true;
+    SessionActivity connecting;
+    connecting.session_use_case_active = true;
+    for (const SessionActivity &activity : {cloud, pip, pip_paused, connecting}) {
+        CHECK(session_is_active(activity));
+        BackgroundWorkGate active = gate;
+        active.session = activity;
+        CHECK(!background_work_allowed(active));
+        CHECK(!background_resume_allowed(active, true));  // active session blocks even on Home/PiP UI
+    }
+
+    CHECK(background_task_may_publish(false, true));
+    CHECK(!background_task_may_publish(true, true));
+    CHECK(!background_task_may_publish(false, false));
+
+    const auto idle_refresh = defer_startup_refresh_state(false, false);
+    CHECK(!idle_refresh.changed);
+    CHECK(!idle_refresh.dismiss_toast);
+    const auto deferred_refresh = defer_startup_refresh_state(false, true);
+    CHECK(!deferred_refresh.changed);
+    CHECK(deferred_refresh.deferred);
+    const auto cancelled_refresh = defer_startup_refresh_state(true, false);
+    CHECK(cancelled_refresh.changed);
+    CHECK(!cancelled_refresh.refreshing);
+    CHECK(cancelled_refresh.deferred);
+    CHECK(cancelled_refresh.dismiss_toast);
+
+    std::vector<std::string> events;
+    cancel_background_and_join(
+        [&] { events.push_back("cancel"); },
+        [&] { events.push_back("join"); },
+        [&] { events.push_back("unblock"); });
+    CHECK(events.size() == 3u);
+    if (events.size() == 3u) {
+        CHECK(events[0] == "cancel");
+        CHECK(events[1] == "join");
+        CHECK(events[2] == "unblock");
+    }
+}
+
+static void test_background_write_admission_interleaving() {
+    using namespace webos::app_detail;
+    BackgroundWriteTracker tracker;
+    bool gate_open = true;
+    auto admitted = try_admit_background_write(tracker, [&] { return gate_open; });
+    CHECK(static_cast<bool>(admitted));
+    CHECK_EQ(tracker.in_flight(), 1u);
+
+    std::atomic<int> phase{0};
+    std::thread joiner([&] {
+        phase.store(1, std::memory_order_release);
+        tracker.drain();
+        phase.store(3, std::memory_order_release);
+    });
+    while (phase.load(std::memory_order_acquire) != 1) std::this_thread::yield();
+    while (tracker.waiting_drainers() == 0 && phase.load(std::memory_order_acquire) != 3) std::this_thread::yield();
+    CHECK_EQ(tracker.waiting_drainers(), 1u);
+    CHECK_EQ(phase.load(std::memory_order_acquire), 1);
+
+    // Suspend/join closes admission, but the already admitted writer must finish before drain returns.
+    gate_open = false;
+    auto rejected = try_admit_background_write(tracker, [&] { return gate_open; });
+    CHECK(!static_cast<bool>(rejected));
+    int mutations = 0;
+    ++mutations;
+    admitted.reset();
+    while (phase.load(std::memory_order_acquire) != 3) std::this_thread::yield();
+    CHECK_EQ(mutations, 1);
+    CHECK_EQ(tracker.in_flight(), 0u);
+
+    // Once drain returns, no new mutation can be admitted.
+    auto after_join = try_admit_background_write(tracker, [&] { return gate_open; });
+    CHECK(!static_cast<bool>(after_join));
+    CHECK_EQ(mutations, 1);
+    joiner.join();
+}
+
 int main() {
+    test_background_work_policy();
+    test_background_write_admission_interleaving();
     test_frame_wait_policy();
     test_frame_turn_quit_ordering();
     test_runtime_events_and_shell_dormancy();
