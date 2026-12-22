@@ -11,6 +11,7 @@
 #include "adapters/input/controller/controller_input_router.hpp"
 #include "adapters/input/evdev/evdev_frame_policy.hpp"
 #include "adapters/input/evdev/evdev_mapping.hpp"
+#include "adapters/input/evdev/evdev_probe_retry.hpp"
 #include "adapters/input/evdev/evdev_scan_cache.hpp"
 #include "adapters/input/evdev/evdev_slot_table.hpp"
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
@@ -3062,6 +3063,30 @@ static void test_evdev_frame_and_slot_policy() {
     frame.note_dropped();
     CHECK(frame.note_report() == evdev::SynAction::ResyncAndEmit);
     CHECK(frame.note_report() == evdev::SynAction::None);
+
+    // Healthy input polls stay fully blocking; only a pending SYN_DROPPED gets a bounded deadline
+    // and recovers on expiry even when no SYN_REPORT follows.
+    CHECK_EQ(evdev::input_poll_timeout_ms(false), -1);
+    CHECK(evdev::input_poll_timeout_ms(true) > 0);
+    evdev::FramePolicy interrupted;
+    interrupted.note_dropped();
+    CHECK_EQ(evdev::input_poll_timeout_ms(interrupted.drops_events()), evdev::kDroppedReportTimeoutMs);
+    CHECK(interrupted.recover_dropped() == evdev::SynAction::ResyncAndEmit);
+    CHECK(!interrupted.drops_events());
+    CHECK(interrupted.recover_dropped() == evdev::SynAction::None);
+    CHECK_EQ(evdev::input_poll_timeout_ms(interrupted.drops_events()), -1);
+    interrupted.note_data();
+    CHECK(interrupted.recover_dropped() == evdev::SynAction::None);
+    CHECK(interrupted.note_report() == evdev::SynAction::Emit);
+
+    // Probe retry delays back off and stop after a bounded number of attempts.
+    CHECK_EQ(evdev::ProbeRetryPolicy::delay_ms(0), -1);
+    CHECK_EQ(evdev::ProbeRetryPolicy::delay_ms(1), 100);
+    CHECK_EQ(evdev::ProbeRetryPolicy::delay_ms(2), 200);
+    CHECK_EQ(evdev::ProbeRetryPolicy::delay_ms(3), 400);
+    CHECK_EQ(evdev::ProbeRetryPolicy::delay_ms(4), 800);
+    CHECK_EQ(evdev::ProbeRetryPolicy::delay_ms(5), 1000);
+    CHECK_EQ(evdev::ProbeRetryPolicy::delay_ms(evdev::ProbeRetryPolicy::kMaxAttempts), -1);
 
     // Pads are assigned the lowest free slot 0..3; duplicates and a fifth pad are rejected;
     // releasing any slot makes the lowest freed index available again.

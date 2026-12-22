@@ -4,6 +4,13 @@
 
 namespace xs::evdev {
 
+// Healthy input polls block indefinitely; only a SYN_DROPPED awaits a bounded report deadline.
+inline constexpr int kDroppedReportTimeoutMs = 20;
+
+inline int input_poll_timeout_ms(bool any_slot_dropped) {
+    return any_slot_dropped ? kDroppedReportTimeoutMs : -1;
+}
+
 enum class SynAction {
     None,
     Emit,
@@ -35,6 +42,15 @@ public:
             return SynAction::Emit;
         }
         return SynAction::None;
+    }
+
+    // Deadline recovery when SYN_DROPPED is not followed by SYN_REPORT; healthy dirty frames
+    // still wait for the kernel report.
+    SynAction recover_dropped() {
+        if (!dropped_) return SynAction::None;
+        dropped_ = false;
+        dirty_ = false;
+        return SynAction::ResyncAndEmit;
     }
 
 private:

@@ -50,9 +50,12 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   official frame-id floor, retiring pending frames through the acknowledged id or the whole
   queue for a newer unknown id.
 - Controller event discovery now runs on a separate inotify-driven thread that opens and
-  initializes pads before handing them to the input thread, so hotplug scans and capability
-  probing never block gameplay input; the input thread blocks in poll without periodic
-  resync timers and reconciles state only on open, device removal/errors or SYN_DROPPED.
+  initializes pads before handing them to the input thread, retries transient node/probe
+  failures with bounded backoff, reconciles claimed pads after inotify overflow, and falls
+  back to periodic discovery or a self-pipe wake when those facilities are unavailable, so
+  hotplug scans and capability probing never block gameplay input; the input thread blocks in
+  poll without periodic resync timers and reconciles state only on open, device
+  removal/errors or SYN_DROPPED (with a bounded deadline if no SYN_REPORT follows).
 - Video recovery now adds missing explicit `a=ssrc:<rtx>` lines from remote SDP
   `a=ssrc-group:FID` pairs per media section before `setRemoteDescription`, so libdatachannel
   routes incoming RTX packets to the video track; RTP recovery retries NACKs up to a bounded
