@@ -1,5 +1,6 @@
 // webOS TV composition root: owns ports/adapters, runs the SDL event/render loop and signs in.
 #include "app/webos/app_webos.hpp"
+#include "adapters/platform/webos/webos_release.hpp"
 
 #include <cstdarg>
 #include <dlfcn.h>
@@ -174,6 +175,7 @@ int main(int argc, char *argv[]) {
     std::string release = webos_release();
     std::vector<int> ver = version_parts(release);
     g_modern_tv = !ver.empty() && ver[0] >= 5;
+    g_bluetooth2_pairing = webos_bluetooth2_pairing_supported(ver);
     g_cloudgame_capable = !ver.empty() && (ver[0] > 8 || (ver[0] == 8 && ver.size() > 1 && ver[1] >= 3));
     if (g_cloudgame_capable) LOGI("main", "webOS >= 8.3: cloudgame_active available while streaming");
 

@@ -413,7 +413,7 @@ ports::DiagnosticState App::build_diagnostics_state() {
         if (pair_state_.confirm_unpair) {
             st.modal = "pair_unpair";
             add_dialog("Unpair", pair_state_.confirm_focus);
-        } else if (pair_state_.can_pair && !g_modern_tv) {
+        } else if (pair_state_.can_pair && g_bluetooth2_pairing) {
             int paired_n = static_cast<int>(pair_state_.paired.size());
             int disc_n = static_cast<int>(pair_state_.devices.size());
             int total = 1 + paired_n + disc_n;

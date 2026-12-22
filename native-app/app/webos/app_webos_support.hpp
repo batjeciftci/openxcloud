@@ -72,7 +72,8 @@ struct Settings : SettingsState {
         if (resolution == 4) return modern ? i18n::tr("1440p") : i18n::tr("1080p");
         return kResolutions[std::clamp(resolution, 1, 2)];
     }
-    std::vector<screens::SettingRow> rows(bool modern, const std::string &current_region = "",
+    std::vector<screens::SettingRow> rows(bool modern, bool bluetooth_pairing,
+                                          const std::string &current_region = "",
                                           const std::vector<std::string> &regions = {},
                                           const std::string &current_version = {}) const {
         std::string b = kBitrates[bitrate] ? std::to_string(kBitrates[bitrate] / 1000) + " Mbit/s"
@@ -82,9 +83,9 @@ struct Settings : SettingsState {
         else if (!current_region.empty()) region_value += " (" + current_region + ")";
         std::vector<screens::SettingRow> out = {
             {"Video quality", resolution_label(modern),
-             "Auto picks 1080p on newer TVs and 720p on webOS 4. 1080p HQ requests the Tizen profile; 1440p uses the modern web profile on webOS 5+. Some titles may deliver lower.", false, ui::Icon::Display, screens::kGroupAudioVideo, effective_resolution(modern), modern ? kResolutionCount : kResolutionCount - 1},
+             "Auto picks 1080p on newer TVs and 720p on webOS 3.5-4. 1080p HQ requests the Tizen profile; 1440p uses the modern web profile on webOS 5+. Some titles may deliver lower.", false, ui::Icon::Display, screens::kGroupAudioVideo, effective_resolution(modern), modern ? kResolutionCount : kResolutionCount - 1},
             {"Frame rate", fps_label(modern),
-             "Auto uses this TV's maximum decoder rate: 60 fps on webOS 5+, 30 fps on webOS 4.", false, ui::Icon::Gauge, screens::kGroupAudioVideo, fps_mode, 3},
+             "Auto uses this TV's maximum decoder rate: 60 fps on webOS 5+, 30 fps on webOS 3.5-4.", false, ui::Icon::Gauge, screens::kGroupAudioVideo, fps_mode, 3},
             {"Maximum bitrate", b,
              "Auto uses the Xbox profile ceilings: up to 21 Mbit/s for 1080p60 (Wi-Fi starts at 12), 30 Mbit/s for 1440p (Wi-Fi starts at 15), and 15 Mbit/s Ethernet / 12 Mbit/s Wi-Fi on legacy 720p30. It gently lowers on sustained loss or delivery gaps and slowly recovers after three clean windows. Manual caps are a hard maximum: feedback may lower below them but never above, and low manual caps are never raised by the floor. Ethernet is recommended if Wi-Fi stutters.", false, ui::Icon::Signal, screens::kGroupAudioVideo, bitrate, kBitrateCount},
             {"Video codec", kCodecLabels[std::clamp(codec_profile, 0, 2)],
@@ -101,8 +102,9 @@ struct Settings : SettingsState {
             {"Performance HUD", hud ? "On" : "Off",
              "Shows live fps, bitrate, cap, ping, codec, backend, region, delivery gap, jitter and loss while streaming.", false, ui::Icon::PictureInPicture, screens::kGroupStreaming, -1, 0, true},
             {"Controllers", "Manage",
-             modern ? "View connected controllers; pair new ones in the TV's Bluetooth settings."
-                    : "Scan and pair Bluetooth controllers directly from this app.",
+             bluetooth_pairing
+                 ? "Scan and pair Bluetooth controllers directly from this app."
+                 : "View connected controllers; pair new ones in the TV's Bluetooth settings.",
              true, ui::Icon::Controller, screens::kGroupInput, -1, 0},
             {"Local co-op", local_coop ? "On" : "Off",
              "Off shares Player 1 across controllers over low-latency V2 input. On gives each controller its own slot on ordered legacy input. Applies on the next session.",

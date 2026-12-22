@@ -26,6 +26,7 @@ namespace xs {
 using nlohmann::json;
 
 bool g_modern_tv = false;
+bool g_bluetooth2_pairing = false;
 bool g_cloudgame_capable = false;
 
 void app_setup() {
@@ -42,7 +43,7 @@ void app_setup() {
 }
 
 // webOS release from /var/run/nyx/os_info.json ("webos_release": "4.10.2"), or
-// /etc/starfish-release on webOS 3.x/4.x images without the nyx file; empty if unknown.
+// /etc/starfish-release when readable; app jails expose os_info.json at runtime. Empty if unknown.
 std::string webos_release() {
     std::string rel, name;
     bool from_os_info = false;

@@ -1,10 +1,10 @@
-// Parser for /etc/starfish-release, the webOS 3.x/4.x release file used when the
-// /var/run/nyx/os_info.json runtime file is absent.
+// Parser for /etc/starfish-release and release-gated platform capabilities.
 #pragma once
 
 #include <cctype>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace xs {
 
@@ -22,6 +22,12 @@ inline std::string parse_starfish_release(std::string_view text) {
     std::string out(text.substr(pos, end - pos));
     while (!out.empty() && out.back() == '.') out.pop_back();
     return out;
+}
+
+// In-app Bluetooth2 pairing is the webOS 4.x legacy path: webOS 3.x ships only the older
+// bluetooth service, and webOS 5+ pair controllers in the TV's Bluetooth settings.
+inline bool webos_bluetooth2_pairing_supported(const std::vector<int> &version) {
+    return !version.empty() && version[0] == 4;
 }
 
 }  // namespace xs

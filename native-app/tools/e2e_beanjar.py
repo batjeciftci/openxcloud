@@ -38,6 +38,11 @@ except AttributeError:
     stdin = sys.stdin
     stdout = sys.stdout
 
+try:
+    text_type = unicode
+except NameError:
+    text_type = str
+
 path = sys.argv[1]
 
 
@@ -46,7 +51,14 @@ def write_line(payload):
     stdout.flush()
 
 
-def quote(text):
+def decode_text(value):
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return value
+
+
+def quote(value):
+    text = decode_text(value)
     out = []
     for ch in text:
         if ch == "\\":
@@ -61,14 +73,13 @@ def quote(text):
             out.append("\\t")
         else:
             out.append(ch)
-    return "".join(out)
+    return text_type("").join(out)
 
 
 def encode(text):
-    try:
-        return text.encode("utf-8")
-    except AttributeError:
+    if isinstance(text, bytes):
         return text
+    return text.encode("utf-8")
 
 
 def request_id(request):
@@ -76,25 +87,72 @@ def request_id(request):
         text = request.decode("utf-8")
     except Exception:
         return 1
-    idx = text.find('"id"')
-    if idx < 0:
-        return 1
-    i = idx + 4
-    while i < len(text) and text[i] in " \t\r\n:":
+    depth = 0
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            chars = []
+            j = i + 1
+            while j < n:
+                c = text[j]
+                if c == "\\" and j + 1 < n:
+                    esc = text[j + 1]
+                    chars.append({"n": "\n", "t": "\t", "r": "\r", "b": "\b", "f": "\f",
+                                  '"': '"', "\\": "\\", "/": "/"}.get(esc, esc))
+                    j += 2
+                    continue
+                if c == '"':
+                    break
+                chars.append(c)
+                j += 1
+            if j >= n:
+                return 1
+            if depth == 1 and text_type("").join(chars) == "id":
+                k = j + 1
+                while k < n and text[k] in " \t\r\n":
+                    k += 1
+                if k < n and text[k] == ":":
+                    k += 1
+                    while k < n and text[k] in " \t\r\n":
+                        k += 1
+                    start = k
+                    if k < n and text[k] == "-":
+                        k += 1
+                    digits = k
+                    while k < n and "0" <= text[k] <= "9":
+                        k += 1
+                    if k > digits:
+                        try:
+                            return int(text[start:k])
+                        except Exception:
+                            return 1
+            i = j + 1
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
         i += 1
-    j = i
-    while j < len(text) and "0" <= text[j] <= "9":
-        j += 1
-    if j == i:
-        return 1
+    return 1
+
+
+def error_text(exc):
     try:
-        return int(text[i:j])
+        value = text_type(exc)
     except Exception:
-        return 1
+        try:
+            value = str(exc)
+        except Exception:
+            value = exc.__class__.__name__
+    if not value:
+        value = exc.__class__.__name__
+    return decode_text(value)
 
 
 def error_line(rid, code, message):
-    payload = '{"id":%d,"ok":false,"error":"%s","message":"%s"}' % (rid, quote(code), quote(message))
+    payload = text_type('{"id":%d,"ok":false,"error":"%s","message":"%s"}') % (rid, quote(code), quote(message))
     return encode(payload) + b"\n"
 
 
@@ -127,8 +185,7 @@ while True:
             raise RuntimeError("diagnostics socket closed without a response")
         write_line(buf.split(b"\n", 1)[0] + b"\n")
     except Exception as exc:
-        message = str(exc) or exc.__class__.__name__
-        write_line(error_line(rid, "relay_error", message))
+        write_line(error_line(rid, "relay_error", error_text(exc)))
 '''
 
 
