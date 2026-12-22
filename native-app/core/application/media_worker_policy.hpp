@@ -1,5 +1,6 @@
-// Pure Stream media-worker lifecycle policy: resync generation decisions, pause/stop/epoch job
-// admission and condition-variable wake gating. Host-testable without threads or SDL.
+// Pure Stream media-worker and sink feed lifecycle policy: resync generation decisions,
+// pause/stop/epoch job admission, feed-epoch stale rejection, sink keyframe-drain handling and
+// condition-variable wake gating. Host-testable without threads, SDL or TV code.
 #pragma once
 
 #include <cstdint>
@@ -43,6 +44,19 @@ inline bool media_worker_wake_ready(bool stopping, bool paused, bool keyframe_ne
     if (stopping) return true;
     if (paused) return false;
     return keyframe_needed || queue_has_items;
+}
+
+// Sink feeds carry the monotonic background epoch captured with the queued media item. A fresh
+// pause epoch rejects any pre-pause video (including IDR) or audio reaching the sink after a
+// pause/resume race, without making set_background wait for In-flight sink work.
+inline bool media_feed_epoch_allowed(uint64_t feed_epoch, uint64_t current_epoch) {
+    return feed_epoch == current_epoch;
+}
+
+// Draining sink decoder keyframe requests: a resync/immediate request already pending must
+// consume the sink flag without arming a duplicate background retry.
+inline bool sink_keyframe_should_arm_retry(bool sink_requested, bool immediate_request_pending) {
+    return sink_requested && !immediate_request_pending;
 }
 
 }  // namespace xs::application

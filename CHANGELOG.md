@@ -53,15 +53,18 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   keyframe and requests one through the existing rate-limited keyframe path, while audio
   overflow drops oldest packets. Video overflow resync is generation-scoped so an older
   in-flight keyframe may feed but cannot clear a newer overflow's keyframe wait.
-  Background/pause clears queued media and advances the pause epoch without waiting for an
-  in-flight sink feed; the worker rejects stale epochs before its next feed while the sink
-  background gate stops an in-flight feed, and resume keeps the existing keyframe request
-  without replaying stale frames. Stop joins the worker before closing the peer connection,
-  waiting for at most one in-flight sink feed/packet.
-  Video/audio frame counters count units handed to the sink (resync-dropped deltas are
-  excluded and logged rate-limited), and on-frame timings now measure media-worker
-  processing instead of the receive callback, with feed timings unchanged. Controller
-  deadzone and input value behavior are unchanged.
+  Background/pause clears queued media and advances the monotonic pause epoch without
+  waiting for an in-flight sink feed; the worker passes the item epoch to both video and
+  audio sink feeds and the sink rejects stale pre-pause feeds (including an IDR before it can
+  clear resume `await_keyframe`, and Opus PCM callback blocks after decode), while the sink
+  background gate stops an in-flight feed. Resume keeps the existing keyframe request
+  without replaying stale frames, and resync-dropped frames drain pending sink keyframe
+  requests so no duplicate request is queued. Stop joins the worker before closing the peer
+  connection, waiting for at most one in-flight sink feed/packet. Video/audio frame counters
+  count units handed to the sink (resync-dropped deltas are excluded and logged
+  rate-limited), and on-frame timings now measure media-worker processing instead of the
+  receive callback, with feed timings unchanged. Controller deadzone and input value
+  behavior are unchanged.
 - Video recovery now adds missing explicit `a=ssrc:<rtx>` lines from remote SDP
   `a=ssrc-group:FID` pairs per media section before `setRemoteDescription`, so libdatachannel
   routes incoming RTX packets to the video track; RTP recovery retries NACKs up to a bounded

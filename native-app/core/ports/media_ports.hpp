@@ -15,10 +15,15 @@ namespace xs {
 class MediaSink {
 public:
     virtual ~MediaSink() = default;
+    // Monotonic background epoch for the current stream; feeds carry the epoch of their
+    // queued item so a sink can drop pre-pause feeds after a pause/resume race.
+    virtual void set_feed_epoch(uint64_t) {}
     // One H.264 access unit in Annex B format (start codes included).
-    virtual void video_frame(const std::byte *data, size_t size, bool keyframe, uint32_t rtp_ts) = 0;
+    virtual void video_frame(const std::byte *data, size_t size, bool keyframe, uint32_t rtp_ts,
+                             uint64_t feed_epoch) = 0;
     // One Opus packet (48 kHz).
-    virtual void audio_packet(const std::byte *data, size_t size, uint32_t rtp_ts) = 0;
+    virtual void audio_packet(const std::byte *data, size_t size, uint32_t rtp_ts,
+                              uint64_t feed_epoch) = 0;
     // True once the sink is actually consuming decoded video (input bootstrap gate).
     virtual bool video_flowing() const { return true; }
     // Decoder-side keyframe need; transport-owned media thread services it without shell help.

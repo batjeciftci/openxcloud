@@ -241,13 +241,16 @@ void Stream::set_background(bool enabled) {
         // Update recovery before opening/closing the media gate so no packet sees a mixed state.
         if (auto recovery = recovery_shared()) recovery->set_paused(enabled, steady_ms());
         // Clear queued media and advance the pause epoch without waiting for an in-flight sink
-        // feed; the worker rejects stale epochs before its next feed and the sink background
-        // gate drops a feed already in flight.
+        // feed; the worker and sink both reject feeds carrying the stale epoch, and the sink
+        // background gate drops a feed already in flight.
+        uint64_t feed_epoch = 0;
         {
             std::lock_guard<std::mutex> media_lock(media_mutex_);
             media_queue_.set_paused(enabled);
             media_keyframe_needed_ = false;
+            feed_epoch = media_queue_.epoch();
         }
+        sink_.set_feed_epoch(feed_epoch);
         media_cv_.notify_all();
         {
             std::lock_guard<std::mutex> wake_lock(mutex_);

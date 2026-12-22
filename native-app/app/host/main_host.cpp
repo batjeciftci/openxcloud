@@ -36,12 +36,14 @@ public:
     }
     ~FileSink() override { write_wav_header(pcm_bytes_); }
 
-    void video_frame(const std::byte *data, size_t size, bool keyframe, uint32_t) override {
+    void video_frame(const std::byte *data, size_t size, bool keyframe, uint32_t,
+                             uint64_t) override {
         if (!started_ && !keyframe) return;  // start the file on a keyframe so it decodes cleanly
         started_ = true;
         out_.write(reinterpret_cast<const char *>(data), static_cast<std::streamsize>(size));
     }
-    void audio_packet(const std::byte *data, size_t size, uint32_t rtp_ts) override {
+    void audio_packet(const std::byte *data, size_t size, uint32_t rtp_ts,
+                              uint64_t) override {
         audio_.decode(data, size, rtp_ts, [this](const int16_t *pcm, int samples) {
             size_t bytes = static_cast<size_t>(samples) * AudioDecoder::kChannels * 2;
             wav_.write(reinterpret_cast<const char *>(pcm), static_cast<std::streamsize>(bytes));
@@ -132,8 +134,8 @@ int main(int argc, char *argv[]) {
 
         std::unique_ptr<FileSink> file;  // only created for `stream`, so other commands leave no file
         struct NullSink : MediaSink {
-            void video_frame(const std::byte *, size_t, bool, uint32_t) override {}
-            void audio_packet(const std::byte *, size_t, uint32_t) override {}
+            void video_frame(const std::byte *, size_t, bool, uint32_t, uint64_t) override {}
+            void audio_packet(const std::byte *, size_t, uint32_t, uint64_t) override {}
         } null_sink;
         if (cmd == "stream") file = std::make_unique<FileSink>(out, out.substr(0, out.rfind('.')) + ".wav");
         MediaSink &sink = file ? static_cast<MediaSink &>(*file) : null_sink;

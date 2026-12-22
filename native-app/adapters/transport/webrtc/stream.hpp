@@ -166,6 +166,7 @@ private:
     bool process_video_frame(const MediaJob &job);
     void process_audio_packet(const MediaJob &job);
     application::MediaJobDisposition media_disposition(uint64_t item_epoch);
+    void drain_sink_keyframe_request(bool immediate_request_pending);
     void log_media_drops_if_needed();
     void wake_input();
     InputSendDisposition send_input_bytes(InputChannel channel, const uint8_t *data, size_t size);
@@ -279,8 +280,9 @@ private:
     // Callback enqueue and pause/stop queue transitions lock media_mutex_; the worker checks
     // admission/resync under that lock immediately before feeding and never holds it across
     // sink calls. set_background locks pause_mutex_ -> media_mutex_ -> mutex_ without waiting
-    // for an in-flight sink feed; worker calls request_keyframe() without holding media_mutex_.
-    // Only stop joins the worker and waits for at most one in-flight sink feed/packet.
+    // for an in-flight sink feed, then propagates the pause epoch to the sink so stale IDR/audio
+    // feeds are rejected; worker calls request_keyframe() without holding media_mutex_. Only
+    // stop joins the worker and waits for at most one in-flight sink feed/packet.
     std::mutex media_mutex_;
     std::condition_variable media_cv_;
     MediaQueue media_queue_;

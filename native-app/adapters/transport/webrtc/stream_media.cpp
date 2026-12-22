@@ -1,8 +1,9 @@
 // Bounded single-thread media worker: receive callbacks only enqueue audio/video payloads; H.264
 // inspection, video/audio statistics, sink feeds, keyframe requests and input gating run here,
 // serialized with respect to NDL/SS4S calls. Pause/background clears the queue and advances the
-// epoch without waiting for an in-flight sink feed; the sink's background gate drops a feed
-// already in flight, and stale epochs are rejected before the next feed. Stop joins the worker.
+// monotonic feed epoch without waiting for an in-flight sink feed; worker admission and the sink
+// feed epoch both reject stale pre-pause video (including IDR) and audio feeds, and the sink
+// background gate drops a feed already in flight. Stop joins the worker.
 #include "adapters/transport/webrtc/stream.hpp"
 
 #include <utility>
@@ -18,11 +19,15 @@ namespace xs {
 using stream_detail::steady_ms;
 
 void Stream::start_media_worker() {
+    uint64_t feed_epoch = 0;
     {
         std::lock_guard<std::mutex> lock(media_mutex_);
         media_stopping_.store(false, std::memory_order_release);
         media_keyframe_needed_ = false;
+        feed_epoch = media_queue_.epoch();
     }
+    // Sync the sink's epoch even when a long-lived sink object is reused by a new Stream.
+    sink_.set_feed_epoch(feed_epoch);
     if (!media_thread_.joinable()) media_thread_ = std::thread([this] { media_loop(); });
 }
 
@@ -67,6 +72,14 @@ application::MediaJobDisposition Stream::media_disposition(uint64_t item_epoch) 
                                               media_queue_.paused(), media_queue_.epoch(), item_epoch);
 }
 
+void Stream::drain_sink_keyframe_request(bool immediate_request_pending) {
+    const bool sink_requested = sink_.take_keyframe_request();
+    if (application::sink_keyframe_should_arm_retry(sink_requested, immediate_request_pending)) {
+        keyframe_wanted_.store(true, std::memory_order_release);
+        cv_.notify_all();
+    }
+}
+
 void Stream::media_loop() {
     for (;;) {
         MediaJob job;
@@ -97,7 +110,13 @@ void Stream::media_loop() {
 }
 
 void Stream::process_media_job(MediaJob job) {
-    if (media_disposition(job.epoch) != application::MediaJobDisposition::Process) return;
+    const auto disposition = media_disposition(job.epoch);
+    if (disposition != application::MediaJobDisposition::Process) {
+        if (job.kind == application::MediaKind::Video &&
+            disposition != application::MediaJobDisposition::Stop)
+            drain_sink_keyframe_request(false);
+        return;
+    }
     bool request_key = false;
     if (job.kind == application::MediaKind::Video) request_key = process_video_frame(job);
     else process_audio_packet(job);
@@ -113,36 +132,50 @@ bool Stream::process_video_frame(const MediaJob &job) {
         });
         const bool key = frame_info.has_idr;
         bool feed = false;
+        application::MediaJobDisposition disposition = application::MediaJobDisposition::DropStaleEpoch;
         {
             // Re-check admission after inspection so a pause/resume or stop that raced the
             // inspection cannot feed a stale or paused frame.
             std::lock_guard<std::mutex> lock(media_mutex_);
-            const auto disposition = application::media_job_disposition(
+            disposition = application::media_job_disposition(
                 media_stopping_.load(std::memory_order_acquire), media_queue_.paused(),
                 media_queue_.epoch(), job.epoch);
-            if (disposition != application::MediaJobDisposition::Process) return;
-            const application::VideoResyncState resync = media_queue_.video_resync();
-            const auto decision = application::video_resync_decision(
-                resync.active, resync.generation, job.resync_active, job.resync_generation, key);
-            if (decision == application::VideoResyncDecision::DropDeltaAndRequestKeyframe) {
-                request_key = true;
-            } else {
-                if (decision == application::VideoResyncDecision::ClearResyncAndFeed)
-                    (void)media_queue_.clear_video_resync(job.resync_generation);
-                feed = true;
+            if (disposition == application::MediaJobDisposition::Process) {
+                const application::VideoResyncState resync = media_queue_.video_resync();
+                const auto decision = application::video_resync_decision(
+                    resync.active, resync.generation, job.resync_active, job.resync_generation, key);
+                if (decision == application::VideoResyncDecision::DropDeltaAndRequestKeyframe) {
+                    request_key = true;
+                } else {
+                    if (decision == application::VideoResyncDecision::ClearResyncAndFeed)
+                        (void)media_queue_.clear_video_resync(job.resync_generation);
+                    feed = true;
+                }
             }
+        }
+        if (disposition != application::MediaJobDisposition::Process) {
+            // Drain a pending sink keyframe state on paused/stale drops so a later fed frame
+            // does not duplicate the request; stop leaves sink teardown to the session.
+            if (disposition != application::MediaJobDisposition::Stop)
+                drain_sink_keyframe_request(false);
+            return;
         }
         if (frame_info.width != 0 && frame_info.height != 0)
             record_delivered_resolution(frame_info.width, frame_info.height, "H264 SPS");
         if (!feed) {
-            // Resync-dropped deltas are not counted as fed video frames or keyframes.
+            // Resync-dropped deltas are not counted as fed video frames or keyframes. The
+            // immediate resync keyframe request is pending, so only drain the sink flag.
             media_resync_drops_.fetch_add(1, std::memory_order_relaxed);
+            drain_sink_keyframe_request(true);
             if (cap_send_wanted_.load(std::memory_order_acquire) &&
                 !cap_wake_.exchange(true, std::memory_order_acq_rel))
                 cv_.notify_all();
             return;
         }
-        if (!application::media_pipeline_allowed(pause_control_.paused())) return;
+        if (!application::media_pipeline_allowed(pause_control_.paused())) {
+            drain_sink_keyframe_request(false);
+            return;
+        }
         bool first = false;
         video_bytes_.fetch_add(job.payload.size(), std::memory_order_relaxed);
         {
@@ -154,12 +187,9 @@ bool Stream::process_video_frame(const MediaJob &job) {
             }
         }
         if (first) LOGI("stream", "First video frame (%zu bytes, key=%d)", job.payload.size(), key);
-        sink_.video_frame(job.payload.data(), job.payload.size(), key, job.rtp_ts);
-        if (sink_.take_keyframe_request()) {
-            // Game/session side services decoder keyframe needs; the shell loop never polls.
-            keyframe_wanted_.store(true, std::memory_order_release);
-            cv_.notify_all();
-        }
+        sink_.video_frame(job.payload.data(), job.payload.size(), key, job.rtp_ts, job.epoch);
+        // Game/session side services decoder keyframe needs; the shell loop never polls.
+        drain_sink_keyframe_request(false);
         if (cap_send_wanted_.load(std::memory_order_acquire) &&
             !cap_wake_.exchange(true, std::memory_order_acq_rel))
             cv_.notify_all();
@@ -183,7 +213,7 @@ void Stream::process_audio_packet(const MediaJob &job) {
             std::lock_guard<std::mutex> lock(stats_mutex_);
             stats_.audio_packets++;
         }
-        sink_.audio_packet(job.payload.data(), job.payload.size(), job.rtp_ts);
+        sink_.audio_packet(job.payload.data(), job.payload.size(), job.rtp_ts, job.epoch);
     });
 }
 

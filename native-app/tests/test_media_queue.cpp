@@ -193,6 +193,55 @@ void test_resync_decision_and_generation_races() {
           VideoResyncDecision::Feed);
 }
 
+void test_feed_epoch_and_keyframe_drain_policy() {
+    CHECK(media_feed_epoch_allowed(0, 0));
+    CHECK(media_feed_epoch_allowed(2, 2));
+    CHECK(!media_feed_epoch_allowed(0, 1));
+    CHECK(!media_feed_epoch_allowed(1, 2));
+    CHECK(sink_keyframe_should_arm_retry(true, false));
+    CHECK(!sink_keyframe_should_arm_retry(true, true));
+    CHECK(!sink_keyframe_should_arm_retry(false, false));
+    CHECK(!sink_keyframe_should_arm_retry(false, true));
+
+    // Simulate pre-pause worker items (video IDR/delta and audio) popped before a pause/resume.
+    MediaQueueLimits limits;
+    Queue q(limits);
+    CHECK(q.push(MediaKind::Video, payload(1), 0) == MediaEnqueueResult::Enqueued);
+    CHECK(q.push(MediaKind::Video, payload(2), 0) == MediaEnqueueResult::Enqueued);
+    CHECK(q.push(MediaKind::Audio, payload(3), 0) == MediaEnqueueResult::Enqueued);
+    Queue::Item stale_idr, stale_delta, stale_audio;
+    CHECK(q.pop(stale_idr) && q.pop(stale_delta) && q.pop(stale_audio));
+    const uint64_t pre_pause_epoch = q.epoch();
+    CHECK(stale_idr.epoch == pre_pause_epoch && stale_delta.epoch == pre_pause_epoch &&
+          stale_audio.epoch == pre_pause_epoch);
+    q.set_paused(true);
+    q.set_paused(false);
+    CHECK(q.epoch() != pre_pause_epoch);
+    // Worker admission and the sink feed epoch both reject pre-pause video/audio after resume.
+    CHECK(media_job_disposition(false, q.paused(), q.epoch(), stale_idr.epoch) ==
+          MediaJobDisposition::DropStaleEpoch);
+    CHECK(media_job_disposition(false, q.paused(), q.epoch(), stale_delta.epoch) ==
+          MediaJobDisposition::DropStaleEpoch);
+    CHECK(media_job_disposition(false, q.paused(), q.epoch(), stale_audio.epoch) ==
+          MediaJobDisposition::DropStaleEpoch);
+    CHECK(!media_feed_epoch_allowed(stale_idr.epoch, q.epoch()));
+    CHECK(!media_feed_epoch_allowed(stale_delta.epoch, q.epoch()));
+    CHECK(!media_feed_epoch_allowed(stale_audio.epoch, q.epoch()));
+
+    // Post-resume items carry the new epoch and are accepted by both gates.
+    CHECK(q.push(MediaKind::Video, payload(4), 0) == MediaEnqueueResult::Enqueued);
+    CHECK(q.push(MediaKind::Audio, payload(5), 0) == MediaEnqueueResult::Enqueued);
+    Queue::Item fresh_idr, fresh_audio;
+    CHECK(q.pop(fresh_idr) && q.pop(fresh_audio));
+    CHECK(fresh_idr.epoch == q.epoch() && fresh_audio.epoch == q.epoch());
+    CHECK(media_job_disposition(false, q.paused(), q.epoch(), fresh_idr.epoch) ==
+          MediaJobDisposition::Process);
+    CHECK(media_job_disposition(false, q.paused(), q.epoch(), fresh_audio.epoch) ==
+          MediaJobDisposition::Process);
+    CHECK(media_feed_epoch_allowed(fresh_idr.epoch, q.epoch()));
+    CHECK(media_feed_epoch_allowed(fresh_audio.epoch, q.epoch()));
+}
+
 void test_pause_resume_and_stop_policy() {
     MediaQueueLimits limits;
     limits.video_max_items = 2;
@@ -244,6 +293,7 @@ int main() {
     test_video_count_and_byte_overflow();
     test_audio_overflow_drops_oldest();
     test_resync_decision_and_generation_races();
+    test_feed_epoch_and_keyframe_drain_policy();
     test_pause_resume_and_stop_policy();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
