@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -3125,6 +3126,60 @@ static void test_evdev_frame_and_slot_policy() {
     CHECK_EQ(retry.due_ms(), 200);
     retry.reset();
     CHECK(!retry.pending());
+
+    evdev::DeviceNodeIdentity retry_node0;
+    retry_node0.rdev = 13;
+    retry_node0.inode = 100;
+    retry_node0.ctime_sec = 1700000000;
+    retry_node0.ctime_nsec = 1;
+    retry_node0.valid = true;
+    evdev::DeviceNodeIdentity retry_node1 = retry_node0;
+    retry_node1.inode = 101;
+    evdev::DeviceNodeIdentity retry_node2 = retry_node0;
+    retry_node2.inode = 102;
+
+    evdev::ProbeRetryTable retry_table;
+    CHECK_EQ(retry_table.earliest_pending_due_ms(), evdev::ProbeRetryTable::kNoDeadline);
+    retry_table.note_failure("/dev/input/event0", retry_node0, 1000);
+    CHECK_EQ(retry_table.earliest_pending_due_ms(), 1100);
+    CHECK(retry_table.should_skip("/dev/input/event0", retry_node0, 1050));
+    CHECK(!retry_table.should_skip("/dev/input/event0", retry_node0, 1100));
+    retry_table.note_failure("/dev/input/event0", retry_node0, 1100);  // due 1300
+    retry_table.note_failure("/dev/input/event1", retry_node1, 2000);  // due 2100
+    CHECK_EQ(retry_table.earliest_pending_due_ms(), 1300);
+    // A disappeared path drops its pending retry so the stale expired deadline cannot keep
+    // discovery polling with timeout 0.
+    CHECK_EQ(retry_table.prune_and_earliest_pending_due_ms({"/dev/input/event1"}), 2100);
+    CHECK_EQ(retry_table.prune_and_earliest_pending_due_ms({}), evdev::ProbeRetryTable::kNoDeadline);
+    CHECK_EQ(retry_table.size(), size_t(0));
+    // A new arrival gets fresh attempts; an identity change resets the old retry state.
+    retry_table.note_failure("/dev/input/event2", retry_node2, 4000);
+    CHECK_EQ(retry_table.earliest_pending_due_ms(), 4100);
+    retry_table.note_failure("/dev/input/event2", retry_node2, 4100);
+    CHECK_EQ(retry_table.earliest_pending_due_ms(), 4300);
+    evdev::DeviceNodeIdentity recreated_node2 = retry_node2;
+    recreated_node2.inode = 999;
+    CHECK(!retry_table.should_skip("/dev/input/event2", recreated_node2, 4150));
+    CHECK_EQ(retry_table.earliest_pending_due_ms(), evdev::ProbeRetryTable::kNoDeadline);
+    retry_table.note_failure("/dev/input/event2", recreated_node2, 4150);
+    CHECK_EQ(retry_table.earliest_pending_due_ms(), 4250);
+    // Reconcile drops entries whose path vanished or whose identity changed.
+    CHECK(!retry_table.reconcile({"/dev/input/event2"}, [&](const std::string &) { return recreated_node2; }));
+    CHECK_EQ(retry_table.earliest_pending_due_ms(), 4250);
+    evdev::DeviceNodeIdentity changed_node2 = recreated_node2;
+    changed_node2.inode = 1000;
+    CHECK(retry_table.reconcile({"/dev/input/event2"}, [&](const std::string &) { return changed_node2; }));
+    CHECK_EQ(retry_table.earliest_pending_due_ms(), evdev::ProbeRetryTable::kNoDeadline);
+    // Exhausted retries reset to a fresh attempt for periodic/overflow fallback.
+    evdev::ProbeRetryTable exhausted_table;
+    for (int i = 0; i < evdev::ProbeRetryPolicy::kMaxAttempts; i++)
+        exhausted_table.note_failure("/dev/input/event3", retry_node0, i * 2000);
+    CHECK(exhausted_table.should_skip("/dev/input/event3", retry_node0, 99999));
+    CHECK_EQ(exhausted_table.earliest_pending_due_ms(), evdev::ProbeRetryTable::kNoDeadline);
+    exhausted_table.reset_exhausted();
+    CHECK(!exhausted_table.should_skip("/dev/input/event3", retry_node0, 99999));
+    exhausted_table.note_failure("/dev/input/event3", retry_node0, 5000);
+    CHECK_EQ(exhausted_table.earliest_pending_due_ms(), 5100);
 
     // Pads are assigned the lowest free slot 0..3; duplicates and a fifth pad are rejected;
     // releasing any slot makes the lowest freed index available again.

@@ -22,6 +22,8 @@ public:
     EvdevGamepad &operator=(const EvdevGamepad &) = delete;
 
     // Starts the discovery and input threads. Requires /dev/input/event* access (webOS app jail group 505).
+    // start/stop must be called from a non-worker thread; destroying the object from its own
+    // input/discovery callback is unsupported because the worker cannot join itself.
     void start(Callback cb);
     void stop();
 
