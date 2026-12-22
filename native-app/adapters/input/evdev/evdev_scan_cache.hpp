@@ -48,4 +48,13 @@ inline void remember_rejected_node(std::vector<RejectedNode> &rejected, const st
     rejected.push_back({path, identity});
 }
 
+inline void forget_rejected_node(std::vector<RejectedNode> &rejected, const std::string &path) {
+    for (size_t i = 0; i < rejected.size();) {
+        if (rejected[i].path == path)
+            rejected.erase(rejected.begin() + static_cast<std::ptrdiff_t>(i));
+        else
+            ++i;
+    }
+}
+
 }  // namespace xs::evdev

@@ -9,8 +9,10 @@
 #include <vector>
 
 #include "adapters/input/controller/controller_input_router.hpp"
+#include "adapters/input/evdev/evdev_frame_policy.hpp"
 #include "adapters/input/evdev/evdev_mapping.hpp"
 #include "adapters/input/evdev/evdev_scan_cache.hpp"
+#include "adapters/input/evdev/evdev_slot_table.hpp"
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "adapters/transport/webrtc/input_handoff.hpp"
 #include "adapters/transport/webrtc/input_transport.hpp"
@@ -3040,6 +3042,56 @@ static void test_v2_lb_burst_sends_immediately_with_queued_datachannel() {
     }
 }
 
+static void test_evdev_frame_and_slot_policy() {
+    // One emit per complete frame, and SYN_DROPPED discards data until the report requests resync.
+    evdev::FramePolicy frame;
+    CHECK(frame.note_report() == evdev::SynAction::None);
+    frame.note_data();
+    frame.note_data();
+    CHECK(frame.note_report() == evdev::SynAction::Emit);
+    CHECK(frame.note_report() == evdev::SynAction::None);
+    frame.note_dropped();
+    CHECK(frame.drops_events());
+    frame.note_data();
+    CHECK(frame.note_report() == evdev::SynAction::ResyncAndEmit);
+    CHECK(!frame.drops_events());
+    CHECK(frame.note_report() == evdev::SynAction::None);
+    frame.note_data();
+    CHECK(frame.note_report() == evdev::SynAction::Emit);
+    frame.note_dropped();
+    frame.note_dropped();
+    CHECK(frame.note_report() == evdev::SynAction::ResyncAndEmit);
+    CHECK(frame.note_report() == evdev::SynAction::None);
+
+    // Pads are assigned the lowest free slot 0..3; duplicates and a fifth pad are rejected;
+    // releasing any slot makes the lowest freed index available again.
+    evdev::DeviceSlotTable table;
+    CHECK_EQ(table.count(), 0);
+    CHECK_EQ(table.find("/dev/input/event0"), -1);
+    CHECK(!table.occupied(0));
+    CHECK(!table.release(0));
+    CHECK_EQ(table.admit("/dev/input/event0"), 0);
+    CHECK_EQ(table.admit("/dev/input/event1"), 1);
+    CHECK_EQ(table.admit("/dev/input/event0"), -1);
+    CHECK_EQ(table.count(), 2);
+    CHECK_EQ(table.admit("/dev/input/event2"), 2);
+    CHECK_EQ(table.admit("/dev/input/event3"), 3);
+    CHECK_EQ(table.admit("/dev/input/event4"), -1);
+    CHECK_EQ(table.count(), 4);
+    CHECK(table.occupied(0));
+    CHECK(table.occupied(3));
+    CHECK(table.release(1));
+    CHECK(!table.release(1));
+    CHECK_EQ(table.find("/dev/input/event1"), -1);
+    CHECK_EQ(table.admit("/dev/input/event4"), 1);
+    CHECK_EQ(table.admit("/dev/input/event5"), -1);
+    CHECK(table.release(0));
+    CHECK(table.release(3));
+    CHECK_EQ(table.admit("/dev/input/event5"), 0);
+    CHECK_EQ(table.find("/dev/input/event5"), 0);
+    CHECK_EQ(table.count(), 3);
+}
+
 static void test_evdev_scan_cache_and_input_port_sink() {
     // Rejected non-gamepad event nodes are skipped only while the same node identity remains.
     std::vector<evdev::RejectedNode> rejected;
@@ -3081,6 +3133,15 @@ static void test_evdev_scan_cache_and_input_port_sink() {
     CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event9", invalid));
     evdev::remember_rejected_node(rejected, "/dev/input/event9", invalid);
     CHECK_EQ(rejected.size(), 1u);
+    // Node removal forgets only that path's rejection entry.
+    evdev::DeviceNodeIdentity other_node = remote_node;
+    other_node.rdev = 15;
+    evdev::remember_rejected_node(rejected, "/dev/input/event10", other_node);
+    evdev::forget_rejected_node(rejected, "/dev/input/event9");
+    CHECK_EQ(rejected.size(), 1u);
+    CHECK(evdev::rejected_node_matches(rejected, "/dev/input/event10", other_node));
+    evdev::forget_rejected_node(rejected, "/dev/input/event10");
+    CHECK(rejected.empty());
     std::vector<evdev::RejectedNode> bounded;
     for (int i = 0; i < 70; i++) {
         evdev::DeviceNodeIdentity id = remote_node;
@@ -3335,6 +3396,7 @@ int main() {
     test_deadzone_handoff_and_v2_immediate_changes();
     test_v2_camera_release_transient_buffer_loss_reorder();
     test_v2_lb_burst_sends_immediately_with_queued_datachannel();
+    test_evdev_frame_and_slot_policy();
     test_evdev_scan_cache_and_input_port_sink();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

@@ -44,6 +44,10 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   (legacy v1 has no physicality field and skips idle settle). V2 acknowledgements follow the
   official frame-id floor, retiring pending frames through the acknowledged id or the whole
   queue for a newer unknown id.
+- Controller event discovery now runs on a separate inotify-driven thread that opens and
+  initializes pads before handing them to the input thread, so hotplug scans and capability
+  probing never block gameplay input; the input thread blocks in poll without periodic
+  resync timers and reconciles state only on open, device removal/errors or SYN_DROPPED.
 - Video recovery now adds missing explicit `a=ssrc:<rtx>` lines from remote SDP
   `a=ssrc-group:FID` pairs per media section before `setRemoteDescription`, so libdatachannel
   routes incoming RTX packets to the video track; RTP recovery retries NACKs up to a bounded
