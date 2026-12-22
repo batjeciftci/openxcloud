@@ -171,7 +171,7 @@ private:
     void wake_input();
     InputSendDisposition send_input_bytes(InputChannel channel, const uint8_t *data, size_t size);
     void wait_cancelable(std::chrono::milliseconds d);
-    enum class KeyframeRequestResult { Sent, Paused, RateLimited, Deferred };
+    using KeyframeRequestResult = application::KeyframeSendOutcome;
     KeyframeRequestResult try_request_keyframe();
     KeyframeRequestResult try_request_keyframe_locked();
     void request_keyframe_for_epoch(uint64_t item_epoch);
@@ -271,6 +271,8 @@ private:
     std::atomic<int> rtt_ms_{-1};
     std::atomic<int64_t> last_keyframe_ms_{0};
     std::atomic<int64_t> last_keyframe_request_ms_{0};
+    std::atomic<uint64_t> pause_generation_{0};
+    std::atomic<uint64_t> keyframe_sent_seq_{0};
     std::atomic<uint64_t> video_bytes_{0};
     std::atomic<bool> cap_send_wanted_{false};
     std::atomic<bool> cap_wake_{false};

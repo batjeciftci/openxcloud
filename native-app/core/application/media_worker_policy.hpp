@@ -94,4 +94,34 @@ inline bool background_paused_keyframe_clear(bool paused_before_lock, bool pause
     return paused_before_lock && paused_under_lock && keyframe_armed;
 }
 
+enum class KeyframeSendOutcome : uint8_t { Sent, Paused, RateLimited, Deferred };
+enum class KeyframeRetryAction : uint8_t { None, Arm, Clear };
+
+// Apply an immediate keyframe request outcome while the same pause_mutex_ guard that admitted
+// the request is still held. Any interleaved pause/resume (generation mismatch) or stale item
+// cannot arm or clear wanted state; a successfully sent current request clears an already-armed
+// retry, while rate-limited/deferred active requests preserve/arm the retry.
+inline KeyframeRetryAction keyframe_retry_action(bool require_item_epoch,
+                                                 MediaJobDisposition disposition,
+                                                 KeyframeSendOutcome outcome,
+                                                 bool active_allowed,
+                                                 uint64_t admit_pause_generation,
+                                                 uint64_t commit_pause_generation) {
+    if (admit_pause_generation != commit_pause_generation) return KeyframeRetryAction::None;
+    if (require_item_epoch && !keyframe_immediate_request_allowed(disposition))
+        return KeyframeRetryAction::None;
+    if (!active_allowed) return KeyframeRetryAction::None;
+    if (outcome == KeyframeSendOutcome::Sent) return KeyframeRetryAction::Clear;
+    if (outcome == KeyframeSendOutcome::RateLimited ||
+        outcome == KeyframeSendOutcome::Deferred)
+        return KeyframeRetryAction::Arm;
+    return KeyframeRetryAction::None;
+}
+
+// A background retry armed for an earlier request state is superseded when any request has
+// been sent since it was armed, so a fresh immediate Sent does not leave a rate-limited retry.
+inline bool keyframe_retry_superseded(uint64_t pending_sent_seq, uint64_t current_sent_seq) {
+    return pending_sent_seq != current_sent_seq;
+}
+
 }  // namespace xs::application

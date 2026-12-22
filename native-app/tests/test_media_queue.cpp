@@ -279,6 +279,36 @@ void test_resume_keyframe_lifecycle_policy() {
     CHECK(!keyframe_immediate_request_allowed(MediaJobDisposition::DropPaused));
     CHECK(!keyframe_immediate_request_allowed(MediaJobDisposition::Stop));
 
+    // Production request transaction apply helper: a pause generation change between admit and
+    // commit rejects every arm/clear action, so a pre-pause item preempted before arming cannot
+    // arm after resume. Active current-generation Sent clears a pending retry; RateLimited and
+    // Deferred preserve/arm it; stale/paused/inactive outcomes do nothing.
+    CHECK(keyframe_retry_action(true, MediaJobDisposition::Process, KeyframeSendOutcome::RateLimited,
+                               true, 0, 1) == KeyframeRetryAction::None);
+    CHECK(keyframe_retry_action(true, MediaJobDisposition::Process, KeyframeSendOutcome::Deferred,
+                               true, 0, 1) == KeyframeRetryAction::None);
+    CHECK(keyframe_retry_action(true, MediaJobDisposition::Process, KeyframeSendOutcome::Sent,
+                               true, 0, 1) == KeyframeRetryAction::None);
+    CHECK(keyframe_retry_action(true, MediaJobDisposition::Process, KeyframeSendOutcome::Sent,
+                               true, 1, 1) == KeyframeRetryAction::Clear);
+    CHECK(keyframe_retry_action(true, MediaJobDisposition::Process, KeyframeSendOutcome::RateLimited,
+                               true, 1, 1) == KeyframeRetryAction::Arm);
+    CHECK(keyframe_retry_action(true, MediaJobDisposition::Process, KeyframeSendOutcome::Deferred,
+                               true, 1, 1) == KeyframeRetryAction::Arm);
+    CHECK(keyframe_retry_action(true, MediaJobDisposition::DropStaleEpoch, KeyframeSendOutcome::Sent,
+                               true, 1, 1) == KeyframeRetryAction::None);
+    CHECK(keyframe_retry_action(true, MediaJobDisposition::Process, KeyframeSendOutcome::RateLimited,
+                               false, 1, 1) == KeyframeRetryAction::None);
+    CHECK(keyframe_retry_action(false, MediaJobDisposition::Process, KeyframeSendOutcome::Sent,
+                               true, 2, 2) == KeyframeRetryAction::Clear);
+    CHECK(keyframe_retry_action(false, MediaJobDisposition::Process, KeyframeSendOutcome::Deferred,
+                               true, 2, 2) == KeyframeRetryAction::Arm);
+
+    // A background retry armed before a fresh immediate Sent is superseded by that send; a
+    // rate-limited retry with no newer sent sequence is preserved.
+    CHECK(!keyframe_retry_superseded(4, 4));
+    CHECK(keyframe_retry_superseded(4, 5));
+
     MediaQueueLimits limits;
     Queue q(limits);
     CHECK(q.push(MediaKind::Video, payload(1), 0) == MediaEnqueueResult::Enqueued);

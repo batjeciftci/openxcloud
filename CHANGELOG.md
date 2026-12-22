@@ -65,9 +65,11 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   background gate stops an in-flight feed. Pending sink keyframe needs are left untouched
   while paused and consumed once by the resume transition, which arms a single coalesced
   post-resume keyframe request; the background loop paused clear is serialized against
-  resume, stale resync/oversize immediate requests are suppressed by the pause epoch so
-  they cannot duplicate the resume request, and resync-dropped frames drain sink needs
-  without duplicate retries. Stop joins the worker before closing the peer connection,
+  resume, resync/oversize request admission and retry-state updates stay under the pause
+  lock with pause-generation checks so stale items cannot duplicate the resume request,
+  a successfully sent immediate request clears pending resume retry state while
+  rate-limited/deferred requests keep their retry, and resync-dropped frames drain sink
+  needs without duplicate retries. Stop joins the worker before closing the peer connection,
   waiting for at most one in-flight sink feed/packet. Video/audio frame counters count only sink-accepted feeds (resync-dropped
   deltas and stale-epoch rejections are excluded and logged rate-limited), and on-frame
   timings now measure media-worker processing instead of the receive callback, with feed
