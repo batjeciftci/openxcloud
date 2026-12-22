@@ -1,5 +1,8 @@
 {
   "name": "streaming-menu",
+  "description": "Menu open/navigation while already streaming; opt-in because a live session is external.",
+  "live": true,
+  "live_reason": "Needs an active cloud or Remote Play session; matchmaking and game startup depend on external Xbox services.",
   "timeout": 25,
   "steps": [
     {"wait_screen": "streaming", "timeout": 45},

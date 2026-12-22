@@ -24,6 +24,20 @@ DEFAULT_SOCKET = LOCAL_ROOT / "tv-diag.sock"
 DEFAULT_TIMEOUT = 10.0
 DEFAULT_INTERVAL = 0.15
 
+ASSERT_OPS = ("eq", "ne", "gt", "ge", "lt", "le", "exists")
+LOG_LEVELS = ("debug", "info", "warn", "error")
+KNOWN_ACTIONS = {
+    "up", "down", "left", "right", "confirm", "back", "menu", "exit",
+    "page_up", "page_down", "tab", "filter", "pointer_move", "pointer_click",
+}
+TAB_VALUES = {"cloud", "consoles", "settings", "library"}
+FILTER_VALUES = {"recent", "all", "game_pass", "cloud", "cloud_gaming", "cloud_playable", "free_to_play", "owned"}
+AUTOMATION_WIDTH = 1920
+AUTOMATION_HEIGHT = 1080
+SCENARIO_KEYS = {
+    "name", "timeout", "interval", "panic_on_fail", "description", "live", "live_reason", "tags", "steps",
+}
+
 
 class CliError(Exception):
     def __init__(self, message, code="error", extra=None):
@@ -348,6 +362,193 @@ def scalar_text(value):
     return json.dumps(value, sort_keys=True, ensure_ascii=False)
 
 
+def is_scalar(value):
+    return value is None or isinstance(value, (str, int, float, bool))
+
+
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def validate_matcher(index, path, spec):
+    if not isinstance(path, str) or not path:
+        raise CliError(f"step {index}: expect path must be a non-empty string", "usage")
+    if any(not part for part in path.split(".")):
+        raise CliError(f"step {index}: invalid expect path {path!r}", "usage")
+    if isinstance(spec, dict):
+        if not spec:
+            raise CliError(f"step {index}: expect matcher for {path!r} must not be empty", "usage")
+        matchers = []
+        for op, expected in spec.items():
+            if op not in ASSERT_OPS:
+                raise CliError(
+                    f"step {index}: unknown assertion operator {op!r} for {path!r}; "
+                    f"supported: {', '.join(ASSERT_OPS)}",
+                    "usage",
+                )
+            if op == "exists":
+                if not isinstance(expected, bool):
+                    raise CliError(f"step {index}: {path}.exists must be true or false", "usage")
+            else:
+                if not is_scalar(expected):
+                    raise CliError(f"step {index}: {path}.{op} needs a scalar value", "usage")
+                if op in ("gt", "ge", "lt", "le") and not is_number(expected):
+                    raise CliError(f"step {index}: {path}.{op} needs a numeric value", "usage")
+            matchers.append((op, expected))
+        return matchers
+    if not is_scalar(spec):
+        raise CliError(f"step {index}: expect value for {path!r} must be a scalar or operator object", "usage")
+    return [("eq", spec)]
+
+
+def evaluate_matcher(path, matchers, state):
+    actual, found = lookup_path(state, path)
+    failures = []
+    for op, expected in matchers:
+        if op == "exists":
+            if found != expected:
+                failures.append(
+                    f"{path}: expected exists {scalar_text(expected)}, "
+                    f"actual {'present' if found else 'missing'}"
+                )
+            continue
+        if not found:
+            failures.append(f"{path}: expected {op} {scalar_text(expected)}, actual missing")
+            continue
+        if op in ("eq", "ne"):
+            equal = scalar_text(actual) == scalar_text(expected)
+            if (op == "eq" and not equal) or (op == "ne" and equal):
+                failures.append(f"{path}: expected {op} {scalar_text(expected)}, actual {scalar_text(actual)}")
+            continue
+        if not is_number(actual) or not is_number(expected):
+            failures.append(
+                f"{path}: operator {op} needs numeric values, "
+                f"actual {scalar_text(actual)} ({type(actual).__name__})"
+            )
+            continue
+        ok = {
+            "gt": actual > expected,
+            "ge": actual >= expected,
+            "lt": actual < expected,
+            "le": actual <= expected,
+        }[op]
+        if not ok:
+            failures.append(f"{path}: expected {op} {scalar_text(expected)}, actual {scalar_text(actual)}")
+    return failures
+
+
+def assert_state(bridge, expectations):
+    state = bridge.call("state")["state"]
+    failures = []
+    for path, matchers in expectations:
+        failures.extend(evaluate_matcher(path, matchers, state))
+    if failures:
+        raise CliError("state assertion failed: " + "; ".join(failures), "assertion")
+
+
+def parse_log_spec(index, step_key, spec):
+    if isinstance(spec, str):
+        if not spec:
+            raise CliError(f"step {index}: {step_key} needs a non-empty grep string", "usage")
+        spec = {"grep": spec}
+    if not isinstance(spec, dict):
+        raise CliError(f"step {index}: {step_key} must be a string or object", "usage")
+    allowed = {"grep", "level", "tag", "since"}
+    unknown = sorted(set(spec) - allowed)
+    if unknown:
+        raise CliError(f"step {index}: {step_key} unknown fields {unknown}", "usage")
+    out = {}
+    if "grep" in spec:
+        value = spec["grep"]
+        if not isinstance(value, str) or not value or len(value) > 256:
+            raise CliError(f"step {index}: {step_key}.grep must be a non-empty string <= 256 chars", "usage")
+        out["grep"] = value
+    if "level" in spec:
+        value = spec["level"]
+        if value not in LOG_LEVELS:
+            raise CliError(f"step {index}: {step_key}.level must be one of {', '.join(LOG_LEVELS)}", "usage")
+        out["level"] = value
+    if "tag" in spec:
+        value = spec["tag"]
+        if not isinstance(value, str) or not value or len(value) > 64:
+            raise CliError(f"step {index}: {step_key}.tag must be a non-empty string <= 64 chars", "usage")
+        out["tag"] = value
+    if "since" in spec:
+        value = spec["since"]
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise CliError(f"step {index}: {step_key}.since must be a non-negative integer", "usage")
+        out["since"] = value
+    if step_key == "log_contains" and "grep" not in out:
+        raise CliError(f"step {index}: log_contains needs grep (string shorthand or object field)", "usage")
+    if step_key == "log_absent" and not any(k in out for k in ("grep", "level", "tag")):
+        raise CliError(f"step {index}: log_absent needs at least one of grep, level or tag", "usage")
+    return out
+
+
+def log_filter_text(spec):
+    parts = [f"{key}={json.dumps(value, ensure_ascii=False)}" for key, value in sorted(spec.items())]
+    return ", ".join(parts) if parts else "any log"
+
+
+def fetch_matching_logs(bridge, spec, limit=200):
+    records = []
+    since = int(spec.get("since", 0))
+    last = None
+    for _ in range(10):
+        fields = {"limit": limit, "since": since}
+        for key in ("level", "tag", "grep"):
+            if key in spec:
+                fields[key] = spec[key]
+        last = bridge.call("logs", **fields)
+        logs = last.get("logs") or []
+        records.extend(logs)
+        if len(logs) < limit:
+            break
+        next_seq = last.get("next")
+        if not isinstance(next_seq, int) or next_seq <= since:
+            break
+        since = next_seq
+    return records, last or {}
+
+
+def log_record_summary(record):
+    message = str(record.get("message", ""))
+    if len(message) > 160:
+        message = message[:157] + "..."
+    return (
+        f"seq={record.get('seq')} level={record.get('level')} "
+        f"tag={record.get('tag')} message={json.dumps(message, ensure_ascii=False)}"
+    )
+
+
+def assert_log_contains(bridge, spec, timeout, interval):
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        records, last = fetch_matching_logs(bridge, spec)
+        if records:
+            return records
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise CliError(
+                f"log_contains failed: no log matching {log_filter_text(spec)} "
+                f"(latest seq {last.get('latest', 'unknown')})",
+                "assertion",
+            )
+        time.sleep(min(interval, max(0.0, remaining)))
+
+
+def assert_log_absent(bridge, spec):
+    records, last = fetch_matching_logs(bridge, spec)
+    if records:
+        sample = "; ".join(log_record_summary(r) for r in records[:3])
+        more = f" (+{len(records) - 3} more)" if len(records) > 3 else ""
+        raise CliError(
+            f"log_absent failed: {len(records)} matching log(s) for {log_filter_text(spec)}: {sample}{more}",
+            "assertion",
+        )
+    return last
+
+
 def wait_until(bridge, expectations, timeout, interval):
     deadline = time.monotonic() + timeout
     last_state = None
@@ -466,22 +667,171 @@ def save_checkpoint(bridge, out_dir, label, timeout, interval, include_logs=True
     return checkpoint_dir
 
 
+def validate_step_timeout(index, step):
+    if "timeout" not in step:
+        return
+    value = step["timeout"]
+    if not is_number(value) or value < 0:
+        raise CliError(f"step {index}: timeout must be a non-negative number", "usage")
+
+
+def validate_act_step(index, step):
+    action = step.get("act")
+    if not isinstance(action, str) or not action.strip():
+        raise CliError(f"step {index}: act must be a non-empty string", "usage")
+    action = normalize_action(action)
+    if action not in KNOWN_ACTIONS:
+        raise CliError(f"step {index}: unknown action {step.get('act')!r}", "usage")
+    if action in ("tab", "filter"):
+        value = step.get("value")
+        allowed = TAB_VALUES if action == "tab" else FILTER_VALUES
+        if not isinstance(value, str) or value not in allowed:
+            raise CliError(f"step {index}: {action} needs value in {', '.join(sorted(allowed))}", "usage")
+        if "x" in step or "y" in step:
+            raise CliError(f"step {index}: {action} does not take x/y", "usage")
+        return
+    if action in ("pointer_move", "pointer_click"):
+        if "value" in step:
+            raise CliError(f"step {index}: {action} does not take value", "usage")
+        for axis, limit in (("x", AUTOMATION_WIDTH), ("y", AUTOMATION_HEIGHT)):
+            value = step.get(axis)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0 or value >= limit:
+                raise CliError(f"step {index}: {action} needs {axis} in [0, {limit - 1}]", "usage")
+        return
+    for field in ("value", "x", "y"):
+        if field in step:
+            raise CliError(f"step {index}: {action} does not take {field}", "usage")
+
+
+def validate_scenario(scenario):
+    if not isinstance(scenario, dict) or not isinstance(scenario.get("steps"), list):
+        raise CliError("scenario must be a JSON object with a steps array", "usage")
+    unknown_top = sorted(set(scenario) - SCENARIO_KEYS)
+    if unknown_top:
+        raise CliError(f"scenario has unknown top-level fields {unknown_top}", "usage")
+    if "name" in scenario and (not isinstance(scenario["name"], str) or not scenario["name"]):
+        raise CliError("scenario name must be a non-empty string", "usage")
+    for key in ("timeout", "interval"):
+        if key in scenario:
+            value = scenario[key]
+            if not is_number(value) or value <= 0:
+                raise CliError(f"scenario {key} must be a positive number", "usage")
+    if "panic_on_fail" in scenario and not isinstance(scenario["panic_on_fail"], bool):
+        raise CliError("scenario panic_on_fail must be true or false", "usage")
+    if "live" in scenario and not isinstance(scenario["live"], bool):
+        raise CliError("scenario live must be true or false", "usage")
+    for key in ("description", "live_reason"):
+        if key in scenario and not isinstance(scenario[key], str):
+            raise CliError(f"scenario {key} must be a string", "usage")
+    if "tags" in scenario and (
+        not isinstance(scenario["tags"], list) or not all(isinstance(t, str) for t in scenario["tags"])
+    ):
+        raise CliError("scenario tags must be an array of strings", "usage")
+
+    for index, step in enumerate(scenario["steps"]):
+        if not isinstance(step, dict):
+            raise CliError(f"step {index} must be an object", "usage")
+        kinds = [
+            key for key in (
+                "wait_screen", "wait-screen", "wait_state", "wait-state", "wait_idle", "wait-idle",
+                "act", "sleep", "marker", "screenshot", "checkpoint", "expect", "assert",
+                "log_contains", "log_absent",
+            ) if key in step
+        ]
+        if len(kinds) != 1:
+            raise CliError(f"step {index}: must have exactly one step type, got {kinds or 'none'}", "usage")
+        kind = kinds[0]
+        allowed = {kind, "timeout"}
+        if kind in ("wait_screen", "wait-screen"):
+            allowed.update({"no_modal", "modal"})
+            screen = step[kind]
+            if not isinstance(screen, str) or not screen:
+                raise CliError(f"step {index}: {kind} must be a non-empty string", "usage")
+            if "modal" in step and (not isinstance(step["modal"], str) or not step["modal"]):
+                raise CliError(f"step {index}: wait_screen.modal must be a non-empty string", "usage")
+            if "no_modal" in step and not isinstance(step["no_modal"], bool):
+                raise CliError(f"step {index}: wait_screen.no_modal must be true or false", "usage")
+        elif kind in ("wait_state", "wait-state"):
+            spec = step[kind]
+            if not isinstance(spec, dict) or not spec:
+                raise CliError(f"step {index}: {kind} must be a non-empty object", "usage")
+            for path, value in spec.items():
+                if not isinstance(path, str) or not path:
+                    raise CliError(f"step {index}: {kind} path must be a non-empty string", "usage")
+                if not is_scalar(value):
+                    raise CliError(f"step {index}: {kind} value for {path!r} must be a scalar", "usage")
+        elif kind in ("wait_idle", "wait-idle"):
+            if step[kind] is not True:
+                raise CliError(f"step {index}: {kind} must be true", "usage")
+        elif kind == "act":
+            allowed.update({"value", "x", "y"})
+            validate_act_step(index, step)
+        elif kind == "sleep":
+            allowed = {kind}
+            value = step[kind]
+            if not is_number(value) or value < 0:
+                raise CliError(f"step {index}: sleep must be a non-negative number", "usage")
+        elif kind == "marker":
+            allowed.update({"detail"})
+            name = step[kind]
+            if not isinstance(name, str) or not name or len(name) > 128:
+                raise CliError(f"step {index}: marker name must be a non-empty string <= 128 chars", "usage")
+            if "detail" in step and (not isinstance(step["detail"], str) or len(step["detail"]) > 1024):
+                raise CliError(f"step {index}: marker detail must be a string <= 1024 chars", "usage")
+        elif kind == "screenshot":
+            allowed.add("mode")
+            sanitize_label(step[kind])
+            if step.get("mode", "ui") not in ("ui", "full"):
+                raise CliError(f"step {index}: screenshot mode must be ui or full", "usage")
+        elif kind == "checkpoint":
+            sanitize_label(step[kind])
+        elif kind in ("expect", "assert"):
+            allowed = {kind}
+            spec = step[kind]
+            if not isinstance(spec, dict) or not spec:
+                raise CliError(f"step {index}: {kind} must be a non-empty object", "usage")
+            for path, matcher in spec.items():
+                validate_matcher(index, path, matcher)
+        elif kind == "log_contains":
+            parse_log_spec(index, "log_contains", step[kind])
+        elif kind == "log_absent":
+            allowed = {kind}
+            parse_log_spec(index, "log_absent", step[kind])
+        unknown = sorted(set(step) - allowed)
+        if unknown:
+            raise CliError(f"step {index}: unknown step fields {unknown} for {kind}", "usage")
+        if "timeout" in step and kind != "log_absent":
+            validate_step_timeout(index, step)
+    return scenario
+
+
+def load_scenario(path):
+    try:
+        scenario = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise CliError(f"cannot load scenario {path}: {exc}", "usage") from exc
+    return validate_scenario(scenario)
+
+
 def cmd_scenario(args):
     scenario_path = Path(args.file)
     if not scenario_path.is_absolute():
         scenario_path = Path.cwd() / scenario_path
-    try:
-        scenario = json.loads(scenario_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise CliError(f"cannot load scenario {scenario_path}: {exc}", "usage") from exc
-    if not isinstance(scenario, dict) or not isinstance(scenario.get("steps"), list):
-        raise CliError("scenario must be a JSON object with a steps array", "usage")
+    scenario = load_scenario(scenario_path)
     name = sanitize_label(args.name or scenario.get("name") or scenario_path.stem)
+    if args.validate:
+        print(json_pretty({
+            "scenario": name,
+            "ok": True,
+            "valid": True,
+            "steps": len(scenario["steps"]),
+            "live": bool(scenario.get("live", False)),
+        }))
+        return
     out_dir = ensure_local_artifact(str(LOCAL_ROOT / "diagnostics" / name), default_name=name + "-dir", default_suffix="")
     if args.out_dir:
         out_dir = ensure_local_artifact(args.out_dir)
-    else:
-        out_dir.mkdir(parents=True, exist_ok=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
     default_timeout = float(scenario.get("timeout", DEFAULT_TIMEOUT)) if not args.timeout else args.timeout
     interval = float(scenario.get("interval", DEFAULT_INTERVAL))
     bridge = Bridge(parse_socket(args))
@@ -500,7 +850,9 @@ def cmd_scenario(args):
             if "wait_screen" in step or "wait-screen" in step:
                 screen = step.get("wait_screen", step.get("wait-screen"))
                 expectations = [("screen", str(screen))]
-                if step.get("no_modal", True):
+                if "modal" in step:
+                    expectations.append(("modal", str(step["modal"])))
+                elif step.get("no_modal", True):
                     expectations.append(("modal", "none"))
                 wait_until(bridge, expectations, timeout, interval)
             elif "wait_state" in step or "wait-state" in step:
@@ -511,6 +863,19 @@ def cmd_scenario(args):
                            timeout, interval)
             elif "wait_idle" in step or "wait-idle" in step:
                 wait_until(bridge, [("idle", "true"), ("input.pending_virtual", "0")], timeout, interval)
+            elif "expect" in step or "assert" in step:
+                spec = step.get("expect", step.get("assert"))
+                expectations = []
+                for path, matcher in spec.items():
+                    expectations.append((path, validate_matcher(index, path, matcher)))
+                assert_state(bridge, expectations)
+            elif "log_contains" in step:
+                spec = parse_log_spec(index, "log_contains", step["log_contains"])
+                log_timeout = float(step.get("timeout", 0.0))
+                assert_log_contains(bridge, spec, log_timeout, interval)
+            elif "log_absent" in step:
+                spec = parse_log_spec(index, "log_absent", step["log_absent"])
+                assert_log_absent(bridge, spec)
             elif "act" in step:
                 scenario_act(bridge, step, lease)
             elif "sleep" in step:
@@ -634,6 +999,8 @@ def build_parser():
     p.add_argument("--owner")
     p.add_argument("--out-dir")
     p.add_argument("--timeout", type=float)
+    p.add_argument("--validate", "--dry-run", dest="validate", action="store_true",
+                   help="parse and validate the scenario without connecting to a bridge")
     p.set_defaults(func=cmd_scenario)
 
     return parser

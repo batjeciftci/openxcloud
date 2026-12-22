@@ -31,6 +31,15 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   splash in addition to both app icons, and the preview channel manifest and description use
   the ribbon icon. The in-app brand mark stays monochrome white so the ribbon is its only
   colour; release branding assets and manifests stay unchanged.
+- Scriptable deterministic E2E tooling: `tools/xc-diag` scenarios gained immediate
+  `expect` state assertions (`eq/ne/gt/ge/lt/le/exists` on dotted paths), `log_contains` and
+  `log_absent` log-ring assertions, and offline `--validate`/`--dry-run` scenario checks.
+  `tools/e2e-beanjar.sh` plus `tools/e2e_beanjar.py` boot/reuse the Beanjar preview VM,
+  enable `conf/debug` only inside the shipped `conf/`, relay the guest diagnostics socket over
+  a persistent local Unix relay, run deterministic scenarios (`app-sweep.json` included), and
+  collect state/logs/screenshots under `.local/e2e/<run>/`; `--fast` reuses a warm VM and
+  installed app without rebooting or rebuilding. Live streaming scenarios are opt-in and
+  matchmaking/game UI remains external.
 
 ### Changed
 

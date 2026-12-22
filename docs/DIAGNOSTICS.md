@@ -146,12 +146,137 @@ further actions and ends the active stream/busy job; `resume` clears the latch.
 }
 ```
 
-Steps: `wait_screen`, `wait_state`, `wait_idle`, `act`, `sleep`, `marker`, `screenshot`,
-`checkpoint`. Checkpoints write `state.json`, `logs.json`, `screenshot.png` and
-`screenshot.json` under `.local/diagnostics/<scenario>/checkpoints/<label>/`, or
-`screenshot-error.txt` when capture is refused. Example scenarios are in
-`native-app/tools/diagnostics/scenarios/`. Labels are sanitized and path traversal is rejected.
-On failure the tool writes `error.json` and sends `panic` unless `"panic_on_fail": false`.
+Steps: `wait_screen` (optional `modal` or `no_modal`), `wait_state`, `wait_idle`, `act`,
+`expect`, `log_contains`, `log_absent`, `sleep`, `marker`, `screenshot`, `checkpoint`.
+Checkpoints write `state.json`, `logs.json`, `screenshot.png` and `screenshot.json` under
+`<out-dir>/checkpoints/<label>/` (default `.local/diagnostics/<scenario>/`), or
+`screenshot-error.txt` when capture is refused. Labels are sanitized and path traversal is
+rejected. On failure the tool writes `error.json` and sends `panic` unless
+`"panic_on_fail": false`. Scenario top-level fields may also include `description`, `live`,
+`live_reason` and `tags`; `live: true` marks scenarios that need external services and the
+Beanjar harness skips them for `--all`.
+
+### Assertions
+
+`expect` (alias `assert`) reads the sanitized state once and fails immediately (exit nonzero,
+`error.json` code `assertion`) when any expectation does not match. A scalar value means exact
+equality; an object applies one or more `eq`, `ne`, `gt`, `ge`, `lt`, `le` or `exists`
+operators to a dotted state path:
+
+```json
+{
+  "expect": {
+    "screen": "home",
+    "modal": {"ne": "settings"},
+    "focus.path": {"exists": true},
+    "stream.stats.video_queue_overflows": {"le": 0},
+    "stream.stats.keyframes": {"gt": 10}
+  }
+}
+```
+
+- `eq`/`ne` compare scalar values as text (`true`/`false`, numbers, strings); `gt`/`ge`/`lt`/`le`
+  require numeric state values and numeric operands. Booleans are not numbers.
+- `exists` takes a boolean. Paths must exist for all operators except `exists: false`.
+- Every mismatch is reported in one message with path, expected operator/value and actual
+  value or `missing`; assertions do not poll or sleep.
+
+Log-ring assertions use the same sanitized `logs` command (`grep` matches message or tag,
+`level` is exact, `tag` is exact, `since` returns records with `seq > since`):
+
+```json
+{"log_contains": "bridge ready"}
+{"log_contains": {"grep": "slow frame", "level": "warn", "tag": "ui", "since": 1}, "timeout": 2}
+{"log_absent": {"level": "error", "grep": "diag.invalid_action"}}
+```
+
+- `log_contains` needs `grep` (string shorthand or object field). It fails immediately by
+  default; an explicit step `"timeout"` polls until the log appears or the bound expires.
+- `log_absent` needs at least one of `grep`, `level` or `tag` and is checked immediately;
+  it fails with the matching sequence numbers/levels/tags/messages.
+- Both paginate the ring (up to 200 records per query) so assertions see more than one page.
+
+Every bundled scenario validates without connecting to a bridge:
+
+```sh
+tools/xc-diag scenario tools/diagnostics/scenarios/app-sweep.json --validate
+tools/xc-diag scenario tools/diagnostics/scenarios/app-sweep.json --dry-run
+tools/xc-diag-scenario --validate tools/diagnostics/scenarios/home-settings.json
+```
+
+`--validate`/`--dry-run` parses the JSON and checks top-level metadata, step shapes and step
+fields, action names and pointer bounds, assertion operators and log filters. It exits `2` on
+schema errors and never opens a socket or acquires a lease.
+
+## Beanjar E2E harness
+
+`tools/e2e-beanjar.sh` drives the preview app
+(`io.github.batjeciftci.openxcloud.preview`) in the warm Beanjar TV container from
+`tools/containers.sh`. It reuses `XC_TV_STATE` (default repo `.local/beanjar`), never resets
+VM state or tokens/settings, and writes all artifacts under git-ignored `.local/e2e/<run>/`.
+Firmware is needed only when creating a new VM (`XC_FIRMWARE=/path/fw.epk` or a firmware
+argument to `up`).
+
+```sh
+cd native-app
+# Cold or warm (not --fast): boot VM if needed, build/install if asked, enable debug, launch, run.
+XC_FIRMWARE=/path/firmware.epk tools/e2e-beanjar.sh up
+tools/e2e-beanjar.sh --build --all
+
+# Fast loop once the VM is up and the app is installed/debug-ready: no reboot/build/install.
+tools/e2e-beanjar.sh --fast --all
+tools/e2e-beanjar.sh --fast --scenario app-sweep
+tools/e2e-beanjar.sh smoke
+```
+
+Commands: `run` (default), `up [FIRMWARE]`, `build`, `install`, `enable-debug`,
+`disable-debug`, `launch`, `status`, `down`, `smoke`. Options: `--fast`, `--scenario FILE`
+(repeatable; path or file name under `tools/diagnostics/scenarios/`), `--all`, `--smoke`,
+`--include-live`, `--ipk PATH`, `--build`, `--no-install`, `--keep-debug`, `--keep-vm`
+(default), `--stop-vm`, `--ready-timeout N` (default 45), `--run-name NAME`.
+
+Behavior:
+
+- **Fast path (`--fast`)**: requires the TV container and Beanjar `tv1` to be running and the
+  preview app installed; skips VM boot, IPK build and install. It starts the persistent relay;
+  when `xc-diag ping` already succeeds it skips enabling `conf/debug` and launching, so
+  scenarios run in seconds. If the bridge is not live it creates `conf/debug` only inside the
+  existing preview `conf/` directory (never `mkdir conf`) and relaunches the preview app.
+- **Warm/cold (default)**: boots `tv1` via `tools/containers.sh tv up` when needed, builds
+  when `--build` is passed, installs `--ipk` or the newest
+  `dist/io.github.batjeciftci.openxcloud.preview_*_arm.ipk` (reusing an already installed app
+  when no IPK exists), then enables debug and launches only if the bridge is not already
+  answering. Installing never removes or recreates `conf/`, tokens or settings.
+- **Scenarios**: `--all` runs every deterministic scenario in
+  `tools/diagnostics/scenarios/` sorted by path and skips scenarios marked `"live": true`.
+  `smoke`/`--smoke` runs `app-sweep.json`. Explicit `--scenario streaming-menu` (or
+  `--all --include-live`) opts into live scenarios. Every scenario is validated on the host
+  before touching the VM. A failed scenario keeps its artifacts, sends `resume` so later
+  scenarios can still run, and makes the harness exit nonzero.
+- **Artifacts**: `.local/e2e/<run>/` contains `run.json` (container, IPK, timings, per-scenario
+  exit codes), `final-state.json`, `final-logs.json` and `final-screenshot.png` (sanitized
+  bridge captures), `relay.out` (relay/guest-shell stderr), `scenarios/<name>.log` plus
+  `scenarios/<name>/` with the scenario's `lease.json`, `error.json` on failure, checkpoints,
+  screenshots and logs.
+- **Relay**: `tools/e2e_beanjar.py relay` exposes the guest diagnostics socket
+  `/media/developer/apps/usr/palm/applications/io.github.batjeciftci.openxcloud.preview/conf/diagnostics.sock`
+  on a local mode-0600 host Unix socket (default `.local/e2e/<run>/diagnostics.sock`). One
+  persistent `podman exec -i <container> beanjar shell tv1 -- python3 -u ...` process forwards
+  newline-delimited JSON frames; polling costs one socket round trip instead of spawning a
+  guest shell per request. The relay forwards only diagnostics protocol frames to that guest
+  socket, adds no commands, uses no TCP/LAN listener and removes its socket and guest shell
+  process group on exit.
+- **Cleanup and state**: by default the harness kills the relay, removes the host socket and
+  guest shell, releases leases through the scenario runner, and removes `conf/debug` only if
+  this run created it (`--keep-debug` leaves it). A pre-existing `conf/debug` is left
+  untouched unless `disable-debug` is called explicitly. The VM/container stays running unless
+  `--stop-vm` is passed or `down` is invoked; `XC_TV_STATE` is never wiped.
+
+Live cloud/BO6 matchmaking and game UI are external and cannot be a deterministic gate. The
+bundled `streaming-menu.json` scenario is marked live and opt-in; it is fixed-step,
+timeout-bounded and asserts only app-side state/logs after a session already exists. Add
+deterministic UI/shell coverage to scenarios under `tools/diagnostics/scenarios/` instead of a
+matchmaking pass/fail gate.
 
 ## Wire protocol
 
@@ -217,8 +342,12 @@ return `frame_too_large` and close the connection. Responses are
 
 Host tests cover redaction, sanitization, log ring/query, JSON framing and limits,
 BMP/PNG/base64 helpers, action validation, lease/rate limits, Unix-socket round trips, CLI
-waits, refusal to write outside `.local/` and scenario checkpoints:
+waits, scenario assertions/validation, refusal to write outside `.local/`, scenario
+checkpoints, and the E2E relay with a mock diagnostics socket and stub podman (no VM needed):
 
 ```sh
 cd native-app && ./tests/run-host-tests.sh
 ```
+
+Live Beanjar VM verification of `tools/e2e-beanjar.sh` depends on the container/VM being
+available and free; host tests do not start, stop or touch VM state.

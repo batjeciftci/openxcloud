@@ -30,8 +30,9 @@ def make_bmp_1x1():
 
 
 class MockBridge:
-    def __init__(self, state):
+    def __init__(self, state, logs=None):
         self.state = state
+        self.logs = list(logs or [])
         self.requests = []
         self.lock = threading.Lock()
         self.tmpdir = Path(tempfile.mkdtemp(prefix="xc-diag-cli-"))
@@ -83,7 +84,25 @@ class MockBridge:
         if cmd == "act":
             return {"id": rid, "ok": True, "accepted": True, "action": req.get("action")}
         if cmd == "logs":
-            return {"id": rid, "ok": True, "logs": [], "next": 0, "latest": 0}
+            since = req.get("since", 0)
+            limit = max(1, min(200, req.get("limit", 100)))
+            records = []
+            for record in self.logs:
+                if record.get("seq", 0) <= since:
+                    continue
+                if req.get("level") and record.get("level") != req["level"]:
+                    continue
+                if req.get("tag") and record.get("tag") != req["tag"]:
+                    continue
+                needle = req.get("grep")
+                if needle and needle not in record.get("message", "") and needle not in record.get("tag", ""):
+                    continue
+                records.append(record)
+                if len(records) >= limit:
+                    break
+            next_seq = records[-1]["seq"] if records else since
+            latest = max((record.get("seq", 0) for record in self.logs), default=0)
+            return {"id": rid, "ok": True, "logs": records, "next": next_seq, "latest": latest}
         if cmd == "marker":
             return {"id": rid, "ok": True, "seq": 1}
         if cmd == "lock":
@@ -145,9 +164,20 @@ def main():
         "idle": True,
         "focus": {"path": "home/cloud", "kind": "none", "id": "", "label": ""},
         "input": {"pending_virtual": 0, "pointer_x": 0, "pointer_y": 0},
-        "stream": {"pip": False},
+        "stream": {
+            "pip": False,
+            "active": False,
+            "stats": {"video_queue_overflows": 0, "keyframes": 12, "scale": 1.5},
+        },
+        "settings": {"logs": 1},
     }
-    bridge = MockBridge(state)
+    logs = [
+        {"seq": 1, "time": "t1", "level": "info", "tag": "diag", "message": "bridge ready"},
+        {"seq": 2, "time": "t2", "level": "warn", "tag": "ui", "message": "slow frame"},
+        {"seq": 3, "time": "t3", "level": "error", "tag": "net", "message": "network timeout"},
+    ]
+    bridge = MockBridge(state, logs)
+    cleanup_dirs = []
     try:
         # wait-state succeeds when the predicate matches.
         r = run_cli(bridge.socket_path, "wait-state", "screen=home", "modal=none", "--timeout", "2", "--interval", "0.05")
@@ -239,7 +269,168 @@ def main():
             check(act_req.get("lease") == "mock-lease", "scenario act carries lease")
         finally:
             shutil.rmtree(scenario_dir, ignore_errors=True)
+
+        pid_suffix = str(os.getpid())
+
+        def run_scenario(name, steps, extra=(), socket_path=None):
+            path = bridge.tmpdir / (name + ".json")
+            path.write_text(json.dumps({"name": name, "steps": steps}), encoding="utf-8")
+            out_dir = REPO_ROOT / ".local" / "diagnostics" / name
+            if out_dir.exists():
+                shutil.rmtree(out_dir)
+            cleanup_dirs.append(out_dir)
+            start = time.monotonic()
+            result = run_cli(socket_path or bridge.socket_path, "scenario", str(path), *extra, timeout=10)
+            return result, out_dir, time.monotonic() - start
+
+        # State expect operators match once and fail immediately with clear messages.
+        before = len(bridge.requests)
+        r, assert_dir, _ = run_scenario(
+            "cli-assert-" + pid_suffix,
+            [
+                {
+                    "expect": {
+                        "screen": "home",
+                        "modal": {"ne": "settings"},
+                        "stream.pip": {"eq": False},
+                        "stream.stats.video_queue_overflows": {"le": 0},
+                        "stream.stats.keyframes": {"gt": 10, "ge": 12, "lt": 13, "le": 12},
+                        "stream.stats.scale": {"eq": 1.5},
+                        "focus.id": {"eq": ""},
+                        "focus.path": {"exists": True},
+                        "missing.path": {"exists": False},
+                        "settings.logs": {"ne": 0},
+                    }
+                },
+                {"log_contains": "bridge ready"},
+                {"log_contains": {"grep": "slow frame", "level": "warn", "tag": "ui", "since": 1}},
+                {"log_absent": {"level": "error", "grep": "definitely-absent"}},
+                {"log_absent": {"grep": "ready", "tag": "diag", "since": 1}},
+            ],
+        )
+        check(r.returncode == 0, f"expect/log assertions failed: {r.stdout} {r.stderr}")
+        check(not (assert_dir / "error.json").exists(), "passing assertions must not write error.json")
+        state_reqs = [req for req in bridge.requests[before:] if req["cmd"] == "state"]
+        check(len(state_reqs) == 1, f"expect must query state once, got {len(state_reqs)}")
+        log_reqs = [req for req in bridge.requests[before:] if req["cmd"] == "logs"]
+        check(any(
+            req.get("grep") == "slow frame" and req.get("level") == "warn" and req.get("tag") == "ui"
+            and req.get("since") == 1 for req in log_reqs
+        ), f"log_contains filter fields not forwarded: {log_reqs}")
+
+        # A wrong expectation fails with assertion code and one state read, not a wait timeout.
+        before = len(bridge.requests)
+        r, fail_dir, elapsed = run_scenario(
+            "cli-assert-fail-" + pid_suffix,
+            [{"expect": {"screen": {"eq": "settings"}, "focus.id": {"exists": False}}}],
+        )
+        check(r.returncode == 1, f"failed expect exit code: {r.returncode} {r.stderr}")
+        check("state assertion failed" in r.stderr and "screen" in r.stderr, f"expect error message: {r.stderr}")
+        check("actual home" in r.stderr and "actual present" in r.stderr, f"expect error detail: {r.stderr}")
+        check(elapsed < 2.0, f"expect failure must be immediate, took {elapsed}")
+        error = json.loads((fail_dir / "error.json").read_text(encoding="utf-8"))
+        check(error.get("code") == "assertion", f"expect error code: {error}")
+        check(len([req for req in bridge.requests[before:] if req["cmd"] == "state"]) == 1,
+              "failed expect must not poll state")
+        check("panic" in [req["cmd"] for req in bridge.requests[before:]], "failed expect sends panic")
+
+        # Missing path and non-numeric comparison fail immediately too.
+        r, _, _ = run_scenario(
+            "cli-assert-missing-" + pid_suffix,
+            [{"expect": {"no.such.path": {"eq": 1}}}],
+        )
+        check(r.returncode == 1 and "actual missing" in r.stderr, f"missing path error: {r.stderr}")
+        r, _, _ = run_scenario(
+            "cli-assert-type-" + pid_suffix,
+            [{"expect": {"stream.pip": {"gt": 0}}}],
+        )
+        check(r.returncode == 1 and "needs numeric values" in r.stderr, f"type error: {r.stderr}")
+
+        # log_contains fails immediately unless an explicit timeout is given; log_absent fails on matches.
+        r, _, elapsed = run_scenario(
+            "cli-log-contains-fail-" + pid_suffix,
+            [{"log_contains": {"grep": "never-logged"}}],
+        )
+        check(r.returncode == 1, f"failed log_contains exit: {r.returncode} {r.stderr}")
+        check("log_contains failed" in r.stderr and elapsed < 2.0, f"log_contains failure: {r.stderr} {elapsed}")
+        r, _, elapsed = run_scenario(
+            "cli-log-contains-timeout-" + pid_suffix,
+            [{"log_contains": {"grep": "never-logged"}, "timeout": 0.25}],
+        )
+        check(r.returncode == 1 and 0.2 <= elapsed < 3.0, f"log_contains timeout bound: {r.stderr} {elapsed}")
+        r, _, _ = run_scenario(
+            "cli-log-absent-fail-" + pid_suffix,
+            [{"log_absent": {"level": "error"}}],
+        )
+        check(r.returncode == 1, f"failed log_absent exit: {r.returncode} {r.stderr}")
+        check("log_absent failed" in r.stderr and "network timeout" in r.stderr, f"log_absent error: {r.stderr}")
+
+        # --validate / --dry-run parse and validate without connecting to a bridge.
+        validate_file = bridge.tmpdir / "validate-ok.json"
+        validate_file.write_text(
+            json.dumps(
+                {
+                    "name": "cli-validate-" + pid_suffix,
+                    "description": "host check",
+                    "live": False,
+                    "steps": [
+                        {"expect": {"screen": {"eq": "home"}, "stream.pip": {"exists": True}}},
+                        {"log_contains": {"grep": "ready", "level": "info"}},
+                        {"log_absent": {"tag": "ui", "grep": "fatal"}},
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        before = len(bridge.requests)
+        unreachable = bridge.tmpdir / "no-such.sock"
+        r = run_cli(unreachable, "scenario", str(validate_file), "--validate")
+        check(r.returncode == 0, f"validate failed: {r.stdout} {r.stderr}")
+        payload = json.loads(r.stdout)
+        check(payload["valid"] is True and payload["steps"] == 3, f"validate output: {payload}")
+        r = run_cli(unreachable, "scenario", "--dry-run", str(validate_file))
+        check(r.returncode == 0, f"dry-run alias failed: {r.stdout} {r.stderr}")
+        check(len(bridge.requests) == before, "--validate must not connect to the bridge")
+
+        def check_invalid_validate(body, needle):
+            path = bridge.tmpdir / ("invalid-" + needle.replace(" ", "-") + ".json")
+            path.write_text(json.dumps(body), encoding="utf-8")
+            res = run_cli(unreachable, "scenario", str(path), "--validate")
+            check(res.returncode == 2, f"invalid scenario {needle} exit: {res.returncode} {res.stderr}")
+            check(needle in res.stderr, f"invalid scenario {needle} message: {res.stderr}")
+
+        check_invalid_validate(
+            {"name": "bad-op", "steps": [{"expect": {"screen": {"bogus": "home"}}}]},
+            "unknown assertion operator",
+        )
+        check_invalid_validate(
+            {"name": "bad-op-type", "steps": [{"expect": {"stream.pip": {"gt": "nope"}}}]},
+            "needs a numeric value",
+        )
+        check_invalid_validate(
+            {"name": "bad-log-absent", "steps": [{"log_absent": {"since": 0}}]},
+            "needs at least one of grep",
+        )
+        check_invalid_validate(
+            {"name": "bad-step", "steps": [{"wait_screen": "home", "bogus": 1}]},
+            "unknown step fields",
+        )
+        check_invalid_validate(
+            {"name": "bad-act", "steps": [{"act": "teleport"}]},
+            "unknown action",
+        )
+        check_invalid_validate(
+            {"name": "bad-pointer", "steps": [{"act": "pointer_click", "x": 1920, "y": 10}]},
+            "pointer_click needs x in",
+        )
+
+        # Every bundled scenario must pass structural validation without a bridge.
+        for bundled in sorted((NATIVE_APP / "tools" / "diagnostics" / "scenarios").glob("*.json")):
+            res = run_cli(unreachable, "scenario", str(bundled), "--validate")
+            check(res.returncode == 0, f"bundled scenario {bundled.name} invalid: {res.stderr}")
     finally:
+        for out_dir in cleanup_dirs:
+            shutil.rmtree(out_dir, ignore_errors=True)
         bridge.close()
     print(f"diagnostics CLI: {checks} checks passed")
     return 0

@@ -124,5 +124,6 @@ run_test input
 
 if command -v python3 >/dev/null 2>&1; then
     python3 tests/test_diagnostics_cli.py
+    python3 tests/test_e2e_beanjar.py
     python3 tests/test_preview_packaging.py
 fi

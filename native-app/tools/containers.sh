@@ -19,7 +19,7 @@ tv_state=${XC_TV_STATE:-$root/.local/beanjar}
 die() { echo "containers: $*" >&2; exit 1; }
 usage() {
     echo "usage: tools/containers.sh host up|down|run CMD..." >&2
-    echo "       tools/containers.sh tv up [FIRMWARE]|down|reset|preview [IPK]|screenshot [FILE]|run CMD..." >&2
+    echo "       tools/containers.sh tv up [FIRMWARE]|down|reset|name|preview [IPK]|screenshot [FILE]|run CMD..." >&2
     exit 2
 }
 running() { podman inspect -f '{{.State.Running}}' "$1" 2>/dev/null | grep -qx true; }
@@ -124,6 +124,7 @@ case "$service:$action" in
     tv:up) tv_up "$@" ;;
     tv:down) tv_stop; drop "$tv_name" ;;
     tv:reset) tv_stop; drop "$tv_name"; rm -rf "$tv_state" ;;
+    tv:name) echo "$tv_name" ;;
     tv:preview) tv_preview "$@" ;;
     tv:screenshot) tv_screenshot "$@" ;;
     tv:run)

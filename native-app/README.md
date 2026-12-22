@@ -57,6 +57,9 @@ cmake --build build/host --target xcloud-native-host
 ./tools/containers.sh tv up /path/to/firmware.epk
 ./tools/containers.sh tv preview
 ./tools/containers.sh tv screenshot
+./tools/e2e-beanjar.sh --build --all
+./tools/e2e-beanjar.sh --fast --all
+./tools/e2e-beanjar.sh --fast --scenario app-sweep
 ./tools/containers.sh host down && ./tools/containers.sh tv down
 ```
 
@@ -103,8 +106,11 @@ cmake --build build/host --target xcloud-native-host
 - `tools/dev-preview.sh` wraps incremental preview build, install, launch, optional log pull
   and `--watch`. `tools/containers.sh` provides reusable Podman host and Beanjar TV
   workbenches; firmware/VM state stays under `.local/`.
-- `tools/xc-diag` and `tools/xc-diag-scenario` drive the opt-in diagnostics bridge; see
-  [`docs/DIAGNOSTICS.md`](../docs/DIAGNOSTICS.md).
+- `tools/xc-diag` and `tools/xc-diag-scenario` drive the opt-in diagnostics bridge, including
+  `expect`/`log_contains`/`log_absent` assertions and offline `--validate` scenario checks.
+  `tools/e2e-beanjar.sh` is the scripted Beanjar preview harness (cold/warm setup, `--fast`
+  scenario loop, persistent guest diagnostics relay, `.local/e2e/<run>/` artifacts and
+  cleanup); see [`docs/DIAGNOSTICS.md`](../docs/DIAGNOSTICS.md).
 
 Dependency provenance: libdatachannel v0.25.0, SS4S @ `dfba721`, Opus v1.5.2,
 webosbrew/SDL-webOS 2.30.12-webos.5, stb, Nayuki qrcodegen v1.8.0.
