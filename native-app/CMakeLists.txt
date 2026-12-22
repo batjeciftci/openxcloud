@@ -101,6 +101,7 @@ target_compile_options(xc_update PRIVATE -Wall -Wextra -ffunction-sections -fdat
 add_library(xc_transport_webrtc STATIC
     adapters/transport/webrtc/audio_decoder.cpp
     adapters/transport/webrtc/input_transport.cpp
+    adapters/transport/webrtc/rtp_receive_pipeline.cpp
     adapters/transport/webrtc/rtp_recovery.cpp
     adapters/transport/webrtc/session_teardown.cpp
     adapters/transport/webrtc/stream.cpp

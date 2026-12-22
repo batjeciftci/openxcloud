@@ -152,4 +152,26 @@ inline bool keyframe_retry_superseded(uint64_t pending_sent_seq, uint64_t curren
     return pending_sent_seq != current_sent_seq;
 }
 
+// Background-loop keyframe retry state. A freshly taken untagged arm (sink/resume need) replaces
+// a previously taken resync generation tag so it is still serviced if resync clears meanwhile.
+struct BackgroundKeyframeRetry {
+    bool pending = false;
+    uint64_t resync_generation = 0;
+
+    void clear() {
+        pending = false;
+        resync_generation = 0;
+    }
+
+    void note_taken(uint64_t taken_resync_generation) {
+        pending = true;
+        resync_generation = taken_resync_generation;
+    }
+
+    bool stale_for(bool resync_active, uint64_t current_generation) const {
+        return resync_generation != 0 &&
+               (!resync_active || current_generation != resync_generation);
+    }
+};
+
 }  // namespace xs::application

@@ -1,8 +1,12 @@
 // Deterministic host tests for the bounded stream media queue and worker lifecycle policy:
 // FIFO order, video/audio caps, overflow generation/drop rules, resync keyframe decisions,
 // pause/resume epoch rejection, keyframe drop requests and stop/wake ordering.
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdint>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 #include "adapters/transport/webrtc/stream_keyframe_state.hpp"
@@ -583,6 +587,96 @@ void test_keyframe_state_transactions() {
     CHECK(!state.armed());
 }
 
+void test_keyframe_resync_retry_tags() {
+    xs::StreamKeyframeState state;
+    uint64_t seq = 0;
+    uint64_t generation = 99;
+    // Sink-originated retry is untagged.
+    state.arm_retry();
+    CHECK(state.take_background(seq, &generation));
+    CHECK(generation == uint64_t(0));
+
+    // A rate-limited resync request arms a tagged retry; a later sink need must not relabel it.
+    CHECK(state.finish_request(true, MediaJobDisposition::Process,
+                               KeyframeSendOutcome::RateLimited, true, 1, 1, 7) ==
+          KeyframeRetryAction::Arm);
+    CHECK(state.armed());
+    state.arm_retry();
+    CHECK(state.take_background(seq, &generation));
+    CHECK(generation == uint64_t(7));
+
+    // Clearing an older generation leaves a newer armed retry intact.
+    CHECK(state.finish_request(true, MediaJobDisposition::Process,
+                               KeyframeSendOutcome::RateLimited, true, 1, 1, 8) ==
+          KeyframeRetryAction::Arm);
+    state.clear_resync_retry(7);
+    CHECK(state.armed());
+    CHECK(state.take_background(seq, &generation));
+    CHECK(generation == uint64_t(8));
+
+    // Clearing the matching generation drops the pending retry; sink retries stay untagged.
+    CHECK(state.finish_request(true, MediaJobDisposition::Process, KeyframeSendOutcome::Deferred,
+                               true, 1, 1, 9) == KeyframeRetryAction::Arm);
+    state.clear_resync_retry(9);
+    CHECK(!state.armed());
+    state.arm_retry();
+    state.clear_resync_retry(99);
+    CHECK(state.armed());
+    CHECK(state.take_background(seq, &generation));
+    CHECK(generation == uint64_t(0));
+    CHECK(!state.take_background(seq, &generation));
+
+    // A non-resync arm (0) must preserve an already-armed resync generation tag.
+    CHECK(state.finish_request(true, MediaJobDisposition::Process,
+                               KeyframeSendOutcome::RateLimited, true, 1, 1, 11) ==
+          KeyframeRetryAction::Arm);
+    CHECK(state.finish_request(true, MediaJobDisposition::Process, KeyframeSendOutcome::Deferred,
+                               true, 1, 1, 0) == KeyframeRetryAction::Arm);
+    CHECK(state.take_background(seq, &generation));
+    CHECK(generation == uint64_t(11));
+}
+
+void test_background_keyframe_retry_merge() {
+    // Regression: resync retry already taken by the background loop, keyframe clears resync
+    // (clear_resync_retry no-ops on the empty state), sink NOT_READY on that keyframe arms a
+    // fresh untagged retry. The untagged request must survive stale-generation cancellation.
+    xs::StreamKeyframeState state;
+    BackgroundKeyframeRetry retry;
+    uint64_t seq = 0;
+    uint64_t taken = 0;
+    CHECK(state.finish_request(true, MediaJobDisposition::Process,
+                               KeyframeSendOutcome::RateLimited, true, 1, 1, 13) ==
+          KeyframeRetryAction::Arm);
+    CHECK(state.take_background(seq, &taken));
+    CHECK(taken == uint64_t(13));
+    retry.note_taken(taken);
+    state.clear_resync_retry(13);  // already taken: state is not armed
+    CHECK(!state.armed());
+    CHECK(retry.stale_for(false, 0));
+    state.arm_retry();  // sink need armed after keyframe: untagged
+    CHECK(state.take_background(seq, &taken));
+    CHECK(taken == uint64_t(0));
+    retry.note_taken(taken);
+    CHECK(retry.pending && retry.resync_generation == uint64_t(0));
+    CHECK(!retry.stale_for(false, 0));
+    CHECK(!retry.stale_for(true, 14));
+
+    // A tagged resync request still supersedes earlier origin and stale combinations drop.
+    retry.note_taken(12);
+    CHECK(retry.resync_generation == uint64_t(12));
+    CHECK(!retry.stale_for(true, 12));
+    CHECK(retry.stale_for(true, 14));
+    CHECK(retry.stale_for(false, 12));
+    retry.clear();
+    CHECK(!retry.pending && retry.resync_generation == 0);
+
+    // Fresh untagged replaces an older tagged origin even without a state clear.
+    retry.note_taken(7);
+    retry.note_taken(0);
+    CHECK(retry.pending && retry.resync_generation == 0);
+    CHECK(!retry.stale_for(false, 0));
+}
+
 void test_pause_resume_and_stop_policy() {
     MediaQueueLimits limits;
     limits.video_max_items = 2;
@@ -627,6 +721,181 @@ void test_pause_resume_and_stop_policy() {
     CHECK(!media_worker_wake_ready(false, false, false, false));
 }
 
+void test_split_video_audio_queues_are_isolated() {
+    // Production uses separate bounded queues for video frames and raw audio RTP so a FIFO audio
+    // backlog cannot starve video and per-kind overflow/drop policies cannot clear the other kind.
+    MediaQueueLimits video_limits;
+    video_limits.video_max_items = 2;
+    video_limits.video_max_bytes = 1000;
+    video_limits.audio_max_items = 1;
+    video_limits.audio_max_bytes = 10;
+    MediaQueueLimits audio_limits;
+    audio_limits.video_max_items = 1;
+    audio_limits.video_max_bytes = 10;
+    audio_limits.audio_max_items = 2;
+    audio_limits.audio_max_bytes = 100;
+    Queue video(video_limits);
+    Queue audio(audio_limits);
+
+    // Fill the audio queue and overflow it while video is queued: audio drop-oldest leaves video
+    // untouched and keeps per-kind FIFO order for both queues.
+    CHECK(video.push(MediaKind::Video, payload(1), 10) == MediaEnqueueResult::Enqueued);
+    CHECK(video.push(MediaKind::Video, payload(2), 20) == MediaEnqueueResult::Enqueued);
+    CHECK(audio.push(MediaKind::Audio, payload(30), 0) == MediaEnqueueResult::Enqueued);
+    CHECK(audio.push(MediaKind::Audio, payload(31), 0) == MediaEnqueueResult::Enqueued);
+    CHECK(audio.push(MediaKind::Audio, payload(32), 0) == MediaEnqueueResult::AudioDroppedOldest);
+    CHECK(video.video_items() == 2 && audio.audio_items() == 2);
+    CHECK(!video.video_resync().active && !audio.video_resync().active);
+    // The video queue can pop immediately regardless of the audio backlog (no cross-kind head).
+    Queue::Item item;
+    CHECK(video.pop(item) && item.kind == MediaKind::Video && id_of(item) == 1);
+    CHECK(audio.pop(item) && item.kind == MediaKind::Audio && id_of(item) == 31);
+    CHECK(audio.pop(item) && item.kind == MediaKind::Audio && id_of(item) == 32);
+    CHECK(!audio.pop(item));
+
+    // Video overflow clears queued video and starts resync without touching queued audio.
+    CHECK(video.push(MediaKind::Video, payload(3), 30) == MediaEnqueueResult::Enqueued);
+    CHECK(video.push(MediaKind::Video, payload(4), 40) == MediaEnqueueResult::VideoOverflowCleared);
+    CHECK(video.video_resync().active && video.video_resync().generation == 1);
+    CHECK(audio.push(MediaKind::Audio, payload(40), 0) == MediaEnqueueResult::Enqueued);
+    CHECK(audio.audio_items() == 1 && !audio.video_resync().active);
+    CHECK(video.pop(item) && item.kind == MediaKind::Video && id_of(item) == 4);
+    CHECK(video.clear_video_resync(item.resync_generation));
+    CHECK(!video.video_resync().active);
+    CHECK(audio.pop(item) && item.kind == MediaKind::Audio && id_of(item) == 40);
+
+    // Pause/resume clears both queues, advances both epochs in lockstep for the shared sink
+    // feed epoch, and stale pre-pause items are dropped by the worker disposition policy.
+    CHECK(video.push(MediaKind::Video, payload(5), 50) == MediaEnqueueResult::Enqueued);
+    CHECK(audio.push(MediaKind::Audio, payload(50), 0) == MediaEnqueueResult::Enqueued);
+    Queue::Item stale_video, stale_audio;
+    CHECK(video.pop(stale_video) && audio.pop(stale_audio));
+    const uint64_t pre_epoch = video.epoch();
+    CHECK(audio.epoch() == pre_epoch);
+    video.set_paused(true);
+    audio.set_paused(true);
+    CHECK(video.empty() && audio.empty());
+    CHECK(video.epoch() == pre_epoch + 1 && audio.epoch() == video.epoch());
+    CHECK(media_job_disposition(false, video.paused(), video.epoch(), stale_video.epoch) ==
+          MediaJobDisposition::DropPaused);
+    CHECK(media_job_disposition(false, audio.paused(), audio.epoch(), stale_audio.epoch) ==
+          MediaJobDisposition::DropPaused);
+    video.set_paused(false);
+    audio.set_paused(false);
+    CHECK(video.epoch() == audio.epoch());
+    CHECK(media_job_disposition(false, video.paused(), video.epoch(), stale_video.epoch) ==
+          MediaJobDisposition::DropStaleEpoch);
+    CHECK(media_job_disposition(false, audio.paused(), audio.epoch(), stale_audio.epoch) ==
+          MediaJobDisposition::DropStaleEpoch);
+    CHECK(video.push(MediaKind::Video, payload(6), 60) == MediaEnqueueResult::Enqueued);
+    CHECK(audio.push(MediaKind::Audio, payload(60), 0) == MediaEnqueueResult::Enqueued);
+    CHECK(video.pop(item) && item.kind == MediaKind::Video && id_of(item) == 6);
+    CHECK(audio.pop(item) && item.kind == MediaKind::Audio && id_of(item) == 60);
+}
+
+void test_split_video_audio_workers_are_isolated() {
+    MediaQueueLimits video_limits;
+    video_limits.video_max_items = 2;
+    video_limits.video_max_bytes = 1000;
+    MediaQueueLimits audio_limits;
+    audio_limits.audio_max_items = 4;
+    audio_limits.audio_max_bytes = 1000;
+    Queue video(video_limits);
+    Queue audio(audio_limits);
+
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool stopping = false;
+    bool video_blocked = false;
+    bool release_video = false;
+    std::vector<uint8_t> video_done;
+    std::vector<uint8_t> audio_done;
+    bool video_overflowed = false;
+
+    std::thread video_worker([&] {
+        for (;;) {
+            Queue::Item job;
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                cv.wait(lock, [&] { return stopping || !video.empty(); });
+                if (stopping) break;
+                if (!video.pop(job)) continue;
+                video_blocked = true;
+                cv.notify_all();
+                cv.wait(lock, [&] { return release_video || stopping; });
+            }
+            {
+                std::lock_guard<std::mutex> lock(mutex);
+                video_done.push_back(id_of(job));
+            }
+            cv.notify_all();
+        }
+    });
+    std::thread audio_worker([&] {
+        for (;;) {
+            Queue::Item job;
+            {
+                std::unique_lock<std::mutex> lock(mutex);
+                cv.wait(lock, [&] { return stopping || !audio.empty(); });
+                if (stopping) break;
+                if (!audio.pop(job)) continue;
+                audio_done.push_back(id_of(job));
+            }
+            cv.notify_all();
+        }
+    });
+
+    auto wait_until = [&](auto pred, std::chrono::milliseconds timeout = std::chrono::milliseconds(2000)) {
+        std::unique_lock<std::mutex> lock(mutex);
+        return cv.wait_for(lock, timeout, pred);
+    };
+
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        CHECK(audio.push(MediaKind::Audio, payload(10), 0) == MediaEnqueueResult::Enqueued);
+        CHECK(video.push(MediaKind::Video, payload(1), 0) == MediaEnqueueResult::Enqueued);
+        CHECK(audio.push(MediaKind::Audio, payload(11), 0) == MediaEnqueueResult::Enqueued);
+        CHECK(video.push(MediaKind::Video, payload(2), 0) == MediaEnqueueResult::Enqueued);
+    }
+    cv.notify_all();
+    CHECK(wait_until([&] {
+        return video_blocked && audio_done.size() == 2 && audio_done[0] == 10 && audio_done[1] == 11;
+    }));
+
+    // Video worker is blocked in its feed; audio must still drain. A later video overflow
+    // clears only queued video, and the newest video frame remains at the head of its own queue.
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        CHECK(video.push(MediaKind::Video, payload(3), 0) == MediaEnqueueResult::Enqueued);
+        const auto result = video.push(MediaKind::Video, payload(4), 0);
+        video_overflowed = result == MediaEnqueueResult::VideoOverflowCleared;
+        CHECK(video_overflowed);
+        CHECK(audio.push(MediaKind::Audio, payload(12), 0) == MediaEnqueueResult::Enqueued);
+    }
+    cv.notify_all();
+    CHECK(wait_until([&] {
+        return audio_done.size() == 3 && audio_done[2] == 12;
+    }));
+
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        release_video = true;
+    }
+    cv.notify_all();
+    CHECK(wait_until([&] { return video_done.size() == 2; }));
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        stopping = true;
+    }
+    cv.notify_all();
+    video_worker.join();
+    audio_worker.join();
+
+    CHECK(video_done.size() == 2 && video_done[0] == 1 && video_done[1] == 4);
+    CHECK(audio_done.size() == 3 && audio_done[0] == 10 && audio_done[1] == 11 &&
+          audio_done[2] == 12);
+}
+
 }  // namespace
 
 int main() {
@@ -640,7 +909,11 @@ int main() {
     test_feed_epoch_and_keyframe_drain_policy();
     test_resume_keyframe_lifecycle_policy();
     test_keyframe_state_transactions();
+    test_keyframe_resync_retry_tags();
+    test_background_keyframe_retry_merge();
     test_pause_resume_and_stop_policy();
+    test_split_video_audio_queues_are_isolated();
+    test_split_video_audio_workers_are_isolated();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

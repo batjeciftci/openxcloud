@@ -36,7 +36,7 @@ compile startup-cache -I . -I core -pthread \
     core/application/startup_cache.cpp \
     adapters/storage/file/startup_cache_store.cpp \
     adapters/ui/sdl/artwork.cpp
-compile media-sink -I . -I core -I third_party/ss4s/include \
+compile media-sink -I . -I core -I third_party/ss4s/include -pthread \
     tests/test_media_sink.cpp
 compile network -I . -I core \
     tests/test_network_policy.cpp
@@ -96,8 +96,20 @@ if [[ -f third_party/install-host/lib/libdatachannel.a ]]; then
         third_party/install-host/lib/libsrtp2.a \
         third_party/install-host/lib/libjuice.a \
         -Wl,--end-group -lssl -lcrypto -lz -ldl
+    compile rtp-receive -I . -I core -pthread \
+        -I third_party/install-host/include \
+        -I third_party/libdatachannel/deps/json/include \
+        tests/test_rtp_receive_pipeline.cpp \
+        adapters/transport/webrtc/rtp_receive_pipeline.cpp \
+        adapters/transport/webrtc/rtp_recovery.cpp \
+        -Wl,--start-group \
+        third_party/install-host/lib/libdatachannel.a \
+        third_party/install-host/lib/libusrsctp.a \
+        third_party/install-host/lib/libsrtp2.a \
+        third_party/install-host/lib/libjuice.a \
+        -Wl,--end-group -lssl -lcrypto -lz -ldl
 else
-    echo "Skipping RTP recovery host test: third_party/install-host/lib/libdatachannel.a missing" >&2
+    echo "Skipping RTP recovery/pipeline host tests: third_party/install-host/lib/libdatachannel.a missing" >&2
 fi
 
 build_failed=0
@@ -130,6 +142,7 @@ run_test evdev-lifecycle
 run_test webos-release
 run_test input
 [[ $have_rtp == 1 ]] && run_test rtp-recovery
+[[ $have_rtp == 1 ]] && run_test rtp-receive
 
 if command -v python3 >/dev/null 2>&1; then
     python3 tests/test_diagnostics_cli.py

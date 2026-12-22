@@ -383,21 +383,36 @@ void RtpRecovery::tick_locked(int64_t now_ms, const rtc::message_callback &send)
 }
 
 void RtpRecovery::incoming(rtc::message_vector &messages, const rtc::message_callback &send) {
+    incoming_impl(messages, send, nullptr);
+}
+
+void RtpRecovery::incoming(rtc::message_vector &messages, const rtc::message_callback &send,
+                           const std::vector<int64_t> &arrival_ms) {
+    incoming_impl(messages, send, &arrival_ms);
+}
+
+void RtpRecovery::incoming_impl(rtc::message_vector &messages, const rtc::message_callback &send,
+                                const std::vector<int64_t> *arrival_ms) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (paused_) {
         messages.clear();  // no depacketizer/sink work, NACK or PLI while paused/backgrounded
         return;
     }
+    const bool have_arrivals = arrival_ms && arrival_ms->size() >= messages.size();
     auto now = config_.now_fn ? config_.now_fn() : clock_type::now();
-    const int64_t arrival_ms = metrics_enabled_ ? steady_ms(now) : 0;
-    const application::RecoveryTiming wait = timing();
+    if (have_arrivals && !messages.empty())
+        now = clock_type::time_point(std::chrono::milliseconds((*arrival_ms)[0]));
+    application::RecoveryTiming wait = timing();
     rtc::message_vector out;
     std::vector<int64_t> to_nack;
     bool gave_up = false;
     bool added_missing = false;
     if (!watchdog_send_) watchdog_send_ = send;
 
-    for (auto &msg : messages) {
+    for (size_t i = 0; i < messages.size(); ++i) {
+        auto &msg = messages[i];
+        if (have_arrivals) now = clock_type::time_point(std::chrono::milliseconds((*arrival_ms)[i]));
+        wait = timing();
         if (msg->type == rtc::Message::Control || msg->size() < sizeof(rtc::RtpHeader)) {
             out.push_back(std::move(msg));
             continue;
@@ -440,7 +455,7 @@ void RtpRecovery::incoming(rtc::message_vector &messages, const rtc::message_cal
         }
         if (seq < next_ || buffer_.count(seq)) continue;  // late or duplicate
 
-        if (metrics_enabled_) metrics_.on_packet(arrival_ms, h->timestamp(), is_rtx);
+        if (metrics_enabled_) metrics_.on_packet(steady_ms(now), h->timestamp(), is_rtx);
         auto missing_it = missing_.find(seq);
         if (missing_it != missing_.end()) {
             if (hold_active_ && hold_seq_ == seq) {

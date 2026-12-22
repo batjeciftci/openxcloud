@@ -131,6 +131,20 @@ std::shared_ptr<RtpRecovery> Stream::recovery_shared() const {
     return recovery_;
 }
 
+std::shared_ptr<RtpReceivePipeline> Stream::video_pipeline_shared() const {
+    std::lock_guard<std::mutex> lock(recovery_mutex_);
+    return video_pipeline_;
+}
+
+void Stream::stop_video_pipeline() {
+    std::shared_ptr<RtpReceivePipeline> pipeline;
+    {
+        std::lock_guard<std::mutex> lock(recovery_mutex_);
+        pipeline = std::move(video_pipeline_);
+    }
+    if (pipeline) pipeline->stop();
+}
+
 std::string Stream::video_codec_info() const {
     std::lock_guard<std::mutex> lock(codec_mutex_);
     return video_codec_info_;
@@ -176,7 +190,10 @@ bool Stream::send_bitrate_cap_locked() {
 
 void Stream::arm_cap_send() {
     cap_send_wanted_.store(true, std::memory_order_release);
-    cap_wake_.store(true, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> wake_lock(mutex_);
+        cap_wake_.store(true, std::memory_order_release);
+    }
     cv_.notify_all();
 }
 
@@ -237,6 +254,22 @@ void Stream::request_keyframe_for_resync(uint64_t item_epoch, uint64_t resync_ge
     request_keyframe_impl(true, item_epoch, resync_generation);
 }
 
+void Stream::service_pending_resync_keyframe() {
+    bool pending = false;
+    uint64_t item_epoch = 0;
+    uint64_t generation = 0;
+    {
+        std::lock_guard<std::mutex> lock(media_mutex_);
+        if (media_keyframe_needed_) {
+            media_keyframe_needed_ = false;
+            pending = true;
+            item_epoch = media_keyframe_needed_epoch_;
+            generation = media_keyframe_needed_generation_;
+        }
+    }
+    if (pending) request_keyframe_for_resync(item_epoch, generation);
+}
+
 void Stream::request_keyframe_impl(bool require_item_epoch, uint64_t item_epoch,
                                    uint64_t resync_generation) {
     bool notify = false;
@@ -252,10 +285,10 @@ void Stream::request_keyframe_impl(bool require_item_epoch, uint64_t item_epoch,
             std::lock_guard<std::mutex> media_lock(media_mutex_);
             disposition = application::media_job_disposition(
                 media_stopping_.load(std::memory_order_acquire), pause_control_.paused(),
-                media_queue_.epoch(), item_epoch);
+                video_queue_.epoch(), item_epoch);
             if (!application::keyframe_immediate_request_allowed(disposition)) return;
             if (resync_generation != 0) {
-                const application::VideoResyncState resync = media_queue_.video_resync();
+                const application::VideoResyncState resync = video_queue_.video_resync();
                 if (!resync_keyframe_requests_.claim(resync.active, resync.generation,
                                                      resync_generation))
                     return;
@@ -269,16 +302,18 @@ void Stream::request_keyframe_impl(bool require_item_epoch, uint64_t item_epoch,
             media_resync_keyframe_request_attempts_.fetch_add(1, std::memory_order_relaxed);
             if (result == application::KeyframeSendOutcome::Sent)
                 media_resync_keyframe_requests_.fetch_add(1, std::memory_order_relaxed);
-            const application::VideoResyncState resync = media_queue_.video_resync();
+            const application::VideoResyncState resync = video_queue_.video_resync();
             apply_outcome = resync_keyframe_requests_.outcome_applies(
                 resync.active, resync.generation, resync_generation);
         }
         if (apply_outcome) {
             std::lock_guard<std::mutex> wake_lock(mutex_);
+            const uint64_t retry_resync_generation =
+                claimed_resync && resync_generation != 0 ? resync_generation : 0;
             const auto action = keyframe_state_.finish_request(
                 require_item_epoch, disposition, result,
                 application::keyframe_request_allowed(pause_control_.paused()), admit_generation,
-                pause_generation_.load(std::memory_order_acquire));
+                pause_generation_.load(std::memory_order_acquire), retry_resync_generation);
             notify = action == application::KeyframeRetryAction::Arm;
         }
     }
@@ -292,20 +327,29 @@ void Stream::set_background(bool enabled) {
     {
         std::lock_guard<std::mutex> pause_lock(pause_mutex_);
         if (pause_control_.paused() == enabled) return;
-        // Update recovery before opening/closing the media gate so no packet sees a mixed state.
-        if (auto recovery = recovery_shared()) recovery->set_paused(enabled, steady_ms());
+        const int64_t now_ms = steady_ms();
+        // Pause the RTP receive pipeline/recovery before opening/closing the media queues so no
+        // queued packet sees a mixed state. Pipeline pause does not wait on the worker.
+        if (auto pipeline = video_pipeline_shared()) {
+            pipeline->set_paused(enabled, now_ms);
+        } else if (auto recovery = recovery_shared()) {
+            recovery->set_paused(enabled, now_ms);
+        }
         // Clear queued media and advance the pause epoch without waiting for an in-flight sink
-        // feed; the worker and sink both reject feeds carrying the stale epoch, and the sink
+        // feed; both workers and the sink reject feeds carrying the stale epoch, and the sink
         // background gate drops a feed already in flight.
         uint64_t feed_epoch = 0;
         {
             std::lock_guard<std::mutex> media_lock(media_mutex_);
-            media_queue_.set_paused(enabled);
+            video_queue_.set_paused(enabled);
+            audio_queue_.set_paused(enabled);
             media_keyframe_needed_ = false;
-            feed_epoch = media_queue_.epoch();
+            resync_keyframe_wake_.store(false, std::memory_order_release);
+            feed_epoch = video_queue_.epoch();
         }
         sink_.set_feed_epoch(feed_epoch);
-        media_cv_.notify_all();
+        video_media_cv_.notify_all();
+        audio_media_cv_.notify_all();
         {
             std::lock_guard<std::mutex> wake_lock(mutex_);
             const auto transition = pause_control_.set_background(enabled);
@@ -350,7 +394,7 @@ void Stream::background_loop() {
     auto last_window = std::chrono::steady_clock::now();
     auto keyframe_retry_at = std::chrono::steady_clock::time_point{};
     auto cap_retry_at = std::chrono::steady_clock::time_point{};
-    bool keyframe_retry_pending = false;
+    application::BackgroundKeyframeRetry keyframe_retry;
     uint64_t keyframe_pending_sent_seq = 0;
     auto last_stats_at = std::chrono::steady_clock::now();
     uint64_t last_stats_frames = 0, last_stats_bytes = 0;
@@ -364,7 +408,8 @@ void Stream::background_loop() {
     while (running_ && !ended_) {
         try {
             auto wait_until = last_window + 1s;
-            if (keyframe_retry_pending && keyframe_retry_at < wait_until) wait_until = keyframe_retry_at;
+            if (keyframe_retry.pending && keyframe_retry_at < wait_until)
+                wait_until = keyframe_retry_at;
             if (cap_retry_at.time_since_epoch().count() != 0 && cap_retry_at < wait_until)
                 wait_until = cap_retry_at;
             if (auto recovery = recovery_shared()) {
@@ -379,11 +424,13 @@ void Stream::background_loop() {
                 cv_.wait_until(lock, wait_until, [this] {
                     return !running_ || ended_.load() || keyframe_state_.armed() ||
                            cap_wake_.load(std::memory_order_acquire) ||
-                           recovery_wake_pending_.load(std::memory_order_acquire);
+                           recovery_wake_pending_.load(std::memory_order_acquire) ||
+                           resync_keyframe_wake_.load(std::memory_order_acquire);
                 });
             }
             recovery_wake_pending_.store(false, std::memory_order_release);
             cap_wake_.store(false, std::memory_order_release);
+            const bool resync_wake = resync_keyframe_wake_.exchange(false, std::memory_order_acq_rel);
             if (!running_ || ended_) break;
             sample_rtt();
             auto now = std::chrono::steady_clock::now();
@@ -399,7 +446,7 @@ void Stream::background_loop() {
                     if (application::background_paused_keyframe_clear(
                             paused_before_lock, paused_now, keyframe_state_.armed()))
                         keyframe_state_.clear();
-                    keyframe_retry_pending = false;
+                    keyframe_retry.clear();
                     keyframe_retry_at = {};
                     cap_retry_at = {};
                     cap_send_wanted_.store(false, std::memory_order_release);
@@ -416,41 +463,54 @@ void Stream::background_loop() {
                     // Serialize background wanted snapshot/try/superseded decision under
                     // pause_mutex_ with resume arm and Sent updates.
                     std::lock_guard<std::mutex> pause_lock(pause_mutex_);
-                    if (keyframe_state_.take_background(keyframe_pending_sent_seq))
-                        keyframe_retry_pending = true;
-                    if (keyframe_retry_pending) {
+                    uint64_t taken_resync_generation = 0;
+                    if (keyframe_state_.take_background(keyframe_pending_sent_seq,
+                                                        &taken_resync_generation))
+                        keyframe_retry.note_taken(taken_resync_generation);
+                    if (keyframe_retry.pending) {
                         if (keyframe_state_.superseded(keyframe_pending_sent_seq)) {
-                            keyframe_retry_pending = false;
+                            keyframe_retry.clear();
                             keyframe_retry_at = {};
                         } else {
-                            bool resync_active = false;
+                            application::VideoResyncState resync = {};
                             {
                                 std::lock_guard<std::mutex> media_lock(media_mutex_);
-                                resync_active = media_queue_.video_resync().active;
+                                resync = video_queue_.video_resync();
                             }
-                            const auto result = try_request_keyframe_locked();
-                            if (result == KeyframeRequestResult::Sent && resync_active)
-                                media_resync_keyframe_requests_.fetch_add(
-                                    1, std::memory_order_relaxed);
-                            if (result == KeyframeRequestResult::Sent ||
-                                result == KeyframeRequestResult::Paused) {
-                                keyframe_retry_pending = false;
+                            if (keyframe_retry.stale_for(resync.active, resync.generation)) {
+                                // The keyframe that cleared this resync generation superseded
+                                // its pending retry; do not send a stale request later.
+                                keyframe_retry.clear();
                                 keyframe_retry_at = {};
-                            } else if (keyframe_state_.superseded(keyframe_pending_sent_seq)) {
-                                keyframe_retry_pending = false;
-                                keyframe_retry_at = {};
-                            } else if (result == KeyframeRequestResult::RateLimited) {
-                                const int64_t retry_ms =
-                                    last_keyframe_request_ms_.load() + kKeyframeMinIntervalMs;
-                                keyframe_retry_at = std::chrono::steady_clock::time_point(
-                                    std::chrono::milliseconds(retry_ms));
-                                if (keyframe_retry_at <= now) keyframe_retry_at = now + 20ms;
                             } else {
-                                keyframe_retry_at = now + 20ms;
+                                const auto result = try_request_keyframe_locked();
+                                if (result == KeyframeRequestResult::Sent &&
+                                    keyframe_retry.resync_generation != 0)
+                                    media_resync_keyframe_requests_.fetch_add(
+                                        1, std::memory_order_relaxed);
+                                if (result == KeyframeRequestResult::Sent ||
+                                    result == KeyframeRequestResult::Paused) {
+                                    keyframe_retry.clear();
+                                    keyframe_retry_at = {};
+                                } else if (keyframe_state_.superseded(keyframe_pending_sent_seq)) {
+                                    keyframe_retry.clear();
+                                    keyframe_retry_at = {};
+                                } else if (result == KeyframeRequestResult::RateLimited) {
+                                    const int64_t retry_ms =
+                                        last_keyframe_request_ms_.load() + kKeyframeMinIntervalMs;
+                                    keyframe_retry_at = std::chrono::steady_clock::time_point(
+                                        std::chrono::milliseconds(retry_ms));
+                                    if (keyframe_retry_at <= now) keyframe_retry_at = now + 20ms;
+                                } else {
+                                    keyframe_retry_at = now + 20ms;
+                                }
                             }
                         }
                     }
                 }
+                // Resync overflow keyframe requests run here instead of on the video feed worker
+                // so a slow control/RTCP send cannot stall video inspection/feed.
+                if (resync_wake) service_pending_resync_keyframe();
                 const bool window_reset = pause_control_.window_reset_pending();
                 const bool window_due = now - last_window >= 1s;
                 const bool reapply = pause_control_.cap_reapply_pending();
@@ -645,10 +705,13 @@ void Stream::stop() {
         }
         input_wake_cv_.notify_all();
     }
-    // Stop and join the media worker before closing the peer connection so no callback can feed
+    // Stop and join the media workers before closing the peer connection so no callback can feed
     // the sink into destroyed state. This stop path intentionally waits for at most one in-flight
-    // sink feed/packet; set_background never waits on worker processing.
+    // sink feed/packet per worker; set_background never waits on worker processing.
     stop_media_worker();
+    stop_video_pipeline();
+    if (audio_) audio_->setMediaHandler(nullptr);
+    if (video_) video_->setMediaHandler(nullptr);
     if (active) {
         if (background_.joinable()) background_.join();
         if (input_thread_.joinable()) input_thread_.join();

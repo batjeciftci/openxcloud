@@ -52,6 +52,10 @@ public:
     explicit RtpRecovery(Config config);
 
     void incoming(rtc::message_vector &messages, const rtc::message_callback &send) override;
+    // Same as incoming() but with per-message steady-clock arrival milliseconds (same order and
+    // size as messages) captured by the receive callback, not worker processing time.
+    void incoming(rtc::message_vector &messages, const rtc::message_callback &send,
+                  const std::vector<int64_t> &arrival_ms);
     // Timer/watchdog path for media silence: retries NACKs, expires missing gaps and requests
     // a keyframe without new incoming packets. now_ms is steady-clock milliseconds.
     void tick(int64_t now_ms, const rtc::message_callback &send);
@@ -88,6 +92,8 @@ private:
 
     using Clock = std::chrono::steady_clock;
 
+    void incoming_impl(rtc::message_vector &messages, const rtc::message_callback &send,
+                       const std::vector<int64_t> *arrival_ms);
     int64_t unwrap(uint16_t seq);
     rtc::message_ptr unwrap_rtx(const rtc::message_ptr &msg, uint8_t media_pt);
     void send_nack(const std::vector<int64_t> &seqs, const rtc::message_callback &send);

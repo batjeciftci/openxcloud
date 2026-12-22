@@ -40,14 +40,19 @@ public:
 
     bool supports_video_resolution(int width, int height) const override {
         SS4S_VideoCapabilities caps = {};
-        if (!SS4S_GetVideoCapabilities(&caps)) return true;  // unknown: allow decoder-open attempt
+        {
+            std::lock_guard<std::mutex> lock(hardware_mutex_);
+            if (!SS4S_GetVideoCapabilities(&caps)) return true;  // unknown: allow decoder-open attempt
+        }
         return application::video_capability_supports_resolution(caps.maxWidth, caps.maxHeight, width, height);
     }
 
     // Target NDL audio buffer; set before a stream starts.
     void set_audio_target_ms(int ms) override {
-        audio_target_bytes_ = static_cast<unsigned>(ms) * ports::AudioDecoderPort::kSampleRate / 1000 *
-                              ports::AudioDecoderPort::kChannels * sizeof(int16_t);
+        const unsigned bytes =
+            static_cast<unsigned>(ms) * ports::AudioDecoderPort::kSampleRate / 1000 *
+            ports::AudioDecoderPort::kChannels * sizeof(int16_t);
+        audio_target_bytes_.store(bytes, std::memory_order_relaxed);
         LOGI("audio", "Target NDL audio buffer: %d ms", ms);
     }
 
@@ -102,37 +107,52 @@ public:
                 need_keyframe_ = true;
                 return true;
             }
-            SS4S_VideoInfo info = {};
-            info.codec = SS4S_VIDEO_H264;
-            info.width = video_width_.load();
-            info.height = video_height_.load();
-            info.frameRateNumerator = video_fps_.load();
-            info.frameRateDenominator = 1;
-            int rc = SS4S_PlayerVideoOpen(player_, &info);
-            LOGI("video", "Decoder open %dx%d@%d -> %d", info.width, info.height, info.frameRateNumerator,
-                 static_cast<int>(rc));
-            if (rc != SS4S_VIDEO_OPEN_OK && info.width > 1920 && info.height > 1080) {
-                LOGW("video", "Decoder open %dx%d failed (%d); retrying NDL with 1920x1080 fallback hint",
-                     info.width, info.height, static_cast<int>(rc));
-                info.width = 1920;
-                info.height = 1080;
-                video_width_.store(1920);
-                video_height_.store(1080);
-                rc = SS4S_PlayerVideoOpen(player_, &info);
-                LOGI("video", "Decoder fallback open 1920x1080 -> %d", static_cast<int>(rc));
+            // Sink SS4S player and NDL calls share one hardware lock because bundled NDL
+            // cross-stream feed/reload concurrency is not proven safe.
+            bool open_failed = false;
+            bool failed_wake = false;
+            {
+                std::lock_guard<std::mutex> hardware_lock(hardware_mutex_);
+                if (!opened_.load(std::memory_order_acquire)) {
+                    SS4S_VideoInfo info = {};
+                    info.codec = SS4S_VIDEO_H264;
+                    info.width = video_width_.load();
+                    info.height = video_height_.load();
+                    info.frameRateNumerator = video_fps_.load();
+                    info.frameRateDenominator = 1;
+                    int rc = SS4S_PlayerVideoOpen(player_, &info);
+                    LOGI("video", "Decoder open %dx%d@%d -> %d", info.width, info.height,
+                         info.frameRateNumerator, static_cast<int>(rc));
+                    if (rc != SS4S_VIDEO_OPEN_OK && info.width > 1920 && info.height > 1080) {
+                        LOGW("video",
+                             "Decoder open %dx%d failed (%d); retrying NDL with 1920x1080 fallback hint",
+                             info.width, info.height, static_cast<int>(rc));
+                        info.width = 1920;
+                        info.height = 1080;
+                        video_width_.store(1920);
+                        video_height_.store(1080);
+                        rc = SS4S_PlayerVideoOpen(player_, &info);
+                        LOGI("video", "Decoder fallback open 1920x1080 -> %d", static_cast<int>(rc));
+                    }
+                    if (rc != SS4S_VIDEO_OPEN_OK) {
+                        open_failed = true;
+                        failed_wake = !failed_.exchange(true);
+                    } else {
+                        opened_.store(true, std::memory_order_release);
+                        bool custom = false;
+                        {
+                            std::lock_guard<std::mutex> lock(area_mutex_);
+                            custom = custom_area_;
+                        }
+                        if (custom) area_pending_ = true;
+                        not_ready_since_ = {};
+                    }
+                }
             }
-            if (rc != SS4S_VIDEO_OPEN_OK) {
-                if (!failed_.exchange(true)) notify_wake();
+            if (open_failed) {
+                if (failed_wake) notify_wake();
                 return true;
             }
-            opened_.store(true, std::memory_order_release);
-            bool custom = false;
-            {
-                std::lock_guard<std::mutex> lock(area_mutex_);
-                custom = custom_area_;
-            }
-            if (custom) area_pending_ = true;
-            not_ready_since_ = {};
         }
         if (area_pending_.exchange(false)) {
             int ax = 0, ay = 0, aw = 0, ah = 0;
@@ -143,7 +163,11 @@ public:
                 aw = area_w_;
                 ah = area_h_;
             }
-            int rc = ndl_video_set_area(ax, ay, aw, ah);
+            int rc = 0;
+            {
+                std::lock_guard<std::mutex> hardware_lock(hardware_mutex_);
+                rc = ndl_video_set_area(ax, ay, aw, ah);
+            }
             if (rc != 0) {
                 if (!pip_failed_.exchange(true)) notify_wake();
                 LOGW("video", "NDL SetArea(%d,%d %dx%d) failed (%d); falling back to paused PiP", ax, ay, aw, ah,
@@ -154,17 +178,21 @@ public:
         if (!feed_epoch_current(feed_epoch)) return false;
         int flags = SS4S_VIDEO_FEED_DATA_FRAME_START | SS4S_VIDEO_FEED_DATA_FRAME_END;
         if (keyframe) flags |= SS4S_VIDEO_FEED_DATA_KEYFRAME;
-        auto rc = timed_debug_call(video_feed_timing_, [&] {
-            return SS4S_PlayerVideoFeed(player_, reinterpret_cast<const unsigned char *>(data), size,
-                                        static_cast<SS4S_VideoFeedFlags>(flags));
-        });
-        // A pause/resume racing the feed must not let a stale IDR clear the resume keyframe gate.
-        if (!feed_epoch_current(feed_epoch)) return false;
-        if (rc == SS4S_VIDEO_FEED_OK) {
-            fed_++;
-            await_keyframe_ = false;
-            not_ready_since_ = {};
-            return true;
+        SS4S_VideoFeedResult rc = SS4S_VIDEO_FEED_ERROR;
+        {
+            std::lock_guard<std::mutex> hardware_lock(hardware_mutex_);
+            rc = timed_debug_call(video_feed_timing_, [&] {
+                return SS4S_PlayerVideoFeed(player_, reinterpret_cast<const unsigned char *>(data), size,
+                                            static_cast<SS4S_VideoFeedFlags>(flags));
+            });
+            // A pause/resume racing the feed must not let a stale IDR clear the resume keyframe gate.
+            if (!feed_epoch_current(feed_epoch)) return false;
+            if (rc == SS4S_VIDEO_FEED_OK) {
+                fed_++;
+                await_keyframe_.store(false, std::memory_order_release);
+                not_ready_since_ = {};
+                return true;
+            }
         }
         errors_++;
         if (rc == SS4S_VIDEO_FEED_NOT_READY) {
@@ -183,10 +211,15 @@ public:
     bool audio_packet(const std::byte *data, size_t size, uint32_t rtp_ts,
                       uint64_t feed_epoch) override {
         if (!feed_epoch_current(feed_epoch)) return false;
-        if (audio_reset_pending_.exchange(false)) audio_.reset();
-        if (background_.load()) return false;
-        if (audio_failed_.load()) return true;
-        if (!open_audio_if_needed()) return true;
+        {
+            // Decoder reset/open share the hardware lock with video feed/SetArea/open/close, but
+            // Opus decode itself runs outside it; each NDL buffer query/feed is serialized.
+            std::lock_guard<std::mutex> hardware_lock(hardware_mutex_);
+            if (audio_reset_pending_.exchange(false)) audio_.reset();
+            if (background_.load()) return false;
+            if (audio_failed_.load()) return true;
+            if (!open_audio_if_needed_locked()) return true;
+        }
         bool accepted = true;
         audio_.decode(data, size, rtp_ts, [this, feed_epoch, &accepted](const int16_t *pcm, int samples) {
             if (!feed_epoch_current(feed_epoch) || background_.load()) {
@@ -194,6 +227,11 @@ public:
                 return;
             }
             size_t bytes = static_cast<size_t>(samples) * ports::AudioDecoderPort::kChannels * sizeof(int16_t);
+            std::lock_guard<std::mutex> hardware_lock(hardware_mutex_);
+            if (!feed_epoch_current(feed_epoch) || background_.load()) {
+                accepted = false;
+                return;
+            }
             // Keep NDL's buffer short. The console sends a burst of queued audio when the stream
             // connects, and NDL's "no delay" mode doesn't drain it (measured: a steady ~210 ms
             // backlog). Skip blocks while more than the target is buffered.
@@ -206,7 +244,7 @@ public:
                 level_min_ = std::min(level_min_, buffered);
                 level_max_ = std::max(level_max_, buffered);
             }
-            if (buffered > audio_target_bytes_) {
+            if (buffered > audio_target_bytes_.load(std::memory_order_relaxed)) {
                 audio_dropped_ += samples;
                 return;
             }
@@ -233,6 +271,7 @@ public:
 
     // After the stream has stopped (no more callbacks): close the decoders and reset for a reconnect.
     void close() override {
+        std::lock_guard<std::mutex> hardware_lock(hardware_mutex_);
         if (player_) SS4S_PlayerSetWaitAudioVideoReady(player_, true);
         if (opened_.load(std::memory_order_acquire)) SS4S_PlayerVideoClose(player_);
         if (audio_opened_.load()) SS4S_PlayerAudioClose(player_);
@@ -314,10 +353,7 @@ private:
         return application::media_feed_epoch_allowed(feed_epoch, feed_epoch_.load(std::memory_order_acquire));
     }
 
-    bool open_audio_if_needed() {
-        if (audio_opened_.load()) return true;
-        if (audio_failed_.load()) return false;
-        std::lock_guard<std::mutex> lock(audio_open_mutex_);
+    bool open_audio_if_needed_locked() {
         if (audio_opened_.load()) return true;
         if (audio_failed_.load()) return false;
         SS4S_AudioInfo info = {};
@@ -344,51 +380,56 @@ private:
     // NDL v2 may defer loading the combined pipeline until audio opens. Never wait forever:
     // open audio proactively, or disable the wait and load video alone if audio is unavailable.
     void handle_not_ready() {
-        auto now = std::chrono::steady_clock::now();
-        if (not_ready_since_.time_since_epoch().count() == 0) not_ready_since_ = now;
-        int elapsed_ms = static_cast<int>(
-            std::chrono::duration_cast<std::chrono::milliseconds>(now - not_ready_since_).count());
-        auto action = application::audio_wait_step(elapsed_ms, audio_opened_.load(), audio_failed_.load(),
-                                                   audio_fallback_done_);
-        switch (action) {
-            case application::AudioWaitAction::OpenAudioNow: {
-                audio_fallback_done_ = true;
-                if (open_audio_if_needed()) {
+        bool failed_wake = false;
+        {
+            std::lock_guard<std::mutex> hardware_lock(hardware_mutex_);
+            auto now = std::chrono::steady_clock::now();
+            if (not_ready_since_.time_since_epoch().count() == 0) not_ready_since_ = now;
+            int elapsed_ms = static_cast<int>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(now - not_ready_since_).count());
+            auto action = application::audio_wait_step(elapsed_ms, audio_opened_.load(),
+                                                       audio_failed_.load(), audio_fallback_done_);
+            switch (action) {
+                case application::AudioWaitAction::OpenAudioNow: {
+                    audio_fallback_done_ = true;
+                    if (open_audio_if_needed_locked()) {
+                        need_keyframe_ = true;
+                        await_keyframe_ = true;
+                        return;
+                    }
+                    // Audio failed to open: fall through to video-only loading.
+                    SS4S_PlayerSetWaitAudioVideoReady(player_, false);
+                    if (opened_.load(std::memory_order_acquire) && player_) SS4S_PlayerVideoClose(player_);
+                    opened_.store(false, std::memory_order_release);
+                    not_ready_since_ = now;
+                    need_keyframe_ = true;
+                    await_keyframe_ = true;
+                    LOGW("audio", "Audio unavailable; reloading video without audio");
+                    return;
+                }
+                case application::AudioWaitAction::LoadVideoOnly: {
+                    audio_fallback_done_ = true;
+                    SS4S_PlayerSetWaitAudioVideoReady(player_, false);
+                    if (opened_.load(std::memory_order_acquire) && player_) SS4S_PlayerVideoClose(player_);
+                    opened_.store(false, std::memory_order_release);
+                    not_ready_since_ = now;
+                    need_keyframe_ = true;
+                    await_keyframe_ = true;
+                    LOGW("audio", "Audio unavailable; reloading video without audio");
+                    return;
+                }
+                case application::AudioWaitAction::FailVideo:
+                    failed_wake = !failed_.exchange(true);
+                    break;
+                case application::AudioWaitAction::Wait:
+                default:
                     need_keyframe_ = true;
                     await_keyframe_ = true;
                     return;
-                }
-                // Audio failed to open: fall through to video-only loading.
-                SS4S_PlayerSetWaitAudioVideoReady(player_, false);
-                if (opened_.load(std::memory_order_acquire) && player_) SS4S_PlayerVideoClose(player_);
-                opened_.store(false, std::memory_order_release);
-                not_ready_since_ = now;
-                need_keyframe_ = true;
-                await_keyframe_ = true;
-                LOGW("audio", "Audio unavailable; reloading video without audio");
-                return;
             }
-            case application::AudioWaitAction::LoadVideoOnly: {
-                audio_fallback_done_ = true;
-                SS4S_PlayerSetWaitAudioVideoReady(player_, false);
-                if (opened_.load(std::memory_order_acquire) && player_) SS4S_PlayerVideoClose(player_);
-                opened_.store(false, std::memory_order_release);
-                not_ready_since_ = now;
-                need_keyframe_ = true;
-                await_keyframe_ = true;
-                LOGW("audio", "Audio unavailable; reloading video without audio");
-                return;
-            }
-            case application::AudioWaitAction::FailVideo:
-                if (!failed_.exchange(true)) notify_wake();
-                LOGW("video", "Combined/video pipeline never became ready; failing video");
-                return;
-            case application::AudioWaitAction::Wait:
-            default:
-                need_keyframe_ = true;
-                await_keyframe_ = true;
-                return;
         }
+        if (failed_wake) notify_wake();
+        LOGW("video", "Combined/video pipeline never became ready; failing video");
     }
 
     SS4S_Player *player_;
@@ -413,9 +454,14 @@ private:
     std::atomic<bool> audio_reset_pending_{false};
     std::atomic<uint64_t> fed_{0}, errors_{0};
     std::atomic<bool> audio_opened_{false}, audio_failed_{false};
-    std::mutex audio_open_mutex_;
+    // Serializes the sink's stateful SS4S player and NDL calls (video/audio open, close,
+    // fallback, audio reset, SetArea, audio buffer query and both feeds). Bundled SS4S only has
+    // per-stream feed guards and NDL v1/v2 cross-stream feed/reload concurrency is not proven
+    // safe. Static module-name lookup and UI diagnostics buffer queries remain outside this lock;
+    // feed timings wrap the serialized SS4S call itself and exclude hardware-lock wait.
+    mutable std::mutex hardware_mutex_;
     std::atomic<uint64_t> audio_feed_errors_{0}, audio_fed_{0}, audio_dropped_{0};
-    unsigned audio_target_bytes_ = 0;
+    std::atomic<unsigned> audio_target_bytes_{0};
     std::mutex level_mutex_;
     unsigned level_min_ = ~0u, level_max_ = 0;
     std::atomic<int64_t> audio_start_us_{0};

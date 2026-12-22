@@ -2,15 +2,21 @@
 // keyframes, the decoder stays open across delta frames (no latency catch-up reopen), and
 // debug-gated timing wires are skipped when debug logging is off. SS4S symbols are stubbed
 // because the background path must not touch the hardware decoder.
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
+#include <time.h>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <mutex>
+#include <thread>
 
 #include "adapters/platform/webos/ss4s_media_sink.hpp"
 
 namespace {
+using namespace std::chrono_literals;
 int64_t g_now_ns = 10'000'000'000LL;
 }
 
@@ -35,50 +41,87 @@ int g_video_latency_queries = 0;
 int g_ndl_audio_buffered_calls = 0;
 int g_audio_feed_calls = 0;
 std::function<void()> g_on_video_feed;
+std::function<void()> g_on_audio_feed;
+std::function<void()> g_on_audio_open;
+std::function<void()> g_on_video_open;
+std::function<void()> g_on_video_close;
+std::mutex g_gate_mutex;
+std::condition_variable g_gate_cv;
+std::atomic<bool> g_video_feed_entered{false};
+std::atomic<bool> g_video_feed_release{false};
+std::atomic<bool> g_audio_feed_entered{false};
+std::atomic<bool> g_audio_feed_release{false};
+std::atomic<int> g_ss4s_active{0};
+std::atomic<bool> g_ss4s_overlapped{false};
 alignas(8) unsigned char g_fake_player[8];
+
+struct Ss4sCallGuard {
+    Ss4sCallGuard() {
+        if (g_ss4s_active.fetch_add(1) != 0) g_ss4s_overlapped.store(true);
+    }
+    ~Ss4sCallGuard() { g_ss4s_active.fetch_sub(1); }
+};
 }  // namespace
 
 extern "C" {
 const char *SS4S_GetVideoModuleName() { return "fake-module"; }
 bool SS4S_GetVideoCapabilities(SS4S_VideoCapabilities *caps) {
+    Ss4sCallGuard guard;
     if (caps) *caps = {};
     return false;
 }
 bool SS4S_PlayerGetVideoLatency(SS4S_Player *, int, int *latency_us) {
+    Ss4sCallGuard guard;
     g_video_latency_queries++;
     if (latency_us) *latency_us = 400000;
     return true;
 }
 SS4S_VideoOpenResult SS4S_PlayerVideoOpen(SS4S_Player *, const SS4S_VideoInfo *) {
+    Ss4sCallGuard guard;
     g_video_open_calls++;
+    if (g_on_video_open) g_on_video_open();
     return g_video_open_ok ? SS4S_VIDEO_OPEN_OK : SS4S_VIDEO_OPEN_ERROR;
 }
 SS4S_VideoFeedResult SS4S_PlayerVideoFeed(SS4S_Player *, const unsigned char *, size_t,
                                           SS4S_VideoFeedFlags) {
+    Ss4sCallGuard guard;
     if (g_on_video_feed) g_on_video_feed();
     return g_video_feed_ok ? SS4S_VIDEO_FEED_OK : SS4S_VIDEO_FEED_ERROR;
 }
 bool SS4S_PlayerVideoClose(SS4S_Player *) {
+    Ss4sCallGuard guard;
     g_video_close_calls++;
+    if (g_on_video_close) g_on_video_close();
     return true;
 }
 SS4S_AudioOpenResult SS4S_PlayerAudioOpen(SS4S_Player *, const SS4S_AudioInfo *) {
+    Ss4sCallGuard guard;
+    if (g_on_audio_open) g_on_audio_open();
     return g_audio_open_ok ? SS4S_AUDIO_OPEN_OK : SS4S_AUDIO_OPEN_ERROR;
 }
 SS4S_AudioFeedResult SS4S_PlayerAudioFeed(SS4S_Player *, const unsigned char *, size_t) {
+    Ss4sCallGuard guard;
     g_audio_feed_calls++;
+    if (g_on_audio_feed) g_on_audio_feed();
     return g_audio_feed_ok ? SS4S_AUDIO_FEED_OK : SS4S_AUDIO_FEED_ERROR;
 }
-bool SS4S_PlayerAudioClose(SS4S_Player *) { return true; }
-void SS4S_PlayerSetWaitAudioVideoReady(SS4S_Player *, bool) {}
+bool SS4S_PlayerAudioClose(SS4S_Player *) {
+    Ss4sCallGuard guard;
+    return true;
+}
+void SS4S_PlayerSetWaitAudioVideoReady(SS4S_Player *, bool) { Ss4sCallGuard guard; }
 }
 
 namespace xs {
 int ndl_audio_buffered(unsigned int *) {
+    Ss4sCallGuard guard;
     g_ndl_audio_buffered_calls++;
     return -1;
 }
-int ndl_video_set_area(int, int, int, int) { return 0; }
+int ndl_video_set_area(int, int, int, int) {
+    Ss4sCallGuard guard;
+    return 0;
+}
 }  // namespace xs
 
 namespace {
@@ -110,6 +153,18 @@ void check(bool condition, const char *what) {
         g_fail++;
         fprintf(stderr, "FAIL: %s\n", what);
     }
+}
+
+bool wait_real(std::function<bool()> pred, int timeout_ms) {
+    timespec ts {};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    const int64_t deadline = static_cast<int64_t>(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000 + timeout_ms;
+    while (!pred()) {
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        if (static_cast<int64_t>(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000 >= deadline) return pred();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return true;
 }
 
 }  // namespace
@@ -346,6 +401,136 @@ int main() {
         check(g_audio_feed_calls == 1, "fresh epoch audio feeds after the decode race");
         sink.close();
     }
+    g_audio_open_ok = g_audio_feed_ok = false;
+
+    // Every SS4S/NDL stub overlaps only if the sink fails to serialize hardware calls. Block a
+    // video feed while audio opens, and block an audio feed while video opens/reloads/closes.
+    {
+        g_video_open_ok = g_video_feed_ok = true;
+        g_audio_open_ok = g_audio_feed_ok = true;
+        g_ss4s_active.store(0);
+        g_ss4s_overlapped.store(false);
+        FakeDecoder concurrent_decoder;
+        concurrent_decoder.emit_pcm = true;
+        SS4S_Player *player = reinterpret_cast<SS4S_Player *>(g_fake_player);
+        xs::Ss4sSink sink(player, concurrent_decoder);
+        check(sink.video_frame(frame, 0, true, 0, 0), "video pre-open for overlap test");
+
+        g_video_feed_entered.store(false);
+        g_video_feed_release.store(false);
+        g_on_video_feed = [] {
+            g_video_feed_entered.store(true);
+            std::unique_lock<std::mutex> lock(g_gate_mutex);
+            g_gate_cv.wait(lock, [] { return g_video_feed_release.load(); });
+        };
+        std::thread video_thread([&] { sink.video_frame(frame, 0, false, 0, 0); });
+        check(wait_real([&] { return g_video_feed_entered.load(); }, 2000),
+              "video feed entered gate");
+
+        std::atomic<bool> audio_open_entered{false};
+        std::atomic<bool> audio_attempted{false};
+        std::atomic<bool> audio_done{false};
+        bool audio_ok = false;
+        g_on_audio_open = [&] { audio_open_entered.store(true); };
+        std::thread audio_thread([&] {
+            audio_attempted.store(true);
+            audio_ok = sink.audio_packet(frame, 0, 0, 0);
+            audio_done.store(true);
+        });
+        check(wait_real([&] { return audio_attempted.load(); }, 2000), "audio thread started");
+        check(!wait_real([&] { return audio_open_entered.load(); }, 40),
+              "audio open waits while video feed is active");
+        check(!audio_done.load(), "audio packet waits while video feed is active");
+        {
+            std::lock_guard<std::mutex> lock(g_gate_mutex);
+            g_video_feed_release.store(true);
+        }
+        g_gate_cv.notify_all();
+        video_thread.join();
+        audio_thread.join();
+        g_on_video_feed = nullptr;
+        g_on_audio_open = nullptr;
+        check(audio_open_entered.load() && audio_ok && audio_done.load(),
+              "audio opens after video feed releases");
+        check(!g_ss4s_overlapped.load(), "video feed never overlaps audio open");
+
+        // Audio feed active: video open and close must wait for the hardware lock.
+        g_video_feed_entered.store(false);
+        g_video_feed_release.store(false);
+        g_audio_feed_entered.store(false);
+        g_audio_feed_release.store(false);
+        FakeDecoder second_decoder;
+        second_decoder.emit_pcm = true;
+        xs::Ss4sSink second_sink(player, second_decoder);
+        g_on_audio_feed = [] {
+            g_audio_feed_entered.store(true);
+            std::unique_lock<std::mutex> lock(g_gate_mutex);
+            g_gate_cv.wait(lock, [] { return g_audio_feed_release.load(); });
+        };
+        std::thread audio_block([&] { second_sink.audio_packet(frame, 0, 0, 0); });
+        check(wait_real([&] { return g_audio_feed_entered.load(); }, 2000),
+              "audio feed entered gate");
+
+        std::atomic<bool> video_open_entered{false};
+        std::atomic<bool> video_attempted{false};
+        std::atomic<bool> video_done{false};
+        bool video_ok = false;
+        g_on_video_open = [&] { video_open_entered.store(true); };
+        std::thread video_open_thread([&] {
+            video_attempted.store(true);
+            video_ok = second_sink.video_frame(frame, 0, true, 0, 0);
+            video_done.store(true);
+        });
+        check(wait_real([&] { return video_attempted.load(); }, 2000), "video thread started");
+        check(!wait_real([&] { return video_open_entered.load(); }, 40),
+              "video open waits while audio feed is active");
+        check(!video_done.load(), "video frame waits while audio feed is active");
+        {
+            std::lock_guard<std::mutex> lock(g_gate_mutex);
+            g_audio_feed_release.store(true);
+        }
+        g_gate_cv.notify_all();
+        audio_block.join();
+        video_open_thread.join();
+        g_on_audio_feed = nullptr;
+        g_on_video_open = nullptr;
+        check(video_open_entered.load() && video_ok && video_done.load(),
+              "video opens after audio feed releases");
+        check(!g_ss4s_overlapped.load(), "audio feed never overlaps video open");
+
+        // A close while the video feed is blocked must also wait for the hardware lock.
+        g_video_feed_entered.store(false);
+        g_video_feed_release.store(false);
+        g_on_video_feed = [] {
+            g_video_feed_entered.store(true);
+            std::unique_lock<std::mutex> lock(g_gate_mutex);
+            g_gate_cv.wait(lock, [] { return g_video_feed_release.load(); });
+        };
+        std::thread video_block([&] { second_sink.video_frame(frame, 0, false, 0, 0); });
+        check(wait_real([&] { return g_video_feed_entered.load(); }, 2000),
+              "video feed entered close gate");
+        std::atomic<bool> close_attempted{false};
+        std::atomic<bool> close_done{false};
+        std::thread close_thread([&] {
+            close_attempted.store(true);
+            second_sink.close();
+            close_done.store(true);
+        });
+        check(wait_real([&] { return close_attempted.load(); }, 2000), "close thread started");
+        check(!wait_real([&] { return close_done.load(); }, 40),
+              "close waits while video feed is active");
+        {
+            std::lock_guard<std::mutex> lock(g_gate_mutex);
+            g_video_feed_release.store(true);
+        }
+        g_gate_cv.notify_all();
+        video_block.join();
+        close_thread.join();
+        g_on_video_feed = nullptr;
+        check(close_done.load(), "close completes after video feed releases");
+        check(!g_ss4s_overlapped.load(), "video feed never overlaps close");
+    }
+    g_video_open_ok = g_video_feed_ok = false;
     g_audio_open_ok = g_audio_feed_ok = false;
 
     printf("%d checks, %d failures\n", g_checks, g_fail);
