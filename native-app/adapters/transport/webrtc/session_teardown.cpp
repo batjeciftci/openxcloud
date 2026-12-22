@@ -1,67 +1,92 @@
 #include "adapters/transport/webrtc/session_teardown.hpp"
 
-#include <atomic>
-
 namespace xs {
 
-SessionTeardown::SessionTeardown(DeleteFn delete_fn) : delete_fn_(std::move(delete_fn)) {
-    thread_ = std::thread([this] { worker(); });
+struct SessionTeardown::State {
+    explicit State(DeleteFn fn) : delete_fn(std::move(fn)) {}
+
+    DeleteFn delete_fn;
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::condition_variable idle_cv;
+    std::deque<SessionDeleteRequest> queue;
+    bool active = false;
+    bool accepting = true;
+    bool exit_when_empty = false;
+    bool done = false;
+};
+
+SessionTeardown::SessionTeardown(DeleteFn delete_fn)
+    : state_(std::make_shared<State>(std::move(delete_fn))) {
+    std::shared_ptr<State> state = state_;
+    thread_ = std::thread([state] { worker(state); });
 }
 
 SessionTeardown::~SessionTeardown() { shutdown(); }
 
 void SessionTeardown::enqueue(SessionDeleteRequest request) {
+    if (!state_) return;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (stop_) return;
-        queue_.push_back(std::move(request));
+        std::lock_guard<std::mutex> lock(state_->mutex);
+        if (!state_->accepting) return;
+        state_->queue.push_back(std::move(request));
     }
-    cv_.notify_one();
+    state_->cv.notify_one();
 }
 
 void SessionTeardown::quiesce() {
-    std::unique_lock<std::mutex> lock(mutex_);
-    idle_cv_.wait(lock, [this] { return (queue_.empty() && !active_) || stop_; });
+    if (!state_) return;
+    std::unique_lock<std::mutex> lock(state_->mutex);
+    state_->idle_cv.wait(lock, [this] {
+        return (state_->queue.empty() && !state_->active) || state_->done;
+    });
 }
 
 void SessionTeardown::shutdown() {
+    std::shared_ptr<State> state = std::move(state_);
+    if (!state) return;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        stop_ = true;
-        queue_.clear();
-        cancel_.store(true, std::memory_order_release);
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->accepting = false;
+        state->exit_when_empty = true;
     }
-    cv_.notify_all();
-    if (thread_.joinable()) thread_.join();
+    state->cv.notify_all();
+    // Never join on the caller thread: the worker owns shared state and drains queued/in-flight
+    // DELETEs before exiting, so the adapter object can be destroyed safely without UI blocking.
+    if (thread_.joinable()) thread_.detach();
 }
 
-void SessionTeardown::worker() {
+void SessionTeardown::worker(std::shared_ptr<State> state) {
     for (;;) {
         SessionDeleteRequest job;
         {
-            std::unique_lock<std::mutex> lock(mutex_);
-            cv_.wait(lock, [this] { return stop_ || !queue_.empty(); });
-            if (stop_) break;
-            job = std::move(queue_.front());
-            queue_.pop_front();
-            active_ = true;
+            std::unique_lock<std::mutex> lock(state->mutex);
+            state->cv.wait(lock, [&] { return !state->queue.empty() || state->exit_when_empty; });
+            if (state->queue.empty()) {
+                state->done = true;
+                state->idle_cv.notify_all();
+                return;
+            }
+            job = std::move(state->queue.front());
+            state->queue.pop_front();
+            state->active = true;
         }
-        if (delete_fn_) {
+        if (state->delete_fn) {
             try {
-                delete_fn_(job, [this] { return cancel_.load(std::memory_order_acquire); });
+                state->delete_fn(job);
             } catch (...) {
             }
         }
         {
-            std::lock_guard<std::mutex> lock(mutex_);
-            active_ = false;
-            if (!stop_ && queue_.empty()) idle_cv_.notify_all();
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->active = false;
+            if (state->queue.empty() && state->exit_when_empty) {
+                state->done = true;
+                state->idle_cv.notify_all();
+                return;
+            }
+            if (state->queue.empty()) state->idle_cv.notify_all();
         }
-    }
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        active_ = false;
-        idle_cv_.notify_all();
     }
 }
 

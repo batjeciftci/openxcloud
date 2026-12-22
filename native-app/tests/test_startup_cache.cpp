@@ -288,8 +288,16 @@ public:
             meta_calls++;
             active_meta++;
             cv.notify_all();
-            if (block_meta) cv.wait(lock, [this] { return !block_meta; });
-            if (cancel && cancel()) cancel_observed = true;
+            if (block_meta) {
+                while (block_meta) {
+                    if (cancel && cancel()) {
+                        cancel_observed = true;
+                        block_meta = false;
+                        break;
+                    }
+                    cv.wait_for(lock, std::chrono::milliseconds(1));
+                }
+            }
             active_meta--;
             cv.notify_all();
         }
@@ -305,13 +313,6 @@ public:
         return ports::ImageBytes{"image", true};
     }
 
-    void release_meta_block() {
-        {
-            std::lock_guard<std::mutex> lock(mutex);
-            block_meta = false;
-        }
-        cv.notify_all();
-    }
 };
 
 void test_lazy_art_service() {
@@ -444,7 +445,6 @@ void test_art_service_suspend_resume() {
     // Requests issued while suspended are dropped instead of queuing network work.
     service.request_meta({"E"});
     service.request_image("K2", "https://img.example/2");
-    port.release_meta_block();
     {
         std::unique_lock<std::mutex> lock(port.mutex);
         CHECK(port.cv.wait_for(lock, std::chrono::seconds(2), [&] { return port.active_meta == 0; }));
@@ -488,8 +488,51 @@ void test_art_service_suspend_resume() {
     }));
     CHECK(!stale_k2);
     CHECK_EQ(port.image_calls, 1);
+    // Suspended stop must not flush dirty metadata to disk.
+    service.suspend();
     service.stop();
+    {
+        std::ifstream f(cache_path, std::ios::binary);
+        std::stringstream ss;
+        ss << f.rdbuf();
+        CHECK(ss.str().find("\"M0\"") == std::string::npos);
+    }
 
+    unlink(cache_path.c_str());
+    unlink((cache_path + ".tmp").c_str());
+    rmdir(base.c_str());
+}
+
+void test_art_service_stop_cancels_inflight() {
+    char dir_template[] = "/tmp/xc-stop-art-XXXXXX";
+    char *dir = mkdtemp(dir_template);
+    CHECK(dir != nullptr);
+    if (!dir) return;
+    const std::string base(dir);
+    const std::string cache_path = base + "/titles.json";
+    {
+        std::ofstream f(cache_path, std::ios::binary | std::ios::trunc);
+        f << "{\"CACHED\":{\"n\":\"Cached Name\",\"t\":\"https://tile.example/cached\",\"h\":\"\"}}";
+    }
+    SuspendingArtworkPort port;
+    {
+        std::lock_guard<std::mutex> lock(port.mutex);
+        port.block_meta = true;
+    }
+    ArtService service(port, cache_path);
+    service.start();
+    CHECK(wait_until([&] { return service.has_meta("CACHED"); }));
+    drain_meta_updates(service);
+    service.request_meta({"STOP"});
+    {
+        std::unique_lock<std::mutex> lock(port.mutex);
+        CHECK(port.cv.wait_for(lock, std::chrono::seconds(2), [&] { return port.active_meta >= 1; }));
+    }
+    service.stop();  // cancels in-flight HTTP and joins workers
+    CHECK(port.cancel_observed);
+    CHECK(!service.has_meta("STOP"));
+    CHECK(service.take_meta_updates().empty());
+    service.stop();  // idempotent
     unlink(cache_path.c_str());
     unlink((cache_path + ".tmp").c_str());
     rmdir(base.c_str());
@@ -502,6 +545,7 @@ int main() {
     test_store_roundtrip_versioning_privacy();
     test_lazy_art_service();
     test_art_service_suspend_resume();
+    test_art_service_stop_cancels_inflight();
     if (g_fail) {
         fprintf(stderr, "%d checks, %d failures\n", g_checks, g_fail);
         return 1;

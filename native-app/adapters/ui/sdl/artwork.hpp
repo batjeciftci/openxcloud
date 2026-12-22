@@ -46,6 +46,8 @@ public:
     ArtService &operator=(const ArtService &) = delete;
 
     void start();
+    // Stops workers, cancels in-flight fetches and joins them. A graceful stop flushes dirty
+    // metadata only when not suspended by gameplay; workers never save or publish while aborting.
     void stop();
     // Active-session gate: suspends worker HTTP/disk work and clears pending requests. Queued
     // keys become requestable again after resume(); cached metadata and textures are preserved.
@@ -70,6 +72,7 @@ public:
     bool did_attempt_meta(const std::string &product_id) const;
 
 private:
+    bool aborting() const;
     void loop();
     void load_cache();
     void save_cache_locked();
@@ -90,6 +93,7 @@ private:
     std::condition_variable cv_;
     std::atomic<bool> running_{false};
     std::atomic<bool> suspended_{false};
+    std::atomic<bool> stopping_{false};
     std::vector<std::thread> threads_;
 
     std::map<std::string, TitleMeta> cache_;

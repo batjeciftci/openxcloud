@@ -9,12 +9,11 @@ namespace xs {
 
 StreamSessionAdapter::StreamSessionAdapter(ports::SessionAuthPort &auth, MediaSink &sink)
     : auth_(auth), sink_(sink),
-      teardown_([](const SessionDeleteRequest &request, const std::function<bool()> &cancelled) {
+      teardown_([](const SessionDeleteRequest &request) {
           try {
               http::RequestOptions options;
               options.timeout_ms = 5000;
               options.connect_timeout_ms = 3000;
-              options.cancelled = cancelled;
               Response r = http::request("DELETE", request.url, request.headers, {}, options);
               LOGI("stream", "%s session deleted -> %ld", request.home ? "Remote Play" : "Cloud", r.status);
           } catch (const std::exception &e) {

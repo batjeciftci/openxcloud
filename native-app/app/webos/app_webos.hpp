@@ -279,16 +279,18 @@ private:
     std::string effective_locale() const;
     StreamOptions make_stream_options(bool console);
     void job_home();
-    void job_startup_refresh(std::chrono::steady_clock::time_point startup_started, std::string cached_picture_url);
-    void job_fetch_avatar(std::string picture_url);
-    std::string fetch_gamerpic(const std::string &picture_url);
+    void job_startup_refresh(std::chrono::steady_clock::time_point startup_started, std::string cached_picture_url,
+                             uint32_t background_epoch);
+    void job_fetch_avatar(std::string picture_url, uint32_t background_epoch);
+    std::string fetch_gamerpic(const std::string &picture_url, uint32_t background_epoch);
     void publish_home_locked(const PlayerProfile &p, const std::vector<Game> &titles,
                              const std::vector<Console> &consoles, bool initial,
                              const std::string *avatar);
     void clear_account_state_locked();
     void save_startup_cache(const PlayerProfile &p, const std::vector<Game> &titles,
                             const std::vector<Console> &consoles);
-    void handle_startup_refresh_failure(application::StartupRefreshOutcome outcome, bool cached_home_visible);
+    void handle_startup_refresh_failure(application::StartupRefreshOutcome outcome, bool cached_home_visible,
+                                        uint32_t background_epoch);
     void apply_pending_home_refresh();
     application::SessionActivity session_activity_locked() const;
     bool shell_background_visible_locked() const;
@@ -296,9 +298,11 @@ private:
     void suspend_background_work();
     void resume_background_work();
     void quiesce_shell_background_for_session();
+    bool startup_background_cancelled(uint32_t background_epoch) const;
     void defer_startup_refresh_locked();
     void service_deferred_background_work();
-    bool start_startup_background(std::function<void()> task);
+    bool spawn_startup_background_locked(std::function<void(uint32_t)> task);
+    bool start_startup_background(std::function<void(uint32_t)> task);
     void stop_startup_background();
     void abort_started_session();
     void finish_stream_start(bool cloud, const ConsoleId &console_id, const std::string &desc);
@@ -335,8 +339,10 @@ private:
     pthread_t ui_thread_{};
     std::thread::id ui_thread_id_;
     std::thread startup_bg_thread_;
+    // Background task lock order: startup_bg_mutex_ -> background_gate_mutex_ -> m_.
     std::mutex startup_bg_mutex_;
-    std::atomic<bool> background_cancel_{false};
+    std::mutex background_gate_mutex_;
+    std::atomic<uint32_t> background_epoch_{0};
     std::atomic<bool> startup_bg_done_{true};
     std::atomic<bool> background_allowed_{true};
     std::atomic<bool> background_suspended_{false};
@@ -349,7 +355,7 @@ private:
     std::mutex startup_pending_mutex_;
     PendingHomeRefresh startup_pending_;
     bool startup_refreshing_ = false;
-    bool startup_refresh_deferred_ = false;
+    std::atomic<bool> startup_refresh_deferred_{false};
     std::chrono::steady_clock::time_point startup_refresh_started_{};
     std::string startup_refresh_cached_picture_url_;
     std::atomic<bool> job_finished_{true};

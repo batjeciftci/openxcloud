@@ -1,14 +1,14 @@
 // Tracked session DELETE dispatcher owned by StreamSessionAdapter.
-// Stream::stop() records the DELETE request instead of detaching a thread; the adapter runs it
-// on one non-blocking worker, quiesces before the next session (no overlap with next gameplay)
-// and cancels/joins it at shutdown.
+// Stream::stop() records the DELETE request instead of detaching a thread; the adapter queues it
+// on one tracked worker, quiesces before the next session (no overlap with next gameplay) and
+// drains it at shutdown without blocking the UI or referencing the owning adapter.
 #pragma once
 
-#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -23,7 +23,7 @@ struct SessionDeleteRequest {
 
 class SessionTeardown {
 public:
-    using DeleteFn = std::function<void(const SessionDeleteRequest &, const std::function<bool()> &cancelled)>;
+    using DeleteFn = std::function<void(const SessionDeleteRequest &)>;
 
     explicit SessionTeardown(DeleteFn delete_fn);
     ~SessionTeardown();
@@ -35,20 +35,16 @@ public:
     // Blocks only on the calling worker until all queued/in-flight DELETEs finish. Called before
     // the next session starts so teardown cannot overlap next gameplay; never call on the UI thread.
     void quiesce();
-    // Cancels any in-flight DELETE and joins the tracked worker (bounded by HTTP timeout).
+    // Stops accepting new requests and returns without joining. Already queued and in-flight
+    // DELETEs drain on the self-owned worker (bounded by their HTTP timeouts); shutdown never
+    // drops queued work, blocks the UI teardown thread or leaves the worker referencing this object.
     void shutdown();
 
 private:
-    void worker();
+    struct State;
+    static void worker(std::shared_ptr<State> state);
 
-    DeleteFn delete_fn_;
-    std::mutex mutex_;
-    std::condition_variable cv_;
-    std::condition_variable idle_cv_;
-    std::deque<SessionDeleteRequest> queue_;
-    bool active_ = false;
-    bool stop_ = false;
-    std::atomic<bool> cancel_{false};
+    std::shared_ptr<State> state_;
     std::thread thread_;
 };
 

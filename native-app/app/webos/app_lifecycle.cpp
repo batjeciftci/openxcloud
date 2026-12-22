@@ -274,8 +274,6 @@ bool App::tick(double t) {
             std::lock_guard<std::mutex> lock(art_decode_mutex_);
             if (!art_decode_out_.empty()) wait_inputs.animating = true;
         }
-        if (startup_refresh_deferred_ && background_allowed_.load(std::memory_order_acquire))
-            wait_inputs.animating = true;
     }
     const int wait_ms = application::frame_wait_ms(wait_inputs);
     const bool toast_due = wait_inputs.toast_remaining_ms >= 0 && wait_inputs.toast_remaining_ms <= 1;
@@ -586,7 +584,6 @@ void App::on_stream_created(Stream *stream) {
         if (stream) defer_startup_refresh_locked();
     }
     if (stream) {
-        background_suspended_.store(true, std::memory_order_release);
         suspend_background_work();
         ports::GamepadInputPort *gamepad_input = static_cast<ports::GamepadInputPort *>(stream);
         game_input_.set_stream_sink([gamepad_input](const GamepadState pads[4], uint8_t mask) {
@@ -624,8 +621,12 @@ bool App::shell_background_visible_locked() const {
 }
 
 void App::suspend_background_work() {
-    background_cancel_.store(true, std::memory_order_release);
-    background_allowed_.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        background_epoch_.fetch_add(1, std::memory_order_acq_rel);
+        background_allowed_.store(false, std::memory_order_release);
+        background_suspended_.store(true, std::memory_order_release);
+    }
     art_.suspend();
     {
         std::lock_guard<std::mutex> lock(art_decode_mutex_);
@@ -638,18 +639,21 @@ void App::suspend_background_work() {
 }
 
 void App::resume_background_work() {
-    background_cancel_.store(false, std::memory_order_release);
+    {
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        background_allowed_.store(true, std::memory_order_release);
+        background_suspended_.store(false, std::memory_order_release);
+    }
     art_.resume();
     art_req_dirty_.store(true, std::memory_order_release);
     art_hash_valid_ = false;
-    background_allowed_.store(true, std::memory_order_release);
     art_decode_cv_.notify_all();
 }
 
 void App::defer_startup_refresh_locked() {
     if (!startup_refreshing_) return;
     startup_refreshing_ = false;
-    startup_refresh_deferred_ = true;
+    startup_refresh_deferred_.store(true, std::memory_order_release);
     toasts_.dismiss("home_refresh");
     mark_ui_dirty();
 }
@@ -657,6 +661,7 @@ void App::defer_startup_refresh_locked() {
 void App::refresh_background_gate() {
     if (std::this_thread::get_id() != ui_thread_id_) return;
     bool allowed = false;
+    bool was_suspended = false;
     bool was_allowed = background_allowed_.load(std::memory_order_acquire);
     {
         std::lock_guard<std::mutex> lock(m_);
@@ -664,24 +669,17 @@ void App::refresh_background_gate() {
         gate.session = session_activity_locked();
         gate.app_backgrounded = app_backgrounded_;
         const bool base = application::background_work_allowed(gate);
-        const bool suspended = background_suspended_.load(std::memory_order_acquire);
+        was_suspended = background_suspended_.load(std::memory_order_acquire);
         const bool shell_visible = shell_background_visible_locked();
-        allowed = base && (!suspended || application::background_resume_allowed(gate, shell_visible));
-        if (!allowed) {
-            background_suspended_.store(true, std::memory_order_release);
-            defer_startup_refresh_locked();
-        } else if (suspended) {
-            background_suspended_.store(false, std::memory_order_release);
-        }
+        allowed = base && (!was_suspended || application::background_resume_allowed(gate, shell_visible));
+        if (!allowed) defer_startup_refresh_locked();
     }
     if (!allowed) {
-        if (was_allowed || background_allowed_.load(std::memory_order_acquire))
+        if (was_allowed || background_allowed_.load(std::memory_order_acquire) || !was_suspended)
             suspend_background_work();
-        else
-            background_cancel_.store(true, std::memory_order_release);
         return;
     }
-    if (!was_allowed) {
+    if (!was_allowed || was_suspended) {
         resume_background_work();
         mark_ui_dirty();
     }
@@ -690,51 +688,46 @@ void App::refresh_background_gate() {
 
 void App::service_deferred_background_work() {
     if (std::this_thread::get_id() != ui_thread_id_) return;
-    bool deferred = false;
-    Screen screen = Screen::Busy;
-    {
-        std::lock_guard<std::mutex> lock(m_);
-        deferred = startup_refresh_deferred_;
-        screen = screen_;
-    }
-    if (!deferred || screen != Screen::Home) return;
-    bool has_pending = false;
-    {
-        std::lock_guard<std::mutex> lock(startup_pending_mutex_);
-        has_pending = startup_pending_.valid;
-    }
-    if (has_pending) {
-        std::lock_guard<std::mutex> lock(m_);
-        startup_refresh_deferred_ = false;
-        return;
-    }
-    std::chrono::steady_clock::time_point started;
-    std::string picture_url;
-    {
-        std::lock_guard<std::mutex> lock(m_);
-        if (!startup_refresh_deferred_) return;
-        if (!sign_in_.has_session()) {
-            startup_refresh_deferred_ = false;
-            return;
-        }
-        started = startup_refresh_started_.time_since_epoch().count() != 0
-                      ? startup_refresh_started_
-                      : std::chrono::steady_clock::now();
-        picture_url = startup_refresh_cached_picture_url_;
-    }
-    if (!start_startup_background([this, started, picture_url] {
-            job_startup_refresh(started, picture_url);
-        }))
-        return;
+    if (!startup_refresh_deferred_.load(std::memory_order_acquire)) return;
     bool started_ui = false;
     {
+        std::lock_guard<std::mutex> thread_lock(startup_bg_mutex_);
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        if (!startup_refresh_deferred_.load(std::memory_order_acquire)) return;
+        if (!background_allowed_.load(std::memory_order_acquire) ||
+            background_suspended_.load(std::memory_order_acquire))
+            return;
         std::lock_guard<std::mutex> lock(m_);
-        if (startup_refresh_deferred_) {
-            startup_refresh_deferred_ = false;
-            startup_refreshing_ = true;
-            toasts_.push("home_refresh", i18n::tr("Refreshing Home..."), clock_.monotonic_ms(), 15000);
-            started_ui = true;
+        if (screen_ != Screen::Home) return;
+        application::BackgroundWorkGate gate;
+        gate.session = session_activity_locked();
+        gate.app_backgrounded = app_backgrounded_;
+        if (!application::background_resume_allowed(gate, shell_background_visible_locked())) return;
+        bool has_pending = false;
+        {
+            std::lock_guard<std::mutex> pending_lock(startup_pending_mutex_);
+            has_pending = startup_pending_.valid;
         }
+        if (has_pending) {
+            startup_refresh_deferred_.store(false, std::memory_order_release);
+            return;
+        }
+        if (!sign_in_.has_session()) {
+            startup_refresh_deferred_.store(false, std::memory_order_release);
+            return;
+        }
+        const auto started = startup_refresh_started_.time_since_epoch().count() != 0
+                                 ? startup_refresh_started_
+                                 : std::chrono::steady_clock::now();
+        const std::string picture_url = startup_refresh_cached_picture_url_;
+        if (!spawn_startup_background_locked([this, started, picture_url](uint32_t epoch) {
+                job_startup_refresh(started, picture_url, epoch);
+            }))
+            return;
+        startup_refresh_deferred_.store(false, std::memory_order_release);
+        startup_refreshing_ = true;
+        toasts_.push("home_refresh", i18n::tr("Refreshing Home..."), clock_.monotonic_ms(), 15000);
+        started_ui = true;
     }
     if (started_ui) mark_ui_dirty();
 }
@@ -816,7 +809,6 @@ void App::shutdown() {
         if (stream_) stream_->cancel();
     }
     finish_worker();
-    background_cancel_.store(true, std::memory_order_release);
     stop_startup_background();
     update_port_.cancel();
     if (update_thread_.joinable()) update_thread_.join();
@@ -1101,23 +1093,29 @@ void App::release_pad_locked() {
 
 // Home: reload the cloud title list and consoles quietly every 60 s.
 void App::maybe_refresh() {
-    if (!background_allowed_.load(std::memory_order_acquire) || background_cancel_.load(std::memory_order_acquire))
-        return;
+    uint32_t epoch = 0;
+    {
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        if (!background_allowed_.load(std::memory_order_acquire) ||
+            background_suspended_.load(std::memory_order_acquire))
+            return;
+        epoch = background_epoch_.load(std::memory_order_acquire);
+    }
     int64_t now = clock_.monotonic_ms();
     if (!job_finished_ || now - last_refresh_ms_ < 60000) return;
     last_refresh_ms_ = now;
     finish_worker();
     job_finished_ = false;
-    worker_ = std::thread([this] {
-        http::CancelScope cancel_scope([this] {
-            return background_cancel_.load(std::memory_order_acquire);
+    worker_ = std::thread([this, epoch] {
+        http::CancelScope cancel_scope([this, epoch] {
+            return startup_background_cancelled(epoch);
         });
         std::vector<Console> consoles;
-        std::thread con([this, &consoles] {
-            http::CancelScope thread_cancel([this] {
-                return background_cancel_.load(std::memory_order_acquire);
+        std::thread con([this, &consoles, epoch] {
+            http::CancelScope thread_cancel([this, epoch] {
+                return startup_background_cancelled(epoch);
             });
-            if (background_cancel_.load(std::memory_order_acquire)) return;
+            if (startup_background_cancelled(epoch)) return;
             try {
                 auto result = catalog_.consoles();
                 if (result) consoles = *result;
@@ -1126,6 +1124,7 @@ void App::maybe_refresh() {
                 LOGW("main", "Console list refresh failed: %s", e.what());
             }
         });
+        JoinGuard con_join(con);
         std::vector<Game> titles;
         std::string catalog_error;
         try {
@@ -1136,21 +1135,31 @@ void App::maybe_refresh() {
             catalog_error = e.what();
         }
         con.join();
-        const bool cancelled = background_cancel_.load(std::memory_order_acquire);
+        const bool cancelled = startup_background_cancelled(epoch);
 #if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
         application::apply_preview_identity(consoles);
 #endif
         if (!cancelled && catalog_error.empty()) {
+            std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
             std::lock_guard<std::mutex> lock(m_);
-            if (screen_ == Screen::Home && background_allowed_.load(std::memory_order_acquire)) {
-                set_titles(titles);
-                set_consoles(consoles);
+            if (!startup_background_cancelled(epoch) &&
+                !application::session_is_active(session_activity_locked())) {
+                if (screen_ == Screen::Home) {
+                    set_titles(titles);
+                    set_consoles(consoles);
+                }
             }
         } else if (!cancelled) {
             LOGW("main", "Cloud catalog refresh failed: %s", catalog_error.c_str());
         }
         job_finished_ = true;
-        if (!cancelled && !background_cancel_.load(std::memory_order_acquire)) wake_ui();
+        {
+            std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+            std::lock_guard<std::mutex> lock(m_);
+            if (!startup_background_cancelled(epoch) &&
+                !application::session_is_active(session_activity_locked()))
+                wake_ui();
+        }
     });
 }
 

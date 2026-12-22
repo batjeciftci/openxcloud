@@ -2,6 +2,7 @@
 #pragma once
 
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "adapters/platform/webos/webos_luna.hpp"
@@ -17,6 +18,20 @@
 #include "core/ports/update_port.hpp"
 
 namespace xs::webos::app_detail {
+
+// Joins a joinable std::thread on scope exit so early returns cannot destroy a joinable thread.
+class JoinGuard {
+public:
+    explicit JoinGuard(std::thread &thread) : thread_(thread) {}
+    ~JoinGuard() {
+        if (thread_.joinable()) thread_.join();
+    }
+    JoinGuard(const JoinGuard &) = delete;
+    JoinGuard &operator=(const JoinGuard &) = delete;
+
+private:
+    std::thread &thread_;
+};
 
 constexpr bool kPreviewBuild =
 #if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
