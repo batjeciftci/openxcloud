@@ -35,6 +35,13 @@ class MockBridge:
         self.logs = list(logs or [])
         self.requests = []
         self.lock = threading.Lock()
+        self.busy_lease = False
+        self.action_interval = 0.0
+        self.last_action_at = None
+        self.accepted_actions = []
+        self.rate_limited_count = 0
+        self.force_rate_limits = 0
+        self.force_retry_ms = None
         self.tmpdir = Path(tempfile.mkdtemp(prefix="xc-diag-cli-"))
         self.socket_path = self.tmpdir / "bridge.sock"
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -82,6 +89,24 @@ class MockBridge:
         if cmd == "state":
             return {"id": rid, "ok": True, "state": self.state}
         if cmd == "act":
+            with self.lock:
+                now = time.monotonic()
+                if self.force_rate_limits > 0:
+                    self.force_rate_limits -= 1
+                    self.rate_limited_count += 1
+                    retry_ms = 120 if self.force_retry_ms is None else self.force_retry_ms
+                    return {"id": rid, "ok": False, "error": "rate_limited",
+                            "message": "actions are rate limited", "retry_ms": retry_ms}
+                if self.action_interval > 0 and self.last_action_at is not None:
+                    elapsed = now - self.last_action_at
+                    if elapsed < self.action_interval:
+                        self.rate_limited_count += 1
+                        retry_ms = max(1, int((self.action_interval - elapsed) * 1000) + 1)
+                        return {"id": rid, "ok": False, "error": "rate_limited",
+                                "message": "actions are rate limited", "retry_ms": retry_ms}
+                if self.action_interval > 0:
+                    self.last_action_at = now
+                self.accepted_actions.append((req.get("action"), req.get("value")))
             return {"id": rid, "ok": True, "accepted": True, "action": req.get("action")}
         if cmd == "logs":
             since = req.get("since", 0)
@@ -104,8 +129,18 @@ class MockBridge:
             latest = max((record.get("seq", 0) for record in self.logs), default=0)
             return {"id": rid, "ok": True, "logs": records, "next": next_seq, "latest": latest}
         if cmd == "marker":
-            return {"id": rid, "ok": True, "seq": 1}
+            name = req.get("name", "")
+            detail = req.get("detail") or ""
+            message = name + (": " + detail if detail else "")
+            with self.lock:
+                seq = max((record.get("seq", 0) for record in self.logs), default=0) + 1
+                self.logs.append({"seq": seq, "time": "t", "level": "info", "tag": "marker",
+                                  "message": message})
+            return {"id": rid, "ok": True, "seq": seq}
         if cmd == "lock":
+            if self.busy_lease:
+                return {"id": rid, "ok": False, "error": "lease_busy",
+                        "message": "another worker holds the TV automation lease"}
             return {"id": rid, "ok": True, "lease": "mock-lease", "owner": req.get("owner"), "ttl_ms": 30000}
         if cmd == "unlock":
             return {"id": rid, "ok": True, "released": True}
@@ -284,10 +319,12 @@ def main():
             return result, out_dir, time.monotonic() - start
 
         # State expect operators match once and fail immediately with clear messages.
+        baseline_seq = max((record.get("seq", 0) for record in bridge.logs), default=0)
         before = len(bridge.requests)
         r, assert_dir, _ = run_scenario(
             "cli-assert-" + pid_suffix,
             [
+                {"marker": "fresh-entry", "detail": "after baseline"},
                 {
                     "expect": {
                         "screen": "home",
@@ -302,9 +339,10 @@ def main():
                         "settings.logs": {"ne": 0},
                     }
                 },
-                {"log_contains": "bridge ready"},
+                {"log_contains": {"grep": "fresh-entry", "level": "info", "tag": "marker"}},
                 {"log_contains": {"grep": "slow frame", "level": "warn", "tag": "ui", "since": 1}},
-                {"log_absent": {"level": "error", "grep": "definitely-absent"}},
+                {"log_contains": {"grep": "bridge ready", "since": 0}},
+                {"log_absent": {"level": "error"}},
                 {"log_absent": {"grep": "ready", "tag": "diag", "since": 1}},
             ],
         )
@@ -313,6 +351,14 @@ def main():
         state_reqs = [req for req in bridge.requests[before:] if req["cmd"] == "state"]
         check(len(state_reqs) == 1, f"expect must query state once, got {len(state_reqs)}")
         log_reqs = [req for req in bridge.requests[before:] if req["cmd"] == "logs"]
+        check(any(
+            req.get("grep") == "fresh-entry" and req.get("since") == baseline_seq
+            for req in log_reqs
+        ), f"log_contains must default to the scenario log baseline {baseline_seq}: {log_reqs}")
+        check(any(
+            req.get("level") == "error" and req.get("since") == baseline_seq
+            for req in log_reqs
+        ), f"log_absent must default to the scenario log baseline {baseline_seq}: {log_reqs}")
         check(any(
             req.get("grep") == "slow frame" and req.get("level") == "warn" and req.get("tag") == "ui"
             and req.get("since") == 1 for req in log_reqs
@@ -330,9 +376,10 @@ def main():
         check(elapsed < 2.0, f"expect failure must be immediate, took {elapsed}")
         error = json.loads((fail_dir / "error.json").read_text(encoding="utf-8"))
         check(error.get("code") == "assertion", f"expect error code: {error}")
-        check(len([req for req in bridge.requests[before:] if req["cmd"] == "state"]) == 1,
-              "failed expect must not poll state")
-        check("panic" in [req["cmd"] for req in bridge.requests[before:]], "failed expect sends panic")
+        cmds = [req["cmd"] for req in bridge.requests[before:]]
+        check(cmds.count("state") == 1, "failed expect must not poll state")
+        check("panic" in cmds, "failed expect sends panic")
+        check("unlock" not in cmds, "panic already released our lease; do not unlock again")
 
         # Missing path and non-numeric comparison fail immediately too.
         r, _, _ = run_scenario(
@@ -346,7 +393,41 @@ def main():
         )
         check(r.returncode == 1 and "needs numeric values" in r.stderr, f"type error: {r.stderr}")
 
-        # log_contains fails immediately unless an explicit timeout is given; log_absent fails on matches.
+        # lease_busy must not panic or unlock another worker's lease or run any step.
+        bridge.busy_lease = True
+        before = len(bridge.requests)
+        r, busy_dir, elapsed = run_scenario(
+            "cli-lease-busy-" + pid_suffix,
+            [{"wait_state": {"screen": "home"}}],
+        )
+        bridge.busy_lease = False
+        check(r.returncode == 1, f"lease_busy exit code: {r.returncode} {r.stderr}")
+        check("lease_busy" in r.stderr or "another worker holds" in r.stderr, f"lease_busy message: {r.stderr}")
+        busy_cmds = [req["cmd"] for req in bridge.requests[before:]]
+        check(busy_cmds == ["lock"], f"lease_busy must only fail the lock, got {busy_cmds}")
+        busy_error = json.loads((busy_dir / "error.json").read_text(encoding="utf-8"))
+        check(busy_error.get("code") == "lease_busy", f"lease_busy error.json: {busy_error}")
+        check(elapsed < 2.0, f"lease_busy failure must be immediate, took {elapsed}")
+
+        # log_contains/log_absent default to the baseline after lock, so pre-existing ring entries do not match.
+        r, _, elapsed = run_scenario(
+            "cli-log-stale-" + pid_suffix,
+            [{"log_contains": "bridge ready"}],
+        )
+        check(r.returncode == 1, f"stale log_contains should fail: {r.returncode} {r.stderr}")
+        check("log_contains failed" in r.stderr and elapsed < 2.0, f"stale log_contains: {r.stderr} {elapsed}")
+        r, _, _ = run_scenario(
+            "cli-log-absent-preexisting-" + pid_suffix,
+            [{"log_absent": {"level": "error", "since": 0}}],
+        )
+        check(r.returncode == 1 and "network timeout" in r.stderr, f"explicit since log_absent: {r.stderr}")
+        r, _, _ = run_scenario(
+            "cli-log-absent-fresh-" + pid_suffix,
+            [{"marker": "fresh-marker"}, {"log_absent": {"grep": "fresh-marker"}}],
+        )
+        check(r.returncode == 1 and "fresh-marker" in r.stderr, f"fresh log_absent failure: {r.stderr}")
+
+        # log_contains fails immediately unless an explicit timeout is given.
         r, _, elapsed = run_scenario(
             "cli-log-contains-fail-" + pid_suffix,
             [{"log_contains": {"grep": "never-logged"}}],
@@ -358,12 +439,43 @@ def main():
             [{"log_contains": {"grep": "never-logged"}, "timeout": 0.25}],
         )
         check(r.returncode == 1 and 0.2 <= elapsed < 3.0, f"log_contains timeout bound: {r.stderr} {elapsed}")
-        r, _, _ = run_scenario(
-            "cli-log-absent-fail-" + pid_suffix,
-            [{"log_absent": {"level": "error"}}],
+
+        # Scenario acts are paced and rate_limited retries preserve order with no lost actions.
+        bridge.action_interval = 0.120
+        bridge.last_action_at = None
+        bridge.accepted_actions.clear()
+        bridge.rate_limited_count = 0
+        r, _, elapsed = run_scenario(
+            "cli-act-pacing-" + pid_suffix,
+            [{"act": "down"}, {"act": "down"}, {"act": "page_down"}, {"act": "back"}],
         )
-        check(r.returncode == 1, f"failed log_absent exit: {r.returncode} {r.stderr}")
-        check("log_absent failed" in r.stderr and "network timeout" in r.stderr, f"log_absent error: {r.stderr}")
+        check(r.returncode == 0, f"paced scenario failed: {r.returncode} {r.stderr}")
+        check(bridge.accepted_actions == [("down", None), ("down", None), ("page_down", None), ("back", None)],
+              f"paced actions lost/reordered: {bridge.accepted_actions}")
+        check(bridge.rate_limited_count == 0, f"pacing should avoid rate_limited, saw {bridge.rate_limited_count}")
+        check(elapsed >= 0.30 and elapsed < 4.0, f"pacing timing: {elapsed}")
+        bridge.last_action_at = None
+        bridge.accepted_actions.clear()
+        bridge.rate_limited_count = 0
+        bridge.force_rate_limits = 1
+        bridge.force_retry_ms = 10
+        before_retry = len(bridge.requests)
+        r, _, _ = run_scenario(
+            "cli-act-retry-" + pid_suffix,
+            [{"act": "right"}, {"act": "left"}],
+        )
+        bridge.action_interval = 0.0
+        bridge.last_action_at = None
+        bridge.force_rate_limits = 0
+        bridge.force_retry_ms = None
+        check(r.returncode == 0, f"rate_limited retry scenario failed: {r.returncode} {r.stderr}")
+        check(bridge.accepted_actions == [("right", None), ("left", None)],
+              f"rate_limited retry lost/reordered actions: {bridge.accepted_actions}")
+        check(bridge.rate_limited_count == 1, f"expected one forced rate_limited, got {bridge.rate_limited_count}")
+        retry_actions = [req.get("action") for req in bridge.requests[before_retry:] if req["cmd"] == "act"]
+        check(retry_actions == ["right", "right", "left"],
+              f"rate_limited must retry the same action before advancing: {retry_actions}")
+        bridge.accepted_actions.clear()
 
         # --validate / --dry-run parse and validate without connecting to a bridge.
         validate_file = bridge.tmpdir / "validate-ok.json"

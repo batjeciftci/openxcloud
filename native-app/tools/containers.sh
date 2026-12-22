@@ -42,8 +42,46 @@ host_up() {
     echo "host container ready: $host_name"
 }
 
+tv_vm_state() {
+    local out
+    out=$(podman exec "$tv_name" beanjar show tv1 --json 2>/dev/null || true)
+    [[ -n $out ]] || return 0
+    python3 -c 'import json, sys; print(json.load(sys.stdin).get("state", ""))' <<<"$out" 2>/dev/null || true
+}
+
+tv_wait_ready() {
+    local slept=0 limit=${XC_TV_BOOT_TIMEOUT:-600}
+    while ! podman exec "$tv_name" beanjar ares-shell -d tv1 -r true >/dev/null 2>&1; do
+        slept=$((slept + 2))
+        ((slept < limit)) || die "tv1 not ready after ${limit}s; check: tools/containers.sh tv run -- beanjar log show tv1 logs/webos.log"
+        sleep 2
+    done
+}
+
 tv_up() {
-    if running "$tv_name"; then return; fi
+    if running "$tv_name"; then
+        local state
+        state=$(tv_vm_state)
+        if [[ $state == Running ]] && podman exec "$tv_name" beanjar ares-shell -d tv1 -r true >/dev/null 2>&1; then
+            return
+        fi
+        if [[ $state == Stopping ]]; then
+            local slept=0 limit=${XC_TV_BOOT_TIMEOUT:-600}
+            while [[ $(tv_vm_state) == Stopping ]]; do
+                slept=$((slept + 2))
+                ((slept < limit)) || die "tv1 still stopping after ${limit}s"
+                sleep 2
+            done
+            state=$(tv_vm_state)
+        fi
+        if [[ $state == Off || -z $state ]]; then
+            podman exec "$tv_name" beanjar start tv1
+        fi
+        tv_wait_ready
+        podman exec "$tv_name" beanjar vnc start tv1 >/dev/null 2>&1 || true
+        echo "tv container ready: $tv_name (beanjar tv1, state $tv_state)"
+        return
+    fi
     local fw=${1:-${XC_FIRMWARE:-}}
     local fresh=1
     [[ -d $tv_state/vms/tv1 ]] && fresh=0
@@ -76,12 +114,7 @@ tv_up() {
     # A NAT VM needs LAN access for console discovery and Remote Play ICE.
     podman exec "$tv_name" beanjar config set tv1 lan_access=on >/dev/null
     podman exec "$tv_name" beanjar start tv1
-    local slept=0 limit=${XC_TV_BOOT_TIMEOUT:-600}
-    while ! podman exec "$tv_name" beanjar ares-shell -d tv1 -r true >/dev/null 2>&1; do
-        slept=$((slept + 2))
-        ((slept < limit)) || die "tv1 not ready after ${limit}s; check: tools/containers.sh tv run -- beanjar log show tv1 logs/webos.log"
-        sleep 2
-    done
+    tv_wait_ready
     podman exec "$tv_name" beanjar vnc start tv1 >/dev/null
     echo "tv container ready: $tv_name (beanjar tv1, state $tv_state)"
 }

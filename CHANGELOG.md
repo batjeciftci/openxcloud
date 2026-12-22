@@ -38,8 +38,10 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   enable `conf/debug` only inside the shipped `conf/`, relay the guest diagnostics socket over
   a persistent local Unix relay, run deterministic scenarios (`app-sweep.json` included), and
   collect state/logs/screenshots under `.local/e2e/<run>/`; `--fast` reuses a warm VM and
-  installed app without rebooting or rebuilding. Live streaming scenarios are opt-in and
-  matchmaking/game UI remains external.
+  installed app without rebooting or rebuilding. Scenario actions pace/retry the 120 ms rate
+  limit, log assertions baseline at scenario start, lease-busy failures do not disturb another
+  worker, and IPK installs verify preview-only package metadata. Live streaming scenarios are
+  opt-in and matchmaking/game UI remains external.
 
 ### Changed
 

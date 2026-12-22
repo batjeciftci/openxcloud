@@ -182,7 +182,10 @@ operators to a dotted state path:
   value or `missing`; assertions do not poll or sleep.
 
 Log-ring assertions use the same sanitized `logs` command (`grep` matches message or tag,
-`level` is exact, `tag` is exact, `since` returns records with `seq > since`):
+`level` is exact, `tag` is exact, `since` returns records with `seq > since`). When `since`
+is omitted, the assertion starts at the scenario's baseline (the ring's `latest` sequence
+after the lock is acquired), so pre-existing ring entries cannot satisfy `log_contains` or
+fail `log_absent`; pass an explicit `since` (including `0`) to inspect older entries:
 
 ```json
 {"log_contains": "bridge ready"}
@@ -195,6 +198,12 @@ Log-ring assertions use the same sanitized `logs` command (`grep` matches messag
 - `log_absent` needs at least one of `grep`, `level` or `tag` and is checked immediately;
   it fails with the matching sequence numbers/levels/tags/messages.
 - Both paginate the ring (up to 200 records per query) so assertions see more than one page.
+- Scenario `act` steps are paced at the bridge's 120 ms minimum interval (tracking the last
+  accepted action) and safely retry `rate_limited` with the server's `retry_ms` before
+  advancing, so back-to-back actions keep order without relying on sleeps in the scenario.
+- A scenario panics only when it successfully acquired its own lease. If `lock` fails
+  (`lease_busy`, connection or validation failure), no `panic` is sent and no lease is
+  unlocked; after an owned-lease `panic`, the released lease is not unlocked again.
 
 Every bundled scenario validates without connecting to a bridge:
 
@@ -242,11 +251,16 @@ Behavior:
   when `xc-diag ping` already succeeds it skips enabling `conf/debug` and launching, so
   scenarios run in seconds. If the bridge is not live it creates `conf/debug` only inside the
   existing preview `conf/` directory (never `mkdir conf`) and relaunches the preview app.
+  When the container is running but `tv1` is stopped, `tools/containers.sh tv up` detects the
+  VM state, starts `tv1`, and waits for it without resetting VM state or firmware.
 - **Warm/cold (default)**: boots `tv1` via `tools/containers.sh tv up` when needed, builds
   when `--build` is passed, installs `--ipk` or the newest
   `dist/io.github.batjeciftci.openxcloud.preview_*_arm.ipk` (reusing an already installed app
   when no IPK exists), then enables debug and launches only if the bridge is not already
-  answering. Installing never removes or recreates `conf/`, tokens or settings.
+  answering. Before install, IPK control/package/app metadata is verified to target only
+  `io.github.batjeciftci.openxcloud.preview` with the preview title, so a release IPK or a
+  renamed/corrupt package is refused before any VM call. Installing never removes or recreates
+  `conf/`, tokens or settings.
 - **Scenarios**: `--all` runs every deterministic scenario in
   `tools/diagnostics/scenarios/` sorted by path and skips scenarios marked `"live": true`.
   `smoke`/`--smoke` runs `app-sweep.json`. Explicit `--scenario streaming-menu` (or
@@ -258,6 +272,10 @@ Behavior:
   bridge captures), `relay.out` (relay/guest-shell stderr), `scenarios/<name>.log` plus
   `scenarios/<name>/` with the scenario's `lease.json`, `error.json` on failure, checkpoints,
   screenshots and logs.
+- **Prerequisite and diagnostics**: the guest needs `python3` for the relay; `run` checks
+  `command -v python3` inside `tv1` and fails with a clear message before launching, `status`
+  prints `guest_python=yes|no`, and relay/guest-shell stderr (including `python3: not found`)
+  is kept in `relay.out`.
 - **Relay**: `tools/e2e_beanjar.py relay` exposes the guest diagnostics socket
   `/media/developer/apps/usr/palm/applications/io.github.batjeciftci.openxcloud.preview/conf/diagnostics.sock`
   on a local mode-0600 host Unix socket (default `.local/e2e/<run>/diagnostics.sock`). One
@@ -342,8 +360,10 @@ return `frame_too_large` and close the connection. Responses are
 
 Host tests cover redaction, sanitization, log ring/query, JSON framing and limits,
 BMP/PNG/base64 helpers, action validation, lease/rate limits, Unix-socket round trips, CLI
-waits, scenario assertions/validation, refusal to write outside `.local/`, scenario
-checkpoints, and the E2E relay with a mock diagnostics socket and stub podman (no VM needed):
+waits, scenario assertions/validation, paced/retried actions, log baseline defaults, lease
+safety, preview IPK metadata verification, stopped-VM `tv up` recovery, refusal to write
+outside `.local/`, scenario checkpoints, and the E2E relay with a mock diagnostics socket
+and stub podman (no VM needed):
 
 ```sh
 cd native-app && ./tests/run-host-tests.sh

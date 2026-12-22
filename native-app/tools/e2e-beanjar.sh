@@ -32,6 +32,7 @@ marker_created=0
 relay_pid=""
 run_dir=""
 run_ipk=""
+selected_ipk=""
 
 die() { echo "e2e-beanjar: $*" >&2; exit 1; }
 log() { echo "== $*"; }
@@ -133,7 +134,7 @@ ensure_vm() {
         return
     fi
     if ! container_running || ! vm_ready; then
-        log "starting Beanjar TV container/VM (state: $XC_TV_STATE)"
+        log "ensuring Beanjar TV container/VM (state: $XC_TV_STATE)"
         "$here/tools/containers.sh" tv up
     fi
     require_vm
@@ -141,6 +142,14 @@ ensure_vm() {
 
 guest_sh() {
     "$podman_bin" exec "$tv_name" beanjar shell tv1 -- "$@"
+}
+
+guest_python_ok() {
+    guest_sh sh -c 'command -v python3 >/dev/null 2>&1' >/dev/null 2>&1
+}
+
+require_guest_python() {
+    guest_python_ok || die "guest python3 not found in Beanjar tv1; the persistent diagnostics relay requires python3 in the guest (check: beanjar shell tv1 -- python3 --version)"
 }
 
 app_installed() {
@@ -206,14 +215,28 @@ build_preview_ipk() {
     (cd "$here" && ./tools/build-webos.sh --preview)
 }
 
-install_preview_ipk() {
+select_preview_ipk() {
     local path
     if ! path=$(pick_ipk); then
         die "no preview IPK under $here/dist/${preview_id}_*_arm.ipk; run with --build or tools/build-webos.sh --preview"
     fi
+    local verified
+    if ! verified=$("$here/tools/e2e_beanjar.py" verify-ipk "$path" 2>&1); then
+        die "refusing to install IPK that is not a valid OpenXCloud Preview package: $verified"
+    fi
+    selected_ipk=$path
+}
+
+install_selected_ipk() {
+    local path=$1
     log "installing $(basename "$path")"
     "$podman_bin" exec "$tv_name" beanjar ares-install -d tv1 "/ipk/${path##*/}"
     run_ipk=$path
+}
+
+install_preview_ipk() {
+    select_preview_ipk
+    install_selected_ipk "$selected_ipk"
 }
 
 close_preview_app() {
@@ -411,9 +434,7 @@ run_harness() {
             build_preview_ipk
         fi
         if (( do_install )); then
-            if pick_ipk >/dev/null 2>&1; then
-                install_preview_ipk
-            elif [[ -n $ipk ]]; then
+            if pick_ipk >/dev/null 2>&1 || [[ -n $ipk ]]; then
                 install_preview_ipk
             elif app_installed; then
                 log "no preview IPK under dist; reusing installed preview app"
@@ -425,6 +446,7 @@ run_harness() {
     require_vm
     app_installed || die "preview app is not installed at $app_dir"
     conf_exists || die "preview app conf/ directory is missing at $conf_dir; reinstall the preview IPK (never mkdir conf)"
+    require_guest_python
 
     start_relay
     local installed_here=0
@@ -518,11 +540,12 @@ case "$command" in
         build_preview_ipk
         ;;
     install)
-        ensure_vm
         if (( do_build )); then
             build_preview_ipk
         fi
-        install_preview_ipk
+        select_preview_ipk
+        ensure_vm
+        install_selected_ipk "$selected_ipk"
         echo "installed: $run_ipk"
         ;;
     enable-debug)
@@ -568,12 +591,14 @@ case "$command" in
         conf=no
         debug=absent
         sock=no
+        python=no
         if [[ $vm == yes ]]; then
-            info=$(guest_sh sh -c "a=no; [ -d '$app_dir' ] && a=yes; c=no; [ -d '$conf_dir' ] && c=yes; d=absent; [ -e '$debug_marker' ] && d=present; s=no; [ -S '$guest_socket' ] && s=yes; echo \"app=\$a conf=\$c debug=\$d socket=\$s\"" 2>/dev/null || echo "app=no conf=no debug=absent socket=no")
+            info=$(guest_sh sh -c "a=no; [ -d '$app_dir' ] && a=yes; c=no; [ -d '$conf_dir' ] && c=yes; d=absent; [ -e '$debug_marker' ] && d=present; s=no; [ -S '$guest_socket' ] && s=yes; p=no; command -v python3 >/dev/null 2>&1 && p=yes; echo \"app=\$a conf=\$c debug=\$d socket=\$s python=\$p\"" 2>/dev/null || echo "app=no conf=no debug=absent socket=no python=no")
             app=$(printf '%s\n' "$info" | sed -n 's/.*app=\([a-z]*\).*/\1/p')
             conf=$(printf '%s\n' "$info" | sed -n 's/.*conf=\([a-z]*\).*/\1/p')
             debug=$(printf '%s\n' "$info" | sed -n 's/.*debug=\([a-z]*\).*/\1/p')
             sock=$(printf '%s\n' "$info" | sed -n 's/.*socket=\([a-z]*\).*/\1/p')
+            python=$(printf '%s\n' "$info" | sed -n 's/.*python=\([a-z]*\).*/\1/p')
         fi
         echo "container=$tv_name"
         echo "running=$running"
@@ -585,6 +610,7 @@ case "$command" in
         echo "conf_dir_exists=$conf"
         echo "debug_marker=$debug"
         echo "guest_socket=$sock"
+        echo "guest_python=$python"
         ;;
     down)
         "$here/tools/containers.sh" tv down

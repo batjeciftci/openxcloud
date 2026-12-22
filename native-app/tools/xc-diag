@@ -23,6 +23,9 @@ LOCAL_ROOT = (REPO_ROOT / ".local").resolve()
 DEFAULT_SOCKET = LOCAL_ROOT / "tv-diag.sock"
 DEFAULT_TIMEOUT = 10.0
 DEFAULT_INTERVAL = 0.15
+ACTION_MIN_INTERVAL = 0.120
+ACTION_PACE_MARGIN = 0.010
+ACTION_RETRY_LIMIT = 20
 
 ASSERT_OPS = ("eq", "ne", "gt", "ge", "lt", "le", "exists")
 LOG_LEVELS = ("debug", "info", "warn", "error")
@@ -637,7 +640,7 @@ def sanitize_label(label):
     return cleaned
 
 
-def scenario_act(bridge, step, lease):
+def scenario_act(bridge, step, lease, last_action_at=None):
     action = normalize_action(str(step["act"]))
     fields = {"action": action, "lease": lease}
     if "value" in step:
@@ -646,7 +649,27 @@ def scenario_act(bridge, step, lease):
         fields["x"] = step["x"]
     if "y" in step:
         fields["y"] = step["y"]
-    return bridge.call("act", **fields)
+    if last_action_at is not None:
+        wait = last_action_at + ACTION_MIN_INTERVAL + ACTION_PACE_MARGIN - time.monotonic()
+        if wait > 0:
+            time.sleep(wait)
+    for _ in range(ACTION_RETRY_LIMIT):
+        try:
+            bridge.call("act", **fields)
+            return time.monotonic()
+        except CliError as exc:
+            if exc.code != "rate_limited":
+                raise
+            retry_ms = exc.extra.get("retry_ms")
+            if is_number(retry_ms) and retry_ms > 0:
+                delay = retry_ms / 1000.0
+            else:
+                delay = ACTION_MIN_INTERVAL
+            time.sleep(max(0.005, delay) + 0.005)
+    raise CliError(
+        f"action {action!r} stayed rate limited after {ACTION_RETRY_LIMIT} retries",
+        "rate_limited",
+    )
 
 
 def save_checkpoint(bridge, out_dir, label, timeout, interval, include_logs=True):
@@ -840,9 +863,20 @@ def cmd_scenario(args):
     try:
         lock = bridge.call("lock", owner=args.owner or ("scenario:" + name),
                            ttl_ms=max(30000, int((default_timeout * 4 + 30) * 1000)))
-        lease = lock["lease"]
+        lease_token = lock.get("lease")
+        if not isinstance(lease_token, str) or not lease_token:
+            raise CliError("bridge returned no lease token", "protocol_error")
+        lease = lease_token
         (out_dir / "lease.json").write_text(json_pretty({"owner": lock.get("owner"), "ttl_ms": lock.get("ttl_ms")}),
                                             encoding="utf-8")
+        baseline_seq = 0
+        if any(isinstance(step, dict) and ("log_contains" in step or "log_absent" in step)
+               for step in scenario["steps"]):
+            baseline = bridge.call("logs", limit=1)
+            baseline_seq = baseline.get("latest")
+            if not isinstance(baseline_seq, int) or isinstance(baseline_seq, bool) or baseline_seq < 0:
+                raise CliError("bridge returned an invalid log baseline", "protocol_error")
+        last_action_at = None
         for index, step in enumerate(scenario["steps"]):
             if not isinstance(step, dict):
                 raise CliError(f"step {index} must be an object", "usage")
@@ -871,13 +905,15 @@ def cmd_scenario(args):
                 assert_state(bridge, expectations)
             elif "log_contains" in step:
                 spec = parse_log_spec(index, "log_contains", step["log_contains"])
+                spec.setdefault("since", baseline_seq)
                 log_timeout = float(step.get("timeout", 0.0))
                 assert_log_contains(bridge, spec, log_timeout, interval)
             elif "log_absent" in step:
                 spec = parse_log_spec(index, "log_absent", step["log_absent"])
+                spec.setdefault("since", baseline_seq)
                 assert_log_absent(bridge, spec)
             elif "act" in step:
-                scenario_act(bridge, step, lease)
+                last_action_at = scenario_act(bridge, step, lease, last_action_at)
             elif "sleep" in step:
                 time.sleep(max(0.0, float(step["sleep"])))
             elif "marker" in step:
@@ -901,9 +937,10 @@ def cmd_scenario(args):
             (out_dir / "error.json").write_text(json_pretty(error), encoding="utf-8")
         except OSError:
             pass
-        if panic_on_fail:
+        if panic_on_fail and lease is not None:
             try:
                 bridge.call("panic", timeout=3.0)
+                lease = None
             except Exception:
                 pass
         if isinstance(exc, KeyboardInterrupt):

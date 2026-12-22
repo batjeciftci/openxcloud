@@ -8,6 +8,7 @@ instead of spawning a guest shell per request. The relay stays local-only and fo
 only diagnostics protocol frames to the guest socket.
 """
 import argparse
+import io
 import json
 import os
 import select
@@ -15,10 +16,12 @@ import signal
 import socket
 import subprocess
 import sys
+import tarfile
 import time
 from pathlib import Path
 
 PREVIEW_APP_ID = "io.github.batjeciftci.openxcloud.preview"
+PREVIEW_TITLE = "OpenXCloud Preview"
 PREVIEW_DIAG_SOCKET = (
     "/media/developer/apps/usr/palm/applications/"
     + PREVIEW_APP_ID
@@ -249,6 +252,134 @@ def serve(args):
     return 0
 
 
+
+
+def clean_member_name(name):
+    while name.startswith("./"):
+        name = name[2:]
+    return name.lstrip("/")
+
+
+def read_ar_members(data):
+    if not data.startswith(b"!<arch>\n"):
+        raise ValueError("not an ar/IPK archive")
+    pos = 8
+    members = {}
+    while pos + 60 <= len(data):
+        header = data[pos : pos + 60]
+        if header[58:60] != b"`\n":
+            raise ValueError("malformed ar member header")
+        name = header[:16].decode("ascii", "replace").strip().rstrip("/")
+        try:
+            size = int(header[48:58].decode("ascii").strip())
+        except ValueError as exc:
+            raise ValueError("invalid ar member size") from exc
+        pos += 60
+        if size < 0 or pos + size > len(data):
+            raise ValueError(f"truncated ar member {name!r}")
+        members[name] = data[pos : pos + size]
+        pos += size + (size % 2)
+    if not members:
+        raise ValueError("empty ar archive")
+    return members
+
+
+def verify_preview_ipk(path):
+    path = Path(path)
+    if not path.is_file():
+        raise ValueError(f"IPK not found: {path}")
+    members = read_ar_members(path.read_bytes())
+    for required in ("control.tar.gz", "data.tar.gz"):
+        if required not in members:
+            raise ValueError(f"missing {required}")
+    try:
+        with tarfile.open(fileobj=io.BytesIO(members["control.tar.gz"]), mode="r:gz") as tar:
+            control_member = next(
+                (m for m in tar.getmembers()
+                 if m.isfile() and clean_member_name(m.name) == "control"),
+                None,
+            )
+            if control_member is None:
+                raise ValueError("control file missing from control.tar.gz")
+            control = tar.extractfile(control_member).read().decode("utf-8", "replace")
+    except (tarfile.TarError, OSError) as exc:
+        raise ValueError(f"invalid control.tar.gz: {exc}") from exc
+    package = None
+    control_version = None
+    for line in control.splitlines():
+        if line.startswith("Package:"):
+            package = line.split(":", 1)[1].strip()
+        elif line.startswith("Version:"):
+            control_version = line.split(":", 1)[1].strip()
+    if package != PREVIEW_APP_ID:
+        raise ValueError(
+            f"control Package is {package!r}, expected preview app id {PREVIEW_APP_ID!r}"
+        )
+    try:
+        with tarfile.open(fileobj=io.BytesIO(members["data.tar.gz"]), mode="r:gz") as tar:
+            files = {}
+            app_roots = set()
+            package_roots = set()
+            for member in tar.getmembers():
+                name = clean_member_name(member.name)
+                parts = name.split("/")
+                if len(parts) >= 4 and parts[0] == "usr" and parts[1] == "palm":
+                    if parts[2] == "applications":
+                        app_roots.add(parts[3])
+                    elif parts[2] == "packages":
+                        package_roots.add(parts[3])
+                if member.isfile():
+                    files[name] = member
+            if app_roots != {PREVIEW_APP_ID}:
+                raise ValueError(
+                    f"data archive application roots are {sorted(app_roots)}, "
+                    f"expected only {PREVIEW_APP_ID!r}"
+                )
+            if package_roots != {PREVIEW_APP_ID}:
+                raise ValueError(
+                    f"data archive package roots are {sorted(package_roots)}, "
+                    f"expected only {PREVIEW_APP_ID!r}"
+                )
+            appinfo_name = f"usr/palm/applications/{PREVIEW_APP_ID}/appinfo.json"
+            packageinfo_name = f"usr/palm/packages/{PREVIEW_APP_ID}/packageinfo.json"
+            if appinfo_name not in files:
+                raise ValueError("appinfo.json missing from preview app payload")
+            if packageinfo_name not in files:
+                raise ValueError("packageinfo.json missing from preview package payload")
+            appinfo = json.loads(tar.extractfile(files[appinfo_name]).read().decode("utf-8"))
+            packageinfo = json.loads(tar.extractfile(files[packageinfo_name]).read().decode("utf-8"))
+    except (tarfile.TarError, OSError, json.JSONDecodeError) as exc:
+        raise ValueError(f"invalid data.tar.gz: {exc}") from exc
+    if appinfo.get("id") != PREVIEW_APP_ID:
+        raise ValueError(
+            f"appinfo id is {appinfo.get('id')!r}, expected preview app id {PREVIEW_APP_ID!r}"
+        )
+    if appinfo.get("title") != PREVIEW_TITLE:
+        raise ValueError(
+            f"appinfo title is {appinfo.get('title')!r}, expected {PREVIEW_TITLE!r}"
+        )
+    if packageinfo.get("id") != PREVIEW_APP_ID or packageinfo.get("app") != PREVIEW_APP_ID:
+        raise ValueError("packageinfo id/app does not match the preview app id")
+    if packageinfo.get("loc_name") != PREVIEW_TITLE:
+        raise ValueError("packageinfo title does not match the preview title")
+    version = appinfo.get("version")
+    if not isinstance(version, str) or not version:
+        raise ValueError("appinfo version is missing")
+    if packageinfo.get("version") != version or control_version != version:
+        raise ValueError("appinfo, packageinfo and control versions do not match")
+    return {"app_id": PREVIEW_APP_ID, "title": PREVIEW_TITLE, "version": version, "ipk": str(path)}
+
+
+def cmd_verify_ipk(args):
+    try:
+        info = verify_preview_ipk(args.ipk)
+    except (OSError, ValueError) as exc:
+        print(f"e2e_beanjar: refusing IPK: {exc}", file=sys.stderr)
+        return 2
+    print(json.dumps(info, sort_keys=True))
+    return 0
+
+
 def build_parser():
     parser = argparse.ArgumentParser(description="OpenXCloud Beanjar E2E host helper")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -259,6 +390,9 @@ def build_parser():
     relay.add_argument("--podman", default="podman")
     relay.add_argument("--response-timeout", type=float, default=25.0)
     relay.set_defaults(func=serve)
+    verify = sub.add_parser("verify-ipk", help="verify an IPK targets only the OpenXCloud Preview app")
+    verify.add_argument("ipk")
+    verify.set_defaults(func=cmd_verify_ipk)
     return parser
 
 
