@@ -34,6 +34,11 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Changed
 
+- Logging and debug diagnostics recording no longer block gameplay: log lines, sanitized
+  diagnostics records and SS4S/NDL output messages are written on bounded background queues,
+  with overflow dropping debug/info/oldest entries instead of stalling input, media or UI
+  threads, and repeated per-event/button/feed logs removed or rate-limited. The on-screen log
+  overlay still reads recent lines from the in-memory ring.
 - Controller input defaults now match the official web client: Controller deadzone defaults to
   Off (raw stick axes, optional 4/8/15% radial deadzone remains selectable and persisted
   nonzero values still load), evdev stick normalization follows Chromium joydev
