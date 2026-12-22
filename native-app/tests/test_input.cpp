@@ -1,16 +1,22 @@
 // Deterministic host tests for evdev axis/trigger math, controller state routing, negotiated input
 // transport encoding/registration/ack/coalescing and legacy fallback behaviour.
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "adapters/input/controller/controller_input_router.hpp"
+#include "adapters/input/evdev/evdev_frame_policy.hpp"
 #include "adapters/input/evdev/evdev_mapping.hpp"
+#include "adapters/input/evdev/evdev_probe_retry.hpp"
 #include "adapters/input/evdev/evdev_scan_cache.hpp"
+#include "adapters/input/evdev/evdev_slot_table.hpp"
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "adapters/transport/webrtc/input_handoff.hpp"
 #include "adapters/transport/webrtc/input_transport.hpp"
@@ -3040,6 +3046,197 @@ static void test_v2_lb_burst_sends_immediately_with_queued_datachannel() {
     }
 }
 
+static void test_evdev_frame_and_slot_policy() {
+    // One emit per complete frame, and SYN_DROPPED discards data until the report requests resync.
+    evdev::FramePolicy frame;
+    CHECK(frame.note_report() == evdev::SynAction::None);
+    frame.note_data();
+    frame.note_data();
+    CHECK(frame.note_report() == evdev::SynAction::Emit);
+    CHECK(frame.note_report() == evdev::SynAction::None);
+    frame.note_dropped();
+    CHECK(frame.drops_events());
+    frame.note_data();
+    CHECK(frame.note_report() == evdev::SynAction::ResyncAndEmit);
+    CHECK(!frame.drops_events());
+    CHECK(frame.note_report() == evdev::SynAction::None);
+    frame.note_data();
+    CHECK(frame.note_report() == evdev::SynAction::Emit);
+    frame.note_dropped();
+    frame.note_dropped();
+    CHECK(frame.note_report() == evdev::SynAction::ResyncAndEmit);
+    CHECK(frame.note_report() == evdev::SynAction::None);
+
+    // Healthy input polls stay fully blocking; only a pending SYN_DROPPED gets a bounded
+    // deadline, capped by the earliest pending slot and optional wake-fallback timeout.
+    CHECK_EQ(evdev::input_poll_timeout_ms(false, 0), -1);
+    CHECK_EQ(evdev::input_poll_timeout_ms(false, 123), -1);
+    CHECK_EQ(evdev::input_poll_timeout_ms(false, 0, evdev::kWakeFallbackPollMs), evdev::kWakeFallbackPollMs);
+    CHECK_EQ(evdev::input_poll_timeout_ms(true, evdev::kDroppedReportTimeoutMs), evdev::kDroppedReportTimeoutMs);
+    CHECK_EQ(evdev::input_poll_timeout_ms(true, 7), 7);
+    CHECK_EQ(evdev::input_poll_timeout_ms(true, 0), 0);
+    CHECK_EQ(evdev::input_poll_timeout_ms(true, -5), 0);
+    CHECK_EQ(evdev::input_poll_timeout_ms(true, 500), evdev::kDroppedReportTimeoutMs);
+    CHECK_EQ(evdev::input_poll_timeout_ms(true, 7, evdev::kWakeFallbackPollMs), 7);
+    CHECK_EQ(evdev::input_poll_timeout_ms(true, 100, evdev::kWakeFallbackPollMs), evdev::kDroppedReportTimeoutMs);
+    evdev::FramePolicy interrupted;
+    interrupted.note_dropped();
+    CHECK_EQ(evdev::input_poll_timeout_ms(interrupted.drops_events(), 0), 0);
+    CHECK(interrupted.recover_dropped() == evdev::SynAction::ResyncAndEmit);
+    CHECK(!interrupted.drops_events());
+    CHECK(interrupted.recover_dropped() == evdev::SynAction::None);
+    CHECK_EQ(evdev::input_poll_timeout_ms(interrupted.drops_events(), 0), -1);
+    interrupted.note_data();
+    CHECK(interrupted.recover_dropped() == evdev::SynAction::None);
+    CHECK(interrupted.note_report() == evdev::SynAction::Emit);
+
+    // Probe retry delays back off, stop after a bounded number of attempts and reset on
+    // periodic/overflow events.
+    CHECK_EQ(evdev::ProbeRetryPolicy::delay_ms(0), -1);
+    CHECK_EQ(evdev::ProbeRetryPolicy::delay_ms(1), 100);
+    CHECK_EQ(evdev::ProbeRetryPolicy::delay_ms(2), 200);
+    CHECK_EQ(evdev::ProbeRetryPolicy::delay_ms(3), 400);
+    CHECK_EQ(evdev::ProbeRetryPolicy::delay_ms(4), 800);
+    CHECK_EQ(evdev::ProbeRetryPolicy::delay_ms(5), 1000);
+    CHECK_EQ(evdev::ProbeRetryPolicy::delay_ms(evdev::ProbeRetryPolicy::kMaxAttempts), -1);
+    evdev::ProbeRetryState retry;
+    CHECK(!retry.pending());
+    CHECK(!retry.exhausted());
+    retry.note_failure(1000);
+    CHECK(retry.pending());
+    CHECK_EQ(retry.due_ms(), 1100);
+    CHECK(!retry.due(1099));
+    CHECK(retry.due(1100));
+    retry.note_failure(1100);
+    CHECK_EQ(retry.due_ms(), 1300);
+    retry.note_failure(1300);
+    CHECK_EQ(retry.due_ms(), 1700);
+    retry.note_failure(1700);
+    CHECK_EQ(retry.due_ms(), 2500);
+    retry.note_failure(2500);
+    CHECK_EQ(retry.due_ms(), 3500);
+    retry.note_failure(3500);
+    CHECK(retry.exhausted());
+    CHECK(!retry.pending());
+    CHECK(!retry.due(100000));
+    CHECK(retry.reset_if_exhausted());
+    CHECK(!retry.exhausted());
+    CHECK(!retry.pending());
+    CHECK(!retry.reset_if_exhausted());
+    retry.note_failure(100);
+    CHECK(retry.pending());
+    CHECK_EQ(retry.due_ms(), 200);
+    retry.reset();
+    CHECK(!retry.pending());
+
+    evdev::DeviceNodeIdentity retry_node0;
+    retry_node0.rdev = 13;
+    retry_node0.inode = 100;
+    retry_node0.ctime_sec = 1700000000;
+    retry_node0.ctime_nsec = 1;
+    retry_node0.valid = true;
+    evdev::DeviceNodeIdentity retry_node1 = retry_node0;
+    retry_node1.inode = 101;
+    evdev::DeviceNodeIdentity retry_node2 = retry_node0;
+    retry_node2.inode = 102;
+
+    evdev::ProbeRetryTable retry_table;
+    CHECK_EQ(retry_table.earliest_pending_due_ms(), evdev::ProbeRetryTable::kNoDeadline);
+    retry_table.note_failure("/dev/input/event0", retry_node0, 1000);
+    CHECK_EQ(retry_table.earliest_pending_due_ms(), 1100);
+    CHECK(retry_table.should_skip("/dev/input/event0", retry_node0, 1050));
+    CHECK(!retry_table.should_skip("/dev/input/event0", retry_node0, 1100));
+    retry_table.note_failure("/dev/input/event0", retry_node0, 1100);  // due 1300
+    retry_table.note_failure("/dev/input/event1", retry_node1, 2000);  // due 2100
+    CHECK_EQ(retry_table.earliest_pending_due_ms(), 1300);
+    // A disappeared path drops its pending retry so the stale expired deadline cannot keep
+    // discovery polling with timeout 0.
+    CHECK_EQ(retry_table.prune_and_earliest_pending_due_ms({"/dev/input/event1"}), 2100);
+    CHECK_EQ(retry_table.prune_and_earliest_pending_due_ms({}), evdev::ProbeRetryTable::kNoDeadline);
+    CHECK_EQ(retry_table.size(), size_t(0));
+    // A new arrival gets fresh attempts; an identity change resets the old retry state.
+    retry_table.note_failure("/dev/input/event2", retry_node2, 4000);
+    CHECK_EQ(retry_table.earliest_pending_due_ms(), 4100);
+    retry_table.note_failure("/dev/input/event2", retry_node2, 4100);
+    CHECK_EQ(retry_table.earliest_pending_due_ms(), 4300);
+    evdev::DeviceNodeIdentity recreated_node2 = retry_node2;
+    recreated_node2.inode = 999;
+    CHECK(!retry_table.should_skip("/dev/input/event2", recreated_node2, 4150));
+    CHECK_EQ(retry_table.earliest_pending_due_ms(), evdev::ProbeRetryTable::kNoDeadline);
+    retry_table.note_failure("/dev/input/event2", recreated_node2, 4150);
+    CHECK_EQ(retry_table.earliest_pending_due_ms(), 4250);
+    // Reconcile drops entries whose path vanished or whose identity changed.
+    CHECK(!retry_table.reconcile({"/dev/input/event2"}, [&](const std::string &) { return recreated_node2; }));
+    CHECK_EQ(retry_table.earliest_pending_due_ms(), 4250);
+    evdev::DeviceNodeIdentity changed_node2 = recreated_node2;
+    changed_node2.inode = 1000;
+    CHECK(retry_table.reconcile({"/dev/input/event2"}, [&](const std::string &) { return changed_node2; }));
+    CHECK_EQ(retry_table.earliest_pending_due_ms(), evdev::ProbeRetryTable::kNoDeadline);
+    // Exhausted retries reset to a fresh attempt for periodic/overflow fallback.
+    evdev::ProbeRetryTable exhausted_table;
+    for (int i = 0; i < evdev::ProbeRetryPolicy::kMaxAttempts; i++)
+        exhausted_table.note_failure("/dev/input/event3", retry_node0, i * 2000);
+    CHECK(exhausted_table.should_skip("/dev/input/event3", retry_node0, 99999));
+    CHECK_EQ(exhausted_table.earliest_pending_due_ms(), evdev::ProbeRetryTable::kNoDeadline);
+    exhausted_table.reset_exhausted();
+    CHECK(!exhausted_table.should_skip("/dev/input/event3", retry_node0, 99999));
+    exhausted_table.note_failure("/dev/input/event3", retry_node0, 5000);
+    CHECK_EQ(exhausted_table.earliest_pending_due_ms(), 5100);
+
+    // Fallback reconciliation removes vanished claims and recreated node identities once;
+    // unchanged claims and new arrivals are left for normal scanning.
+    std::map<std::string, evdev::DeviceNodeIdentity> claims;
+    claims["/dev/input/event0"] = retry_node0;
+    claims["/dev/input/event1"] = retry_node1;
+    claims["/dev/input/event2"] = retry_node2;
+    evdev::DeviceNodeIdentity changed_claim2 = retry_node2;
+    changed_claim2.inode = 999;
+    const std::set<std::string> present_paths{"/dev/input/event1", "/dev/input/event2",
+                                              "/dev/input/event3"};
+    const auto stale = evdev::stale_claim_paths(
+        claims, present_paths, [&](const std::string &path) -> evdev::DeviceNodeIdentity {
+            if (path == "/dev/input/event1") return retry_node1;
+            if (path == "/dev/input/event2") return changed_claim2;
+            return retry_node0;
+        });
+    CHECK_EQ(stale.size(), 2u);
+    CHECK(std::find(stale.begin(), stale.end(), "/dev/input/event0") != stale.end());
+    CHECK(std::find(stale.begin(), stale.end(), "/dev/input/event2") != stale.end());
+    CHECK(std::find(stale.begin(), stale.end(), "/dev/input/event1") == stale.end());
+    for (const auto &path : stale) claims.erase(path);
+    CHECK(evdev::stale_claim_paths(claims, present_paths, [&](const std::string &) { return retry_node1; })
+              .empty());
+    CHECK_EQ(evdev::stale_claim_paths(claims, {}, [&](const std::string &) { return retry_node1; }).size(), 1u);
+
+    // Pads are assigned the lowest free slot 0..3; duplicates and a fifth pad are rejected;
+    // releasing any slot makes the lowest freed index available again.
+    evdev::DeviceSlotTable table;
+    CHECK_EQ(table.count(), 0);
+    CHECK_EQ(table.find("/dev/input/event0"), -1);
+    CHECK(!table.occupied(0));
+    CHECK(!table.release(0));
+    CHECK_EQ(table.admit("/dev/input/event0"), 0);
+    CHECK_EQ(table.admit("/dev/input/event1"), 1);
+    CHECK_EQ(table.admit("/dev/input/event0"), -1);
+    CHECK_EQ(table.count(), 2);
+    CHECK_EQ(table.admit("/dev/input/event2"), 2);
+    CHECK_EQ(table.admit("/dev/input/event3"), 3);
+    CHECK_EQ(table.admit("/dev/input/event4"), -1);
+    CHECK_EQ(table.count(), 4);
+    CHECK(table.occupied(0));
+    CHECK(table.occupied(3));
+    CHECK(table.release(1));
+    CHECK(!table.release(1));
+    CHECK_EQ(table.find("/dev/input/event1"), -1);
+    CHECK_EQ(table.admit("/dev/input/event4"), 1);
+    CHECK_EQ(table.admit("/dev/input/event5"), -1);
+    CHECK(table.release(0));
+    CHECK(table.release(3));
+    CHECK_EQ(table.admit("/dev/input/event5"), 0);
+    CHECK_EQ(table.find("/dev/input/event5"), 0);
+    CHECK_EQ(table.count(), 3);
+}
+
 static void test_evdev_scan_cache_and_input_port_sink() {
     // Rejected non-gamepad event nodes are skipped only while the same node identity remains.
     std::vector<evdev::RejectedNode> rejected;
@@ -3081,6 +3278,15 @@ static void test_evdev_scan_cache_and_input_port_sink() {
     CHECK(!evdev::rejected_node_matches(rejected, "/dev/input/event9", invalid));
     evdev::remember_rejected_node(rejected, "/dev/input/event9", invalid);
     CHECK_EQ(rejected.size(), 1u);
+    // Node removal forgets only that path's rejection entry.
+    evdev::DeviceNodeIdentity other_node = remote_node;
+    other_node.rdev = 15;
+    evdev::remember_rejected_node(rejected, "/dev/input/event10", other_node);
+    evdev::forget_rejected_node(rejected, "/dev/input/event9");
+    CHECK_EQ(rejected.size(), 1u);
+    CHECK(evdev::rejected_node_matches(rejected, "/dev/input/event10", other_node));
+    evdev::forget_rejected_node(rejected, "/dev/input/event10");
+    CHECK(rejected.empty());
     std::vector<evdev::RejectedNode> bounded;
     for (int i = 0; i < 70; i++) {
         evdev::DeviceNodeIdentity id = remote_node;
@@ -3335,6 +3541,7 @@ int main() {
     test_deadzone_handoff_and_v2_immediate_changes();
     test_v2_camera_release_transient_buffer_loss_reorder();
     test_v2_lb_burst_sends_immediately_with_queued_datachannel();
+    test_evdev_frame_and_slot_policy();
     test_evdev_scan_cache_and_input_port_sink();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

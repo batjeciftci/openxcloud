@@ -1,21 +1,36 @@
 #include "adapters/input/evdev/input_evdev.hpp"
+#include "adapters/input/evdev/evdev_frame_policy.hpp"
 #include "adapters/input/evdev/evdev_mapping.hpp"
+#include "adapters/input/evdev/evdev_probe_retry.hpp"
 #include "adapters/input/evdev/evdev_scan_cache.hpp"
+#include "adapters/input/evdev/evdev_slot_table.hpp"
 #include "adapters/input/evdev/gamepad_discovery.hpp"
 
 #include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sys/eventfd.h>
+#include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <set>
 #include <string>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include <linux/input.h>
@@ -67,11 +82,6 @@
 namespace xs {
 namespace {
 
-struct DeviceInfo {
-    std::string path, name;
-    evdev::ButtonLayout buttons = evdev::ButtonLayout::Standard;
-};
-
 struct Slot {
     int index = 0;
     int fd = -1;
@@ -82,18 +92,118 @@ struct Slot {
     bool keys[KEY_MAX + 1] = {};
     evdev::AxisLayout layout = evdev::AxisLayout::Standard;
     bool layout_resolved = false;
+    evdev::FramePolicy frame;
+    std::chrono::steady_clock::time_point dropped_deadline{};
     GamepadState last;
     bool have_last = false;
-    bool frame_dirty = false;
-    bool dropped = false;
+
+    Slot() = default;
+    ~Slot() {
+        if (fd >= 0) close(fd);
+    }
+    Slot(const Slot &) = delete;
+    Slot &operator=(const Slot &) = delete;
 };
 
-bool evdev_gamepad_caps(int fd, const std::string &name, evdev::ButtonLayout *layout = nullptr) {
+struct DiscoveryUpdate {
+    enum class Kind { Add, Remove };
+    Kind kind = Kind::Remove;
+    std::string path;
+    std::unique_ptr<Slot> slot;
+};
+
+struct WakeChannel {
+    int read_fd = -1;
+    int write_fd = -1;
+
+    WakeChannel() = default;
+    ~WakeChannel() { close(); }
+    WakeChannel(const WakeChannel &) = delete;
+    WakeChannel &operator=(const WakeChannel &) = delete;
+
+    bool open() {
+        close();
+        const int efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+        if (efd >= 0) {
+            read_fd = write_fd = efd;
+            return true;
+        }
+        int fds[2] = {-1, -1};
+        if (pipe(fds) != 0) return false;
+        if (!configure_pipe_fd(fds[0]) || !configure_pipe_fd(fds[1])) {
+            close_fd(fds[0]);
+            close_fd(fds[1]);
+            return false;
+        }
+        read_fd = fds[0];
+        write_fd = fds[1];
+        return true;
+    }
+
+    void close() {
+        if (read_fd >= 0) ::close(read_fd);
+        if (write_fd >= 0 && write_fd != read_fd) ::close(write_fd);
+        read_fd = write_fd = -1;
+    }
+
+    void signal() const {
+        if (write_fd < 0) return;
+        const uint64_t one = 1;
+        for (;;) {
+            const ssize_t n = write(write_fd, &one, sizeof one);
+            if (n >= 0 || errno != EINTR) return;
+        }
+    }
+
+    void drain() const {
+        if (read_fd < 0) return;
+        for (;;) {
+            uint64_t value = 0;
+            const ssize_t n = read(read_fd, &value, sizeof value);
+            if (n > 0) continue;
+            if (n == 0) return;
+            if (errno == EINTR) continue;
+            return;
+        }
+    }
+
+private:
+    static void close_fd(int &fd) {
+        if (fd >= 0) ::close(fd);
+        fd = -1;
+    }
+
+    static bool configure_pipe_fd(int fd) {
+        const int flags = fcntl(fd, F_GETFL, 0);
+        if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0) return false;
+        const int fdflags = fcntl(fd, F_GETFD, 0);
+        if (fdflags < 0 || fcntl(fd, F_SETFD, fdflags | FD_CLOEXEC) < 0) return false;
+        return true;
+    }
+};
+
+thread_local const void *tls_evdev_worker = nullptr;
+
+struct WorkerTlsGuard {
+    explicit WorkerTlsGuard(const void *owner) : previous_(tls_evdev_worker) { tls_evdev_worker = owner; }
+    ~WorkerTlsGuard() { tls_evdev_worker = previous_; }
+    const void *previous_;
+};
+
+enum class GamepadProbe { Gamepad, NotGamepad, Error };
+
+int ioctl_retry(int fd, unsigned long request, void *arg) {
+    for (;;) {
+        const int result = ioctl(fd, request, arg);
+        if (result >= 0 || errno != EINTR) return result;
+    }
+}
+
+GamepadProbe probe_gamepad_caps(int fd, const std::string &name, evdev::ButtonLayout *layout = nullptr) {
     uint8_t keys[(KEY_MAX / 8) + 1] = {};
     uint8_t axes[(ABS_MAX / 8) + 1] = {};
-    bool ok_key = ioctl(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys) >= 0;
-    bool ok_abs = ioctl(fd, EVIOCGBIT(EV_ABS, sizeof axes), axes) >= 0;
-    if (!ok_key || !ok_abs) return false;
+    if (ioctl_retry(fd, EVIOCGBIT(EV_KEY, sizeof keys), keys) < 0) return GamepadProbe::Error;
+    if (ioctl_retry(fd, EVIOCGBIT(EV_ABS, sizeof axes), axes) < 0) return GamepadProbe::Error;
     auto bit = [](const uint8_t *map, int n) { return (map[n / 8] >> (n % 8)) & 1; };
     // Capabilities, not names or USB IDs, identify a pad; XInput dongles often expose only
     // "Microsoft X-Box 360 pad" (045e:028e) and generic Bluetooth pads use arbitrary names.
@@ -107,58 +217,20 @@ bool evdev_gamepad_caps(int fd, const std::string &name, evdev::ButtonLayout *la
         const bool tl2_tr2 = bit(keys, BTN_TL2) || bit(keys, BTN_TR2);
         bool signed_sticks = false;
         if (gamepad && !btn_c && !playstation && !tl2_tr2) {
-            auto signed_axis = [&](int code) {
+            auto signed_axis = [&](int code) -> int {
                 input_absinfo ai{};
-                return ioctl(fd, EVIOCGABS(code), &ai) >= 0 && ai.minimum < 0;
+                const int result = ioctl_retry(fd, EVIOCGABS(code), &ai);
+                if (result >= 0) return ai.minimum < 0 ? 1 : 0;
+                return errno == EINVAL ? 0 : -1;
             };
-            signed_sticks = signed_axis(ABS_X) || signed_axis(ABS_Y);
+            const int x_signed = signed_axis(ABS_X);
+            const int y_signed = x_signed < 0 ? -1 : signed_axis(ABS_Y);
+            if (x_signed < 0 || y_signed < 0) return GamepadProbe::Error;
+            signed_sticks = x_signed > 0 || y_signed > 0;
         }
         *layout = evdev::classify_button_layout(btn_c, playstation, tl2_tr2, signed_sticks);
     }
-    return gamepad;
-}
-
-std::vector<DeviceInfo> scan_gamepads(std::vector<evdev::RejectedNode> *rejected = nullptr) {
-    std::vector<DeviceInfo> out;
-    // Enumerate /dev/input directly: Developer Mode jails do not always expose /sys/class/input.
-    DIR *d = opendir("/dev/input");
-    if (!d) return out;
-    std::vector<std::string> events;
-    while (dirent *e = readdir(d)) {
-        std::string n = e->d_name;
-        if (n.rfind("event", 0) == 0) events.push_back(n);
-    }
-    closedir(d);
-    std::sort(events.begin(), events.end());
-    for (const auto &ev : events) {
-        std::string path = "/dev/input/" + ev;
-        evdev::DeviceNodeIdentity identity;
-        if (rejected) {
-            struct stat st {};
-            if (stat(path.c_str(), &st) == 0) {
-                identity.rdev = static_cast<uint64_t>(st.st_rdev);
-                identity.inode = static_cast<uint64_t>(st.st_ino);
-                identity.ctime_sec = static_cast<int64_t>(st.st_ctim.tv_sec);
-                identity.ctime_nsec = static_cast<int64_t>(st.st_ctim.tv_nsec);
-                identity.valid = true;
-                if (evdev::rejected_node_matches(*rejected, path, identity)) continue;
-            }
-        }
-        int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-        if (fd < 0) continue;
-        char name_buf[256] = {};
-        if (ioctl(fd, EVIOCGNAME(sizeof name_buf - 1), name_buf) < 0) name_buf[0] = '\0';
-        std::string name = name_buf;
-        evdev::ButtonLayout buttons = evdev::ButtonLayout::Standard;
-        bool gamepad = !is_remote_input_name(name) && evdev_gamepad_caps(fd, name, &buttons);
-        close(fd);
-        if (!gamepad) {
-            if (rejected) evdev::remember_rejected_node(*rejected, path, identity);
-            continue;
-        }
-        out.push_back({path, name, buttons});
-    }
-    return out;
+    return gamepad ? GamepadProbe::Gamepad : GamepadProbe::NotGamepad;
 }
 
 bool known_gamepad_axis(int code) {
@@ -176,13 +248,6 @@ bool known_gamepad_axis(int code) {
             return true;
         default:
             return false;
-    }
-}
-
-int ioctl_retry(int fd, unsigned long request, void *arg) {
-    for (;;) {
-        const int result = ioctl(fd, request, arg);
-        if (result >= 0 || errno != EINTR) return result;
     }
 }
 
@@ -217,7 +282,6 @@ bool resync_slot(Slot &s) {
         s.axes[code].flat = ai.flat > 0 ? static_cast<int>(ai.flat) : 0;
     }
     if (!read_keys(s.fd, s.keys)) return false;
-    s.frame_dirty = true;
     return true;
 }
 
@@ -314,73 +378,383 @@ bool init_slot(Slot &s) {
     return true;
 }
 
+std::vector<std::string> list_event_nodes() {
+    std::vector<std::string> paths;
+    // Enumerate /dev/input directly: Developer Mode jails do not always expose /sys/class/input.
+    DIR *d = opendir("/dev/input");
+    if (!d) return paths;
+    while (dirent *e = readdir(d)) {
+        if (std::strncmp(e->d_name, "event", 5) != 0) continue;
+        paths.emplace_back(std::string("/dev/input/") + e->d_name);
+    }
+    closedir(d);
+    std::sort(paths.begin(), paths.end());
+    return paths;
+}
+
+std::string read_device_name(int fd) {
+    char name_buf[256] = {};
+    if (ioctl_retry(fd, EVIOCGNAME(sizeof name_buf - 1), name_buf) < 0) name_buf[0] = '\0';
+    return std::string(name_buf);
+}
+
+evdev::DeviceNodeIdentity node_identity(const std::string &path) {
+    evdev::DeviceNodeIdentity identity;
+    struct stat st {};
+    if (stat(path.c_str(), &st) != 0) return identity;
+    identity.rdev = static_cast<uint64_t>(st.st_rdev);
+    identity.inode = static_cast<uint64_t>(st.st_ino);
+    identity.ctime_sec = static_cast<int64_t>(st.st_ctim.tv_sec);
+    identity.ctime_nsec = static_cast<int64_t>(st.st_ctim.tv_nsec);
+    identity.valid = true;
+    return identity;
+}
+
+bool is_event_node_name(const char *name) { return name && std::strncmp(name, "event", 5) == 0; }
+
 }  // namespace
 
-std::string EvdevGamepad::find_gamepad_event(std::string *name_out) {
-    auto devs = scan_gamepads();
-    if (devs.empty()) return "";
-    if (name_out) *name_out = devs[0].name;
-    return devs[0].path;
+struct EvdevGamepad::Impl {
+    EvdevGamepad::Callback cb_;
+    std::atomic<bool> running{false};
+    bool wake_fallback = false;
+    WakeChannel input_wake;
+    WakeChannel discovery_wake;
+    std::mutex updates_mutex;
+    std::deque<DiscoveryUpdate> updates;
+    std::vector<std::string> released_paths;
+    std::thread discovery_thread;
+    std::thread input_thread;
+
+    void queue_update(DiscoveryUpdate update);
+    void note_released(const std::string &path);
+    void shutdown_threads();
+    void discovery_loop();
+    void input_loop();
+};
+
+void EvdevGamepad::Impl::queue_update(DiscoveryUpdate update) {
+    {
+        std::lock_guard<std::mutex> lock(updates_mutex);
+        updates.push_back(std::move(update));
+    }
+    input_wake.signal();
 }
 
-void EvdevGamepad::start(Callback cb) {
-    if (running_.exchange(true)) return;
-    cb_ = std::move(cb);
-    thread_ = std::thread([this] { loop(); });
+void EvdevGamepad::Impl::note_released(const std::string &path) {
+    {
+        std::lock_guard<std::mutex> lock(updates_mutex);
+        released_paths.push_back(path);
+    }
+    discovery_wake.signal();
 }
 
-void EvdevGamepad::stop() {
-    if (!running_.exchange(false)) return;
-    if (thread_.joinable()) thread_.join();
+void EvdevGamepad::Impl::shutdown_threads() {
+    running.store(false);
+    input_wake.signal();
+    discovery_wake.signal();
+    if (tls_evdev_worker == this) {
+        LOGW("input", "Gamepad stop requested from its own worker thread; deferring join and cleanup");
+        return;
+    }
+    if (discovery_thread.joinable()) discovery_thread.join();
+    if (input_thread.joinable()) input_thread.join();
+    {
+        std::deque<DiscoveryUpdate> leftover;
+        std::vector<std::string> releases;
+        {
+            std::lock_guard<std::mutex> lock(updates_mutex);
+            leftover.swap(updates);
+            releases.swap(released_paths);
+        }
+    }
+    input_wake.close();
+    discovery_wake.close();
+    wake_fallback = false;
 }
 
-EvdevGamepad::~EvdevGamepad() { stop(); }
-
-void EvdevGamepad::loop() {
+void EvdevGamepad::Impl::discovery_loop() {
     using namespace std::chrono_literals;
-    std::vector<Slot> slots;
+    std::map<std::string, evdev::DeviceNodeIdentity> claimed;
+    evdev::ProbeRetryTable retries;
     std::vector<evdev::RejectedNode> rejected;
-    auto next_scan = std::chrono::steady_clock::now();
-    auto discover = [&]() {
-        if (slots.size() >= 4) return;
-        auto devs = scan_gamepads(&rejected);
-        for (const auto &d : devs) {
-            if (slots.size() >= 4) break;
-            bool known = false;
-            for (const auto &s : slots)
-                if (s.path == d.path) known = true;
-            if (known) continue;
-            int fd = open(d.path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-            if (fd < 0) continue;
-            bool used[4] = {false, false, false, false};
-            for (const auto &s : slots) used[s.index] = true;
-            int idx = 0;
-            while (idx < 4 && used[idx]) idx++;
-            if (idx >= 4) {
-                close(fd);
-                break;
-            }
-            Slot slot;
-            slot.index = idx;
-            slot.fd = fd;
-            slot.path = d.path;
-            slot.name = d.name;
-            slot.buttons = d.buttons;
-            if (!init_slot(slot)) {
-                close(fd);
-                continue;
-            }
-            slot.last = rebuild(slot);
-            slot.have_last = true;
-            const char *remap = slot.buttons == evdev::ButtonLayout::LegacyPlayStation ? ", legacy PS HID remap"
-                                : slot.buttons == evdev::ButtonLayout::GenericHid ? ", generic HID remap"
-                                : slot.buttons == evdev::ButtonLayout::XInput ? ", xinput label remap" : "";
-            LOGI("input", "Gamepad %d opened: %s (%s%s, layout=%s)", slot.index, slot.path.c_str(),
-                 slot.name.c_str(), remap, evdev::axis_layout_name(slot.layout));
-            if (cb_) cb_(slot.index, slot.last, true, slot.name);
-            slots.push_back(std::move(slot));
+
+    auto reconcile_claimed_nodes = [&]() {
+        const auto paths = list_event_nodes();
+        const std::set<std::string> current(paths.begin(), paths.end());
+        const auto stale = evdev::stale_claim_paths(
+            claimed, current, [](const std::string &path) { return node_identity(path); });
+        for (const auto &path : stale) {
+            retries.reset(path);
+            claimed.erase(path);
+            DiscoveryUpdate update;
+            update.kind = DiscoveryUpdate::Kind::Remove;
+            update.path = path;
+            queue_update(std::move(update));
+        }
+        retries.reconcile(current, [](const std::string &path) { return node_identity(path); });
+    };
+
+    int inotify_fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    int setup_err = 0;
+    if (inotify_fd >= 0) {
+        if (inotify_add_watch(inotify_fd, "/dev/input",
+                              IN_CREATE | IN_DELETE | IN_MOVED_TO | IN_MOVED_FROM | IN_ATTRIB) < 0) {
+            setup_err = errno;
+            close(inotify_fd);
+            inotify_fd = -1;
+        }
+    } else {
+        setup_err = errno;
+    }
+
+    bool periodic = inotify_fd < 0;
+    bool fallback_logged = false;
+    auto next_scan_at = std::chrono::steady_clock::now();
+    auto next_periodic_at = std::chrono::steady_clock::time_point::max();
+    auto enter_fallback = [&](int err) {
+        if (inotify_fd >= 0) {
+            close(inotify_fd);
+            inotify_fd = -1;
+        }
+        periodic = true;
+        reconcile_claimed_nodes();
+        const auto now = std::chrono::steady_clock::now();
+        next_periodic_at = now;
+        next_scan_at = now;
+        if (!fallback_logged) {
+            fallback_logged = true;
+            if (err != 0)
+                LOGW("input", "inotify unavailable for /dev/input (%s); falling back to periodic discovery",
+                     strerror(err));
+            else
+                LOGW("input", "inotify watch for /dev/input ended; falling back to periodic discovery");
         }
     };
+    if (periodic) enter_fallback(setup_err);
+
+    auto schedule_scan = [&](std::chrono::steady_clock::time_point due) {
+        if (due < next_scan_at) next_scan_at = due;
+    };
+
+    auto steady_now_ms = [] {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    };
+
+    auto time_from_ms = [](int64_t ms) {
+        return std::chrono::steady_clock::time_point(
+            std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::milliseconds(ms)));
+    };
+
+    std::set<std::string> current_nodes;
+
+    auto reschedule_after_scan = [&]() {
+        const int64_t due_ms = retries.prune_and_earliest_pending_due_ms(current_nodes);
+        auto next = std::chrono::steady_clock::time_point::max();
+        if (claimed.size() < 4 && due_ms != evdev::ProbeRetryTable::kNoDeadline) next = time_from_ms(due_ms);
+        if (periodic && next_periodic_at < next) next = next_periodic_at;
+        next_scan_at = next;
+    };
+
+    auto scan_devices = [&]() {
+        const int64_t now_ms = steady_now_ms();
+        const auto paths = list_event_nodes();
+        current_nodes = std::set<std::string>(paths.begin(), paths.end());
+        if (claimed.size() >= 4) return;
+        for (const auto &path : paths) {
+            if (!running.load() || claimed.size() >= 4) break;
+            if (claimed.find(path) != claimed.end()) continue;
+            const auto identity = node_identity(path);
+            if (evdev::rejected_node_matches(rejected, path, identity)) continue;
+            if (retries.should_skip(path, identity, now_ms)) continue;
+            const int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+            if (fd < 0) {
+                retries.note_failure(path, identity, now_ms);
+                continue;
+            }
+            const std::string device_name = read_device_name(fd);
+            if (is_remote_input_name(device_name)) {
+                close(fd);
+                evdev::remember_rejected_node(rejected, path, identity);
+                retries.reset(path);
+                continue;
+            }
+            evdev::ButtonLayout buttons = evdev::ButtonLayout::Standard;
+            const GamepadProbe probe = probe_gamepad_caps(fd, device_name, &buttons);
+            if (probe == GamepadProbe::Error) {
+                close(fd);
+                retries.note_failure(path, identity, now_ms);
+                continue;
+            }
+            if (probe == GamepadProbe::NotGamepad) {
+                close(fd);
+                evdev::remember_rejected_node(rejected, path, identity);
+                retries.reset(path);
+                continue;
+            }
+            auto slot = std::make_unique<Slot>();
+            slot->fd = fd;
+            slot->path = path;
+            slot->name = device_name;
+            slot->buttons = buttons;
+            if (!init_slot(*slot)) {
+                retries.note_failure(path, identity, now_ms);
+                continue;  // Slot destructor closes the fd
+            }
+            retries.reset(path);
+            claimed.emplace(path, node_identity(path));
+            DiscoveryUpdate update;
+            update.kind = DiscoveryUpdate::Kind::Add;
+            update.path = path;
+            update.slot = std::move(slot);
+            queue_update(std::move(update));
+        }
+    };
+
+    bool reconcile_claimed = false;
+
+    while (running.load()) {
+        {
+            std::vector<std::string> released;
+            {
+                std::lock_guard<std::mutex> lock(updates_mutex);
+                released.swap(released_paths);
+            }
+            if (!released.empty()) {
+                bool freed_claimed = false;
+                for (const auto &path : released) {
+                    retries.reset(path);
+                    if (claimed.erase(path) > 0) freed_claimed = true;
+                }
+                if (freed_claimed && claimed.size() < 4) {
+                    // Let a just-released node settle briefly before reopening it; new inotify
+                    // create/attrib events still scan immediately for replacement pads.
+                    schedule_scan(std::chrono::steady_clock::now() + 50ms);
+                }
+            }
+        }
+
+        if (reconcile_claimed) {
+            reconcile_claimed = false;
+            reconcile_claimed_nodes();
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        if (periodic && now >= next_periodic_at) {
+            // Periodic fallback has no inotify events; give exhausted probes a fresh bounded round.
+            retries.reset_exhausted();
+            next_periodic_at = now + 1s;
+            schedule_scan(now);
+        }
+        if (now >= next_scan_at) {
+            next_scan_at = std::chrono::steady_clock::time_point::max();
+            scan_devices();
+            reschedule_after_scan();
+        }
+        if (!running.load()) break;
+
+        int timeout_ms = -1;
+        if (next_scan_at != std::chrono::steady_clock::time_point::max()) {
+            const auto left = next_scan_at - std::chrono::steady_clock::now();
+            if (left <= std::chrono::steady_clock::duration::zero())
+                timeout_ms = 0;
+            else {
+                const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(left).count();
+                timeout_ms = ms >= 1000 ? 1000 : static_cast<int>(ms) + 1;
+            }
+        }
+        if (wake_fallback && (timeout_ms < 0 || timeout_ms > evdev::kWakeFallbackPollMs))
+            timeout_ms = evdev::kWakeFallbackPollMs;
+
+        pollfd pfds[2];
+        nfds_t nfds = 0;
+        int inotify_idx = -1;
+        if (inotify_fd >= 0) {
+            inotify_idx = static_cast<int>(nfds);
+            pfds[nfds++] = {inotify_fd, POLLIN, 0};
+        }
+        const int wake_idx = static_cast<int>(nfds);
+        pfds[nfds++] = {wake_fallback ? -1 : discovery_wake.read_fd, POLLIN, 0};
+
+        const int pr = poll(pfds, nfds, timeout_ms);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            const int err = errno;
+            LOGW("input", "Gamepad discovery poll failed: %s", strerror(err));
+            if (inotify_fd >= 0) enter_fallback(err);
+            schedule_scan(std::chrono::steady_clock::now() + 1s);
+            continue;
+        }
+        if (pr == 0) continue;
+        if (pfds[wake_idx].revents & POLLIN) discovery_wake.drain();
+        if (inotify_idx < 0) continue;
+        if (pfds[inotify_idx].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            enter_fallback(0);
+            continue;
+        }
+        if (!(pfds[inotify_idx].revents & POLLIN)) continue;
+
+        bool watch_lost = false;
+        alignas(inotify_event) char buf[4096];
+        for (;;) {
+            const ssize_t len = read(inotify_fd, buf, sizeof buf);
+            if (len > 0) {
+                size_t offset = 0;
+                while (offset + sizeof(inotify_event) <= static_cast<size_t>(len)) {
+                    const auto *event = reinterpret_cast<const inotify_event *>(buf + offset);
+                    const size_t event_bytes = sizeof(inotify_event) + event->len;
+                    if (offset + event_bytes > static_cast<size_t>(len)) break;
+                    offset += event_bytes;
+                    if (event->mask & IN_Q_OVERFLOW) {
+                        rejected.clear();
+                        // The queue lost events; retry every node with a fresh bounded round.
+                        retries.reset_all();
+                        reconcile_claimed = true;
+                        next_scan_at = std::min(next_scan_at, std::chrono::steady_clock::now());
+                        continue;
+                    }
+                    if (event->mask & IN_IGNORED) {
+                        watch_lost = true;
+                        continue;
+                    }
+                    if (event->len == 0 || !is_event_node_name(event->name)) continue;
+                    const std::string path = std::string("/dev/input/") + event->name;
+                    if (event->mask & (IN_DELETE | IN_MOVED_FROM)) {
+                        evdev::forget_rejected_node(rejected, path);
+                        retries.reset(path);
+                        if (claimed.erase(path) > 0) {
+                            DiscoveryUpdate update;
+                            update.kind = DiscoveryUpdate::Kind::Remove;
+                            update.path = path;
+                            queue_update(std::move(update));
+                            next_scan_at = std::min(next_scan_at, std::chrono::steady_clock::now());
+                        }
+                    }
+                    if (event->mask & (IN_CREATE | IN_MOVED_TO | IN_ATTRIB)) {
+                        retries.reset(path);
+                        next_scan_at = std::min(next_scan_at, std::chrono::steady_clock::now());
+                    }
+                }
+            } else if (len == 0) {
+                break;
+            } else {
+                if (errno == EINTR) continue;
+                if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                const int err = errno;
+                enter_fallback(err);
+                break;
+            }
+        }
+        if (watch_lost && !periodic) enter_fallback(0);
+    }
+    if (inotify_fd >= 0) close(inotify_fd);
+}
+
+void EvdevGamepad::Impl::input_loop() {
+    std::array<std::unique_ptr<Slot>, evdev::DeviceSlotTable::kMaxSlots> slots;
+    evdev::DeviceSlotTable table;
 
     auto emit_slot = [&](Slot &s) {
         GamepadState st = rebuild(s);
@@ -391,166 +765,280 @@ void EvdevGamepad::loop() {
         }
     };
 
-    while (running_) {
-        const auto loop_now = std::chrono::steady_clock::now();
-        if (slots.empty()) {
-            if (loop_now >= next_scan) {
-                discover();
-                next_scan = loop_now + (slots.empty() ? 500ms : 1s);
-            }
-            if (slots.empty()) {
-                std::this_thread::sleep_for(100ms);
+    auto disconnect_slot = [&](int slot_index, bool notify_discovery) {
+        if (slot_index < 0 || slot_index >= evdev::DeviceSlotTable::kMaxSlots || !slots[slot_index]) return;
+        const int idx = slots[slot_index]->index;
+        const std::string path = slots[slot_index]->path;
+        slots[slot_index].reset();
+        table.release(idx);
+        if (notify_discovery && running.load()) note_released(path);
+        if (cb_) cb_(idx, GamepadState{}, false, "");
+        LOGI("input", "Gamepad %d disconnected: %s", idx, path.c_str());
+    };
+
+    auto recover_expired_dropped = [&]() {
+        const auto now = std::chrono::steady_clock::now();
+        for (int i = 0; i < evdev::DeviceSlotTable::kMaxSlots; i++) {
+            if (!slots[i] || !slots[i]->frame.drops_events()) continue;
+            if (slots[i]->dropped_deadline > now) continue;
+            Slot &s = *slots[i];
+            if (s.frame.recover_dropped() != evdev::SynAction::ResyncAndEmit) continue;
+            s.dropped_deadline = {};
+            if (!resync_slot(s)) {
+                disconnect_slot(i, true);
                 continue;
             }
+            emit_slot(s);
+        }
+    };
+
+    auto add_prepared = [&](std::unique_ptr<Slot> prepared) {
+        if (!prepared) return;
+        if (table.find(prepared->path) >= 0) return;
+        const int idx = table.admit(prepared->path);
+        if (idx < 0) {
+            const std::string path = prepared->path;
+            prepared.reset();
+            if (running.load()) note_released(path);
+            return;
+        }
+        prepared->index = idx;
+        Slot *slot = prepared.get();
+        slot->last = rebuild(*slot);
+        slot->have_last = true;
+        const char *remap = slot->buttons == evdev::ButtonLayout::LegacyPlayStation ? ", legacy PS HID remap"
+                            : slot->buttons == evdev::ButtonLayout::GenericHid ? ", generic HID remap"
+                            : slot->buttons == evdev::ButtonLayout::XInput ? ", xinput label remap"
+                                                                           : "";
+        LOGI("input", "Gamepad %d opened: %s (%s%s, layout=%s)", slot->index, slot->path.c_str(),
+             slot->name.c_str(), remap, evdev::axis_layout_name(slot->layout));
+        slots[static_cast<size_t>(idx)] = std::move(prepared);
+        if (cb_) cb_(idx, slot->last, true, slot->name);
+    };
+
+    auto drain_updates = [&]() {
+        std::deque<DiscoveryUpdate> batch;
+        {
+            std::lock_guard<std::mutex> lock(updates_mutex);
+            batch.swap(updates);
+        }
+        for (auto &update : batch) {
+            if (!running.load()) {
+                if (update.kind == DiscoveryUpdate::Kind::Add) update.slot.reset();
+                continue;
+            }
+            if (update.kind == DiscoveryUpdate::Kind::Remove) {
+                const int idx = table.find(update.path);
+                if (idx >= 0) disconnect_slot(idx, false);
+            } else {
+                add_prepared(std::move(update.slot));
+            }
+        }
+    };
+
+    std::array<int, evdev::DeviceSlotTable::kMaxSlots + 1> poll_slot{};
+    std::array<int, evdev::DeviceSlotTable::kMaxSlots + 1> poll_fd{};
+    const int wake_fd = wake_fallback ? -1 : input_wake.read_fd;
+    const int wake_fallback_ms = wake_fallback ? evdev::kWakeFallbackPollMs : -1;
+    while (running.load()) {
+        pollfd pfds[evdev::DeviceSlotTable::kMaxSlots + 1];
+        int count = 0;
+        pfds[count] = {wake_fd, POLLIN, 0};
+        poll_slot[count] = -1;
+        poll_fd[count] = wake_fd;
+        count++;
+        bool has_deadline = false;
+        auto earliest_deadline = std::chrono::steady_clock::time_point::max();
+        for (int i = 0; i < evdev::DeviceSlotTable::kMaxSlots; i++) {
+            if (!slots[i]) continue;
+            if (slots[i]->frame.drops_events()) {
+                has_deadline = true;
+                if (slots[i]->dropped_deadline < earliest_deadline) earliest_deadline = slots[i]->dropped_deadline;
+            }
+            pfds[count] = {slots[i]->fd, POLLIN, 0};
+            poll_slot[count] = i;
+            poll_fd[count] = slots[i]->fd;
+            count++;
         }
 
-        pollfd pfds[4];
-        const size_t slot_count = slots.size();
-        for (size_t i = 0; i < slot_count; i++) pfds[i] = {slots[i].fd, POLLIN, 0};
-        int pr = poll(pfds, static_cast<nfds_t>(slot_count), 100);
+        long long remaining_ms = 0;
+        if (has_deadline) {
+            const auto left = earliest_deadline - std::chrono::steady_clock::now();
+            remaining_ms = std::chrono::ceil<std::chrono::milliseconds>(left).count();
+        }
+        const int pr = poll(pfds, static_cast<nfds_t>(count),
+                            evdev::input_poll_timeout_ms(has_deadline, remaining_ms, wake_fallback_ms));
         if (pr < 0) {
             if (errno == EINTR) continue;
             LOGW("input", "Gamepad poll failed: %s", strerror(errno));
-            for (auto &s : slots) {
-                close(s.fd);
-                if (cb_) cb_(s.index, GamepadState{}, false, "");
-                LOGI("input", "Gamepad %d disconnected: %s", s.index, s.path.c_str());
-            }
-            slots.clear();
-            rejected.clear();
-            next_scan = std::chrono::steady_clock::now();
-            std::this_thread::sleep_for(100ms);
+            running.store(false);
+            discovery_wake.signal();
+            break;
+        }
+        if (!running.load()) break;
+        if (pr == 0) {
+            if (wake_fallback) drain_updates();
+            recover_expired_dropped();
             continue;
         }
+        if (wake_fallback) {
+            drain_updates();
+        } else if (pfds[0].revents & POLLIN) {
+            input_wake.drain();
+            drain_updates();
+        }
 
-        size_t active_slots = slots.size();
-        for (size_t i = 0; i < slots.size();) {
-            bool disconnect = false;
-            if (pr > 0 && i < active_slots) {
-                const short rev = pfds[i].revents;
-                if (rev & (POLLERR | POLLHUP | POLLNVAL)) disconnect = true;
-                if (!disconnect && (rev & POLLIN)) {
-                    for (;;) {
-                        input_event ev{};
-                        const ssize_t n = read(slots[i].fd, &ev, sizeof ev);
-                        if (n == static_cast<ssize_t>(sizeof ev)) {
-                            Slot &s = slots[i];
-                            if (ev.type == EV_SYN) {
-                                if (ev.code == SYN_DROPPED) {
-                                    s.dropped = true;
-                                    s.frame_dirty = true;
-                                } else if (ev.code == SYN_REPORT) {
-                                    if (s.dropped) {
-                                        s.dropped = false;
-                                        if (!resync_slot(s)) {
+        for (int p = 1; p < count; p++) {
+            if (pfds[p].revents == 0) continue;
+            const int slot_index = poll_slot[p];
+            const int polled_fd = poll_fd[p];
+            if (!slots[slot_index] || slots[slot_index]->fd != polled_fd) continue;
+            Slot &s = *slots[slot_index];
+            bool disconnect = (pfds[p].revents & (POLLERR | POLLHUP | POLLNVAL)) != 0;
+            if (!disconnect && (pfds[p].revents & POLLIN)) {
+                for (;;) {
+                    input_event ev{};
+                    const ssize_t n = read(s.fd, &ev, sizeof ev);
+                    if (n == static_cast<ssize_t>(sizeof ev)) {
+                        if (ev.type == EV_SYN) {
+                            if (ev.code == SYN_DROPPED) {
+                                if (!s.frame.drops_events())
+                                    s.dropped_deadline = std::chrono::steady_clock::now() +
+                                                         std::chrono::milliseconds(evdev::kDroppedReportTimeoutMs);
+                                s.frame.note_dropped();
+                            } else if (ev.code == SYN_REPORT) {
+                                const evdev::SynAction action = s.frame.note_report();
+                                s.dropped_deadline = {};
+                                if (action == evdev::SynAction::ResyncAndEmit) {
+                                    if (!resync_slot(s)) {
+                                        disconnect = true;
+                                        break;
+                                    }
+                                    emit_slot(s);
+                                } else if (action == evdev::SynAction::Emit) {
+                                    emit_slot(s);
+                                }
+                            }
+                        } else if (!s.frame.drops_events()) {
+                            if (ev.type == EV_KEY) {
+                                if (ev.code <= KEY_MAX) {
+                                    s.keys[ev.code] = ev.value != 0;
+                                    s.frame.note_data();
+                                }
+                            } else if (ev.type == EV_ABS) {
+                                if (ev.code <= ABS_MAX) {
+                                    evdev::AxisSpec &axis = s.axes[ev.code];
+                                    if (!axis.present && known_gamepad_axis(ev.code) &&
+                                        !s.axis_range_rejected[ev.code]) {
+                                        input_absinfo ai{};
+                                        const int result = ioctl_retry(s.fd, EVIOCGABS(ev.code), &ai);
+                                        if (result >= 0 &&
+                                            evdev::apply_runtime_axis_range(axis, ai.minimum, ai.maximum, ev.value,
+                                                                            ai.flat)) {
+                                            // Calibrated from the kernel; never guess a signed range from 0..255.
+                                        } else if (result < 0 && evdev::is_fatal_evdev_errno(errno)) {
                                             disconnect = true;
                                             break;
+                                        } else {
+                                            s.axis_range_rejected[ev.code] = true;
+                                            LOGW("input", "Gamepad %d ignoring axis %d with no valid kernel range",
+                                                 s.index, ev.code);
                                         }
                                     }
-                                    if (s.frame_dirty) {
-                                        s.frame_dirty = false;
-                                        emit_slot(s);
-                                    }
-                                }
-                            } else if (!s.dropped) {
-                                if (ev.type == EV_KEY) {
-                                    if (ev.code <= KEY_MAX) {
-                                        s.keys[ev.code] = ev.value != 0;
-                                        s.frame_dirty = true;
-                                    }
-                                } else if (ev.type == EV_ABS) {
-                                    if (ev.code <= ABS_MAX) {
-                                        evdev::AxisSpec &axis = s.axes[ev.code];
-                                        if (!axis.present && known_gamepad_axis(ev.code) &&
-                                            !s.axis_range_rejected[ev.code]) {
-                                            input_absinfo ai{};
-                                            const int result = ioctl_retry(s.fd, EVIOCGABS(ev.code), &ai);
-                                            if (result >= 0 &&
-                                                evdev::apply_runtime_axis_range(axis, ai.minimum, ai.maximum, ev.value,
-                                                                                ai.flat)) {
-                                                // Calibrated from the kernel; never guess a signed range from 0..255.
-                                            } else if (result < 0 && evdev::is_fatal_evdev_errno(errno)) {
-                                                disconnect = true;
-                                                break;
-                                            } else {
-                                                s.axis_range_rejected[ev.code] = true;
-                                                LOGW("input", "Gamepad %d ignoring axis %d with no valid kernel range",
-                                                     s.index, ev.code);
-                                            }
-                                        }
-                                        if (axis.present) {
-                                            axis.value = std::clamp(ev.value, axis.minimum, axis.maximum);
-                                            s.frame_dirty = true;
-                                        }
+                                    if (axis.present) {
+                                        axis.value = std::clamp(ev.value, axis.minimum, axis.maximum);
+                                        s.frame.note_data();
                                     }
                                 }
                             }
-                        } else if (n < 0) {
-                            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-                            if (errno == EINTR) continue;
-                            disconnect = true;
-                            break;
-                        } else {
-                            disconnect = true;
-                            break;
                         }
+                    } else if (n < 0) {
+                        if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                        if (errno == EINTR) continue;
+                        disconnect = true;
+                        break;
+                    } else {
+                        disconnect = true;
+                        break;
                     }
                 }
             }
-            if (disconnect) {
-                const int idx = slots[i].index;
-                const std::string path = slots[i].path;
-                close(slots[i].fd);
-                slots.erase(slots.begin() + static_cast<std::ptrdiff_t>(i));
-                rejected.clear();
-                for (size_t j = i; j + 1 < active_slots; j++) pfds[j] = pfds[j + 1];
-                if (active_slots > 0) active_slots--;
-                if (cb_) cb_(idx, GamepadState{}, false, "");
-                LOGI("input", "Gamepad %d disconnected: %s", idx, path.c_str());
-                next_scan = std::chrono::steady_clock::now();
-                continue;
-            }
-            ++i;
+            if (disconnect) disconnect_slot(slot_index, true);
         }
-
-        if (pr == 0) {
-            // 100 ms with no input events: reconcile every connected pad with kernel truth. Held
-            // buttons/sticks remain held; missed releases and partial SYN_DROPPED frames are
-            // repaired without inferring neutral state from event silence.
-            size_t i = 0;
-            while (i < slots.size()) {
-                Slot &s = slots[i];
-                const bool was_dropped = s.dropped;
-                s.dropped = false;
-                if (!resync_slot(s)) {
-                    const int idx = s.index;
-                    const std::string path = s.path;
-                    close(slots[i].fd);
-                    slots.erase(slots.begin() + static_cast<std::ptrdiff_t>(i));
-                    rejected.clear();
-                    if (cb_) cb_(idx, GamepadState{}, false, "");
-                    LOGI("input", "Gamepad %d disconnected: %s", idx, path.c_str());
-                    next_scan = std::chrono::steady_clock::now();
-                    continue;
-                }
-                if (was_dropped) LOGI("input", "Gamepad %d resynced after dropped frame on poll timeout", s.index);
-                s.frame_dirty = false;
-                emit_slot(s);
-                ++i;
-            }
-        }
-
-        const auto after = std::chrono::steady_clock::now();
-        if (slots.size() < 4 && after >= next_scan) {
-            discover();
-            next_scan = after + 1s;
-        }
+        recover_expired_dropped();
     }
 
-    for (auto &s : slots) {
-        close(s.fd);
-        if (cb_) cb_(s.index, GamepadState{}, false, "");
+    for (int i = 0; i < evdev::DeviceSlotTable::kMaxSlots; i++) {
+        if (!slots[i]) continue;
+        const int idx = slots[i]->index;
+        slots[i].reset();
+        table.release(idx);
+        if (cb_) cb_(idx, GamepadState{}, false, "");
     }
 }
+
+EvdevGamepad::EvdevGamepad() : impl_(std::make_unique<Impl>()) {}
+
+std::string EvdevGamepad::find_gamepad_event(std::string *name_out) {
+    const auto paths = list_event_nodes();
+    for (const auto &path : paths) {
+        const int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) continue;
+        const std::string device_name = read_device_name(fd);
+        if (is_remote_input_name(device_name)) {
+            close(fd);
+            continue;
+        }
+        evdev::ButtonLayout buttons = evdev::ButtonLayout::Standard;
+        const GamepadProbe probe = probe_gamepad_caps(fd, device_name, &buttons);
+        close(fd);
+        if (probe != GamepadProbe::Gamepad) continue;
+        if (name_out) *name_out = device_name;
+        return path;
+    }
+    return "";
+}
+
+void EvdevGamepad::start(Callback cb) {
+    if (tls_evdev_worker == impl_.get()) {
+        if (!impl_->running.load()) LOGW("input", "Gamepad start requested from its own worker thread; ignoring");
+        return;
+    }
+    if (impl_->running.exchange(true)) return;
+    // Reap threads and wake channels from a previous run that ended internally (for example an
+    // input poll failure) before installing a fresh lifecycle.
+    impl_->shutdown_threads();
+    impl_->running.store(true);
+    const bool input_wake_ok = impl_->input_wake.open();
+    const int input_wake_err = input_wake_ok ? 0 : errno;
+    const bool discovery_wake_ok = impl_->discovery_wake.open();
+    const int discovery_wake_err = discovery_wake_ok ? 0 : errno;
+    impl_->wake_fallback = !input_wake_ok || !discovery_wake_ok;
+    if (impl_->wake_fallback) {
+        const int err = !input_wake_ok ? input_wake_err : discovery_wake_err;
+        impl_->input_wake.close();
+        impl_->discovery_wake.close();
+        LOGW("input", "Gamepad wake channel unavailable (%s); using bounded polling fallback", strerror(err));
+    }
+    impl_->cb_ = std::move(cb);
+    Impl *impl = impl_.get();
+    try {
+        impl->discovery_thread = std::thread([impl] {
+            WorkerTlsGuard guard(impl);
+            impl->discovery_loop();
+        });
+        impl->input_thread = std::thread([impl] {
+            WorkerTlsGuard guard(impl);
+            impl->input_loop();
+        });
+    } catch (...) {
+        impl->shutdown_threads();
+        LOGW("input", "Gamepad thread start failed");
+    }
+}
+
+void EvdevGamepad::stop() { impl_->shutdown_threads(); }
+
+EvdevGamepad::~EvdevGamepad() { stop(); }
 
 }  // namespace xs

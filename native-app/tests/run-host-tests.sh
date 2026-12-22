@@ -69,6 +69,11 @@ compile input -I . -I core -pthread \
     adapters/protocol/xbox/xbox_session_wire.cpp \
     adapters/protocol/xbox/xbox_input_codec.cpp \
     adapters/protocol/xbox/xbox_h264.cpp
+compile evdev-lifecycle -I . -I core -pthread \
+    tests/test_evdev_lifecycle.cpp \
+    adapters/input/evdev/input_evdev.cpp \
+    adapters/input/evdev/evdev_mapping.cpp \
+    adapters/input/evdev/gamepad_discovery.cpp
 have_rtp=0
 if [[ -f third_party/install-host/lib/libdatachannel.a ]]; then
     have_rtp=1
@@ -110,6 +115,7 @@ run_test diagnostics
 run_test ui-shape
 run_test ui-cache
 run_test log-queue
+run_test evdev-lifecycle
 run_test input
 [[ $have_rtp == 1 ]] && run_test rtp-recovery
 
