@@ -173,6 +173,9 @@ private:
     void wait_cancelable(std::chrono::milliseconds d);
     enum class KeyframeRequestResult { Sent, Paused, RateLimited, Deferred };
     KeyframeRequestResult try_request_keyframe();
+    KeyframeRequestResult try_request_keyframe_locked();
+    void request_keyframe_for_epoch(uint64_t item_epoch);
+    void request_keyframe_impl(bool require_item_epoch, uint64_t item_epoch);
     void arm_cap_send();
     bool send_bitrate_cap_locked();
     void sample_rtt();
@@ -288,6 +291,7 @@ private:
     MediaQueue media_queue_;
     std::atomic<bool> media_stopping_{false};
     bool media_keyframe_needed_ = false;  // guarded by media_mutex_
+    uint64_t media_keyframe_needed_epoch_ = 0;  // guarded by media_mutex_
     std::atomic<uint64_t> media_video_drops_{0};
     std::atomic<uint64_t> media_audio_drops_{0};
     std::atomic<uint64_t> media_resync_drops_{0};

@@ -63,11 +63,12 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   audio sink feeds and the sink rejects stale pre-pause feeds (including an IDR before it can
   clear resume `await_keyframe`, and Opus PCM callback blocks after decode), while the sink
   background gate stops an in-flight feed. Pending sink keyframe needs are left untouched
-  while paused and drained once by the resume transition, with the background loop paused
-  clear serialized against resume so the single post-resume keyframe request is not lost
-  and resync-dropped frames drain sink needs without duplicate retries. Stop joins the
-  worker before closing the peer connection, waiting for at most one in-flight sink
-  feed/packet. Video/audio frame counters count only sink-accepted feeds (resync-dropped
+  while paused and consumed once by the resume transition, which arms a single coalesced
+  post-resume keyframe request; the background loop paused clear is serialized against
+  resume, stale resync/oversize immediate requests are suppressed by the pause epoch so
+  they cannot duplicate the resume request, and resync-dropped frames drain sink needs
+  without duplicate retries. Stop joins the worker before closing the peer connection,
+  waiting for at most one in-flight sink feed/packet. Video/audio frame counters count only sink-accepted feeds (resync-dropped
   deltas and stale-epoch rejections are excluded and logged rate-limited), and on-frame
   timings now measure media-worker processing instead of the receive callback, with feed
   timings unchanged. Controller deadzone and input value behavior are unchanged.

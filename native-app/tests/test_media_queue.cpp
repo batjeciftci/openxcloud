@@ -247,63 +247,48 @@ void test_feed_epoch_and_keyframe_drain_policy() {
 }
 
 void test_resume_keyframe_lifecycle_policy() {
-    // Deterministic model of app sink-resume-before-Stream-resume ordering and the background
-    // loop: app clears sink background/need first while Stream is still paused, a paused worker
-    // drop must not consume or arm the sink need, the paused background loop clears any armed
-    // retry, Stream's resume transition drains the preserved need once, and the active background
-    // loop sends exactly one request.
-    bool paused = true;
-    bool stopping = false;
-    bool sink_need = true;
-    bool keyframe_wanted = false;
-    bool keyframe_retry_pending = false;
-    int requests_sent = 0;
+    // App calls sink_.set_background(false) before Stream::set_background(false): a paused drain
+    // must leave the sink resume need for the Stream resume transition.
+    CHECK(!sink_keyframe_drain_allowed(true, false));
+    CHECK(sink_keyframe_drain_allowed(false, false));
+    CHECK(!sink_keyframe_drain_allowed(false, true));
+    CHECK(sink_keyframe_should_arm_retry(true, false));
+    CHECK(!sink_keyframe_should_arm_retry(true, true));
 
-    auto background_tick = [&] {
-        if (paused) {
-            keyframe_wanted = false;
-            keyframe_retry_pending = false;
-            return;
-        }
-        if (keyframe_wanted) {
-            keyframe_wanted = false;
-            keyframe_retry_pending = true;
-            requests_sent++;
-            keyframe_retry_pending = false;
-        }
-    };
-    auto drain = [&](bool immediate) {
-        if (!sink_keyframe_drain_allowed(paused, stopping)) return;
-        const bool requested = sink_need;
-        sink_need = false;
-        if (sink_keyframe_should_arm_retry(requested, immediate)) keyframe_wanted = true;
-    };
+    // Background tick serialized with resume: a pre-lock paused sample cannot clear an armed
+    // request after resume; paused ticks clear only armed requests and active ticks never clear.
+    CHECK(!background_paused_keyframe_clear(true, false, true));
+    CHECK(background_paused_keyframe_clear(true, true, true));
+    CHECK(!background_paused_keyframe_clear(true, true, false));
+    CHECK(!background_paused_keyframe_clear(false, false, true));
 
-    // Paused worker drop paths must leave the resume need untouched; paused background loop
-    // clears keyframe_wanted.
-    drain(false);
-    background_tick();
-    CHECK(sink_need && !keyframe_wanted && requests_sent == 0);
+    // Stream resume transition consumes any sink resume need and arms one coalesced request.
+    const ResumeKeyframePlan resume = plan_resume_keyframe_request(true, false, false);
+    CHECK(resume.consume_sink_need && resume.arm_request);
+    const ResumeKeyframePlan no_transition = plan_resume_keyframe_request(false, false, false);
+    CHECK(!no_transition.consume_sink_need && !no_transition.arm_request);
+    const ResumeKeyframePlan still_paused = plan_resume_keyframe_request(true, true, false);
+    CHECK(!still_paused.consume_sink_need && !still_paused.arm_request);
+    const ResumeKeyframePlan stopping = plan_resume_keyframe_request(true, false, true);
+    CHECK(!stopping.consume_sink_need && !stopping.arm_request);
 
-    // Stream resume transition clears paused then drains the preserved sink need once.
-    paused = false;
-    drain(false);
-    background_tick();
-    CHECK(!sink_need && !keyframe_wanted && requests_sent == 1);
-    background_tick();
-    CHECK(requests_sent == 1);
+    // A stale resync/oversize item after pause/resume cannot issue an immediate duplicate
+    // request; only current active-epoch items may.
+    CHECK(keyframe_immediate_request_allowed(MediaJobDisposition::Process));
+    CHECK(!keyframe_immediate_request_allowed(MediaJobDisposition::DropStaleEpoch));
+    CHECK(!keyframe_immediate_request_allowed(MediaJobDisposition::DropPaused));
+    CHECK(!keyframe_immediate_request_allowed(MediaJobDisposition::Stop));
 
-    // A duplicate sink request drained while the background loop is active still arms once.
-    sink_need = true;
-    drain(false);
-    background_tick();
-    CHECK(!sink_need && requests_sent == 2);
-
-    // An immediate resync request consumes the sink flag without arming a duplicate retry.
-    sink_need = true;
-    drain(true);
-    background_tick();
-    CHECK(!sink_need && !keyframe_wanted && requests_sent == 2);
+    MediaQueueLimits limits;
+    Queue q(limits);
+    CHECK(q.push(MediaKind::Video, payload(1), 0) == MediaEnqueueResult::Enqueued);
+    Queue::Item item;
+    CHECK(q.pop(item));
+    q.set_paused(true);
+    q.set_paused(false);
+    const auto stale = media_job_disposition(false, q.paused(), q.epoch(), item.epoch);
+    CHECK(stale == MediaJobDisposition::DropStaleEpoch);
+    CHECK(!keyframe_immediate_request_allowed(stale));
 }
 
 void test_pause_resume_and_stop_policy() {

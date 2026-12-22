@@ -54,8 +54,10 @@ application::MediaEnqueueResult Stream::enqueue_media(application::MediaKind kin
             if (result == application::MediaEnqueueResult::VideoOverflowCleared ||
                 result == application::MediaEnqueueResult::VideoDroppedOversize) {
                 media_video_drops_.fetch_add(1, std::memory_order_relaxed);
-                if (result == application::MediaEnqueueResult::VideoDroppedOversize)
+                if (result == application::MediaEnqueueResult::VideoDroppedOversize) {
                     media_keyframe_needed_ = true;
+                    media_keyframe_needed_epoch_ = media_queue_.epoch();
+                }
             }
         } else if (result == application::MediaEnqueueResult::AudioDroppedOldest ||
                    result == application::MediaEnqueueResult::AudioDroppedOversize) {
@@ -91,6 +93,7 @@ void Stream::media_loop() {
         MediaJob job;
         bool has_job = false;
         bool request_key = false;
+        uint64_t request_key_epoch = 0;
         {
             std::unique_lock<std::mutex> lock(media_mutex_);
             media_cv_.wait(lock, [this] {
@@ -102,10 +105,11 @@ void Stream::media_loop() {
             if (media_keyframe_needed_) {
                 media_keyframe_needed_ = false;
                 request_key = true;
+                request_key_epoch = media_keyframe_needed_epoch_;
             }
             if (!media_queue_.paused()) has_job = media_queue_.pop(job);
         }
-        if (request_key && !media_stopping_.load(std::memory_order_acquire)) request_keyframe();
+        if (request_key) request_keyframe_for_epoch(request_key_epoch);
         if (has_job) {
             process_media_job(std::move(job));
             log_media_drops_if_needed();
@@ -126,7 +130,7 @@ void Stream::process_media_job(MediaJob job) {
     bool request_key = false;
     if (job.kind == application::MediaKind::Video) request_key = process_video_frame(job);
     else process_audio_packet(job);
-    if (request_key && !media_stopping_.load(std::memory_order_acquire)) request_keyframe();
+    if (request_key) request_keyframe_for_epoch(job.epoch);
 }
 
 bool Stream::process_video_frame(const MediaJob &job) {

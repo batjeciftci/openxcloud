@@ -198,6 +198,10 @@ void Stream::after_handshake() {
 
 Stream::KeyframeRequestResult Stream::try_request_keyframe() {
     std::lock_guard<std::mutex> lock(pause_mutex_);
+    return try_request_keyframe_locked();
+}
+
+Stream::KeyframeRequestResult Stream::try_request_keyframe_locked() {
     if (!application::keyframe_request_allowed(pause_control_.paused()))
         return KeyframeRequestResult::Paused;
     const int64_t now = steady_ms();
@@ -219,8 +223,30 @@ Stream::KeyframeRequestResult Stream::try_request_keyframe() {
     return KeyframeRequestResult::Sent;
 }
 
-void Stream::request_keyframe() {
-    const KeyframeRequestResult result = try_request_keyframe();
+void Stream::request_keyframe() { request_keyframe_impl(false, 0); }
+
+void Stream::request_keyframe_for_epoch(uint64_t item_epoch) {
+    request_keyframe_impl(true, item_epoch);
+}
+
+void Stream::request_keyframe_impl(bool require_item_epoch, uint64_t item_epoch) {
+    KeyframeRequestResult result = KeyframeRequestResult::Paused;
+    {
+        // Hold pause_mutex_ across the epoch check and request so pause/resume cannot complete
+        // between them and a stale resync/oversize item cannot duplicate the resume request.
+        std::lock_guard<std::mutex> pause_lock(pause_mutex_);
+        if (require_item_epoch) {
+            application::MediaJobDisposition disposition;
+            {
+                std::lock_guard<std::mutex> media_lock(media_mutex_);
+                disposition = application::media_job_disposition(
+                    media_stopping_.load(std::memory_order_acquire), pause_control_.paused(),
+                    media_queue_.epoch(), item_epoch);
+            }
+            if (!application::keyframe_immediate_request_allowed(disposition)) return;
+        }
+        result = try_request_keyframe_locked();
+    }
     if (result == KeyframeRequestResult::Sent || result == KeyframeRequestResult::Paused) return;
     bool armed = false;
     {
@@ -270,11 +296,15 @@ void Stream::set_background(bool enabled) {
             }
         }
     }
-    if (resumed) {
-        // The sink resumes before Stream clears pause_control_; re-establish its pending
-        // resume keyframe request here after pause_control_ is active so the paused background
-        // loop cannot clear keyframe_wanted_ before the request is sent.
-        drain_sink_keyframe_request(false);
+    const auto resume_plan = application::plan_resume_keyframe_request(
+        resumed, pause_control_.paused(), media_stopping_.load(std::memory_order_acquire));
+    if (resume_plan.consume_sink_need) (void)sink_.take_keyframe_request();
+    if (resume_plan.arm_request) {
+        // The sink resumes before Stream clears pause_control_; arm one coalesced post-resume
+        // keyframe request after pause_control_ is active so a paused background tick cannot
+        // clear it and stale resync jobs cannot issue a duplicate immediate request.
+        keyframe_wanted_.store(true, std::memory_order_release);
+        cv_.notify_all();
     }
     if (changed) {
         std::lock_guard<std::mutex> wake_lock(mutex_);
@@ -333,12 +363,15 @@ void Stream::background_loop() {
             // Serialize the paused clear with set_background transitions: a resume drain arms
             // keyframe_wanted_ after clearing pause_control_, and a background tick that acquires
             // pause_mutex_ afterwards must observe active rather than clearing the new request.
+            const bool paused_before_lock = pause_control_.paused();
             bool paused_now = false;
             {
                 std::lock_guard<std::mutex> pause_lock(pause_mutex_);
                 paused_now = pause_control_.paused();
                 if (paused_now) {
-                    keyframe_wanted_.store(false);
+                    if (application::background_paused_keyframe_clear(
+                            paused_before_lock, paused_now, keyframe_wanted_.load(std::memory_order_acquire)))
+                        keyframe_wanted_.store(false, std::memory_order_release);
                     keyframe_retry_pending = false;
                     cap_retry_at = {};
                     cap_send_wanted_.store(false, std::memory_order_release);

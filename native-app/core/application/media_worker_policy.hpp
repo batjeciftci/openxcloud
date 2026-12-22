@@ -65,4 +65,33 @@ inline bool sink_keyframe_should_arm_retry(bool sink_requested, bool immediate_r
     return sink_requested && !immediate_request_pending;
 }
 
+// Stream resume transition: consume any sink resume keyframe need and arm one coalesced
+// background request even if the sink was not armed first. Only valid for an actual active
+// resume transition.
+struct ResumeKeyframePlan {
+    bool consume_sink_need = false;
+    bool arm_request = false;
+};
+
+inline ResumeKeyframePlan plan_resume_keyframe_request(bool resumed_transition, bool paused_after,
+                                                       bool stopping) {
+    if (!resumed_transition || paused_after || stopping) return {};
+    return {true, true};
+}
+
+// A worker-initiated immediate keyframe request (resync drop or oversized video drop) is only
+// valid while its item's pause epoch is still the active processing epoch. A stale item after
+// pause/resume must not bypass the resume request and send a duplicate immediate request.
+inline bool keyframe_immediate_request_allowed(MediaJobDisposition disposition) {
+    return disposition == MediaJobDisposition::Process;
+}
+
+// Background-loop paused tick: clear a pending keyframe request only when the loop was already
+// paused before acquiring pause_mutex_ and is still paused under that lock. A resume transition
+// racing the tick makes the under-lock state active and preserves the freshly armed request.
+inline bool background_paused_keyframe_clear(bool paused_before_lock, bool paused_under_lock,
+                                             bool keyframe_armed) {
+    return paused_before_lock && paused_under_lock && keyframe_armed;
+}
+
 }  // namespace xs::application
