@@ -67,7 +67,7 @@ std::string setting_slug(const std::string &label) {
 
 void log_stats(ports::TransportPort &transport, ports::MediaSinkPort &sink) {
     auto s = transport.stats_snapshot();
-    LOGD("stats", "received %llu frames (%llu key), decoded-fed %llu, feed errors %llu, audio %llu",
+    LOGD("stats", "media sink %llu frames (%llu key), decoded-fed %llu, feed errors %llu, audio %llu",
          (unsigned long long) s.video_frames, (unsigned long long) s.keyframes, (unsigned long long) sink.fed(),
          (unsigned long long) sink.errors(), (unsigned long long) s.audio_packets);
     const char *rtt_prefix = s.rtt_valid ? "" : "n/a ";

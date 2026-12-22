@@ -1,6 +1,7 @@
 // Bounded media queue policy for video access units and Opus audio packets. Pure C++17 so host
-// tests cover FIFO ordering, per-kind bounds, overflow drop rules and pause clearing. Video
-// overflow clears queued video and marks a keyframe resync; audio overflow drops oldest packets.
+// tests cover FIFO ordering, per-kind bounds, overflow drop rules, resync generations and pause
+// clearing. Video overflow clears queued video and marks a keyframe resync generation; audio
+// overflow drops oldest packets.
 #pragma once
 
 #include <cstddef>
@@ -16,7 +17,7 @@ enum class MediaEnqueueResult : uint8_t {
     Enqueued,
     RejectedPaused,
     // Queued video was cleared and the incoming frame was enqueued; worker must inspect it and
-    // drop delta frames until a keyframe clears resync.
+    // drop delta frames until a keyframe clears this resync generation.
     VideoOverflowCleared,
     VideoDroppedOversize,
     // Oldest queued audio packets were removed to make room for the incoming packet.
@@ -31,18 +32,10 @@ struct MediaQueueLimits {
     size_t audio_max_bytes = 256u * 1024u;
 };
 
-enum class VideoResyncDecision : uint8_t {
-    Feed,
-    ClearResyncAndFeed,
-    DropDeltaAndRequestKeyframe,
+struct VideoResyncState {
+    bool active = false;
+    uint64_t generation = 0;
 };
-
-// After a video queue overflow, drop deltas until a keyframe restores the decoded chain.
-inline VideoResyncDecision video_resync_decision(bool resync, bool keyframe) {
-    if (!resync) return VideoResyncDecision::Feed;
-    return keyframe ? VideoResyncDecision::ClearResyncAndFeed
-                    : VideoResyncDecision::DropDeltaAndRequestKeyframe;
-}
 
 template <typename Payload>
 class BoundedMediaQueue {
@@ -51,6 +44,10 @@ public:
         MediaKind kind = MediaKind::Audio;
         uint32_t rtp_ts = 0;
         uint64_t epoch = 0;
+        // Resync state when this item was enqueued; lets the worker distinguish pre-overflow
+        // in-flight frames from frames queued during an active resync generation.
+        uint64_t resync_generation = 0;
+        bool resync_active = false;
         Payload payload;
     };
 
@@ -61,14 +58,12 @@ public:
         const size_t bytes = payload.size();
         if (kind == MediaKind::Video) {
             if (limits_.video_max_items == 0 || bytes > limits_.video_max_bytes) {
-                drop_video();
-                video_resync_ = true;
+                start_new_resync_generation();
                 return MediaEnqueueResult::VideoDroppedOversize;
             }
             if (video_items_ >= limits_.video_max_items ||
                 video_bytes_ + bytes > limits_.video_max_bytes) {
-                drop_video();
-                video_resync_ = true;
+                start_new_resync_generation();
                 append(MediaKind::Video, std::move(payload), rtp_ts, bytes);
                 return MediaEnqueueResult::VideoOverflowCleared;
             }
@@ -114,21 +109,35 @@ public:
         ++epoch_;
         queue_.clear();
         video_items_ = video_bytes_ = audio_items_ = audio_bytes_ = 0;
-        video_resync_ = false;
+        video_resync_active_ = false;
+    }
+
+    // Only the keyframe carrying the current resync generation may clear resync; an older
+    // in-flight keyframe feed stays valid but cannot clear a newer overflow's resync.
+    bool clear_video_resync(uint64_t generation) {
+        if (!video_resync_active_ || video_resync_generation_ != generation) return false;
+        video_resync_active_ = false;
+        return true;
     }
 
     bool paused() const { return paused_; }
     uint64_t epoch() const { return epoch_; }
-    bool video_resync() const { return video_resync_; }
-    void clear_video_resync() { video_resync_ = false; }
+    VideoResyncState video_resync() const { return {video_resync_active_, video_resync_generation_}; }
     bool empty() const { return queue_.empty(); }
     size_t size() const { return queue_.size(); }
     size_t video_items() const { return video_items_; }
     size_t audio_items() const { return audio_items_; }
 
 private:
+    void start_new_resync_generation() {
+        drop_video();
+        video_resync_active_ = true;
+        ++video_resync_generation_;
+    }
+
     void append(MediaKind kind, Payload payload, uint32_t rtp_ts, size_t bytes) {
-        queue_.push_back(Item{kind, rtp_ts, epoch_, std::move(payload)});
+        queue_.push_back(Item{kind, rtp_ts, epoch_, video_resync_generation_, video_resync_active_,
+                              std::move(payload)});
         if (kind == MediaKind::Video) {
             video_items_++;
             video_bytes_ += bytes;
@@ -160,7 +169,8 @@ private:
     MediaQueueLimits limits_;
     std::deque<Item> queue_;
     bool paused_ = false;
-    bool video_resync_ = false;
+    bool video_resync_active_ = false;
+    uint64_t video_resync_generation_ = 0;
     uint64_t epoch_ = 0;
     size_t video_items_ = 0, video_bytes_ = 0;
     size_t audio_items_ = 0, audio_bytes_ = 0;

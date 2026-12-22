@@ -30,6 +30,7 @@
 #include "core/application/input_queue.hpp"
 #include "core/application/media_policy.hpp"
 #include "core/application/media_queue.hpp"
+#include "core/application/media_worker_policy.hpp"
 #include "core/application/network_policy.hpp"
 #include "core/ports/input_port.hpp"
 #include "core/ports/session_auth_port.hpp"
@@ -164,6 +165,7 @@ private:
     void process_media_job(MediaJob job);
     bool process_video_frame(const MediaJob &job);
     void process_audio_packet(const MediaJob &job);
+    application::MediaJobDisposition media_disposition(uint64_t item_epoch);
     void log_media_drops_if_needed();
     void wake_input();
     InputSendDisposition send_input_bytes(InputChannel channel, const uint8_t *data, size_t size);
@@ -274,13 +276,13 @@ private:
     std::atomic<int64_t> idle_kick_at_ms_{0}, idle_warned_at_ms_{0};  // steady-clock ms; 0 = no warning
     std::atomic<EndReason> end_reason_{EndReason::None};
     std::thread background_, keepalive_thread_, input_thread_, media_thread_;
-    // Callback enqueue takes media_mutex_; worker processing takes media_process_mutex_ so pause
-    // clearing / resume cannot race an in-flight NDL feed. set_background locks pause_mutex_ ->
-    // media_process_mutex_ -> media_mutex_ -> mutex_; worker never holds media_process_mutex_
-    // while calling request_keyframe() (which takes pause_mutex_).
+    // Callback enqueue and pause/stop queue transitions lock media_mutex_; the worker checks
+    // admission/resync under that lock immediately before feeding and never holds it across
+    // sink calls. set_background locks pause_mutex_ -> media_mutex_ -> mutex_ without waiting
+    // for an in-flight sink feed; worker calls request_keyframe() without holding media_mutex_.
+    // Only stop joins the worker and waits for at most one in-flight sink feed/packet.
     std::mutex media_mutex_;
     std::condition_variable media_cv_;
-    std::mutex media_process_mutex_;
     MediaQueue media_queue_;
     std::atomic<bool> media_stopping_{false};
     bool media_keyframe_needed_ = false;  // guarded by media_mutex_

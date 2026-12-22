@@ -1,10 +1,12 @@
-// Deterministic host tests for the bounded stream media queue: FIFO order, video/audio caps,
-// overflow drop rules, keyframe resync flag and pause clearing/epoch rejection.
+// Deterministic host tests for the bounded stream media queue and worker lifecycle policy:
+// FIFO order, video/audio caps, overflow generation/drop rules, resync keyframe decisions,
+// pause/resume epoch rejection, keyframe drop requests and stop/wake ordering.
 #include <cstdio>
 #include <cstdint>
 #include <vector>
 
 #include "core/application/media_queue.hpp"
+#include "core/application/media_worker_policy.hpp"
 
 using namespace xs::application;
 
@@ -59,36 +61,41 @@ void test_video_count_and_byte_overflow() {
     limits.audio_max_items = 8;
     limits.audio_max_bytes = 1000;
     Queue q(limits);
+    CHECK(q.video_resync().generation == 0);
     CHECK(q.push(MediaKind::Audio, payload(1), 0) == MediaEnqueueResult::Enqueued);
     CHECK(q.push(MediaKind::Video, payload(10), 0) == MediaEnqueueResult::Enqueued);
     CHECK(q.push(MediaKind::Audio, payload(2), 0) == MediaEnqueueResult::Enqueued);
     CHECK(q.push(MediaKind::Video, payload(11), 0) == MediaEnqueueResult::Enqueued);
-    CHECK(!q.video_resync());
+    CHECK(!q.video_resync().active);
     // Third video clears queued video only and leaves audio order intact.
     CHECK(q.push(MediaKind::Video, payload(12), 0) == MediaEnqueueResult::VideoOverflowCleared);
-    CHECK(q.video_resync());
+    CHECK(q.video_resync().active && q.video_resync().generation == 1);
     CHECK(q.size() == 3 && q.video_items() == 1 && q.audio_items() == 2);
     Queue::Item item;
     CHECK(q.pop(item) && item.kind == MediaKind::Audio && id_of(item) == 1);
     CHECK(q.pop(item) && item.kind == MediaKind::Audio && id_of(item) == 2);
     CHECK(q.pop(item) && item.kind == MediaKind::Video && id_of(item) == 12);
+    CHECK(item.resync_active && item.resync_generation == 1);
     CHECK(!q.pop(item));
-    q.clear_video_resync();
-    CHECK(!q.video_resync());
+    CHECK(!q.clear_video_resync(0));
+    CHECK(q.video_resync().active);
+    CHECK(q.clear_video_resync(1));
+    CHECK(!q.video_resync().active);
 
-    // Byte cap overflow keeps the newest video frame after clearing old video.
+    // Byte cap overflow clears old video and appends the newest frame in the new generation.
     Queue byte_q(limits);
     CHECK(byte_q.push(MediaKind::Video, payload(20, 600), 0) == MediaEnqueueResult::Enqueued);
     CHECK(byte_q.push(MediaKind::Video, payload(21, 600), 0) == MediaEnqueueResult::VideoOverflowCleared);
-    CHECK(byte_q.video_resync());
+    CHECK(byte_q.video_resync().active && byte_q.video_resync().generation == 1);
     CHECK(byte_q.pop(item) && id_of(item) == 21 && item.payload.size() == 600);
+    CHECK(item.resync_active && item.resync_generation == 1);
     CHECK(!byte_q.pop(item));
 
-    // An oversized frame is dropped without entering the queue but still forces resync.
+    // An oversized frame is dropped without entering the queue but advances resync generation.
     Queue big_q(limits);
     CHECK(big_q.push(MediaKind::Video, payload(30, 500), 0) == MediaEnqueueResult::Enqueued);
     CHECK(big_q.push(MediaKind::Video, payload(31, 1001), 0) == MediaEnqueueResult::VideoDroppedOversize);
-    CHECK(big_q.empty() && big_q.video_resync());
+    CHECK(big_q.empty() && big_q.video_resync().active && big_q.video_resync().generation == 1);
 }
 
 void test_audio_overflow_drops_oldest() {
@@ -103,7 +110,7 @@ void test_audio_overflow_drops_oldest() {
     CHECK(q.push(MediaKind::Audio, payload(2), 0) == MediaEnqueueResult::Enqueued);
     CHECK(q.push(MediaKind::Audio, payload(3), 0) == MediaEnqueueResult::AudioDroppedOldest);
     CHECK(q.size() == 3 && q.audio_items() == 2 && q.video_items() == 1);
-    CHECK(!q.video_resync());
+    CHECK(!q.video_resync().active);
     Queue::Item item;
     CHECK(q.pop(item) && item.kind == MediaKind::Video && id_of(item) == 9);
     CHECK(q.pop(item) && item.kind == MediaKind::Audio && id_of(item) == 2);
@@ -120,14 +127,73 @@ void test_audio_overflow_drops_oldest() {
     CHECK(byte_q.empty());
 }
 
-void test_video_resync_decision() {
-    CHECK(video_resync_decision(false, false) == VideoResyncDecision::Feed);
-    CHECK(video_resync_decision(false, true) == VideoResyncDecision::Feed);
-    CHECK(video_resync_decision(true, false) == VideoResyncDecision::DropDeltaAndRequestKeyframe);
-    CHECK(video_resync_decision(true, true) == VideoResyncDecision::ClearResyncAndFeed);
+void test_resync_decision_and_generation_races() {
+    // Decision matrix with generations.
+    CHECK(video_resync_decision(false, 0, false, 0, false) == VideoResyncDecision::Feed);
+    CHECK(video_resync_decision(false, 0, true, 0, true) == VideoResyncDecision::Feed);
+    // Pre-overflow in-flight frame may feed but cannot clear a newer resync generation.
+    CHECK(video_resync_decision(true, 1, false, 0, true) == VideoResyncDecision::Feed);
+    CHECK(video_resync_decision(true, 2, true, 1, true) == VideoResyncDecision::Feed);
+    CHECK(video_resync_decision(true, 2, true, 1, false) == VideoResyncDecision::DropDeltaAndRequestKeyframe);
+    // Current generation: only a keyframe clears; deltas drop and request a keyframe.
+    CHECK(video_resync_decision(true, 2, true, 2, true) == VideoResyncDecision::ClearResyncAndFeed);
+    CHECK(video_resync_decision(true, 2, true, 2, false) == VideoResyncDecision::DropDeltaAndRequestKeyframe);
+
+    // Simulate worker pop of an overflow-generation item, then a newer overflow before the
+    // worker returns to the popped item: only the matching generation may clear resync.
+    MediaQueueLimits limits;
+    limits.video_max_items = 2;
+    limits.video_max_bytes = 1000;
+    Queue q(limits);
+    CHECK(q.push(MediaKind::Video, payload(1), 0) == MediaEnqueueResult::Enqueued);
+    CHECK(q.push(MediaKind::Video, payload(2), 0) == MediaEnqueueResult::Enqueued);
+    CHECK(q.push(MediaKind::Video, payload(3), 0) == MediaEnqueueResult::VideoOverflowCleared);
+    CHECK(q.video_resync().generation == 1);
+    Queue::Item popped;
+    CHECK(q.pop(popped));
+    CHECK(id_of(popped) == 3 && popped.resync_active && popped.resync_generation == 1);
+    // Newer overflow generation 2 (push two frames then overflow).
+    CHECK(q.push(MediaKind::Video, payload(4), 0) == MediaEnqueueResult::Enqueued);
+    CHECK(q.push(MediaKind::Video, payload(5), 0) == MediaEnqueueResult::Enqueued);
+    CHECK(q.push(MediaKind::Video, payload(6), 0) == MediaEnqueueResult::VideoOverflowCleared);
+    CHECK(q.video_resync().generation == 2);
+    // The popped generation-1 keyframe may feed but must not clear generation 2.
+    const auto state = q.video_resync();
+    CHECK(video_resync_decision(state.active, state.generation, popped.resync_active,
+                                popped.resync_generation, true) == VideoResyncDecision::Feed);
+    CHECK(!q.clear_video_resync(popped.resync_generation));
+    CHECK(q.video_resync().active && q.video_resync().generation == 2);
+    // A delta from generation 1 is tainted and still drops after generation 2 overflows.
+    CHECK(video_resync_decision(state.active, state.generation, popped.resync_active,
+                                popped.resync_generation, false) ==
+          VideoResyncDecision::DropDeltaAndRequestKeyframe);
+    // The current generation-2 keyframe clears resync.
+    Queue::Item key;
+    CHECK(q.pop(key));
+    CHECK(key.resync_active && key.resync_generation == 2);
+    CHECK(q.clear_video_resync(key.resync_generation));
+    CHECK(!q.video_resync().active);
+
+    // Deltas queued behind a keyframe while resync was active feed once the keyframe clears it.
+    MediaQueueLimits limits_one;
+    limits_one.video_max_items = 2;
+    Queue chain(limits_one);
+    CHECK(chain.push(MediaKind::Video, payload(1), 0) == MediaEnqueueResult::Enqueued);
+    CHECK(chain.push(MediaKind::Video, payload(2), 0) == MediaEnqueueResult::Enqueued);
+    CHECK(chain.push(MediaKind::Video, payload(3), 0) == MediaEnqueueResult::VideoOverflowCleared);
+    CHECK(chain.push(MediaKind::Video, payload(4), 0) == MediaEnqueueResult::Enqueued);
+    Queue::Item frame;
+    CHECK(chain.pop(frame) && id_of(frame) == 3);
+    Queue::Item delta;
+    CHECK(chain.pop(delta) && id_of(delta) == 4);
+    CHECK(delta.resync_active && delta.resync_generation == 1);
+    CHECK(chain.clear_video_resync(frame.resync_generation));
+    CHECK(video_resync_decision(chain.video_resync().active, chain.video_resync().generation,
+                                delta.resync_active, delta.resync_generation, false) ==
+          VideoResyncDecision::Feed);
 }
 
-void test_pause_clears_and_rejects_stale_epoch() {
+void test_pause_resume_and_stop_policy() {
     MediaQueueLimits limits;
     limits.video_max_items = 2;
     Queue q(limits);
@@ -137,28 +203,38 @@ void test_pause_clears_and_rejects_stale_epoch() {
     Queue::Item in_flight;
     CHECK(q.pop(in_flight));
     const uint64_t old_epoch = in_flight.epoch;
-    CHECK(old_epoch == q.epoch());
-    CHECK(q.video_resync());
+    CHECK(q.video_resync().active);
 
     q.set_paused(true);
     CHECK(q.paused());
     CHECK(q.empty());
-    CHECK(!q.video_resync());
+    CHECK(!q.video_resync().active);
     CHECK(q.epoch() != old_epoch);
-    CHECK(in_flight.epoch != q.epoch());
     CHECK(q.push(MediaKind::Audio, payload(4), 0) == MediaEnqueueResult::RejectedPaused);
     CHECK(q.push(MediaKind::Video, payload(5), 0) == MediaEnqueueResult::RejectedPaused);
+    CHECK(media_job_disposition(false, q.paused(), q.epoch(), in_flight.epoch) ==
+          MediaJobDisposition::DropPaused);
 
     q.set_paused(false);
     CHECK(!q.paused());
     CHECK(q.empty());
+    CHECK(media_job_disposition(false, q.paused(), q.epoch(), in_flight.epoch) ==
+          MediaJobDisposition::DropStaleEpoch);
     CHECK(q.push(MediaKind::Video, payload(6), 0) == MediaEnqueueResult::Enqueued);
     Queue::Item fresh;
     CHECK(q.pop(fresh));
     CHECK(fresh.payload[0] == 6);
     CHECK(fresh.epoch == q.epoch());
-    CHECK(fresh.epoch != old_epoch);
-    CHECK(q.empty());
+    CHECK(media_job_disposition(false, q.paused(), q.epoch(), fresh.epoch) ==
+          MediaJobDisposition::Process);
+    // Stop wins over paused/stale admission and wakes the waiter even when paused.
+    CHECK(media_job_disposition(true, true, q.epoch(), in_flight.epoch) == MediaJobDisposition::Stop);
+    CHECK(media_job_disposition(true, false, q.epoch(), fresh.epoch) == MediaJobDisposition::Stop);
+    CHECK(media_worker_wake_ready(true, true, false, false));
+    CHECK(!media_worker_wake_ready(false, true, true, true));
+    CHECK(media_worker_wake_ready(false, false, true, false));
+    CHECK(media_worker_wake_ready(false, false, false, true));
+    CHECK(!media_worker_wake_ready(false, false, false, false));
 }
 
 }  // namespace
@@ -167,8 +243,8 @@ int main() {
     test_fifo_and_moves();
     test_video_count_and_byte_overflow();
     test_audio_overflow_drops_oldest();
-    test_video_resync_decision();
-    test_pause_clears_and_rejects_stale_epoch();
+    test_resync_decision_and_generation_races();
+    test_pause_resume_and_stop_policy();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
