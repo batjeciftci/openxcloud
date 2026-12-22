@@ -164,7 +164,7 @@ private:
     application::MediaEnqueueResult enqueue_media(application::MediaKind kind, rtc::binary data,
                                                   uint32_t rtp_ts);
     void process_media_job(MediaJob job);
-    bool process_video_frame(const MediaJob &job);
+    void process_video_frame(const MediaJob &job);
     void process_audio_packet(const MediaJob &job);
     application::MediaJobDisposition media_disposition(uint64_t item_epoch);
     void drain_sink_keyframe_request(bool immediate_request_pending);
@@ -175,8 +175,9 @@ private:
     using KeyframeRequestResult = application::KeyframeSendOutcome;
     KeyframeRequestResult try_request_keyframe();
     KeyframeRequestResult try_request_keyframe_locked();
-    void request_keyframe_for_epoch(uint64_t item_epoch);
-    void request_keyframe_impl(bool require_item_epoch, uint64_t item_epoch);
+    void request_keyframe_for_resync(uint64_t item_epoch, uint64_t resync_generation);
+    void request_keyframe_impl(bool require_item_epoch, uint64_t item_epoch,
+                               uint64_t resync_generation);
     void arm_cap_send();
     bool send_bitrate_cap_locked();
     void sample_rtt();
@@ -295,12 +296,18 @@ private:
     std::atomic<bool> media_stopping_{false};
     bool media_keyframe_needed_ = false;  // guarded by media_mutex_
     uint64_t media_keyframe_needed_epoch_ = 0;  // guarded by media_mutex_
-    std::atomic<uint64_t> media_video_drops_{0};
+    uint64_t media_keyframe_needed_generation_ = 0;  // guarded by media_mutex_
+    application::VideoResyncKeyframeRequests resync_keyframe_requests_;  // guarded by media_mutex_
+    std::atomic<uint64_t> media_video_overflows_{0};
+    std::atomic<uint64_t> media_video_oversize_{0};
     std::atomic<uint64_t> media_audio_drops_{0};
     std::atomic<uint64_t> media_resync_drops_{0};
-    uint64_t logged_media_video_drops_ = 0;
+    std::atomic<uint64_t> media_resync_keyframe_requests_{0};
+    uint64_t logged_media_video_overflows_ = 0;
+    uint64_t logged_media_video_oversize_ = 0;
     uint64_t logged_media_audio_drops_ = 0;
     uint64_t logged_media_resync_drops_ = 0;
+    uint64_t logged_media_resync_keyframe_requests_ = 0;
     int64_t last_media_drop_log_ms_ = 0;
     mutable std::mutex stats_mutex_;
     StreamStats stats_;

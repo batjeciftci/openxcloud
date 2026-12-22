@@ -10,24 +10,45 @@ namespace xs::application {
 enum class VideoResyncDecision : uint8_t {
     Feed,
     ClearResyncAndFeed,
-    DropDeltaAndRequestKeyframe,
+    DropDelta,
 };
 
 // A pre-overflow in-flight frame (resync_active false at enqueue) may still feed if it belongs
 // to the contiguous pre-overflow chain, but it must not clear a newer resync generation. An old
 // keyframe from an earlier resync generation may feed for the same reason; a delta from any
 // active/older resync generation must be dropped. Only a keyframe enqueued in the current
-// overflow generation clears resync.
+// overflow generation clears resync. Keyframe requests are driven by overflow/oversize
+// generation transitions, not by dropped deltas.
 inline VideoResyncDecision video_resync_decision(bool queue_resync, uint64_t queue_generation,
                                                  bool frame_resync_active, uint64_t frame_generation,
                                                  bool keyframe) {
     if (!queue_resync) return VideoResyncDecision::Feed;
     if (!frame_resync_active) return VideoResyncDecision::Feed;
     if (frame_generation != queue_generation)
-        return keyframe ? VideoResyncDecision::Feed : VideoResyncDecision::DropDeltaAndRequestKeyframe;
-    return keyframe ? VideoResyncDecision::ClearResyncAndFeed
-                    : VideoResyncDecision::DropDeltaAndRequestKeyframe;
+        return keyframe ? VideoResyncDecision::Feed : VideoResyncDecision::DropDelta;
+    return keyframe ? VideoResyncDecision::ClearResyncAndFeed : VideoResyncDecision::DropDelta;
 }
+
+// Transition-based resync keyframe requests: each overflow/oversize resync generation requests
+// once. A stale candidate or an already-requested generation is rejected; a later generation is
+// due again. A rate-limited/deferred first attempt stays covered by the background retry path.
+class VideoResyncKeyframeRequests {
+public:
+    bool due(bool resync_active, uint64_t current_generation, uint64_t candidate_generation) const {
+        return resync_active && candidate_generation != 0 &&
+               candidate_generation == current_generation &&
+               candidate_generation > requested_generation_;
+    }
+
+    void mark_requested(uint64_t generation) {
+        if (generation > requested_generation_) requested_generation_ = generation;
+    }
+
+    uint64_t requested_generation() const { return requested_generation_; }
+
+private:
+    uint64_t requested_generation_ = 0;
+};
 
 enum class MediaJobDisposition : uint8_t { Process, DropStaleEpoch, DropPaused, Stop };
 

@@ -46,7 +46,12 @@ inline std::string format_stream_debug_stats(const StreamStats &s, const StreamD
     out += "stream win=" + std::to_string(iv.window_ms) + "ms fps=" + detail::fixed_tenths(iv.fps_tenths) +
            " kbit=" + std::to_string(iv.kbps) + " cap=" + std::to_string(s.effective_cap_kbps) +
            " frames=" + std::to_string(s.video_frames) + " key=" + std::to_string(s.keyframes) +
-           " audio=" + std::to_string(s.audio_packets);
+           " audio=" + std::to_string(s.audio_packets) +
+           " qov=" + std::to_string(s.video_queue_overflows) +
+           " qovs=" + std::to_string(s.video_queue_oversize) +
+           " qad=" + std::to_string(s.audio_queue_drops) +
+           " rdrop=" + std::to_string(s.resync_dropped_frames) +
+           " rreq=" + std::to_string(s.resync_keyframe_requests);
     const InputMetrics &in = s.input;
     out += " | input=";
     out += in.modern ? "v2" : "legacy";

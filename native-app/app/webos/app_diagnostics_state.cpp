@@ -563,6 +563,11 @@ ports::DiagnosticState App::build_diagnostics_state() {
         stv.video_bytes = stats.video_bytes;
         stv.keyframes = stats.keyframes;
         stv.audio_packets = stats.audio_packets;
+        stv.video_queue_overflows = stats.video_queue_overflows;
+        stv.video_queue_oversize = stats.video_queue_oversize;
+        stv.audio_queue_drops = stats.audio_queue_drops;
+        stv.resync_dropped_frames = stats.resync_dropped_frames;
+        stv.resync_keyframe_requests = stats.resync_keyframe_requests;
         stv.decoded_frames = sink_.fed();
         stv.decode_errors = sink_.errors();
         stv.audio_dropped_samples = sink_.audio_dropped();

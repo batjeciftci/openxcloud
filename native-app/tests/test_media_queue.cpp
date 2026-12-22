@@ -135,10 +135,10 @@ void test_resync_decision_and_generation_races() {
     // Pre-overflow in-flight frame may feed but cannot clear a newer resync generation.
     CHECK(video_resync_decision(true, 1, false, 0, true) == VideoResyncDecision::Feed);
     CHECK(video_resync_decision(true, 2, true, 1, true) == VideoResyncDecision::Feed);
-    CHECK(video_resync_decision(true, 2, true, 1, false) == VideoResyncDecision::DropDeltaAndRequestKeyframe);
+    CHECK(video_resync_decision(true, 2, true, 1, false) == VideoResyncDecision::DropDelta);
     // Current generation: only a keyframe clears; deltas drop and request a keyframe.
     CHECK(video_resync_decision(true, 2, true, 2, true) == VideoResyncDecision::ClearResyncAndFeed);
-    CHECK(video_resync_decision(true, 2, true, 2, false) == VideoResyncDecision::DropDeltaAndRequestKeyframe);
+    CHECK(video_resync_decision(true, 2, true, 2, false) == VideoResyncDecision::DropDelta);
 
     // Simulate worker pop of an overflow-generation item, then a newer overflow before the
     // worker returns to the popped item: only the matching generation may clear resync.
@@ -167,7 +167,7 @@ void test_resync_decision_and_generation_races() {
     // A delta from generation 1 is tainted and still drops after generation 2 overflows.
     CHECK(video_resync_decision(state.active, state.generation, popped.resync_active,
                                 popped.resync_generation, false) ==
-          VideoResyncDecision::DropDeltaAndRequestKeyframe);
+          VideoResyncDecision::DropDelta);
     // The current generation-2 keyframe clears resync.
     Queue::Item key;
     CHECK(q.pop(key));
@@ -192,6 +192,167 @@ void test_resync_decision_and_generation_races() {
     CHECK(video_resync_decision(chain.video_resync().active, chain.video_resync().generation,
                                 delta.resync_active, delta.resync_generation, false) ==
           VideoResyncDecision::Feed);
+}
+
+void test_resync_keyframe_request_transitions() {
+    MediaQueueLimits limits;
+    limits.video_max_items = 2;
+    limits.video_max_bytes = 1000;
+    Queue q(limits);
+    VideoResyncKeyframeRequests requests;
+    auto due_for = [&](uint64_t candidate) {
+        const auto resync = q.video_resync();
+        return requests.due(resync.active, resync.generation, candidate);
+    };
+
+    CHECK(!due_for(0));
+    CHECK(q.push(MediaKind::Video, payload(1), 0) == MediaEnqueueResult::Enqueued);
+    CHECK(q.push(MediaKind::Video, payload(2), 0) == MediaEnqueueResult::Enqueued);
+    CHECK(q.push(MediaKind::Video, payload(3), 0) == MediaEnqueueResult::VideoOverflowCleared);
+    CHECK(q.video_resync().active && q.video_resync().generation == 1);
+    // The overflow transition requests once; later dropped deltas in the same generation do not.
+    CHECK(due_for(1));
+    requests.mark_requested(1);
+    CHECK(!due_for(1));
+    Queue::Item item;
+    CHECK(q.pop(item) && item.resync_active && item.resync_generation == 1);
+    CHECK(video_resync_decision(true, 1, item.resync_active, item.resync_generation, false) ==
+          VideoResyncDecision::DropDelta);
+    CHECK(!due_for(1));
+
+    // A keyframe in the current generation clears resync and requests nothing.
+    CHECK(q.push(MediaKind::Video, payload(4), 0) == MediaEnqueueResult::Enqueued);
+    Queue::Item key;
+    CHECK(q.pop(key) && key.resync_generation == 1);
+    CHECK(video_resync_decision(true, 1, key.resync_active, key.resync_generation, true) ==
+          VideoResyncDecision::ClearResyncAndFeed);
+    CHECK(q.clear_video_resync(key.resync_generation));
+    CHECK(!q.video_resync().active);
+    CHECK(!due_for(1));
+
+    // A new overflow generation requests again even though generation 1 was already requested.
+    CHECK(q.push(MediaKind::Video, payload(5), 0) == MediaEnqueueResult::Enqueued);
+    CHECK(q.push(MediaKind::Video, payload(6), 0) == MediaEnqueueResult::Enqueued);
+    CHECK(q.push(MediaKind::Video, payload(7), 0) == MediaEnqueueResult::VideoOverflowCleared);
+    CHECK(q.video_resync().generation == 2);
+    CHECK(due_for(2));
+    requests.mark_requested(2);
+    CHECK(!due_for(2));
+
+    // Stale generations cannot request or clear the active generation.
+    CHECK(!due_for(1));
+    requests.mark_requested(1);
+    CHECK(requests.requested_generation() == 2);
+    CHECK(!q.clear_video_resync(1));
+    CHECK(q.video_resync().active && q.video_resync().generation == 2);
+    CHECK(video_resync_decision(q.video_resync().active, q.video_resync().generation, true, 1,
+                                false) == VideoResyncDecision::DropDelta);
+    CHECK(!due_for(1));
+
+    // An oversized frame starts a new generation and requests again.
+    CHECK(q.push(MediaKind::Video, payload(8, 1001), 0) ==
+          MediaEnqueueResult::VideoDroppedOversize);
+    CHECK(q.video_resync().active && q.video_resync().generation == 3);
+    CHECK(due_for(3));
+    requests.mark_requested(3);
+    CHECK(!due_for(3));
+    CHECK(!due_for(2));
+
+    // RateLimited/Deferred first attempts arm the existing background retry path.
+    xs::StreamKeyframeState state;
+    CHECK(state.finish_request(true, MediaJobDisposition::Process,
+                               KeyframeSendOutcome::RateLimited, true, 9, 9) ==
+          KeyframeRetryAction::Arm);
+    CHECK(state.armed());
+    CHECK(state.finish_request(true, MediaJobDisposition::Process,
+                               KeyframeSendOutcome::Deferred, true, 9, 9) ==
+          KeyframeRetryAction::Arm);
+    CHECK(state.armed());
+
+    // Pause clears resync and the old generation is no longer due; resume overflow requests anew.
+    q.set_paused(true);
+    q.set_paused(false);
+    CHECK(!q.video_resync().active);
+    CHECK(!due_for(3));
+    CHECK(q.push(MediaKind::Video, payload(9), 0) == MediaEnqueueResult::Enqueued);
+    CHECK(q.push(MediaKind::Video, payload(10), 0) == MediaEnqueueResult::Enqueued);
+    CHECK(q.push(MediaKind::Video, payload(11), 0) == MediaEnqueueResult::VideoOverflowCleared);
+    CHECK(q.video_resync().generation == 4);
+    CHECK(due_for(4));
+}
+
+void test_media_drop_accounting() {
+    MediaQueueLimits limits;
+    limits.video_max_items = 2;
+    limits.video_max_bytes = 1000;
+    limits.audio_max_items = 1;
+    limits.audio_max_bytes = 100;
+    Queue q(limits);
+    uint64_t overflows = 0, oversize = 0, audio_drops = 0;
+    auto note = [&](MediaEnqueueResult result) {
+        if (media_result_starts_video_resync(result)) {
+            if (result == MediaEnqueueResult::VideoOverflowCleared) overflows++;
+            else oversize++;
+        }
+        if (media_result_is_audio_drop(result)) audio_drops++;
+    };
+
+    CHECK(media_result_starts_video_resync(MediaEnqueueResult::VideoOverflowCleared));
+    CHECK(media_result_starts_video_resync(MediaEnqueueResult::VideoDroppedOversize));
+    CHECK(!media_result_starts_video_resync(MediaEnqueueResult::Enqueued));
+    CHECK(!media_result_starts_video_resync(MediaEnqueueResult::RejectedPaused));
+    CHECK(!media_result_starts_video_resync(MediaEnqueueResult::AudioDroppedOldest));
+    CHECK(!media_result_starts_video_resync(MediaEnqueueResult::AudioDroppedOversize));
+    CHECK(media_result_is_audio_drop(MediaEnqueueResult::AudioDroppedOldest));
+    CHECK(media_result_is_audio_drop(MediaEnqueueResult::AudioDroppedOversize));
+    CHECK(!media_result_is_audio_drop(MediaEnqueueResult::Enqueued));
+    CHECK(!media_result_is_audio_drop(MediaEnqueueResult::RejectedPaused));
+    CHECK(!media_result_is_audio_drop(MediaEnqueueResult::VideoOverflowCleared));
+    CHECK(!media_result_is_audio_drop(MediaEnqueueResult::VideoDroppedOversize));
+
+    note(q.push(MediaKind::Audio, payload(1), 0));
+    note(q.push(MediaKind::Audio, payload(2), 0));
+    note(q.push(MediaKind::Audio, payload(3, 101), 0));
+    CHECK(audio_drops == 2 && q.audio_items() == 1);
+    Queue::Item audio_item;
+    CHECK(q.pop(audio_item) && audio_item.kind == MediaKind::Audio && id_of(audio_item) == 2);
+
+    note(q.push(MediaKind::Video, payload(10), 0));
+    note(q.push(MediaKind::Video, payload(11), 0));
+    note(q.push(MediaKind::Video, payload(12), 0));
+    CHECK(overflows == 1 && oversize == 0);
+
+    uint64_t fed_frames = 0, fed_keyframes = 0, dropped = 0;
+    auto process = [&](bool key) {
+        Queue::Item item;
+        CHECK(q.pop(item));
+        const auto resync = q.video_resync();
+        const auto decision = video_resync_decision(resync.active, resync.generation,
+                                                    item.resync_active, item.resync_generation, key);
+        if (decision == VideoResyncDecision::DropDelta) {
+            dropped++;
+            return;
+        }
+        if (decision == VideoResyncDecision::ClearResyncAndFeed)
+            CHECK(q.clear_video_resync(item.resync_generation));
+        fed_frames++;
+        if (key) fed_keyframes++;
+    };
+    process(false);  // overflow generation delta: dropped, not fed
+    note(q.push(MediaKind::Video, payload(13), 0));
+    process(false);  // second delta in generation: dropped, not fed
+    note(q.push(MediaKind::Video, payload(14), 0));
+    process(true);   // current-generation keyframe clears resync and feeds
+    note(q.push(MediaKind::Video, payload(15), 0));
+    process(false);  // normal delta after resync cleared feeds
+    CHECK(dropped == 2 && fed_frames == 2 && fed_keyframes == 1);
+
+    note(q.push(MediaKind::Video, payload(16, 1001), 0));
+    CHECK(oversize == 1);
+    note(q.push(MediaKind::Video, payload(17), 0));
+    process(false);  // delta in the new oversize generation: dropped, not fed
+    CHECK(dropped == 3 && fed_frames == 2 && fed_keyframes == 1);
+    CHECK(overflows == 1 && oversize == 1 && audio_drops == 2);
 }
 
 void test_feed_epoch_and_keyframe_drain_policy() {
@@ -432,6 +593,8 @@ int main() {
     test_video_count_and_byte_overflow();
     test_audio_overflow_drops_oldest();
     test_resync_decision_and_generation_races();
+    test_resync_keyframe_request_transitions();
+    test_media_drop_accounting();
     test_feed_epoch_and_keyframe_drain_policy();
     test_resume_keyframe_lifecycle_policy();
     test_keyframe_state_transactions();

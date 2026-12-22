@@ -50,17 +50,18 @@ application::MediaEnqueueResult Stream::enqueue_media(application::MediaKind kin
         if (media_stopping_.load(std::memory_order_acquire))
             return application::MediaEnqueueResult::RejectedPaused;
         result = media_queue_.push(kind, std::move(data), rtp_ts);
-        if (kind == application::MediaKind::Video) {
-            if (result == application::MediaEnqueueResult::VideoOverflowCleared ||
-                result == application::MediaEnqueueResult::VideoDroppedOversize) {
-                media_video_drops_.fetch_add(1, std::memory_order_relaxed);
-                if (result == application::MediaEnqueueResult::VideoDroppedOversize) {
-                    media_keyframe_needed_ = true;
-                    media_keyframe_needed_epoch_ = media_queue_.epoch();
-                }
-            }
-        } else if (result == application::MediaEnqueueResult::AudioDroppedOldest ||
-                   result == application::MediaEnqueueResult::AudioDroppedOversize) {
+        if (kind == application::MediaKind::Video &&
+            application::media_result_starts_video_resync(result)) {
+            if (result == application::MediaEnqueueResult::VideoOverflowCleared)
+                media_video_overflows_.fetch_add(1, std::memory_order_relaxed);
+            else
+                media_video_oversize_.fetch_add(1, std::memory_order_relaxed);
+            const application::VideoResyncState resync = media_queue_.video_resync();
+            media_keyframe_needed_ = true;
+            media_keyframe_needed_epoch_ = media_queue_.epoch();
+            media_keyframe_needed_generation_ = resync.generation;
+        } else if (kind == application::MediaKind::Audio &&
+                   application::media_result_is_audio_drop(result)) {
             media_audio_drops_.fetch_add(1, std::memory_order_relaxed);
         }
     }
@@ -101,6 +102,7 @@ void Stream::media_loop() {
         bool has_job = false;
         bool request_key = false;
         uint64_t request_key_epoch = 0;
+        uint64_t request_key_generation = 0;
         {
             std::unique_lock<std::mutex> lock(media_mutex_);
             media_cv_.wait(lock, [this] {
@@ -113,10 +115,11 @@ void Stream::media_loop() {
                 media_keyframe_needed_ = false;
                 request_key = true;
                 request_key_epoch = media_keyframe_needed_epoch_;
+                request_key_generation = media_keyframe_needed_generation_;
             }
             if (!media_queue_.paused()) has_job = media_queue_.pop(job);
         }
-        if (request_key) request_keyframe_for_epoch(request_key_epoch);
+        if (request_key) request_keyframe_for_resync(request_key_epoch, request_key_generation);
         if (has_job) {
             process_media_job(std::move(job));
             log_media_drops_if_needed();
@@ -134,14 +137,11 @@ void Stream::process_media_job(MediaJob job) {
             drain_sink_keyframe_request(false);
         return;
     }
-    bool request_key = false;
-    if (job.kind == application::MediaKind::Video) request_key = process_video_frame(job);
+    if (job.kind == application::MediaKind::Video) process_video_frame(job);
     else process_audio_packet(job);
-    if (request_key) request_keyframe_for_epoch(job.epoch);
 }
 
-bool Stream::process_video_frame(const MediaJob &job) {
-    bool request_key = false;
+void Stream::process_video_frame(const MediaJob &job) {
     timed_debug_call(video_onframe_timing_, [&] {
         const auto frame_info = timed_debug_call(h264_inspect_timing_, [&] {
             return inspect_h264_access_unit(reinterpret_cast<const uint8_t *>(job.payload.data()),
@@ -161,9 +161,7 @@ bool Stream::process_video_frame(const MediaJob &job) {
                 const application::VideoResyncState resync = media_queue_.video_resync();
                 const auto decision = application::video_resync_decision(
                     resync.active, resync.generation, job.resync_active, job.resync_generation, key);
-                if (decision == application::VideoResyncDecision::DropDeltaAndRequestKeyframe) {
-                    request_key = true;
-                } else {
+                if (decision != application::VideoResyncDecision::DropDelta) {
                     if (decision == application::VideoResyncDecision::ClearResyncAndFeed)
                         (void)media_queue_.clear_video_resync(job.resync_generation);
                     feed = true;
@@ -179,7 +177,8 @@ bool Stream::process_video_frame(const MediaJob &job) {
         }
         if (!feed) {
             // Resync-dropped deltas are not counted as fed video frames or keyframes. The
-            // immediate resync keyframe request is pending, so only drain the sink flag.
+            // overflow/oversize transition already requested a keyframe, so only drain the sink
+            // flag to avoid arming a duplicate retry.
             media_resync_drops_.fetch_add(1, std::memory_order_relaxed);
             drain_sink_keyframe_request(true);
             if (cap_send_wanted_.load(std::memory_order_acquire) &&
@@ -221,7 +220,6 @@ bool Stream::process_video_frame(const MediaJob &job) {
             }
         }
     });
-    return request_key;
 }
 
 void Stream::process_audio_packet(const MediaJob &job) {
@@ -236,25 +234,31 @@ void Stream::process_audio_packet(const MediaJob &job) {
 }
 
 void Stream::log_media_drops_if_needed() {
-    const uint64_t video = media_video_drops_.load(std::memory_order_relaxed);
+    const uint64_t overflows = media_video_overflows_.load(std::memory_order_relaxed);
+    const uint64_t oversize = media_video_oversize_.load(std::memory_order_relaxed);
     const uint64_t audio = media_audio_drops_.load(std::memory_order_relaxed);
     const uint64_t resync = media_resync_drops_.load(std::memory_order_relaxed);
-    if (video == logged_media_video_drops_ && audio == logged_media_audio_drops_ &&
-        resync == logged_media_resync_drops_)
+    const uint64_t requests = media_resync_keyframe_requests_.load(std::memory_order_relaxed);
+    if (overflows == logged_media_video_overflows_ &&
+        oversize == logged_media_video_oversize_ && audio == logged_media_audio_drops_ &&
+        resync == logged_media_resync_drops_ &&
+        requests == logged_media_resync_keyframe_requests_)
         return;
     const int64_t now = steady_ms();
     if (last_media_drop_log_ms_ != 0 && now - last_media_drop_log_ms_ < 1000) return;
-    const uint64_t video_delta = video - logged_media_video_drops_;
-    const uint64_t audio_delta = audio - logged_media_audio_drops_;
-    const uint64_t resync_delta = resync - logged_media_resync_drops_;
     LOGW("stream",
-         "Media queue drops: %llu video overflow event(s), %llu audio overflow event(s), "
-         "%llu resync delta frame(s) dropped while awaiting keyframe",
-         (unsigned long long)video_delta, (unsigned long long)audio_delta,
-         (unsigned long long)resync_delta);
-    logged_media_video_drops_ = video;
+         "Media queue drops: %llu video overflow(s), %llu oversized video drop(s), "
+         "%llu audio drop(s), %llu resync delta frame(s) dropped, %llu resync keyframe request(s)",
+         (unsigned long long)(overflows - logged_media_video_overflows_),
+         (unsigned long long)(oversize - logged_media_video_oversize_),
+         (unsigned long long)(audio - logged_media_audio_drops_),
+         (unsigned long long)(resync - logged_media_resync_drops_),
+         (unsigned long long)(requests - logged_media_resync_keyframe_requests_));
+    logged_media_video_overflows_ = overflows;
+    logged_media_video_oversize_ = oversize;
     logged_media_audio_drops_ = audio;
     logged_media_resync_drops_ = resync;
+    logged_media_resync_keyframe_requests_ = requests;
     last_media_drop_log_ms_ = now;
 }
 
