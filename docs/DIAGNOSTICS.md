@@ -321,11 +321,25 @@ Behavior:
   must be signed in for Home scenarios; the app itself may refresh `conf/tokens.json` or
   rewrite `conf/settings.json` during launch, while the harness never deletes them.
 
-On the TCG Beanjar webOS 4.10.2 workbench, full-evidence fast runs (with checkpoint
-screenshots) measured about 79 s for `app-sweep` and 181 s for `--all`; screenshot capture,
-base64 transfer and BMP-to-PNG conversion dominate that time. Assertion-only `--fast` skips
-those transfers by default while keeping idle waits, state/log assertions and state/log
-checkpoint artifacts.
+Measured warm and cold stages on the TCG Beanjar webOS 4.10.2 workbench (guest Python 2.7,
+preview IPK `0.3.2-e2e-final-preview`, wall-clock and load-dependent):
+
+| Stage | Command (from `native-app/`) | Measured |
+|---|---|---|
+| Cold boot | `tools/containers.sh tv up` | ~78 s |
+| Preview install | `tools/e2e-beanjar.sh install --ipk <preview.ipk>` | ~13 s |
+| First fast run (enable debug, launch app, `app-sweep`) | `tools/e2e-beanjar.sh --fast --scenario app-sweep` | ~54 s |
+| Warm assertion-only `app-sweep` | `tools/e2e-beanjar.sh --fast --scenario app-sweep` | ~8 s (8.05 s) |
+| Warm assertion-only smoke | `tools/e2e-beanjar.sh smoke` | ~8 s |
+| Warm assertion-only all deterministic scenarios | `tools/e2e-beanjar.sh --fast --all` | ~14 s |
+| Teardown | `tools/containers.sh tv down` | ~38 s |
+
+For comparison, the same warm runs with full screenshot evidence (`--screenshots`) measured
+~79 s (78.86 s) for `app-sweep` and ~181 s (181.32 s) for `--all`; screenshot capture,
+base64 transfer and BMP-to-PNG conversion dominate that time and are skipped by the
+assertion-only default. TCG VM boot and cold app launch dominate cold runs; the warm
+assertion-only feedback loop is ~8 s for `app-sweep` and ~14 s for all six deterministic
+scenarios while keeping idle waits, state/log assertions and state/log checkpoint artifacts.
 
 Live cloud/BO6 matchmaking and game UI are external and cannot be a deterministic gate. The
 bundled `streaming-menu.json` scenario is marked live and opt-in; it is fixed-step,
