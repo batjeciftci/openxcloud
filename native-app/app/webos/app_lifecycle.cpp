@@ -723,7 +723,6 @@ bool App::handle_sdl_event(const SDL_Event &e) {
     clear_pointer_hover();
     if (last_input_pad_.exchange(false)) mark_ui_dirty();
     last_input_ps_ = false;
-    LOGI("input", "Key scancode %d", e.key.keysym.scancode);
     on_key(remote::classify(e.key));
     return true;
 }
@@ -936,7 +935,6 @@ void App::set_pad(uint16_t buttons) {
 void App::set_pad_locked(uint16_t buttons) {
     if (buttons == pad_buttons_) return;
     pad_buttons_ = buttons;
-    LOGD("input", "gamepad buttons 0x%04x", buttons);
     game_input_.set_remote_buttons(buttons);
 }
 

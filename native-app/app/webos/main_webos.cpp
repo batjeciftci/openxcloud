@@ -1,6 +1,7 @@
 // webOS TV composition root: owns ports/adapters, runs the SDL event/render loop and signs in.
 #include "app/webos/app_webos.hpp"
 
+#include <cstdarg>
 #include <dlfcn.h>
 #include <unistd.h>
 
@@ -14,21 +15,74 @@ using namespace xs::webos::app_detail;
 
 namespace {
 
-// Debug-only log sink: keeps stderr + on-screen ring behavior and mirrors sanitized records
-// into the local diagnostics bridge when it is enabled.
+// Debug-only log sink: queues raw records on the caller thread and mirrors them from one
+// background writer into the async posix log and the local diagnostics bridge.
 class DebugLogSink : public ports::LogPort {
 public:
-    explicit DebugLogSink(diagnostics::LocalDiagnostics *diag) : diag_(diag) {}
-    void log(ports::LogLevel level, const char *tag, const std::string &message) override {
-        posix_log().log(level, tag, message);
-        if (diag_) diag_->record_log(level, tag, message);
+    DebugLogSink(PosixLog &posix, diagnostics::LocalDiagnostics *diag)
+        : posix_(posix), diag_(diag),
+          queue_(log_detail::LogQueueLimits{},
+                 [this](const log_detail::LogRecord &record) { write_record(record); }) {
+        queue_.start();
     }
+    ~DebugLogSink() override {
+        if (ports::log_port() == this) ports::set_log_port(&posix_);
+        queue_.stop();
+    }
+    void log(ports::LogLevel level, const char *tag, const std::string &message) override {
+        queue_.log(level, tag, message);
+    }
+    void stop() { queue_.stop(); }
 
 private:
+    void write_record(const log_detail::LogRecord &record) {
+        posix_.log(record.level, record.tag.c_str(), record.message);
+        if (diag_) diag_->record_log(record.level, record.tag.c_str(), record.message);
+    }
+
+    PosixLog &posix_;
     diagnostics::LocalDiagnostics *diag_;
+    log_detail::AsyncLogQueue queue_;
 };
 
+constexpr int64_t kSs4sLogMinIntervalMs = 1000;
+
+// SS4S reports per-frame NDL feed failures while holding its NDL lock. Drop info/debug/verbose
+// and rate-limit warnings/errors on the caller before the bounded stack format + async enqueue.
+bool ss4s_log_allowed(SS4S_LogLevel level) {
+    size_t slot = 0;
+    if (level == SS4S_LogLevelWarn) {
+        slot = 1;
+    } else if (level != SS4S_LogLevelError && level != SS4S_LogLevelFatal) {
+        return false;
+    }
+    static std::atomic<int64_t> last_ms[2] = {
+        std::atomic<int64_t>{-kSs4sLogMinIntervalMs},
+        std::atomic<int64_t>{-kSs4sLogMinIntervalMs},
+    };
+    const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                               std::chrono::steady_clock::now().time_since_epoch())
+                               .count();
+    int64_t prev = last_ms[slot].load(std::memory_order_relaxed);
+    if (now_ms - prev < kSs4sLogMinIntervalMs) return false;
+    return last_ms[slot].compare_exchange_strong(prev, now_ms, std::memory_order_relaxed);
+}
+
 }  // namespace
+
+extern "C" void xcloud_ss4s_log(SS4S_LogLevel level, const char *tag, const char *fmt, ...) {
+    if (!fmt || !ss4s_log_allowed(level)) return;
+    ports::LogPort *port = ports::log_port();
+    if (!port) return;
+    char message[512];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(message, sizeof message, fmt, args);
+    va_end(args);
+    const ports::LogLevel mapped =
+        level == SS4S_LogLevelWarn ? ports::LogLevel::Warn : ports::LogLevel::Error;
+    port->log(mapped, tag ? tag : "ss4s", std::string(message));
+}
 
 int main(int argc, char *argv[]) {
     app_setup();
@@ -100,7 +154,7 @@ int main(int argc, char *argv[]) {
     }
     std::unique_ptr<DebugLogSink> debug_log;
     if (diagnostics) {
-        debug_log = std::make_unique<DebugLogSink>(diagnostics.get());
+        debug_log = std::make_unique<DebugLogSink>(posix_log(), diagnostics.get());
         ports::set_log_port(debug_log.get());
     } else {
         install_posix_log();
@@ -134,6 +188,7 @@ int main(int argc, char *argv[]) {
     auto [video_module, audio_module] = pick_output_modules();
     config.videoDriver = video_module.c_str();
     config.audioDriver = audio_module.c_str();
+    config.loggingFunction = xcloud_ss4s_log;
     if (SS4S_Init(argc, argv, &config) != 0) {
         LOGE("main", "SS4S_Init failed");
         return 1;
@@ -208,8 +263,13 @@ int main(int argc, char *argv[]) {
         }
         app.shutdown();
         app_ptr = nullptr;
+        // Swap to the process-lifetime async log first, then flush the debug writer before
+        // diagnostics teardown so no new caller can reach the debug sink while it shuts down.
+        if (debug_log) {
+            install_posix_log();
+            debug_log->stop();
+        }
         if (diagnostics) diagnostics->stop();
-        install_posix_log();
         screens::set_logo(nullptr);
         if (logo) SDL_DestroyTexture(logo);
     }
