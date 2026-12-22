@@ -5,6 +5,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -46,6 +48,33 @@ inline void remember_rejected_node(std::vector<RejectedNode> &rejected, const st
     }
     if (rejected.size() >= max_entries) rejected.erase(rejected.begin());
     rejected.push_back({path, identity});
+}
+
+inline void forget_rejected_node(std::vector<RejectedNode> &rejected, const std::string &path) {
+    for (size_t i = 0; i < rejected.size();) {
+        if (rejected[i].path == path)
+            rejected.erase(rejected.begin() + static_cast<std::ptrdiff_t>(i));
+        else
+            ++i;
+    }
+}
+
+// Returns claimed paths whose node disappeared or now refers to a different device node; the
+// caller queues Remove updates and erases the claims.
+template <typename IdentityLookup>
+inline std::vector<std::string> stale_claim_paths(const std::map<std::string, DeviceNodeIdentity> &claimed,
+                                                  const std::set<std::string> &present_paths,
+                                                  IdentityLookup identity_of) {
+    std::vector<std::string> stale;
+    for (const auto &claim : claimed) {
+        if (present_paths.find(claim.first) == present_paths.end()) {
+            stale.push_back(claim.first);
+            continue;
+        }
+        const DeviceNodeIdentity identity = identity_of(claim.first);
+        if (!identity.valid || !same_device_node(identity, claim.second)) stale.push_back(claim.first);
+    }
+    return stale;
 }
 
 }  // namespace xs::evdev
