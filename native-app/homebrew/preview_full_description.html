@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenXCloud Preview</title>
+</head>
+<body>
+  <p><img src="https://raw.githubusercontent.com/batjeciftci/openxcloud/main/native-app/tools/preview/icon_large.png" alt="OpenXCloud Preview" width="65" height="65"></p>
+  <h1>OpenXCloud Preview</h1>
+  <p><strong>Automated test channel.</strong> Preview builds come from the latest preview branch and install side by side with the stable OpenXCloud app under the separate app id <code>io.github.batjeciftci.openxcloud.preview</code>, with separate tokens and settings. They carry the PREVIEW ribbon and watermark, may be less stable than releases, and never require a new release version.</p>
+  <p>OpenXCloud is an open-source, non-commercial native cloud gaming and Remote Play client for LG webOS TVs, written in C++17 with no Chromium or browser runtime. It uses hardware video and audio, raw gamepad input, configurable bitrate caps and a floating picture-in-picture window.</p>
+  <p>The app supports Xbox Cloud Gaming and Remote Play on webOS 4.x ARMv7 through webOS 11.x. Its TV-first shell includes Home, Library search and multi-select filters, Consoles, Guide, Profile, Settings, controller support for up to four pads and localization in ten languages.</p>
+  <ul>
+    <li>Native C++17 client with NDL/SS4S hardware decoding and Opus audio</li>
+    <li>Open source under the MIT licence with a self-hostable Homebrew manifest</li>
+    <li>0% telemetry, no first-party backend and no external account service</li>
+  </ul>
+  <h2>What is new</h2>
+  <p>Preview builds include the latest changes as they land on the preview branch:</p>
+  <ul>
+    <li>Low-latency input is now the default: the app negotiates Xbox's newer V2 input transport, avoiding ordered-channel stalls and stale input when packets are lost.</li>
+    <li>Settings adds a Local co-op toggle (default Off). Off combines active controllers into Player 1 and shows a shared-Player-1 notice when two or more pads are connected; On uses separate controller slots. Changing it during a session shows a restart notice.</li>
+    <li>Smoother menus, dialogs and overlays: screens redraw only when something changes, rounded cards no longer stall when they first appear, and controller input wakes the UI immediately.</li>
+    <li>Auto bitrate now uses conservative native bandwidth feedback: profile ceilings (1080p60 up to 21 Mbit/s with Wi-Fi starting at 12, opt-in 1440p up to 30 Mbit/s with Wi-Fi starting at 15, legacy 720p30 15 Mbit/s Ethernet/unknown and 12 Mbit/s Wi-Fi), 1 s windows that lower 10% on sustained loss or 15% on delivery gaps and slowly recover after three clean windows, plus manual 3, 2 and 1 Mbit/s caps that act as a hard maximum with the floor clamped to the cap. Packet-loss recovery waits at most 180 ms.</li>
+    <li>Controller support is more accurate: Xbox 360/XInput receivers, generic Bluetooth/Android pads and Bluetooth Xbox/Elite controllers map sticks, triggers and face buttons correctly, and connected controllers appear on the Controllers screen.</li>
+    <li>Automatic update checks are now always on and notify only: Check for updates stays in Settings and an automatic check shows a toast once per available version. The app never downloads or installs updates.</li>
+    <li>Cloud playability is more accurate: console-only Game Pass titles now show as Unavailable instead of failing at session launch.</li>
+  </ul>
+  <p>OpenXCloud is an independent hobby and community project. It is not affiliated with, endorsed by or sponsored by Microsoft, Xbox, LG, webOS, Samsung or Tizen. All trademarks belong to their respective owners.</p>
+</body>
+</html>

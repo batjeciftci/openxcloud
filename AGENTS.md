@@ -30,7 +30,7 @@ Run from `native-app/` unless noted.
 | Fetch third-party sources | `tools/fetch-deps.sh` |
 | Build third-party deps (host / TV / both) | `tools/build-deps.sh host` / `webos` / `all` |
 | Cross-build IPK + Homebrew manifest | `tools/build-webos.sh "$(cat ../VERSION)"` |
-| Preview IPK with placeholder identity | `tools/build-webos.sh --preview "$(cat ../VERSION)"` |
+| Preview IPK with placeholder identity | `tools/build-webos.sh --preview` |
 | Install IPK over SSH (dev TV) | `tools/tv-install.sh dist/<app-id>_<version>_arm.ipk` |
 
 Cross-build requires the webOS buildroot toolchain (`arm-webos-linux-gnueabi_sdk-buildroot`,
@@ -62,8 +62,8 @@ device test unless you actually ran it.
   where the harness supports it. Do not run the full 1080p+720p `tools/render-ui-preview.sh`
   set or `tools/build-webos.sh` per tweak.
 - Integration gate: host tests, full deterministic UI previews at 1080p and 720p, then the
-  webOS cross-build once. Use `tools/build-webos.sh --preview <version>` for placeholder
-  identity/preview builds; release builds keep preview behavior off. Host fixture renders and
+  webOS cross-build once. Use `tools/build-webos.sh --preview [version]` for placeholder
+  identity/preview builds (default next patch after `VERSION` plus UTC preview suffix); release builds keep preview behavior off. Host fixture renders and
   preview builds are development checks only; published verification/reference captures follow
   `docs/DIAGNOSTICS.md` (live TV real catalog data with PII masked).
 - TV gate: real hardware only for NDL/SS4S video/audio, evdev/remote input, PiP/lifecycle
@@ -139,7 +139,8 @@ device test unless you actually ran it.
   matter. Never regress legacy webOS 4 while improving modern TVs.
 - Raw evdev gamepads only (`/dev/input/eventN`); never require `js0` or a fake
   `/proc/bus/input/devices`. Filter ghost/power-off pads and export the first physical pad
-  as gamepad 0.
+  as gamepad 0. Default Controller deadzone is Off (official raw stick axes); 4/8/15% radial
+  deadzone stays selectable in Settings.
 - `SDL_HINT_WEBOS_CLOUDGAME_ACTIVE` (`SDL_WEBOS_CLOUDGAME_ACTIVE`) is set only on webOS
   ≥ 8.3; never on webOS 4.
 - All visible UI strings go through `xs::i18n::tr("English source string")`; add
@@ -147,8 +148,8 @@ device test unless you actually ran it.
 - Respect theme tokens (contrast, focus ring, rounded cards, spacing). Every screen must be
   navigable with TV remote D-pad + controller D-pad/A/B; verify long translations and
   empty/loading/error states.
-- Branding must follow `brand/README.md` and `brand/PLATFORMS.md`: platform-neutral mark,
-  palette and tagline; no Xbox/Microsoft/LG/Samsung logos or names in identity assets.
+- Branding must follow `brand/README.md`: platform-neutral mark, palette and preview ribbon;
+  no Xbox/Microsoft/LG/Samsung logos or names in identity assets.
 
 ## Security and privacy
 
@@ -167,15 +168,21 @@ device test unless you actually ran it.
   `docs/DIAGNOSTICS.md`.
 - Never embed a GitHub token or credentials in the client. Future crash reporting must be
   opt-in and go through a proxy/GitHub App, not a client-side secret.
-- Update checking is notify-only: manual by default, opt-in automatic at most once per app
-  session after Home is idle with no active streaming/PiP session, and always disabled in preview
-  builds. Never self-download or self-install, never send tokens/account data/device IDs/query
-  secrets, fetch only the fixed Homebrew release manifest, and open only release page URLs
-  constructed from a validated version (never URLs supplied by remote JSON).
+- Update checking is notify-only in both channels: manual Check for updates plus an automatic
+  check (not disableable) at most once per app session after Home is idle with no active
+  streaming/PiP session. Release builds read the fixed release Homebrew manifest and select the
+  release package id; preview builds read the fixed preview-channel manifest and select the
+  preview package id. Never self-download or self-install, never send tokens/account data/device
+  IDs/query secrets, and open only the fixed channel page URL (release tag from a validated
+  version, or the fixed preview release page), never URLs supplied by remote JSON.
 - Report vulnerabilities privately per `SECURITY.md`.
 
 ## Versioning, releases and Homebrew
 
+- Branch model is Git Flow-lite: feature/fix PRs target `preview` (pushes publish the
+  Preview channel); tested changes are promoted `preview` -> `main`; `main` pushes run CI
+  only; releases are `vX.Y.Z` tags on `main`; merge `main` back into `preview` after
+  release bumps or hotfixes.
 - `VERSION`, `native-app/webos/app/appinfo.json` version, git tags (`vX.Y.Z`), IPK filename
   and Homebrew manifest `version` must agree (see `docs/SEMVER.md`). Maintainers manage
   version bumps, tags and releases; feature PRs do not bump versions.

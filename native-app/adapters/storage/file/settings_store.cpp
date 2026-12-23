@@ -34,21 +34,21 @@ void load_settings_text(const std::string &text, SettingsState &state) {
         if (loc == SettingsState::kLocaleCodes[i]) state.locale = i;
     state.hud = j.value("hud", false) ? 1 : 0;
     state.layout = std::clamp(j.value("controller_layout", 0), 0, 3);
-    state.deadzone = std::clamp(j.value("controller_deadzone", 1), 0, 3);
+    state.deadzone = std::clamp(j.value("controller_deadzone", 0), 0, 3);
     state.logs = j.value("logs", false) ? 1 : 0;
     std::string codec = j.value("video_codec", "auto");
     state.codec_profile = 0;
     for (int i = 0; i < 3; i++)
         if (codec == SettingsState::kCodecCodes[i]) state.codec_profile = i;
     state.prefer_ipv6 = j.value("prefer_ipv6", false) ? 1 : 0;
-    state.auto_update_check = j.value("auto_update_check", false) ? 1 : 0;
+    state.local_coop = j.value("local_coop", false) ? 1 : 0;
     state.region = j.value("cloud_region", "");
 }
 
 std::string save_settings_text(const SettingsState &state) {
     return json{{"max_kbps", SettingsState::kBitrates[std::clamp(state.bitrate, 0, SettingsState::kBitrateCount - 1)]},
                 {"audio_buffer_ms", SettingsState::kAudio[std::clamp(state.audio, 0, SettingsState::kAudioCount - 1)]},
-                {"resolution", SettingsState::kResolutionCodes[std::clamp(state.resolution, 0, 3)]},
+                {"resolution", SettingsState::kResolutionCodes[std::clamp(state.resolution, 0, SettingsState::kResolutionCount - 1)]},
                 {"fps", state.fps_mode == 1 ? "60" : state.fps_mode == 2 ? "30" : "auto"},
                 {"locale", SettingsState::kLocaleCodes[std::clamp(state.locale, 0, SettingsState::kLocaleCount - 1)]},
                 {"hud", state.hud != 0},
@@ -57,7 +57,7 @@ std::string save_settings_text(const SettingsState &state) {
                 {"logs", state.logs != 0},
                 {"video_codec", SettingsState::kCodecCodes[std::clamp(state.codec_profile, 0, 2)]},
                 {"prefer_ipv6", state.prefer_ipv6 != 0},
-                {"auto_update_check", state.auto_update_check != 0},
+                {"local_coop", state.local_coop != 0},
                 {"cloud_region", state.region}}
         .dump(2);
 }

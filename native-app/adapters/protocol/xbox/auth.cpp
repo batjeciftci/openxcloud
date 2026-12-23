@@ -164,10 +164,12 @@ void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
         json tok = t.json_body();
         if (t.ok()) {
             refresh_token_ = tok.value("refresh_token", "");
+            msa_access_ = tok.value("access_token", "");
+            msa_access_expires_ = msa_access_.empty() ? 0 : now() + tok.value("expires_in", 3600);
             if (tok.contains("id_token")) id_claims_ = jwt_claims(tok.value("id_token", ""));
             cloud_.clear();
             save();  // keep the sign-in even if a later Xbox step fails
-            fetch_cloud(tok.value("access_token", ""));
+            fetch_cloud(msa_access_);
             save();
             return;
         }
@@ -181,6 +183,13 @@ void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
 void Auth::sign_out() {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     refresh_token_.clear();
+    msa_access_.clear();
+    msa_access_expires_ = 0;
+    xbl_user_token_.clear();
+    xbl_user_token_expires_ = 0;
+    gssv_xsts_.clear();
+    gssv_xsts_expires_ = 0;
+    id_claims_ = json();
     cloud_.clear();
     regions_.clear();
     xhome_ = {};
@@ -190,6 +199,7 @@ void Auth::sign_out() {
 std::string Auth::refresh_msa() {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (refresh_token_.empty()) throw std::runtime_error("Not signed in");
+    if (!msa_access_.empty() && msa_access_expires_ > now() + 60) return msa_access_;
     auto r = http::post_form(kMsaToken, {{"client_id", client_id()},
                                          {"grant_type", "refresh_token"},
                                          {"refresh_token", refresh_token_},
@@ -203,12 +213,23 @@ std::string Auth::refresh_msa() {
     if (!r.ok()) fail("Token refresh", r);
     json tok = r.json_body();
     refresh_token_ = tok.value("refresh_token", refresh_token_);
+    msa_access_ = tok.value("access_token", "");
+    msa_access_expires_ = msa_access_.empty() ? 0 : now() + tok.value("expires_in", 3600);
     if (tok.contains("id_token")) id_claims_ = jwt_claims(tok.value("id_token", ""));
     save();
-    return tok.value("access_token", "");
+    return msa_access_;
+}
+
+double jwt_expiry(const std::string &token) {
+    json claims = jwt_claims(token);
+    if (!claims.is_object()) return 0;
+    auto exp = claims.find("exp");
+    return exp != claims.end() && exp->is_number() ? exp->get<double>() : 0;
 }
 
 std::string Auth::xbl_user_token(const std::string &msa_access_token) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!xbl_user_token_.empty() && xbl_user_token_expires_ > now() + 60) return xbl_user_token_;
     auto u = http::post_json("https://user.auth.xboxlive.com/user/authenticate",
                              {{"Properties", {{"AuthMethod", "RPS"},
                                               {"RpsTicket", "d=" + msa_access_token},
@@ -217,25 +238,37 @@ std::string Auth::xbl_user_token(const std::string &msa_access_token) {
                               {"TokenType", "JWT"}},
                              kXblHeaders);
     if (!u.ok()) fail("Xbox user auth", u);
-    return u.json_body().value("Token", "");
+    xbl_user_token_ = u.json_body().value("Token", "");
+    const double exp = jwt_expiry(xbl_user_token_);
+    xbl_user_token_expires_ = exp > 0 ? exp : 0;
+    return xbl_user_token_;
 }
 
 PlayerProfile Auth::profile() {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    std::unique_lock<std::recursive_mutex> lock(mutex_);
     std::string access = refresh_msa();
     std::string user = xbl_user_token(access);
-    fetch_cloud_with_user_token(user);  // same refresh serves the stream later
-    try {
-        fetch_xhome_with_user_token(user);
-    } catch (const std::exception &e) {
-        LOGW("auth", "xHome token unavailable: %s", e.what());
+    const bool need_cloud = cloud_.empty() || cloud_.front().expires < now() + 300;
+    const bool need_xhome = xhome_.gs_token.empty() || xhome_.expires < now() + 300;
+    if (need_cloud || need_xhome) {
+        const std::string xsts = gssv_xsts_token(user);  // one XSTS call serves cloud and xHome
+        if (need_cloud) fetch_cloud_with_xsts(xsts);
+        if (need_xhome) {
+            try {
+                fetch_xhome_with_xsts(xsts);
+            } catch (const std::exception &e) {
+                LOGW("auth", "xHome token unavailable: %s", e.what());
+            }
+        }
+        save();
     }
-    save();
 
     PlayerProfile p;
     if (id_claims_.is_object()) {
         p.real_name = id_claims_.value("name", "");
     }
+    // Token provisioning is complete; profile HTTP can run alongside catalog/consoles reads.
+    lock.unlock();
 
     // XSTS for Xbox Live services, then the profile settings.
     auto x = http::post_json("https://xsts.auth.xboxlive.com/xsts/authorize",
@@ -340,7 +373,9 @@ bool Auth::login_offering(const std::string &offering, const std::string &xsts_t
     return true;
 }
 
-void Auth::fetch_cloud_with_user_token(const std::string &user_token) {
+std::string Auth::gssv_xsts_token(const std::string &user_token) {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (!gssv_xsts_.empty() && gssv_xsts_expires_ > now() + 60) return gssv_xsts_;
     auto x = http::post_json("https://xsts.auth.xboxlive.com/xsts/authorize",
                              {{"Properties", {{"SandboxId", "RETAIL"},
                                               {"UserTokens", {user_token}}}},
@@ -348,8 +383,17 @@ void Auth::fetch_cloud_with_user_token(const std::string &user_token) {
                               {"TokenType", "JWT"}},
                              kXblHeaders);
     if (!x.ok()) fail("XSTS (gssv)", x);
-    std::string xsts = x.json_body().value("Token", "");
+    gssv_xsts_ = x.json_body().value("Token", "");
+    const double exp = jwt_expiry(gssv_xsts_);
+    gssv_xsts_expires_ = exp > 0 ? exp : 0;
+    return gssv_xsts_;
+}
 
+void Auth::fetch_cloud_with_user_token(const std::string &user_token) {
+    fetch_cloud_with_xsts(gssv_xsts_token(user_token));
+}
+
+void Auth::fetch_cloud_with_xsts(const std::string &xsts) {
     std::vector<CloudToken> tokens;
     std::string last_err;
     for (const char *offering : kOfferings) {
@@ -385,14 +429,12 @@ void Auth::fetch_xhome(const std::string &msa_access_token) {
 }
 
 void Auth::fetch_xhome_with_user_token(const std::string &user_token) {
-    auto x = http::post_json("https://xsts.auth.xboxlive.com/xsts/authorize",
-                             {{"Properties", {{"SandboxId", "RETAIL"}, {"UserTokens", {user_token}}}},
-                              {"RelyingParty", "http://gssv.xboxlive.com/"},
-                              {"TokenType", "JWT"}},
-                             kXblHeaders);
-    if (!x.ok()) fail("XSTS (xhome)", x);
+    fetch_xhome_with_xsts(gssv_xsts_token(user_token));
+}
+
+void Auth::fetch_xhome_with_xsts(const std::string &xsts) {
     auto h = http::post_json("https://xhome.gssv-play-prod.xboxlive.com/v2/login/user",
-                             {{"token", x.json_body().value("Token", "")}, {"offeringId", "xhome"}},
+                             {{"token", xsts}, {"offeringId", "xhome"}},
                              {{"x-gssv-client", "XboxComBrowser"}, {"Cache-Control", "no-store"}});
     if (!h.ok()) fail("xHome login", h);
     json xh = h.json_body();
@@ -601,6 +643,8 @@ Result<AuthSession> XboxAuthClient::restore_session() {
 Result<PlayerProfile> XboxAuthClient::profile() {
     try {
         return auth_.profile();
+    } catch (const Auth::SignInRejected &) {
+        return Result<PlayerProfile>::failure({"rejected", "auth.rejected"});
     } catch (const std::exception &) {
         return Result<PlayerProfile>::failure({"profile", "profile.failed"});
     }

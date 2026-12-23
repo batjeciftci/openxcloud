@@ -410,7 +410,7 @@ std::string json_state(const ports::DiagnosticState &s) {
         st += join_field("codec_profile", std::to_string(s.settings.codec_profile), f);
         st += join_field("codec_label", json_quote(s.settings.codec_label), f);
         st += join_field("prefer_ipv6", std::to_string(s.settings.prefer_ipv6), f);
-        st += join_field("auto_update_check", std::to_string(s.settings.auto_update_check), f);
+        st += join_field("local_coop", std::to_string(s.settings.local_coop), f);
         st += join_field("region", json_quote(s.settings.region), f);
         st += "}";
         out += join_field("settings", st, first);
@@ -454,6 +454,13 @@ std::string json_state(const ports::DiagnosticState &s) {
         stats += join_field("video_bytes", std::to_string(s.stream.video_bytes), sf);
         stats += join_field("keyframes", std::to_string(s.stream.keyframes), sf);
         stats += join_field("audio_packets", std::to_string(s.stream.audio_packets), sf);
+        stats += join_field("video_queue_overflows", std::to_string(s.stream.video_queue_overflows), sf);
+        stats += join_field("video_queue_oversize", std::to_string(s.stream.video_queue_oversize), sf);
+        stats += join_field("audio_queue_drops", std::to_string(s.stream.audio_queue_drops), sf);
+        stats += join_field("resync_dropped_frames", std::to_string(s.stream.resync_dropped_frames), sf);
+        stats += join_field("resync_keyframe_requests", std::to_string(s.stream.resync_keyframe_requests), sf);
+        stats += join_field("resync_keyframe_request_attempts",
+                            std::to_string(s.stream.resync_keyframe_request_attempts), sf);
         stats += join_field("decoded_frames", std::to_string(s.stream.decoded_frames), sf);
         stats += join_field("decode_errors", std::to_string(s.stream.decode_errors), sf);
         stats += join_field("audio_dropped_samples", std::to_string(s.stream.audio_dropped_samples), sf);
@@ -480,6 +487,13 @@ std::string json_state(const ports::DiagnosticState &s) {
         input += join_field("capabilities", caps, f);
         input += join_field("physical_gamepad", json_bool(s.input.physical_gamepad), f);
         input += join_field("pad_name", json_quote(s.input.pad_name), f);
+        input += join_field("transport", json_quote(s.input.transport), f);
+        input += join_field("aggregation", json_quote(s.input.aggregation), f);
+        input += join_field("physical_pads", std::to_string(s.input.physical_pads), f);
+        input += join_field("local_coop", json_bool(s.input.local_coop), f);
+        input += join_field("local_coop_requested", json_bool(s.input.local_coop_requested), f);
+        input += join_field("local_coop_effective", json_bool(s.input.local_coop_effective), f);
+        input += join_field("fallback_reason", json_quote(s.input.fallback_reason), f);
         input += join_field("pointer_active", json_bool(s.input.pointer_active), f);
         input += join_field("pointer_visible", json_bool(s.input.pointer_visible), f);
         input += join_field("pointer_x", std::to_string(s.input.pointer_x), f);

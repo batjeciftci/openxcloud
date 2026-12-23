@@ -1,16 +1,25 @@
 // Host tests for pure application/domain behavior and deterministic fake ports.
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "adapters/fake/fake_ports.hpp"
 #include "adapters/ui/sdl/i18n.hpp"
+#include "app/webos/background_write_gate.hpp"
 #include "core/application/art_lookahead.hpp"
+#include "core/application/background_policy.hpp"
 #include "core/application/catalog_use_case.hpp"
+#include "core/application/connected_controllers.hpp"
+#include "core/application/control_bootstrap.hpp"
+#include "core/application/controller_input.hpp"
+#include "core/application/frame_policy.hpp"
 #include "core/application/media_policy.hpp"
+#include "core/application/runtime_events.hpp"
 #include "core/application/navigation.hpp"
 #include "core/domain/console.hpp"
 #include "core/application/preview_identity.hpp"
@@ -18,6 +27,7 @@
 #include "core/application/settings.hpp"
 #include "core/application/shell_focus.hpp"
 #include "core/application/sign_in_use_case.hpp"
+#include "core/application/stream_profile.hpp"
 #include "core/application/text_wrap.hpp"
 #include "core/domain/input.hpp"
 
@@ -129,6 +139,14 @@ static void test_catalog_use_case_with_fake() {
     auto found = use_case.query(*loaded, q);
     CHECK_EQ(found.size(), 1u);
     CHECK_EQ(found[0].id, std::string("G1"));
+
+    auto home_loaded = use_case.load_home(10);
+    CHECK(home_loaded.ok());
+    CHECK_EQ(home_loaded->size(), 3u);
+    for (const auto &g : *home_loaded) {
+        if (g.id == "G2") CHECK_EQ(g.recent_rank, 0);
+        if (g.id == "G1") CHECK_EQ(g.recent_rank, 1);
+    }
 }
 
 static void test_filter_games_rebuilds_when_names_arrive() {
@@ -325,6 +343,18 @@ static void test_sign_in_and_session_use_cases() {
     sign_in.sign_out();
     CHECK(!sign_in.signed_in());
     CHECK(!auth.has_session());
+
+    fake::AuthPort restored_auth;
+    restored_auth.signed_in = true;
+    restored_auth.user = {"Tag#1", "Tag", "Real", "pic"};
+    application::SignInUseCase restore_use_case(restored_auth);
+    auto session = restore_use_case.restore_session();
+    CHECK(session.ok());
+    CHECK(restore_use_case.signed_in());
+    auto refreshed = restore_use_case.refresh_profile();
+    CHECK(refreshed.ok());
+    CHECK_EQ(restore_use_case.profile().gamertag, std::string("Tag#1"));
+    restore_use_case.sign_out();
 
     fake::SessionPort sessions;
     fake::SignalingPort signaling;
@@ -605,21 +635,6 @@ static void test_session_use_case_lifecycle() {
     CHECK(events == (std::vector<std::string>{"session.start_cloud:G4"}));
 }
 
-static void test_gamepad_stream_report_policy() {
-    GamepadState pads[4]{};
-    pads[0] = gamepad_from_buttons(GamepadButton::kA | GamepadButton::kUp);
-    pads[0].lx = 1234;
-    pads[0].rt = 65535;
-    pads[1].ly = -500;
-    GamepadState out[4]{};
-    out[2].buttons = GamepadButton::kB;
-    CHECK_EQ(application::gamepad_stream_report(pads, 0x3, false, out), uint8_t(0x3));
-    for (int i = 0; i < 4; i++)
-        CHECK(!out[i].buttons && !out[i].lx && !out[i].ly && !out[i].rx && !out[i].ry && !out[i].lt && !out[i].rt);
-    CHECK_EQ(application::gamepad_stream_report(pads, 0x3, true, out), uint8_t(0x3));
-    for (int i = 0; i < 4; i++) CHECK(gamepad_equal(out[i], pads[i]));
-}
-
 static void test_paused_pip_and_audio_fallback_policy() {
     CHECK(!application::keyframe_request_allowed(true));
     CHECK(application::keyframe_request_allowed(false));
@@ -651,6 +666,26 @@ static void test_localization_selector_and_fallback() {
             CHECK(std::strcmp(i18n::tr("Clear"), "Clear") != 0);
             CHECK(std::strcmp(i18n::tr("Space"), "Space") != 0);
             CHECK(std::strcmp(i18n::tr("Del"), "Del") != 0);
+            CHECK(std::strcmp(i18n::tr("Local co-op"), "Local co-op") != 0);
+            const char *coop_share =
+                "Controllers share Player 1 because Local co-op is off. Turn on Local co-op in Settings and restart "
+                "the session for separate players.";
+            CHECK(std::strcmp(i18n::tr(coop_share), coop_share) != 0);
+            const char *coop_restart =
+                "Local co-op changed. Restart the session to apply the new input mode.";
+            CHECK(std::strcmp(i18n::tr(coop_restart), coop_restart) != 0);
+            const char *coop_unavailable =
+                "Local co-op is unavailable because this service only offers V2 input. Controllers share Player 1 "
+                "for this session; restart when legacy input is available.";
+            CHECK(std::strcmp(i18n::tr(coop_unavailable), coop_unavailable) != 0);
+            CHECK(std::strcmp(i18n::tr("Restart the session to apply Local co-op."),
+                              "Restart the session to apply Local co-op.") != 0);
+            CHECK(std::strcmp(i18n::tr("Local co-op applies on the next session."),
+                              "Local co-op applies on the next session.") != 0);
+            const char *coop_help =
+                "Off shares Player 1 across controllers over low-latency V2 input. On gives each controller its own "
+                "slot on ordered legacy input. Applies on the next session.";
+            CHECK(std::strcmp(i18n::tr(coop_help), coop_help) != 0);
         }
     }
     struct CategoryExpectation {
@@ -866,6 +901,150 @@ static void test_text_wrap_edge_cases() {
     CHECK_EQ(wrapped_text_height(3, 26, 3), 84);
 }
 
+static void test_connected_controllers_merge() {
+    using application::merge_connected_controllers;
+    auto merged = merge_connected_controllers(
+        {"Xbox Wireless Controller"},
+        {"xbox wireless controller", "DualSense Wireless Controller", "DUALSENSE WIRELESS CONTROLLER", ""});
+    CHECK_EQ(merged.size(), 2u);
+    CHECK_EQ(merged[0], std::string("Xbox Wireless Controller"));
+    CHECK_EQ(merged[1], std::string("DualSense Wireless Controller"));
+
+    auto bt_only = merge_connected_controllers({}, {"DualSense Wireless Controller", "DualSense Wireless Controller"});
+    CHECK_EQ(bt_only.size(), 1u);
+    CHECK_EQ(bt_only[0], std::string("DualSense Wireless Controller"));
+
+    auto evdev_only = merge_connected_controllers({"8BitDo Pro 2", "8bitdo pro 2"}, {});
+    CHECK_EQ(evdev_only.size(), 1u);
+    CHECK_EQ(evdev_only[0], std::string("8BitDo Pro 2"));
+
+    auto none = merge_connected_controllers({}, {});
+    CHECK(none.empty());
+}
+
+static void test_settings_resolution_and_stream_profiles() {
+    SettingsState s;
+    CHECK_EQ(s.local_coop, 0);  // default Off: V2 single-player aggregation
+    CHECK_EQ(SettingsState::kResolutionCount, 5);
+    CHECK_EQ(std::string(SettingsState::kResolutionCodes[4]), std::string("1440p"));
+    CHECK_EQ(s.effective_resolution(true), 0);
+    s.resolution = 4;
+    CHECK_EQ(s.effective_resolution(true), 4);
+    CHECK_EQ(s.effective_resolution(false), 2);
+    CHECK(s.effective_1440p(true));
+    CHECK(!s.effective_1440p(false));
+    CHECK_EQ(std::string(s.resolution_alias()), std::string("1440"));
+
+    // Existing Auto/720p/1080p/1080p HQ profiles stay byte-for-byte equivalent.
+    application::StreamProfile p = application::stream_profile_for(false, false, 0);
+    CHECK_EQ(std::string(p.os_name), std::string("android"));
+    CHECK_EQ(p.width, 1280);
+    CHECK_EQ(p.height, 720);
+    CHECK(!p.modern_web);
+    p = application::stream_profile_for(true, false, 0);
+    CHECK_EQ(std::string(p.os_name), std::string("windows"));
+    CHECK_EQ(p.width, 1920);
+    CHECK_EQ(p.height, 1080);
+    CHECK(!p.modern_web);
+    p = application::stream_profile_for(true, false, 1);
+    CHECK_EQ(std::string(p.os_name), std::string("android"));
+    CHECK_EQ(p.width, 1280);
+    CHECK_EQ(p.height, 720);
+    p = application::stream_profile_for(true, false, 2);
+    CHECK_EQ(std::string(p.os_name), std::string("windows"));
+    CHECK_EQ(p.width, 1920);
+    CHECK_EQ(p.height, 1080);
+    p = application::stream_profile_for(true, false, 3);
+    CHECK_EQ(std::string(p.os_name), std::string("tizen"));
+    CHECK_EQ(p.width, 1920);
+    CHECK_EQ(p.height, 1080);
+    CHECK(!p.modern_web);
+    CHECK_EQ(std::string(p.resolution_alias), std::string(""));
+
+    // Console profiles follow the existing HD suppression rules.
+    p = application::stream_profile_for(false, true, 2);
+    CHECK_EQ(std::string(p.os_name), std::string("android"));
+    CHECK_EQ(p.width, 1280);
+    CHECK_EQ(p.height, 720);
+    p = application::stream_profile_for(true, true, 3);
+    CHECK_EQ(std::string(p.os_name), std::string("tizen"));
+    CHECK_EQ(p.width, 1920);
+    CHECK_EQ(p.height, 1080);
+
+    // 1440p uses the modern web profile only when the platform supports 2560x1440.
+    p = application::stream_profile_for(true, false, 4, true);
+    CHECK_EQ(std::string(p.os_name), std::string("macOS"));
+    CHECK_EQ(p.width, 2560);
+    CHECK_EQ(p.height, 1440);
+    CHECK(p.modern_web);
+    CHECK_EQ(std::string(p.resolution_alias), std::string("1440"));
+    p = application::stream_profile_for(true, true, 4, true);
+    CHECK_EQ(std::string(p.os_name), std::string("macOS"));
+    CHECK_EQ(p.width, 2560);
+    CHECK_EQ(p.height, 1440);
+    CHECK(p.modern_web);
+
+    p = application::stream_profile_for(true, false, 4, false);
+    CHECK_EQ(std::string(p.os_name), std::string("windows"));
+    CHECK_EQ(p.width, 1920);
+    CHECK_EQ(p.height, 1080);
+    CHECK(!p.modern_web);
+    CHECK_EQ(std::string(p.resolution_alias), std::string(""));
+    p = application::stream_profile_for(false, false, 4, true);
+    CHECK_EQ(std::string(p.os_name), std::string("windows"));
+    CHECK_EQ(p.width, 1920);
+    CHECK_EQ(p.height, 1080);
+    CHECK(!p.modern_web);
+    p = application::stream_profile_for(false, true, 4, true);
+    CHECK_EQ(std::string(p.os_name), std::string("android"));
+    CHECK_EQ(p.width, 1280);
+    CHECK_EQ(p.height, 720);
+    CHECK(!p.modern_web);
+
+    // 1440p is a modern-only option; legacy cycle never lands on index 4.
+    s.resolution = 4;
+    CHECK_EQ(s.cycle_resolution(1, true), 0);
+    CHECK_EQ(s.cycle_resolution(-1, true), 3);
+    CHECK_EQ(s.cycle_resolution(1, false), 3);
+    CHECK_EQ(s.cycle_resolution(-1, false), 1);
+    s.resolution = 3;
+    CHECK_EQ(s.cycle_resolution(1, false), 0);
+    CHECK_EQ(s.cycle_resolution(-1, false), 2);
+    s.resolution = 0;
+    CHECK_EQ(s.cycle_resolution(-1, false), 3);
+}
+
+static void test_control_bootstrap_ordering() {
+    application::ControlBootstrapState b;
+    CHECK(!b.should_send_resolution());
+    CHECK(b.should_send_authorization());
+    b.configure(true);
+    CHECK(b.should_send_resolution());
+    CHECK(!b.should_send_authorization());
+    b.mark_authorization_sent();
+    CHECK(!b.should_send_authorization());
+    CHECK(b.should_send_resolution());
+    b.mark_resolution_sent();
+    CHECK(!b.should_send_resolution());
+    CHECK(b.should_send_authorization());
+    b.mark_resolution_sent();
+    b.mark_authorization_sent();
+    CHECK(!b.should_send_resolution());
+    CHECK(!b.should_send_authorization());
+
+    // Reopening the control channel must resend both in the same order.
+    b.channel_closed();
+    CHECK(b.should_send_resolution());
+    CHECK(!b.should_send_authorization());
+    b.configure(false);
+    CHECK(!b.should_send_resolution());
+    CHECK(b.should_send_authorization());
+    b.mark_resolution_sent();
+    CHECK(!b.should_send_resolution());
+    b.mark_authorization_sent();
+    CHECK(!b.should_send_authorization());
+}
+
 static void test_preview_identity() {
     PlayerProfile profile;
     profile.gamertag = "RealPlayer";
@@ -910,8 +1089,363 @@ static void test_preview_identity() {
     CHECK(single.status == ConsoleStatus::Standby);
 }
 
+static void test_frame_wait_policy() {
+    using application::FrameWaitInputs;
+    using application::frame_wait_ms;
+    FrameWaitInputs in;
+    // Static shell screen: 10 Hz housekeeping.
+    CHECK_EQ(frame_wait_ms(in), 100);
+    // Dirty input/state renders immediately; backgrounded stays low-rate.
+    in.dirty = true;
+    CHECK_EQ(frame_wait_ms(in), 0);
+    in.backgrounded = true;
+    CHECK_EQ(frame_wait_ms(in), 100);
+    in = FrameWaitInputs{};
+    // Pure gameplay with the shell closed is event-driven: no periodic shell wake even with a
+    // physical controller present during gameplay.
+    in.streaming = true;
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitDormantMs);
+    in.controller_present = true;
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitDormantMs);
+    // Game-critical synthetic remote release still wakes at its 150 ms deadline.
+    in.release_remaining_ms = 150;
+    CHECK_EQ(frame_wait_ms(in), 150);
+    in.release_remaining_ms = 0;
+    CHECK_EQ(frame_wait_ms(in), 1);
+    in.release_remaining_ms = -1;
+    // Guide hold / hint deadlines clamp dormant play only when supplied.
+    in.guide_remaining_ms = 649;
+    CHECK_EQ(frame_wait_ms(in), 649);
+    in.guide_remaining_ms = -1;
+    in.stream_hint_remaining_ms = 5;
+    CHECK_EQ(frame_wait_ms(in), 5);
+    in = FrameWaitInputs{};
+    // Stream menu is shell input capture; without a controller it is event-driven (no timer),
+    // while a present controller bounds wake latency to 8 ms.
+    in.streaming = true;
+    in.shell_active = true;
+    in.stream_menu_open = true;
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitDormantMs);
+    in.controller_present = true;
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitControllerWakeMs);
+    in.animating = true;
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitControllerWakeMs);
+    in = FrameWaitInputs{};
+    // Visible stream overlays clamp to their explicit deadlines; gameplay input never polls.
+    in.streaming = true;
+    in.shell_active = true;
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitDormantMs);
+    in.controller_present = true;
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitDormantMs);
+    in.hud_remaining_ms = 400;
+    CHECK_EQ(frame_wait_ms(in), 400);
+    in.hud_remaining_ms = 120;
+    CHECK_EQ(frame_wait_ms(in), 120);
+    in.hud_remaining_ms = -1;
+    in.logs_remaining_ms = 200;
+    CHECK_EQ(frame_wait_ms(in), 200);
+    in.logs_remaining_ms = 0;
+    CHECK_EQ(frame_wait_ms(in), 1);
+    in.logs_remaining_ms = -1;
+    in.idle_warning_remaining_ms = application::kFrameWaitStreamMs;
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitStreamMs);
+    in = FrameWaitInputs{};
+    // Shell screens including paused/live PiP browsing are demand-driven (100 ms), not 16 ms,
+    // unless an animation or visible overlay deadline asks for it.
+    in.session_overlay = true;
+    CHECK_EQ(frame_wait_ms(in), 100);
+    in.controller_present = true;
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitControllerWakeMs);
+    in.controller_present = false;
+    in.animating = true;
+    CHECK_EQ(frame_wait_ms(in), 16);
+    in.animating = false;
+    // Queued controller/virtual input drains immediately.
+    in.pending_input = true;
+    CHECK_EQ(frame_wait_ms(in), 0);
+    in.pending_input = false;
+    in.backgrounded = true;
+    in.pending_input = true;
+    CHECK_EQ(frame_wait_ms(in), 100);
+    // Visible toast deadline shortens the wait, never below 1 ms.
+    in = FrameWaitInputs{};
+    in.toast_remaining_ms = 30;
+    CHECK_EQ(frame_wait_ms(in), 30);
+    in.toast_remaining_ms = 5000;
+    CHECK_EQ(frame_wait_ms(in), 100);
+    in.toast_remaining_ms = 0;
+    CHECK_EQ(frame_wait_ms(in), 1);
+    in.animating = true;
+    in.toast_remaining_ms = 5;
+    CHECK_EQ(frame_wait_ms(in), 5);
+    in = FrameWaitInputs{};
+    in.release_remaining_ms = 100;
+    CHECK_EQ(frame_wait_ms(in), 100);
+    in.streaming = true;
+    in.shell_active = true;
+    in.release_remaining_ms = 100;
+    CHECK_EQ(frame_wait_ms(in), 100);
+    in.release_remaining_ms = 7;
+    CHECK_EQ(frame_wait_ms(in), 7);
+    in = FrameWaitInputs{};
+    in.streaming = true;
+    in.shell_active = true;
+    in.toast_remaining_ms = 20;
+    CHECK_EQ(frame_wait_ms(in), 20);
+    in.dirty = true;
+    CHECK_EQ(frame_wait_ms(in), 0);
+}
+
+static void test_frame_turn_quit_ordering() {
+    using application::service_frame_turn;
+    struct Trace {
+        int drains = 0;
+        int frames = 0;
+        bool quit = false;
+    };
+    // Already quitting: neither queued input nor the frame runs.
+    Trace trace{};
+    trace.quit = true;
+    CHECK(!service_frame_turn([&] { return trace.quit; }, [&] { trace.drains++; },
+                              [&] { trace.frames++; return true; }));
+    CHECK_EQ(trace.drains, 0);
+    CHECK_EQ(trace.frames, 0);
+    // Controller UI action confirming Quit app during drain ends the turn before frame work
+    // and the next dormant stream wait.
+    trace = Trace{};
+    CHECK(!service_frame_turn([&] { return trace.quit; },
+                              [&] {
+                                  trace.drains++;
+                                  trace.quit = true;
+                              },
+                              [&] { trace.frames++; return true; }));
+    CHECK_EQ(trace.drains, 1);
+    CHECK_EQ(trace.frames, 0);
+    // Drawing or frame servicing can set quit even while reporting keep-running.
+    trace = Trace{};
+    CHECK(!service_frame_turn([&] { return trace.quit; }, [&] { trace.drains++; },
+                              [&] {
+                                  trace.frames++;
+                                  trace.quit = true;
+                                  return true;
+                              }));
+    CHECK_EQ(trace.drains, 1);
+    CHECK_EQ(trace.frames, 1);
+    // Normal turns continue, and a frame that stops the loop still returns false.
+    trace = Trace{};
+    CHECK(service_frame_turn([&] { return trace.quit; }, [&] { trace.drains++; },
+                             [&] { trace.frames++; return true; }));
+    CHECK_EQ(trace.drains, 1);
+    CHECK_EQ(trace.frames, 1);
+    trace = Trace{};
+    CHECK(!service_frame_turn([&] { return trace.quit; }, [&] { trace.drains++; },
+                              [&] { trace.frames++; return false; }));
+    CHECK_EQ(trace.drains, 1);
+    CHECK_EQ(trace.frames, 1);
+}
+
+static void test_runtime_events_and_shell_dormancy() {
+    using application::ShellEvent;
+    using application::has_shell_event;
+    using application::merge_shell_events;
+    using application::shell_event_bit;
+    using application::StreamShellOverlayState;
+    using application::stream_shell_active;
+    using application::take_shell_events;
+    // Distinct typed event bits cross the game -> shell mailbox and coalesce without loss.
+    CHECK(shell_event_bit(ShellEvent::SessionEvent) != shell_event_bit(ShellEvent::ShellOpenRequest));
+    CHECK(shell_event_bit(ShellEvent::ShellOpenRequest) != shell_event_bit(ShellEvent::CoopEvent));
+    CHECK(shell_event_bit(ShellEvent::CoopEvent) != shell_event_bit(ShellEvent::StreamStarted));
+    uint32_t pending = 0;
+    CHECK(!has_shell_event(pending, ShellEvent::SessionEvent));
+    pending = merge_shell_events(pending, ShellEvent::SessionEvent);
+    pending = merge_shell_events(pending, ShellEvent::CoopEvent);
+    pending = merge_shell_events(pending, ShellEvent::CoopEvent);
+    CHECK(has_shell_event(pending, ShellEvent::SessionEvent));
+    CHECK(has_shell_event(pending, ShellEvent::CoopEvent));
+    CHECK(!has_shell_event(pending, ShellEvent::ShellOpenRequest));
+    const uint32_t taken = take_shell_events(pending);
+    CHECK_EQ(pending, uint32_t(0));
+    CHECK(has_shell_event(taken, ShellEvent::SessionEvent));
+    CHECK(has_shell_event(taken, ShellEvent::CoopEvent));
+    // Idle transparent gameplay with no events/overlays leaves the shell fully dormant.
+    StreamShellOverlayState state;
+    CHECK(!stream_shell_active(state));
+    state.shell_events_pending = true;
+    CHECK(stream_shell_active(state));
+    state = StreamShellOverlayState{};
+    state.menu_open = true;
+    CHECK(stream_shell_active(state));
+    state = StreamShellOverlayState{};
+    state.stream_confirm = true;
+    CHECK(stream_shell_active(state));
+    state = StreamShellOverlayState{};
+    state.hud = true;
+    CHECK(stream_shell_active(state));
+    state = StreamShellOverlayState{};
+    state.logs = true;
+    CHECK(stream_shell_active(state));
+    state = StreamShellOverlayState{};
+    state.idle_warning = true;
+    CHECK(stream_shell_active(state));
+    state = StreamShellOverlayState{};
+    state.hint_active = true;
+    CHECK(stream_shell_active(state));
+    state = StreamShellOverlayState{};
+    state.toasts = true;
+    CHECK(stream_shell_active(state));
+    state = StreamShellOverlayState{};
+    state.pending_screenshot = true;
+    CHECK(stream_shell_active(state));
+    state = StreamShellOverlayState{};
+    state.dirty = true;
+    CHECK(stream_shell_active(state));
+    state = StreamShellOverlayState{};
+    state.drew_transparent = false;
+    CHECK(stream_shell_active(state));
+}
+
+static void test_guide_hold_detector() {
+    using application::GuideHoldDetector;
+    GuideHoldDetector d;
+    int64_t t = 10000;
+    CHECK(!d.update(0, t));
+    CHECK_EQ(d.next_deadline_ms(), int64_t(-1));
+    // Short press and release never fires.
+    CHECK(!d.update(1, t));
+    CHECK_EQ(d.next_deadline_ms(), t + GuideHoldDetector::kHoldMs);
+    CHECK(!d.update(1, t + 649));
+    CHECK_EQ(d.next_deadline_ms(), t + 650);
+    CHECK(!d.update(0, t + 660));
+    CHECK_EQ(d.next_deadline_ms(), int64_t(-1));
+    // Exactly at the threshold fires once, then stays latched until release.
+    CHECK(!d.update(1, t + 1000));
+    CHECK_EQ(d.next_deadline_ms(), t + 1650);
+    CHECK(!d.update(1, t + 1649));
+    CHECK(d.update(1, t + 1650));
+    CHECK_EQ(d.next_deadline_ms(), int64_t(-1));
+    CHECK(!d.update(1, t + 1700));
+    CHECK(!d.update(1, t + 5000));
+    CHECK(!d.update(0, t + 5100));
+    // Per-pad holds are independent.
+    CHECK(!d.update(1u << 1, t + 6000));
+    CHECK(!d.update((1u << 1) | (1u << 2), t + 6100));  // pad 2 starts here
+    CHECK_EQ(d.next_deadline_ms(), t + 6650);            // pad 1 first
+    CHECK(d.update((1u << 1) | (1u << 2), t + 6650));    // pad 1 fires
+    CHECK_EQ(d.next_deadline_ms(), t + 6750);            // pad 2 pending
+    CHECK(!d.update((1u << 1) | (1u << 2), t + 6749));
+    CHECK(d.update((1u << 1) | (1u << 2), t + 6750));    // pad 2 fires once
+    CHECK(!d.update((1u << 1) | (1u << 2), t + 6751));
+    d.reset();
+    CHECK_EQ(d.next_deadline_ms(), int64_t(-1));
+}
+
+static void test_background_work_policy() {
+    using namespace application;
+    SessionActivity idle;
+    CHECK(!session_is_active(idle));
+    BackgroundWorkGate gate;
+    gate.session = idle;
+    CHECK(background_work_allowed(gate));
+    CHECK(background_resume_allowed(gate, true));
+    CHECK(!background_resume_allowed(gate, false));
+
+    BackgroundWorkGate hidden = gate;
+    hidden.app_backgrounded = true;
+    CHECK(!background_work_allowed(hidden));
+    CHECK(!background_resume_allowed(hidden, true));
+
+    SessionActivity cloud;
+    cloud.stream_present = true;
+    SessionActivity pip = cloud;
+    pip.session_overlay = true;
+    pip.pip_live = true;
+    SessionActivity pip_paused = pip;
+    pip_paused.pip_live = false;
+    pip_paused.pip_paused = true;
+    SessionActivity connecting;
+    connecting.session_use_case_active = true;
+    for (const SessionActivity &activity : {cloud, pip, pip_paused, connecting}) {
+        CHECK(session_is_active(activity));
+        BackgroundWorkGate active = gate;
+        active.session = activity;
+        CHECK(!background_work_allowed(active));
+        CHECK(!background_resume_allowed(active, true));  // active session blocks even on Home/PiP UI
+    }
+
+    CHECK(background_task_may_publish(false, true));
+    CHECK(!background_task_may_publish(true, true));
+    CHECK(!background_task_may_publish(false, false));
+
+    const auto idle_refresh = defer_startup_refresh_state(false, false);
+    CHECK(!idle_refresh.changed);
+    CHECK(!idle_refresh.dismiss_toast);
+    const auto deferred_refresh = defer_startup_refresh_state(false, true);
+    CHECK(!deferred_refresh.changed);
+    CHECK(deferred_refresh.deferred);
+    const auto cancelled_refresh = defer_startup_refresh_state(true, false);
+    CHECK(cancelled_refresh.changed);
+    CHECK(!cancelled_refresh.refreshing);
+    CHECK(cancelled_refresh.deferred);
+    CHECK(cancelled_refresh.dismiss_toast);
+
+    std::vector<std::string> events;
+    cancel_background_and_join(
+        [&] { events.push_back("cancel"); },
+        [&] { events.push_back("join"); },
+        [&] { events.push_back("unblock"); });
+    CHECK(events.size() == 3u);
+    if (events.size() == 3u) {
+        CHECK(events[0] == "cancel");
+        CHECK(events[1] == "join");
+        CHECK(events[2] == "unblock");
+    }
+}
+
+static void test_background_write_admission_interleaving() {
+    using namespace webos::app_detail;
+    BackgroundWriteTracker tracker;
+    bool gate_open = true;
+    auto admitted = try_admit_background_write(tracker, [&] { return gate_open; });
+    CHECK(static_cast<bool>(admitted));
+    CHECK_EQ(tracker.in_flight(), 1u);
+
+    std::atomic<int> phase{0};
+    std::thread joiner([&] {
+        phase.store(1, std::memory_order_release);
+        tracker.drain();
+        phase.store(3, std::memory_order_release);
+    });
+    while (phase.load(std::memory_order_acquire) != 1) std::this_thread::yield();
+    while (tracker.waiting_drainers() == 0 && phase.load(std::memory_order_acquire) != 3) std::this_thread::yield();
+    CHECK_EQ(tracker.waiting_drainers(), 1u);
+    CHECK_EQ(phase.load(std::memory_order_acquire), 1);
+
+    // Suspend/join closes admission, but the already admitted writer must finish before drain returns.
+    gate_open = false;
+    auto rejected = try_admit_background_write(tracker, [&] { return gate_open; });
+    CHECK(!static_cast<bool>(rejected));
+    int mutations = 0;
+    ++mutations;
+    admitted.reset();
+    while (phase.load(std::memory_order_acquire) != 3) std::this_thread::yield();
+    CHECK_EQ(mutations, 1);
+    CHECK_EQ(tracker.in_flight(), 0u);
+
+    // Once drain returns, no new mutation can be admitted.
+    auto after_join = try_admit_background_write(tracker, [&] { return gate_open; });
+    CHECK(!static_cast<bool>(after_join));
+    CHECK_EQ(mutations, 1);
+    joiner.join();
+}
+
 int main() {
-    test_gamepad_stream_report_policy();
+    test_background_work_policy();
+    test_background_write_admission_interleaving();
+    test_frame_wait_policy();
+    test_frame_turn_quit_ordering();
+    test_runtime_events_and_shell_dormancy();
+    test_guide_hold_detector();
     test_paused_pip_and_audio_fallback_policy();
     test_localization_selector_and_fallback();
     test_merge_and_recent();
@@ -926,6 +1460,9 @@ int main() {
     test_session_intent_resolution();
     test_session_use_case_lifecycle();
     test_text_wrap_edge_cases();
+    test_connected_controllers_merge();
+    test_settings_resolution_and_stream_profiles();
+    test_control_bootstrap_ordering();
     test_preview_identity();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

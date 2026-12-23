@@ -25,6 +25,8 @@ void sign_in(ui::Ui &ui, const SignIn &s, double t);
 void set_logo(SDL_Texture *logo);
 // Build-time application version (XC_APP_VERSION, or "dev" when not provided).
 const char *app_version();
+// Fixed bottom-left preview watermark with the preview build label; empty in release builds.
+void preview_watermark(ui::Ui &ui);
 // Button prompts: when a PlayStation controller is the active input, draw Cross/Circle/Square/Triangle
 // glyphs and L1/R1 labels; layout_swaps mirrors the controller_layout remap bits.
 void set_controller_hints(bool playstation, int layout_swaps);
@@ -238,8 +240,9 @@ std::vector<std::vector<std::string>> keyboard_rows();
 
 void idle_warning(ui::Ui &ui, int seconds);
 // confirm_dialog: 0 = none, 1 = end session, 2 = quit app, 3 = restart Xbox (Remote Play only).
-void stream_menu(ui::Ui &ui, int focus, bool hud_on, bool logs_on, const std::string &title = "",
-                 bool cloud = true, int confirm_dialog = 0, int confirm_focus = 1);
+void stream_menu(ui::Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_on,
+                 bool local_coop_pending, const std::string &title = "", bool cloud = true,
+                 int confirm_dialog = 0, int confirm_focus = 1);
 // Transparent on-stream log overlay (caller clears to transparent first).
 void log_overlay(ui::Ui &ui, const std::vector<std::string> &lines);
 void stream_hint(ui::Ui &ui, const std::string &text);

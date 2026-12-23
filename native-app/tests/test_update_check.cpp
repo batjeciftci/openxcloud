@@ -9,6 +9,7 @@
 #include "adapters/protocol/update/homebrew_manifest.hpp"
 #include "adapters/storage/file/settings_store.hpp"
 #include "adapters/ui/sdl/i18n.hpp"
+#include "core/application/background_policy.hpp"
 #include "core/application/settings.hpp"
 #include "core/application/toast.hpp"
 #include "core/application/update_check.hpp"
@@ -102,6 +103,11 @@ static void test_version_parsing_and_compare() {
     CHECK(!is_release_page_url("http://github.com/batjeciftci/openxcloud/releases/tag/v0.2.10"));
     CHECK(!is_release_page_url("https://github.com/batjeciftci/openxcloud/releases/tag/v0.2.10?x=1"));
     CHECK(!is_release_page_url("https://github.com/batjeciftci/openxcloud/releases/tag/v0.2.02"));
+    const std::string preview_page = "https://github.com/batjeciftci/openxcloud/releases/tag/preview";
+    CHECK_EQ(release_page_url("0.4.3", ports::UpdateChannel::Preview), preview_page);
+    CHECK(release_page_url("bad", ports::UpdateChannel::Preview).empty());
+    CHECK(is_release_page_url(preview_page));
+    CHECK(!is_release_page_url(preview_page + "/extra"));
 }
 
 static void test_update_decisions_and_port_mapping() {
@@ -114,6 +120,12 @@ static void test_update_decisions_and_port_mapping() {
     CHECK_EQ(newer.info.latest_version, std::string("0.2.10"));
     CHECK_EQ(newer.info.release_url,
              std::string("https://github.com/batjeciftci/openxcloud/releases/tag/v0.2.10"));
+
+    const std::string preview_page = "https://github.com/batjeciftci/openxcloud/releases/tag/preview";
+    auto preview_newer = evaluate_update("0.4.2", "0.4.3", ports::UpdateChannel::Preview);
+    CHECK(preview_newer.status == UpdateCheckStatus::Available);
+    CHECK_EQ(preview_newer.info.latest_version, std::string("0.4.3"));
+    CHECK_EQ(preview_newer.info.release_url, preview_page);
 
     auto same = evaluate_update("0.2.1", "v0.2.1");
     CHECK(same.status == UpdateCheckStatus::UpToDate);
@@ -140,6 +152,12 @@ static void test_update_decisions_and_port_mapping() {
     CHECK(ok.status == UpdateCheckStatus::Available);
     CHECK_EQ(port.calls, 1);
 
+    FakeUpdatePort preview_port;
+    preview_port.version = "0.4.3";
+    auto preview_ok = check_for_update(preview_port, "0.4.2", ports::UpdateChannel::Preview);
+    CHECK(preview_ok.status == UpdateCheckStatus::Available);
+    CHECK_EQ(preview_ok.info.release_url, preview_page);
+
     FakeUpdatePort network;
     network.error = DomainError{"update.network", "update.network"};
     auto failed = check_for_update(network, "0.2.1");
@@ -157,17 +175,10 @@ static void test_update_decisions_and_port_mapping() {
 static void test_auto_check_gate() {
     using namespace application;
     UpdateAutoCheckGate gate;
-    gate.enabled = true;
     gate.home_screen = true;
     gate.home_idle = true;
     CHECK(should_start_auto_update_check(gate));
 
-    auto off = gate;
-    off.enabled = false;
-    CHECK(!should_start_auto_update_check(off));
-    auto preview = gate;
-    preview.preview_build = true;
-    CHECK(!should_start_auto_update_check(preview));
     auto attempted = gate;
     attempted.already_attempted = true;
     CHECK(!should_start_auto_update_check(attempted));
@@ -189,6 +200,33 @@ static void test_auto_check_gate() {
     auto active_session = gate;
     active_session.active_session = true;
     CHECK(!should_start_auto_update_check(active_session));
+}
+
+static void test_manual_update_gate() {
+    using namespace application;
+    UpdateCheckGate gate;
+    CHECK(!update_check_blocked_during_session(gate));
+    CHECK(should_start_manual_update_check(gate));
+
+    auto in_flight = gate;
+    in_flight.check_in_flight = true;
+    CHECK(!should_start_manual_update_check(in_flight));
+    CHECK(!update_check_blocked_during_session(in_flight));
+
+    auto streaming = gate;
+    streaming.active_session = true;
+    CHECK(update_check_blocked_during_session(streaming));
+    CHECK(!should_start_manual_update_check(streaming));
+
+    auto busy = gate;
+    busy.streaming_or_busy = true;
+    CHECK(update_check_blocked_during_session(busy));
+    CHECK(!should_start_manual_update_check(busy));
+
+    auto hidden = gate;
+    hidden.app_backgrounded = true;
+    CHECK(update_check_blocked_during_session(hidden));
+    CHECK(!should_start_manual_update_check(hidden));
 }
 
 static void test_toast_queue() {
@@ -245,6 +283,9 @@ static void test_homebrew_manifest_fixtures() {
     auto parsed = parse_homebrew_apps_json(valid);
     CHECK(parsed.ok());
     CHECK_EQ(parsed->version, std::string("0.2.10"));
+    auto parsed_preview = parse_homebrew_apps_json(valid, ports::UpdateChannel::Preview);
+    CHECK(parsed_preview.ok());
+    CHECK_EQ(parsed_preview->version, std::string("9.9.9"));
 
     const char *preview_only = R"({
       "packages": [{"id": "io.github.batjeciftci.openxcloud.preview",
@@ -253,6 +294,16 @@ static void test_homebrew_manifest_fixtures() {
     auto preview = parse_homebrew_apps_json(preview_only);
     CHECK(!preview.ok());
     CHECK_EQ(preview.error().code, std::string("update.not_found"));
+    auto preview_selected = parse_homebrew_apps_json(preview_only, ports::UpdateChannel::Preview);
+    CHECK(preview_selected.ok());
+    CHECK_EQ(preview_selected->version, std::string("0.2.2"));
+
+    const char *release_only = R"({
+      "packages": [{"id": "io.github.batjeciftci.openxcloud",
+                    "manifest": {"version": "0.2.10"}}]
+    })";
+    CHECK_EQ(parse_homebrew_apps_json(release_only, ports::UpdateChannel::Preview).error().code,
+             std::string("update.not_found"));
 
     const char *malformed = "{not json";
     auto bad_json = parse_homebrew_apps_json(malformed);
@@ -325,6 +376,19 @@ static void test_homebrew_manifest_fixtures() {
     })";
     CHECK_EQ(parse_homebrew_apps_json(preview_malformed_only).error().code,
              std::string("update.not_found"));
+    CHECK_EQ(parse_homebrew_apps_json(preview_malformed_only, ports::UpdateChannel::Preview).error().code,
+             std::string("update.parse"));
+
+    const char *release_malformed_ignored = R"({
+      "packages": [
+        {"id": "io.github.batjeciftci.openxcloud", "manifest": "not-an-object"},
+        {"id": "io.github.batjeciftci.openxcloud.preview", "manifest": {"version": "0.4.3"}}
+      ]
+    })";
+    auto ignored_release =
+        parse_homebrew_apps_json(release_malformed_ignored, ports::UpdateChannel::Preview);
+    CHECK(ignored_release.ok());
+    if (ignored_release.ok()) CHECK_EQ(ignored_release->version, std::string("0.4.3"));
 
     // Prerelease channel versions are parsed raw and rejected by the pure update decision.
     const char *prerelease = R"({
@@ -338,19 +402,20 @@ static void test_homebrew_manifest_fixtures() {
 
 static void test_settings_backward_compat() {
     SettingsState state;
-    state.auto_update_check = 1;
     state.prefer_ipv6 = 1;
     state.logs = 1;
+    state.local_coop = 1;
     const std::string saved = storage::save_settings_text(state);
-    CHECK(saved.find("\"auto_update_check\": true") != std::string::npos);
+    CHECK(saved.find("auto_update_check") == std::string::npos);
 
     SettingsState loaded;
     storage::load_settings_text(saved, loaded);
-    CHECK_EQ(loaded.auto_update_check, 1);
     CHECK_EQ(loaded.prefer_ipv6, 1);
     CHECK_EQ(loaded.logs, 1);
+    CHECK_EQ(loaded.local_coop, 1);
 
-    // Legacy settings JSON without auto_update_check keeps every existing value and defaults off.
+    // Legacy settings JSON containing the removed auto_update_check key still loads every
+    // remaining value; the obsolete key is ignored whether it was saved true or false.
     const char *legacy = R"({
       "max_kbps": 15000,
       "audio_buffer_ms": 60,
@@ -363,12 +428,12 @@ static void test_settings_backward_compat() {
       "logs": true,
       "video_codec": "compat",
       "prefer_ipv6": true,
+      "local_coop": true,
+      "auto_update_check": false,
       "cloud_region": "weu"
     })";
     SettingsState old;
-    old.auto_update_check = 1;  // must be overwritten by the missing key default
     storage::load_settings_text(legacy, old);
-    CHECK_EQ(old.auto_update_check, 0);
     CHECK_EQ(old.bitrate, 2);
     CHECK_EQ(old.audio, 2);
     CHECK_EQ(old.resolution, 2);
@@ -380,19 +445,41 @@ static void test_settings_backward_compat() {
     CHECK_EQ(old.logs, 1);
     CHECK_EQ(old.codec_profile, 1);
     CHECK_EQ(old.prefer_ipv6, 1);
+    CHECK_EQ(old.local_coop, 1);
     CHECK_EQ(old.region, std::string("weu"));
+
+    SettingsState low_bitrate;
+    storage::load_settings_text(R"({"max_kbps": 1000})", low_bitrate);
+    CHECK_EQ(low_bitrate.bitrate, 8);
+    CHECK_EQ(SettingsState::kBitrates[low_bitrate.bitrate], 1000u);
+    CHECK_EQ(low_bitrate.local_coop, 0);  // absent setting keeps Local co-op off
+    CHECK_EQ(low_bitrate.deadzone, 0);    // absent setting keeps deadzone Off
 
     SettingsState defaults;
     defaults.defaults();
-    CHECK_EQ(defaults.auto_update_check, 0);
+    CHECK_EQ(defaults.prefer_ipv6, 0);
+    CHECK_EQ(defaults.logs, 0);
+    CHECK_EQ(defaults.local_coop, 0);
+    CHECK_EQ(defaults.deadzone, 0);
+    CHECK_EQ(std::string(SettingsState::kDeadzones[defaults.deadzone]), std::string("Off"));
+    CHECK(storage::save_settings_text(defaults).find("auto_update_check") == std::string::npos);
+
+    SettingsState high;
+    high.resolution = 4;
+    high.local_coop = 1;
+    const std::string high_saved = storage::save_settings_text(high);
+    CHECK(high_saved.find("\"resolution\": \"1440p\"") != std::string::npos);
+    CHECK(high_saved.find("\"local_coop\": true") != std::string::npos);
+    SettingsState high_loaded;
+    storage::load_settings_text(high_saved, high_loaded);
+    CHECK_EQ(high_loaded.resolution, 4);
+    CHECK_EQ(high_loaded.local_coop, 1);
 }
 
 static void test_update_translations() {
     const char *keys[] = {
         "Check for updates",
-        "Automatic update check",
         "Checks the latest Homebrew release. OpenXCloud only notifies you and never downloads or installs updates.",
-        "Checks once per app session after Home is idle and shows a notification when an update is available. Off by default.",
         "Checking for updates",
         "Checking the latest published release.",
         "Up to date",
@@ -406,6 +493,7 @@ static void test_update_translations() {
         "Update through Homebrew Channel on your TV instead.",
         "Open release page",
         "Update {version} available",
+        "Update checks are unavailable during a game session.",
     };
     static const char *const codes[] = {"en-US", "nl-NL", "tr-TR", "fr-FR", "de-DE",
                                         "es-ES", "it-IT", "pt-PT", "pl-PL", "ru-RU"};
@@ -429,6 +517,7 @@ int main() {
     test_version_parsing_and_compare();
     test_update_decisions_and_port_mapping();
     test_auto_check_gate();
+    test_manual_update_gate();
     test_toast_queue();
     test_homebrew_manifest_fixtures();
     test_settings_backward_compat();

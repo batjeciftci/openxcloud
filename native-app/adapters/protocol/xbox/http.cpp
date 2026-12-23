@@ -2,12 +2,16 @@
 
 #include <strings.h>
 
+#include <limits>
+
 #include <curl/curl.h>
 
 namespace xs {
 
 Result<ports::HttpResponse> CurlHttpClient::send(const ports::HttpRequest &request) {
-    Response raw = http::request(request.method, request.url, request.headers, request.body);
+    http::RequestOptions options;
+    options.cancelled = request.cancelled;
+    Response raw = http::request(request.method, request.url, request.headers, request.body, options);
     if (raw.status == 0 && !raw.error.empty())
         return Result<ports::HttpResponse>::failure({"http.transport", "http.transport"});
     return ports::HttpResponse{raw.status, raw.body, raw.error};
@@ -28,9 +32,58 @@ std::string g_ca_bundle;
 const char *kUserAgent =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36";
 
+struct BodySink {
+    std::string body;
+    bool overflow = false;
+};
+
 size_t write_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
-    static_cast<std::string *>(userdata)->append(ptr, size * nmemb);
-    return size * nmemb;
+    auto *sink = static_cast<BodySink *>(userdata);
+    if (size != 0 && nmemb > (std::numeric_limits<size_t>::max)() / size) {
+        sink->overflow = true;
+        return 0;
+    }
+    const size_t bytes = size * nmemb;
+    if (!append_http_body(sink->body, ptr, bytes, kMaxHttpResponseBytes)) {
+        sink->overflow = true;
+        return 0;  // abort libcurl transfer immediately on overflow
+    }
+    return bytes;
+}
+
+struct ThreadCurlHandle {
+    CURL *handle = nullptr;
+    ~ThreadCurlHandle() {
+        if (handle) curl_easy_cleanup(handle);
+    }
+    CURL *reset() {
+        if (!handle) handle = curl_easy_init();
+        if (handle) curl_easy_reset(handle);
+        return handle;
+    }
+};
+
+CURL *thread_curl() {
+    static thread_local ThreadCurlHandle cached;
+    return cached.reset();
+}
+
+struct ActiveCancel {
+    const std::function<bool()> *option = nullptr;
+    const std::function<bool()> *thread = nullptr;
+};
+
+std::function<bool()> &thread_cancel() {
+    static thread_local std::function<bool()> cancelled;
+    return cancelled;
+}
+
+int progress_cb(void *userdata, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+    const auto *active = static_cast<const ActiveCancel *>(userdata);
+    if (!active) return 0;
+    if (active->option && *active->option && (*active->option)()) return 1;
+    if (active->thread && *active->thread && (*active->thread)()) return 1;
+    return 0;
 }
 
 std::string urlencode(CURL *curl, const std::string &s) {
@@ -42,14 +95,27 @@ std::string urlencode(CURL *curl, const std::string &s) {
 
 }  // namespace
 
+CancelScope::CancelScope(std::function<bool()> cancelled) : previous_(std::move(thread_cancel())) {
+    thread_cancel() = std::move(cancelled);
+}
+
+CancelScope::~CancelScope() { thread_cancel() = std::move(previous_); }
+
+std::function<bool()> current_cancel_check() { return thread_cancel(); }
+
 void global_init() { curl_global_init(CURL_GLOBAL_DEFAULT); }
 
 void set_ca_bundle(const std::string &path) { g_ca_bundle = path; }
 
 Response request(const std::string &method, const std::string &url, const Headers &headers,
-                 const std::string &body) {
+                 const std::string &body, const RequestOptions &options) {
     Response res;
-    CURL *curl = curl_easy_init();
+    if ((options.cancelled && options.cancelled()) || (thread_cancel() && thread_cancel()())) {
+        res.error = "cancelled";
+        return res;
+    }
+    BodySink sink;
+    CURL *curl = thread_curl();
     if (!curl) {
         res.error = "curl_easy_init failed";
         return res;
@@ -72,40 +138,56 @@ Response request(const std::string &method, const std::string &url, const Header
         curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
     }
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
-    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &res.body);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 30L);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, options.timeout_ms > 0 ? options.timeout_ms : 30000L);
+    if (options.connect_timeout_ms > 0)
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, options.connect_timeout_ms);
     curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    ActiveCancel active_cancel;
+    active_cancel.option = &options.cancelled;
+    active_cancel.thread = &thread_cancel();
+    if (options.cancelled || thread_cancel()) {
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, progress_cb);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &active_cancel);
+    }
     if (!g_ca_bundle.empty()) curl_easy_setopt(curl, CURLOPT_CAINFO, g_ca_bundle.c_str());
 
     CURLcode rc = curl_easy_perform(curl);
     if (rc != CURLE_OK) {
-        res.error = curl_easy_strerror(rc);
+        res.error = sink.overflow ? "HTTP response body exceeds 4 MiB limit" : curl_easy_strerror(rc);
     } else {
         curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &res.status);
     }
     curl_slist_free_all(hdrs);
-    curl_easy_cleanup(curl);
+    res.body = std::move(sink.body);
     return res;
 }
 
-Response get(const std::string &url, const Headers &headers) { return request("GET", url, headers); }
+Response get(const std::string &url, const Headers &headers, const RequestOptions &options) {
+    return request("GET", url, headers, {}, options);
+}
 
-Response post_json(const std::string &url, const json &body, Headers headers) {
+Response post_json(const std::string &url, const json &body, Headers headers, const RequestOptions &options) {
     headers.emplace("Content-Type", "application/json");
-    return request("POST", url, headers, body.is_null() ? std::string() : body.dump());
+    return request("POST", url, headers, body.is_null() ? std::string() : body.dump(), options);
 }
 
 Response post_form(const std::string &url, const std::map<std::string, std::string> &fields,
-                   Headers headers) {
-    CURL *curl = curl_easy_init();
+                   Headers headers, const RequestOptions &options) {
+    CURL *curl = thread_curl();
+    if (!curl) {
+        Response res;
+        res.error = "curl_easy_init failed";
+        return res;
+    }
     std::string body;
     for (const auto &[k, v] : fields) {
         if (!body.empty()) body += '&';
         body += urlencode(curl, k) + '=' + urlencode(curl, v);
     }
-    curl_easy_cleanup(curl);
     headers.emplace("Content-Type", "application/x-www-form-urlencoded");
-    return request("POST", url, headers, body);
+    return request("POST", url, headers, body, options);
 }
 
 }  // namespace http

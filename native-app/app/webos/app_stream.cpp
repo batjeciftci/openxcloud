@@ -1,0 +1,1356 @@
+#include "app/webos/app_webos.hpp"
+
+#include "adapters/storage/file/startup_cache_store.hpp"
+
+namespace xs::webos::app_detail {
+
+namespace {
+int64_t steady_now_ms() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
+
+}  // namespace
+
+void App::set_ndl_display_rect(const screens::PipRect &r) {
+    int sx = ui_.width() > 0 ? r.x * 1920 / ui_.width() : r.x;
+    int sy = ui_.height() > 0 ? r.y * 1080 / ui_.height() : r.y;
+    int sw = ui_.width() > 0 ? r.w * 1920 / ui_.width() : r.w;
+    int sh = ui_.height() > 0 ? r.h * 1080 / ui_.height() : r.h;
+    sink_.set_display_area(sx, sy, sw, sh);
+}
+
+void App::set_ndl_fullscreen() { sink_.set_display_area(0, 0, 1920, 1080); }
+
+void App::enter_pip_browse() {
+    std::unique_lock<std::mutex> lock(m_);
+    if (!stream_ || !stream_->running()) return;
+    release_pad_locked();
+    menu_open_ = false;
+    stream_confirm_ = 0;
+    session_overlay_ = true;
+    pip_live_ = true;
+    pip_paused_ = false;
+    home_.focus = home_.titles.empty() ? (home_.consoles.empty() && home_.featured.empty() ? -2 : -4) : 1;
+    shell_.overlay = screens::Overlay::None;
+    shell_.confirm = screens::kConfirmNone;
+    shell_.header_focused = true;
+    shell_.header_cursor = screens::shell_focus::kHome;
+    screen_ = Screen::Home;
+    normalize_shell_focus_locked();
+    streaming_screen_.store(false, std::memory_order_release);
+    refresh_input_live_locked();
+    session_use_case_.set_picture_in_picture(true);
+    session_use_case_.set_background(false);
+    screens::PipRect r = screens::pip_rect(ui_);
+    lock.unlock();
+    set_ndl_display_rect(r);
+    wake_ui();
+    LOGI("main", "Session moved to PiP %dx%d at %d,%d; browsing UI", r.w, r.h, r.x, r.y);
+}
+
+void App::resume_session() {
+    bool ok = false;
+    bool paused = false;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        if (stream_ && stream_->running()) {
+            paused = pip_paused_;
+            set_ndl_fullscreen();
+            screen_ = Screen::Streaming;
+            streaming_screen_.store(true, std::memory_order_release);
+            menu_open_ = false;
+            stream_confirm_ = 0;
+            session_overlay_ = false;
+            pip_live_ = false;
+            pip_paused_ = false;
+            stream_idle_kick_ = 0;
+            drew_transparent_ = false;
+            drew_hud_ = false;
+            drew_log_ = false;
+            drew_stream_hint_ = false;
+            stream_started_ = {};
+            drawn_hud_lines_.clear();
+            hud_lines_.clear();
+            drawn_log_lines_.clear();
+            drawn_toast_lines_.clear();
+            stream_toast_lines_.clear();
+            stream_toast_deadline_ms_ = -1;
+            last_hud_ = {};
+            last_stats_ = std::chrono::steady_clock::now();
+            // Arm the sink before resuming the stream so the resume keyframe request is ready.
+            if (paused) sink_.set_background(false);
+            session_use_case_.set_picture_in_picture(false);
+            session_use_case_.set_background(false);
+            refresh_input_live_locked();
+            stream_dirty_.store(true, std::memory_order_release);
+            ok = true;
+        }
+    }
+    if (!ok) {
+        stop_stream();
+        show_error("The stream ended", "The session ended while you were in the menu.", "Back");
+        on_error_ok_ = [this] { set_screen(Screen::Home); };
+        on_error_back_ = [this] { set_screen(Screen::Home); };
+    } else {
+        ui_.release_cached_layer();
+        LOGI("main", "Resumed background session");
+    }
+    wake_ui();
+}
+
+// Same-target requests resume the live session without a Busy screen, worker or new backend
+// session. A dead handle is torn down so the caller can start a fresh session instead.
+bool App::try_resume_target(const application::SessionTarget &requested) {
+    const std::optional<application::SessionTarget> active =
+        session_use_case_.active() ? session_use_case_.target() : std::nullopt;
+    if (application::resolve_session_intent(active, requested) !=
+        application::SessionAction::ResumeExisting)
+        return false;
+    bool running = false;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        running = stream_ && stream_->running();
+    }
+    if (!running) {
+        LOGI("main", "Active %s session handle ended; starting a fresh session",
+             requested.source == PlaySource::Console ? "Remote Play" : "cloud");
+        stop_stream();
+        return false;
+    }
+    if (current() == Screen::Streaming) {
+        LOGI("main", "Already streaming the requested %s session; ignoring duplicate start",
+             requested.source == PlaySource::Console ? "Remote Play" : "cloud");
+        return true;
+    }
+    LOGI("main", "Resuming existing %s session", requested.source == PlaySource::Console ? "Remote Play" : "cloud");
+    resume_session();
+    return true;
+}
+
+void App::connect_cloud(const Game &t) {
+    if (t.id.empty()) return;
+    if (try_resume_target({PlaySource::Cloud, t.id})) return;
+    if (!t.cloud_playable) {
+        const Screen back = current();
+        show_error("Can't play on Cloud", "This title isn't available to stream on Xbox Cloud Gaming.", "Back");
+        on_error_ok_ = [this, back] { set_screen(back); };
+        on_error_back_ = [this, back] { set_screen(back); };
+        return;
+    }
+    if (session_use_case_.active())
+        LOGI("main", "Stopping active session before starting requested cloud session");
+    set_failure_title("Couldn\xE2\x80\x99t start cloud session");
+    quiesce_shell_background_for_session();
+    run([this, t] { job_connect_cloud(t); }, std::string(i18n::tr("Starting")) + " " + game_label(t));
+    on_error_ok_ = [this, t] { connect_cloud(t); };
+    on_error_back_ = [this] { set_screen(Screen::Home); };
+}
+
+void App::connect_console(const Console &c) {
+    if (c.id.empty()) return;
+    if (try_resume_target({PlaySource::Console, c.id})) return;
+    if (session_use_case_.active())
+        LOGI("main", "Stopping active session before starting requested Remote Play session");
+    set_failure_title("Couldn\xE2\x80\x99t start Remote Play");
+    quiesce_shell_background_for_session();
+    run([this, c] { job_connect_console(c); }, std::string(i18n::tr("Connecting to")) + " " + console_label(c),
+        true, true);
+    on_error_ok_ = [this, c] { connect_console(c); };
+    on_error_back_ = [this] { set_screen(Screen::Home); };
+}
+
+void App::quiesce_shell_background_for_session() {
+    suspend_background_work();
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        defer_startup_refresh_locked();
+    }
+    mark_ui_dirty();
+}
+
+void App::restart_console(ConsoleId console_id) {
+    menu_open_ = false;
+    stream_confirm_ = 0;
+    stream_dialog_focus_ = 1;
+    stop_stream();
+    set_failure_title("Couldn\xE2\x80\x99t restart Xbox");
+    on_error_ok_ = [this] {
+        set_screen(Screen::Home);
+        request_refresh();
+    };
+    on_error_back_ = [this] {
+        set_screen(Screen::Home);
+        request_refresh();
+    };
+    run([this, console_id = std::move(console_id)] { job_restart_console(console_id); }, "Restarting Xbox",
+        false);
+    last_stats_ = std::chrono::steady_clock::now();
+}
+
+void App::sign_out() {
+    LOGI("main", "Signing out");
+    application::cancel_background_and_join(
+        [this] { begin_background_join(); },
+        [this] {
+            finish_worker();
+            stop_startup_background();
+        },
+        [this] { end_background_join(); });
+    stop_stream();
+    sign_in_.sign_out();
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        clear_account_state_locked();
+        for (auto &[k, t] : art_tex_) SDL_DestroyTexture(t);
+        art_tex_.clear();
+        art_order_.clear();
+    }
+    art_.clear_images();
+    {
+        std::lock_guard<std::mutex> lock(art_decode_mutex_);
+        art_decode_in_.clear();
+        art_decode_out_.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        startup_refresh_deferred_.store(false, std::memory_order_release);
+        startup_refresh_started_ = {};
+        startup_refresh_cached_picture_url_.clear();
+    }
+    load_home();
+}
+
+void App::clear_account_state_locked() {
+    home_ = {};
+    library_ = {};
+    consoles_view_ = {};
+    shell_ = {};
+    signin_ = {};
+    recent_titles_.clear();
+    library_titles_.clear();
+    all_titles_.clear();
+    consoles_.clear();
+    settings_focus_ = 0;
+    settings_category_ = 0;
+    settings_category_focus_ = false;
+    settings_confirm_action_ = 0;
+    close_update_dialog_locked();
+    pair_return_screen_ = Screen::Home;
+    avatar_bytes_.clear();
+    avatar_dirty_ = true;
+    art_visible_hash_ = 0;
+    art_hash_valid_ = false;
+    art_req_dirty_.store(true);
+    startup_refreshing_ = false;
+    startup_refresh_deferred_.store(false, std::memory_order_release);
+    startup_refresh_started_ = {};
+    startup_refresh_cached_picture_url_.clear();
+    toasts_.clear();
+    {
+        std::lock_guard<std::mutex> pending_lock(startup_pending_mutex_);
+        startup_pending_ = {};
+    }
+    screen_ = Screen::SignIn;
+}
+
+void App::apply_pending_home_refresh() {
+    if (!background_allowed_.load(std::memory_order_acquire)) return;
+    PlayerProfile p;
+    std::vector<Game> titles;
+    std::vector<Console> consoles;
+    {
+        std::lock_guard<std::mutex> lock(startup_pending_mutex_);
+        if (!startup_pending_.valid) return;
+        p = std::move(startup_pending_.profile);
+        titles = std::move(startup_pending_.titles);
+        consoles = std::move(startup_pending_.consoles);
+        startup_pending_ = {};
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        publish_home_locked(p, titles, consoles, false, nullptr);
+        startup_refreshing_ = false;
+        toasts_.dismiss("home_refresh");
+    }
+    wake_ui();
+    LOGI("main", "Startup: warm refresh published (%zu titles, %zu consoles)", titles.size(), consoles.size());
+}
+
+void App::publish_home_locked(const PlayerProfile &p, const std::vector<Game> &titles,
+                              const std::vector<Console> &consoles, bool initial,
+                              const std::string *avatar) {
+    shell_.gamertag = p.gamertag;
+    shell_.display_name = p.display_name;
+    shell_.real_name = p.real_name;
+    if (initial) {
+        shell_.header_cursor = screens::shell_focus::kHome;
+        home_ = {};
+        library_ = {};
+        consoles_view_ = {};
+        home_.saved_jump_focus = 1;
+        home_.lower_focus = 0;
+        library_.filters = catalog_filter::kAll;
+        library_.filter_cursor = 0;
+        library_.query.clear();
+        library_.keyboard_open = false;
+        library_.key_focus = 0;
+        library_.saved_focus = 1;
+        library_.scroll_row = 0;
+    }
+    set_titles(titles);
+    set_consoles(consoles);
+    if (!initial) {
+        refresh_settings_rows();
+        sync_settings_selection_locked();
+    }
+    if (initial) {
+        if (home_.titles.empty())
+            home_.focus = (!home_.consoles.empty() || !home_.featured.empty()) ? -4 : -2;
+        else
+            home_.focus = 1;
+        library_.focus = library_titles_.empty() ? screens::kLibraryFocusFilters : 1;
+        consoles_view_.focus = 0;
+        consoles_view_.saved_focus = 0;
+        shell_.overlay = screens::Overlay::None;
+        shell_.confirm = screens::kConfirmNone;
+        shell_.dialog_focus = 1;
+        settings_focus_ = 0;
+        settings_category_ = 0;
+        settings_category_focus_ = false;
+        refresh_settings_rows();
+        sync_settings_selection_locked();
+        last_refresh_ms_ = clock_.monotonic_ms();
+        startup_refreshing_ = false;
+        toasts_.dismiss("home_refresh");
+        if (avatar) {
+            avatar_bytes_ = *avatar;
+            avatar_dirty_ = true;
+        }
+        screen_ = Screen::Home;
+    }
+    normalize_shell_focus_locked();
+}
+
+BackgroundWriteLease App::admit_cache_write(uint32_t background_epoch, bool require_active_gate) {
+    return try_admit_background_write(background_writes_, [this, background_epoch, require_active_gate] {
+        if (require_active_gate) {
+            if (startup_background_cancelled(background_epoch)) return false;
+        } else if (background_epoch_.load(std::memory_order_acquire) != background_epoch ||
+                   background_join_blocked_.load(std::memory_order_acquire)) {
+            return false;
+        }
+        if (streaming_screen_.load(std::memory_order_acquire) ||
+            stream_live_.load(std::memory_order_acquire) != nullptr)
+            return false;
+        std::lock_guard<std::mutex> lock(m_);
+        return !application::session_is_active(session_activity_locked());
+    });
+}
+
+bool App::save_startup_cache(const PlayerProfile &p, const std::vector<Game> &titles,
+                             const std::vector<Console> &consoles, uint32_t background_epoch,
+                             bool require_active_gate) {
+    application::StartupSnapshot snapshot;
+    snapshot.profile = p;
+    snapshot.titles = titles;
+    snapshot.consoles = consoles;
+    auto write = admit_cache_write(background_epoch, require_active_gate);
+    if (!write) return false;
+    storage::StartupCacheStore store(storage_);
+    if (!store.save_snapshot(snapshot))
+        LOGW("main", "Startup snapshot not saved");
+    else
+        LOGI("main", "Startup snapshot saved (%zu titles, %zu consoles)", titles.size(), consoles.size());
+    return true;
+}
+
+bool App::save_startup_avatar(const std::string &pic, uint32_t background_epoch, bool require_active_gate) {
+    auto write = admit_cache_write(background_epoch, require_active_gate);
+    if (!write) return false;
+    storage::StartupCacheStore store(storage_);
+    if (!store.save_avatar(pic)) LOGW("main", "Startup avatar cache not saved");
+    return true;
+}
+
+bool App::clear_startup_cache(uint32_t background_epoch, bool require_active_gate) {
+    auto write = admit_cache_write(background_epoch, require_active_gate);
+    if (!write) return false;
+    storage::StartupCacheStore store(storage_);
+    store.clear();
+    return true;
+}
+
+std::string App::fetch_gamerpic(const std::string &picture_url, uint32_t background_epoch) {
+    if (picture_url.empty()) return "";
+    ports::HttpRequest request;
+    request.method = "GET";
+    request.url = picture_url + (picture_url.find('?') == std::string::npos ? "?" : "&") +
+                  "w=208&h=208&format=png";
+    request.headers["Accept"] = "image/*";
+    request.cancelled = [this, background_epoch] {
+        return startup_background_cancelled(background_epoch);
+    };
+    auto r = http_.send(request);
+    if (r && r->ok()) return r->body;
+    LOGW("main", "Gamerpic download failed (%ld)", r ? r->status : 0);
+    return "";
+}
+
+bool App::startup_background_cancelled(uint32_t background_epoch) const {
+    return background_epoch_.load(std::memory_order_acquire) != background_epoch ||
+           !background_allowed_.load(std::memory_order_acquire) ||
+           background_suspended_.load(std::memory_order_acquire) ||
+           background_join_blocked_.load(std::memory_order_acquire);
+}
+
+void App::stop_startup_background() {
+    std::lock_guard<std::mutex> lock(startup_bg_mutex_);
+    {
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        background_epoch_.fetch_add(1, std::memory_order_acq_rel);
+    }
+    if (startup_bg_thread_.joinable()) startup_bg_thread_.join();
+    startup_bg_done_.store(true, std::memory_order_release);
+}
+
+bool App::spawn_startup_background_locked(std::function<void(uint32_t)> task) {
+    // Caller holds startup_bg_mutex_ and background_gate_mutex_.
+    if (!background_allowed_.load(std::memory_order_acquire) ||
+        background_suspended_.load(std::memory_order_acquire) ||
+        background_join_blocked_.load(std::memory_order_acquire))
+        return false;
+    if (startup_bg_thread_.joinable()) {
+        // Never block the UI on a finishing cancelled task; callers retry after startup_bg_done_.
+        if (!startup_bg_done_.load(std::memory_order_acquire)) return false;
+        startup_bg_thread_.join();
+    }
+    const uint32_t epoch = background_epoch_.load(std::memory_order_acquire);
+    startup_bg_done_.store(false, std::memory_order_release);
+    startup_bg_thread_ = std::thread([this, task = std::move(task), epoch] {
+        {
+            http::CancelScope cancel_scope([this, epoch] { return startup_background_cancelled(epoch); });
+            try {
+                task(epoch);
+            } catch (const std::exception &e) {
+                LOGW("main", "Startup background task failed: %s", e.what());
+                std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+                std::lock_guard<std::mutex> lock(m_);
+                if (!startup_background_cancelled(epoch) &&
+                    !application::session_is_active(session_activity_locked())) {
+                    startup_refreshing_ = false;
+                    wake_ui();
+                }
+            }
+        }
+        startup_bg_done_.store(true, std::memory_order_release);
+    });
+    return true;
+}
+
+bool App::start_startup_background(std::function<void(uint32_t)> task) {
+    std::lock_guard<std::mutex> thread_lock(startup_bg_mutex_);
+    std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+    return spawn_startup_background_locked(std::move(task));
+}
+
+void App::job_fetch_avatar(std::string picture_url, uint32_t background_epoch) {
+    std::string pic = fetch_gamerpic(picture_url, background_epoch);
+    if (pic.empty()) return;
+    if (!sign_in_.has_session()) return;
+    if (!save_startup_avatar(pic, background_epoch, true)) return;
+    {
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        if (startup_background_cancelled(background_epoch)) return;
+        std::lock_guard<std::mutex> lock(m_);
+        if (startup_background_cancelled(background_epoch) ||
+            application::session_is_active(session_activity_locked()))
+            return;
+        avatar_bytes_ = pic;
+        avatar_dirty_ = true;
+        wake_ui();
+    }
+}
+
+void App::handle_startup_refresh_failure(application::StartupRefreshOutcome outcome, bool cached_home_visible,
+                                         uint32_t background_epoch) {
+    if (application::startup_refresh_action(outcome, cached_home_visible) ==
+        application::StartupRefreshAction::ClearCacheAndSignIn) {
+        auto write = admit_cache_write(background_epoch, true);
+        if (!write) return;
+        LOGW("main", "Startup: saved session rejected; clearing cached Home");
+        sign_in_.sign_out();
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            clear_account_state_locked();
+        }
+        {
+            storage::StartupCacheStore store(storage_);
+            store.clear();
+        }
+        art_.clear_images();
+        rejected_.store(true, std::memory_order_release);
+        wake_ui();
+        return;
+    }
+    std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+    if (startup_background_cancelled(background_epoch) ||
+        streaming_screen_.load(std::memory_order_acquire) || stream_live_.load(std::memory_order_acquire) != nullptr) {
+        // Cancelled by a session start: drop shell/cache writes; the gate owns deferred resume.
+        return;
+    }
+    const auto action = application::startup_refresh_action(outcome, cached_home_visible);
+    if (action == application::StartupRefreshAction::KeepCachedWithRetry) {
+        LOGW("main", "Startup: refresh failed transiently; keeping cached Home");
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            if (startup_background_cancelled(background_epoch) ||
+                application::session_is_active(session_activity_locked()))
+                return;
+            startup_refreshing_ = false;
+            toasts_.push("home_refresh",
+                         i18n::tr("Couldn't refresh Home. Showing saved data; retrying automatically."),
+                         clock_.monotonic_ms(), 8000);
+            wake_ui();
+        }
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        if (startup_background_cancelled(background_epoch)) return;
+        startup_refreshing_ = false;
+    }
+    show_error("Couldn't refresh Home", "Check your connection and try again.", "Try again");
+}
+
+void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std::string cached_picture_url,
+                              uint32_t background_epoch) {
+    auto elapsed_ms = [](std::chrono::steady_clock::time_point since) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now() - since)
+            .count();
+    };
+    http::CancelScope cancel_scope([this, background_epoch] {
+        return startup_background_cancelled(background_epoch);
+    });
+    const auto cancelled = [this, background_epoch] {
+        return startup_background_cancelled(background_epoch);
+    };
+    {
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        if (startup_background_cancelled(background_epoch)) return;
+        set_failure_title("Couldn't load your profile");
+    }
+    auto session = sign_in_.restore_session();
+    if (cancelled()) return;
+    if (!session) {
+        const bool rejected = session.error().code == "rejected";
+        handle_startup_refresh_failure(
+            rejected ? application::StartupRefreshOutcome::AuthRejected
+                     : application::StartupRefreshOutcome::TransientError,
+            true, background_epoch);
+        return;
+    }
+    PlayerProfile p;
+    bool profile_ok = false;
+    std::optional<DomainError> profile_error;
+    std::vector<Console> consoles;
+    std::vector<Game> titles;
+    std::string catalog_error;
+    std::string pic;
+    const std::string avatar_url = cached_picture_url;
+    const auto parallel_started = std::chrono::steady_clock::now();
+    std::thread profile_thread([this, &p, &profile_ok, &profile_error, background_epoch] {
+        http::CancelScope thread_cancel([this, background_epoch] {
+            return startup_background_cancelled(background_epoch);
+        });
+        if (startup_background_cancelled(background_epoch)) return;
+        auto restored = sign_in_.refresh_profile();
+        if (restored) {
+            p = *restored;
+            profile_ok = true;
+        } else {
+            profile_error = restored.error();
+        }
+    });
+    JoinGuard profile_join(profile_thread);
+    std::thread con_thread([this, &consoles, background_epoch] {
+        http::CancelScope thread_cancel([this, background_epoch] {
+            return startup_background_cancelled(background_epoch);
+        });
+        if (startup_background_cancelled(background_epoch)) return;
+        try {
+            auto result = catalog_.consoles();
+            if (result) consoles = *result;
+            else LOGW("main", "Remote Play consoles unavailable: %s", result.error().message_key.c_str());
+        } catch (const std::exception &e) {
+            LOGW("main", "Remote Play consoles unavailable: %s", e.what());
+        }
+    });
+    JoinGuard con_join(con_thread);
+    std::thread cat_thread([this, &titles, &catalog_error, background_epoch] {
+        http::CancelScope thread_cancel([this, background_epoch] {
+            return startup_background_cancelled(background_epoch);
+        });
+        if (startup_background_cancelled(background_epoch)) return;
+        try {
+            auto loaded = catalog_.load_home(25);
+            if (loaded) titles = std::move(*loaded);
+            else catalog_error = loaded.error().message_key;
+        } catch (const std::exception &e) {
+            catalog_error = e.what();
+        }
+    });
+    JoinGuard cat_join(cat_thread);
+    std::thread pic_thread([this, &pic, avatar_url, background_epoch] {
+        http::CancelScope thread_cancel([this, background_epoch] {
+            return startup_background_cancelled(background_epoch);
+        });
+        if (!avatar_url.empty() && !startup_background_cancelled(background_epoch))
+            pic = fetch_gamerpic(avatar_url, background_epoch);
+    });
+    JoinGuard pic_join(pic_thread);
+    profile_thread.join();
+    cat_thread.join();
+    con_thread.join();
+    const auto parallel_ms = elapsed_ms(parallel_started);
+    if (cancelled()) return;
+    if (!profile_ok) {
+        pic_thread.join();
+        const bool rejected = !sign_in_.has_session() ||
+                              (profile_error && profile_error->code == "rejected");
+        handle_startup_refresh_failure(
+            rejected ? application::StartupRefreshOutcome::AuthRejected
+                     : application::StartupRefreshOutcome::TransientError,
+            true, background_epoch);
+        return;
+    }
+    if (!catalog_error.empty()) {
+        const bool rejected = !sign_in_.has_session();
+        pic_thread.join();
+        handle_startup_refresh_failure(
+            rejected ? application::StartupRefreshOutcome::AuthRejected
+                     : application::StartupRefreshOutcome::TransientError,
+            true, background_epoch);
+        return;
+    }
+#if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
+    application::apply_preview_identity(p);
+    application::apply_preview_identity(consoles);
+#endif
+    if (cancelled()) return;
+    const size_t title_count = titles.size();
+    const size_t console_count = consoles.size();
+    if (!save_startup_cache(p, titles, consoles, background_epoch, true)) return;
+    bool stopped = false;
+    {
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        if (startup_background_cancelled(background_epoch)) {
+            stopped = true;
+        } else {
+            std::lock_guard<std::mutex> lock(m_);
+            if (startup_background_cancelled(background_epoch) ||
+                application::session_is_active(session_activity_locked())) {
+                stopped = true;
+            } else {
+                std::lock_guard<std::mutex> pending_lock(startup_pending_mutex_);
+                startup_pending_.profile = p;
+                startup_pending_.titles = std::move(titles);
+                startup_pending_.consoles = std::move(consoles);
+                startup_pending_.valid = true;
+            }
+        }
+    }
+    pic_thread.join();
+    if (stopped || cancelled()) return;
+    {
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        std::lock_guard<std::mutex> lock(m_);
+        if (startup_background_cancelled(background_epoch) ||
+            application::session_is_active(session_activity_locked()))
+            return;
+        wake_ui();
+    }
+    LOGI("main",
+         "Startup: warm refresh ready in %lld ms (parallel load %lld ms, %zu titles, %zu consoles)",
+         elapsed_ms(started), parallel_ms, title_count, console_count);
+    if (!cancelled()) {
+        if (!p.picture_url.empty() && p.picture_url != avatar_url) {
+            std::string fresh_pic = fetch_gamerpic(p.picture_url, background_epoch);
+            if (!fresh_pic.empty()) pic = std::move(fresh_pic);
+        }
+        if (!cancelled() && !pic.empty() && save_startup_avatar(pic, background_epoch, true)) {
+            std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+            if (!startup_background_cancelled(background_epoch)) {
+                std::lock_guard<std::mutex> lock(m_);
+                if (!startup_background_cancelled(background_epoch) &&
+                    !application::session_is_active(session_activity_locked())) {
+                    avatar_bytes_ = pic;
+                    avatar_dirty_ = true;
+                    wake_ui();
+                }
+            }
+        }
+    }
+    if (!cancelled())
+        LOGI("main", "Startup: refresh complete in %lld ms (avatar %zu bytes)", elapsed_ms(started), pic.size());
+}
+
+std::string App::effective_locale() const {
+    int index = std::clamp(settings_.locale, 0, Settings::kLocaleCount - 1);
+    std::string l = Settings::kLocales[index];
+    if (index == 0 || l == "System") return system_locale();
+    return l;
+}
+
+StreamOptions App::make_stream_options(bool console) {
+    const bool wants_1440 = settings_.resolution == 4 && g_modern_tv;
+    bool supports_1440 = true;
+    if (wants_1440) {
+        supports_1440 = sink_.supports_video_resolution(2560, 1440);
+        if (!supports_1440)
+            LOGW("main", "Video decoder capabilities do not support 2560x1440; falling back to 1080p profile");
+    } else if (settings_.resolution == 4 && !g_modern_tv) {
+        LOGW("main", "Legacy webOS cannot request 1440p; falling back to existing %s profile",
+             console ? "720p" : "1080p");
+    }
+    const application::StreamProfile profile =
+        application::stream_profile_for(g_modern_tv, console, settings_.resolution, supports_1440);
+    StreamOptions opts;
+    // Existing Auto/720p/1080p/1080p HQ profiles stay unchanged. 1440p uses the modern web
+    // identity (CloudNow xbox-web-www-29.19.17-sdk-10.6.57) with 2560x1440 reported size.
+    opts.os_name = profile.os_name;
+    opts.width = profile.width;
+    opts.height = profile.height;
+    opts.modern_web_profile = profile.modern_web;
+    opts.resolution_alias = profile.resolution_alias;
+    opts.on_resolution_changed = [this](int width, int height) {
+        stream_width_.store(width);
+        stream_height_.store(height);
+        sink_.set_video_info(width, height, settings_.effective_fps(g_modern_tv));
+    };
+    opts.max_fps = settings_.effective_fps(g_modern_tv);
+    opts.max_kbps = Settings::kBitrates[settings_.bitrate];
+    opts.locale = effective_locale();
+    opts.tz_offset_minutes = tz_offset_minutes();
+    opts.h264_profile = std::clamp(settings_.codec_profile, 0, 2);
+    opts.prefer_ipv6 = settings_.prefer_ipv6 != 0;
+    opts.allow_modern_input = application::modern_input_allowed(settings_.local_coop != 0);
+    opts.link_hint = detect_link_hint();
+    opts.region = console ? auth_.selected_console_region() : auth_.selected_cloud_region();
+    opts.backend = sink_.video_backend();
+    opts.receive_buffer_kib = static_cast<uint32_t>(std::max(0, receive_buffer_kib()));
+    opts.on_status = [this](const std::string &text) {
+        std::lock_guard<std::mutex> lock(m_);
+        busy_detail_ = text;
+    };
+    opts.on_wake = [this] { on_session_wake(); };
+    return opts;
+}
+
+// Worker: publish cached Home when a session and usable snapshot exist, otherwise sign in/load.
+void App::job_home() {
+    const auto startup_started = std::chrono::steady_clock::now();
+    auto elapsed_ms = [](std::chrono::steady_clock::time_point since) {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now() - since)
+            .count();
+    };
+    stop_startup_background();
+    uint32_t job_epoch = 0;
+    {
+        std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
+        job_epoch = background_epoch_.load(std::memory_order_acquire);
+    }
+    auto job_cancelled = [this] {
+        return cancel_.load(std::memory_order_acquire) ||
+               background_join_blocked_.load(std::memory_order_acquire);
+    };
+    http::CancelScope job_cancel(job_cancelled);
+    set_failure_title("Couldn\xE2\x80\x99t sign in");
+    PlayerProfile p;
+    bool have_profile = false;
+    long long cache_read_ms = 0;
+
+    if (sign_in_.has_session()) {
+        const auto cache_started = std::chrono::steady_clock::now();
+        storage::StartupCacheStore store(storage_);
+        auto snapshot = store.load_snapshot();
+        auto cached_avatar = store.load_avatar();
+        cache_read_ms = elapsed_ms(cache_started);
+        const bool usable = snapshot && application::startup_snapshot_usable(*snapshot);
+        const auto mode = application::startup_mode(true, usable);
+        LOGI("main", "Startup: cache read %lld ms, usable=%s, mode=%s", cache_read_ms, usable ? "yes" : "no",
+             application::startup_mode_name(mode));
+        if (mode == application::StartupMode::Warm && snapshot) {
+            PlayerProfile cached_profile = snapshot->profile;
+            std::vector<Game> cached_titles = snapshot->titles;
+            std::vector<Console> cached_consoles = snapshot->consoles;
+#if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
+            application::apply_preview_identity(cached_profile);
+            application::apply_preview_identity(cached_consoles);
+#endif
+            {
+                std::lock_guard<std::mutex> lock(m_);
+                if (job_cancelled()) throw Stream::Cancelled();
+                const std::string *avatar =
+                    cached_avatar && !cached_avatar->empty() ? &*cached_avatar : nullptr;
+                publish_home_locked(cached_profile, cached_titles, cached_consoles, true, avatar);
+                startup_refreshing_ = true;
+                startup_refresh_deferred_.store(false, std::memory_order_release);
+                startup_refresh_started_ = startup_started;
+                startup_refresh_cached_picture_url_ = cached_profile.picture_url;
+                toasts_.push("home_refresh", i18n::tr("Refreshing Home..."), clock_.monotonic_ms(), 15000);
+            }
+            wake_ui();
+            LOGI("main",
+                 "Startup: warm Home published in %lld ms (cache read %lld ms, %zu titles, %zu consoles)",
+                 elapsed_ms(startup_started), cache_read_ms, cached_titles.size(), cached_consoles.size());
+            std::string cached_picture_url = cached_profile.picture_url;
+            if (!start_startup_background(
+                    [this, startup_started, cached_picture_url = std::move(cached_picture_url)](uint32_t epoch) {
+                        job_startup_refresh(startup_started, cached_picture_url, epoch);
+                    })) {
+                std::lock_guard<std::mutex> lock(m_);
+                defer_startup_refresh_locked();
+            }
+            return;
+        }
+        if (snapshot || cached_avatar) {
+            if (clear_startup_cache(job_epoch, false))
+                LOGI("main", "Startup: discarded unusable startup cache");
+            else if (job_cancelled())
+                throw Stream::Cancelled();
+        }
+    } else {
+        if (clear_startup_cache(job_epoch, false))
+            LOGI("main", "Startup: no saved session; cleared startup cache and showing sign-in");
+        else if (job_cancelled())
+            throw Stream::Cancelled();
+    }
+    if (job_cancelled()) throw Stream::Cancelled();
+
+    if (!sign_in_.has_session()) {
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            signin_ = {};
+            screen_ = Screen::SignIn;
+        }
+        wake_ui();
+        while (!sign_in_.has_session()) {
+            auto signed_in = sign_in_.sign_in(
+                [this](const SignInRequest &request) {
+                    LOGI("auth", "Sign-in code shown (expires in %d s)", request.expires_in_seconds);
+                    if (diagnostics_ && !request.code.empty())
+                        diagnostics_->add_private_terms({request.code});
+                    std::lock_guard<std::mutex> lock(m_);
+                    signin_.uri = request.uri;
+                    signin_.code = request.code;
+                    code_deadline_ =
+                        std::chrono::steady_clock::now() + std::chrono::seconds(request.expires_in_seconds);
+                },
+                job_cancelled);
+            if (job_cancelled()) throw Stream::Cancelled();
+            if (signed_in) {
+                p = *signed_in;
+                have_profile = true;
+                break;
+            }
+            if (signed_in.error().code == "expired") {
+                LOGI("auth", "Code expired; getting a new one");
+                std::lock_guard<std::mutex> lock(m_);
+                signin_.code.clear();
+                continue;
+            }
+            if (signed_in.error().code == "cancelled") throw Stream::Cancelled();
+            if (signed_in.error().code == "rejected") {
+                rejected_ = true;
+                return;
+            }
+            throw std::runtime_error("Sign-in failed. Check the code and your connection, then try again.");
+        }
+        set_busy("Loading your profile", "");
+    }
+    const bool needs_profile = !have_profile;
+    set_failure_title("Couldn\xE2\x80\x99t load your profile");
+    if (needs_profile) {
+        auto session = sign_in_.restore_session();
+        if (job_cancelled()) throw Stream::Cancelled();
+        if (!session) {
+            if (session.error().code == "rejected") {
+                rejected_ = true;
+                return;
+            }
+            throw std::runtime_error("Couldn\xE2\x80\x99t load your profile. Check your connection and try again.");
+        }
+    }
+    set_busy("Loading your profile", "Fetching consoles and cloud games");
+    std::vector<Console> consoles;
+    std::vector<Game> titles;
+    std::string catalog_error;
+    const auto parallel_started = std::chrono::steady_clock::now();
+    std::thread con_thread([this, &consoles, job_cancelled] {
+        http::CancelScope thread_cancel(job_cancelled);
+        if (job_cancelled()) return;
+        try {
+            auto result = catalog_.consoles();
+            if (result) consoles = *result;
+            else LOGW("main", "Remote Play consoles unavailable: %s", result.error().message_key.c_str());
+        } catch (const std::exception &e) {
+            LOGW("main", "Remote Play consoles unavailable: %s", e.what());
+        }
+    });
+    JoinGuard con_join(con_thread);
+    std::thread cat_thread([this, &titles, &catalog_error, job_cancelled] {
+        http::CancelScope thread_cancel(job_cancelled);
+        if (job_cancelled()) return;
+        try {
+            auto loaded = catalog_.load_home(25);
+            if (loaded) titles = std::move(*loaded);
+            else catalog_error = loaded.error().message_key;
+        } catch (const std::exception &e) {
+            catalog_error = e.what();
+        }
+    });
+    JoinGuard cat_join(cat_thread);
+    std::optional<DomainError> profile_error;
+    std::thread profile_thread;
+    JoinGuard profile_join(profile_thread);
+    if (needs_profile) {
+        profile_thread = std::thread([this, &p, &profile_error, job_cancelled] {
+            http::CancelScope thread_cancel(job_cancelled);
+            if (job_cancelled()) return;
+            auto restored = sign_in_.refresh_profile();
+            if (restored) p = *restored;
+            else profile_error = restored.error();
+        });
+        profile_thread.join();
+        if (profile_error) {
+            con_thread.join();
+            cat_thread.join();
+            if (job_cancelled()) throw Stream::Cancelled();
+            if (profile_error->code == "rejected") {
+                rejected_ = true;
+                return;
+            }
+            throw std::runtime_error("Couldn\xE2\x80\x99t load your profile. Check your connection and try again.");
+        }
+    }
+    set_failure_title("Couldn\xE2\x80\x99t load cloud games");
+#if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
+    application::apply_preview_identity(p);
+#endif
+    if (!p.picture_url.empty()) {
+        std::string url = p.picture_url;
+        (void)start_startup_background(
+            [this, url = std::move(url)](uint32_t epoch) { job_fetch_avatar(url, epoch); });
+    }
+    con_thread.join();
+    cat_thread.join();
+    if (job_cancelled()) throw Stream::Cancelled();
+    const auto parallel_ms = elapsed_ms(parallel_started);
+#if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
+    application::apply_preview_identity(consoles);
+#endif
+    size_t recent_count = 0;
+    for (const auto &t : titles) if (t.recent) recent_count++;
+    for (const auto &c : consoles)
+        LOGD("main", "Console: %s (%s) status %d", c.name.c_str(), c.type.c_str(), static_cast<int>(c.status));
+    if (!catalog_error.empty()) {
+        if (!sign_in_.has_session()) {
+            rejected_ = true;
+            return;
+        }
+        throw std::runtime_error(catalog_error);
+    }
+    for (size_t i = 0; i < titles.size() && i < 8; i++)
+        LOGD("main", "Title: %s (%s)", titles[i].name.c_str(), titles[i].id.c_str());
+    LOGI("main", "Cloud catalog: %zu titles, %zu recent, %zu consoles", titles.size(), recent_count,
+         consoles.size());
+#if !defined(XC_PREVIEW_BUILD) || !XC_PREVIEW_BUILD
+    if (diagnostics_)
+        diagnostics_->add_private_terms({p.gamertag, p.display_name, p.real_name});
+#endif
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        if (job_cancelled()) throw Stream::Cancelled();
+        publish_home_locked(p, titles, consoles, true, nullptr);
+    }
+    wake_ui();
+    if (!save_startup_cache(p, titles, consoles, job_epoch, false) && job_cancelled())
+        throw Stream::Cancelled();
+    LOGI("main",
+         "Startup: fresh Home published in %lld ms (cache read %lld ms, parallel load %lld ms, %zu titles, "
+         "%zu consoles)",
+         elapsed_ms(startup_started), cache_read_ms, parallel_ms, titles.size(), consoles.size());
+}
+
+// Worker-side cleanup after a start that succeeded but cannot be published (cancel/error).
+void App::abort_started_session() {
+    session_use_case_.stop();
+    sink_.close();
+}
+
+// Worker: publish a freshly started session to the app state, or tear it down on cancel.
+void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std::string &desc) {
+    if (!stream_adapter_.stream()) {
+        abort_started_session();
+        throw std::runtime_error("The stream ended before it started.");
+    }
+    last_stats_ = std::chrono::steady_clock::now();
+    stream_started_ = std::chrono::steady_clock::now();
+    stream_shell_ticks_ = 0;
+    stream_shell_draws_ = 0;
+    stream_session_checks_ = 0;
+    stream_idle_kick_ = 0;
+    stream_toast_lines_.clear();
+    stream_toast_deadline_ms_ = -1;
+    drew_stream_hint_ = false;
+    hud_lines_.clear();
+    drawn_hud_lines_.clear();
+    drawn_toast_lines_.clear();
+    last_hud_ = {};
+    // Starting a stream suspends non-game shell background refresh.
+    suspend_background_work();
+    bool cancelled = false;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        cancelled = cancel_.load();
+        if (!cancelled) {
+            stream_kind_cloud_ = cloud;
+            stream_console_id_ = cloud ? ConsoleId{} : console_id;
+            stream_desc_ = desc;
+            session_overlay_ = false;
+            pip_live_ = false;
+            pip_paused_ = false;
+            stream_modern_input_ = stream_ != nullptr && stream_->modern_input();
+            stream_local_coop_ = settings_.local_coop != 0;
+            game_input_.set_stream_aggregate_pads(stream_modern_input_);
+            screen_ = Screen::Streaming;
+            streaming_screen_.store(true, std::memory_order_release);
+            refresh_input_live_locked();
+            const uint8_t pad_mask = physical_pads_mask_.load(std::memory_order_acquire);
+            const bool effective_coop = application::effective_local_coop(stream_modern_input_);
+            const char *fallback_reason =
+                application::input_coop_fallback_reason(stream_local_coop_, stream_modern_input_);
+            LOGI("input",
+                 "Stream input route: %s; aggregation=%s; physical_pads=%d (0x%02x); local_coop_setting=%s; "
+                 "requested_local_coop=%s; effective_local_coop=%s; fallback_reason=%s",
+                 stream_modern_input_ ? "V2" : "legacy",
+                 stream_modern_input_ ? "all controllers -> wire slot 0 (shared Player 1)" : "per-controller wire slots",
+                 application::present_pad_count(pad_mask), static_cast<unsigned>(pad_mask),
+                 settings_.local_coop ? "on" : "off", stream_local_coop_ ? "on" : "off",
+                 effective_coop ? "on" : "off", fallback_reason);
+            if (application::local_coop_forced_v2_shared(stream_local_coop_, stream_modern_input_)) {
+                LOGW("input",
+                     "Local co-op requested but service offered no legacy input; forced to V2 shared wire slot 0 "
+                     "(effective_local_coop=off, fallback_reason=%s)",
+                     fallback_reason);
+            }
+        }
+    }
+    if (cancelled) {
+        abort_started_session();
+        throw Stream::Cancelled();
+    }
+    // Shell notices (coop reset, fresh stream) cross the runtime boundary as an event.
+    request_shell_event(shell_event::kStreamStarted | shell_event::kCoop | shell_event::kSession);
+}
+
+// Worker: start a cloud session for title `t` -> Streaming.
+void App::job_connect_cloud(const Game &t) {
+    StreamOptions opts = make_stream_options(false);
+    LOGI("main", "Cloud session locale %s, UTC offset %d min, %dx%d (%s), max %d fps, res %s", opts.locale.c_str(),
+         opts.tz_offset_minutes, opts.width, opts.height, opts.os_name.c_str(), opts.max_fps,
+         settings_.resolution_label(g_modern_tv).c_str());
+    stream_width_.store(opts.width);
+    stream_height_.store(opts.height);
+    sink_.set_audio_target_ms(Settings::kAudio[settings_.audio]);
+    sink_.set_video_info(opts.width, opts.height, opts.max_fps);
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        busy_detail_ = "Starting cloud session";
+        if (cancel_) throw Stream::Cancelled();
+    }
+    auto wait = catalog_.wait_text(t.id);
+    if (cancel_.load(std::memory_order_acquire)) throw Stream::Cancelled();
+    if (wait && !wait->empty()) {
+        std::lock_guard<std::mutex> lock(m_);
+        busy_detail_ = *wait;
+    }
+    stream_adapter_.set_options(opts);
+    ports::TransportConfig config;
+    config.prefer_ipv6 = opts.prefer_ipv6;
+    config.max_kbps = opts.max_kbps;
+    auto started = session_use_case_.start_cloud(t.id, config);
+    if (!started) {
+        abort_started_session();
+        if (started.error().code == "cancelled") throw Stream::Cancelled();
+        throw std::runtime_error(started.error().message_key);
+    }
+    finish_stream_start(true, ConsoleId{}, game_label(t));
+}
+
+// Worker: ask Xbox SmartGlass to restart the linked console after the stream stopped.
+void App::job_restart_console(const ConsoleId &console_id) {
+    auto result = console_control_.restart_console(console_id);
+    if (result) {
+        show_error("Restarting Xbox",
+                   "Your console is restarting. It will be back online in about a minute.", "OK");
+        return;
+    }
+    show_error("Couldn\xE2\x80\x99t restart Xbox", result.error().message_key, "OK");
+}
+
+// Worker: start a Remote Play session on console `c` -> Streaming.
+void App::job_connect_console(const Console &c) {
+    StreamOptions opts = make_stream_options(true);
+    LOGI("main", "Remote Play locale %s, UTC offset %d min, %dx%d (%s), max %d fps, res %s", opts.locale.c_str(),
+         opts.tz_offset_minutes, opts.width, opts.height, opts.os_name.c_str(), opts.max_fps,
+         settings_.resolution_label(g_modern_tv).c_str());
+    stream_width_.store(opts.width);
+    stream_height_.store(opts.height);
+    sink_.set_audio_target_ms(Settings::kAudio[settings_.audio]);
+    sink_.set_video_info(opts.width, opts.height, opts.max_fps);
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        busy_detail_ = "Starting Remote Play";
+        if (cancel_) throw Stream::Cancelled();
+    }
+    stream_adapter_.set_options(opts);
+    ports::TransportConfig config;
+    config.prefer_ipv6 = opts.prefer_ipv6;
+    config.max_kbps = opts.max_kbps;
+    auto started = session_use_case_.start_console(c.id, config);
+    if (!started) {
+        abort_started_session();
+        if (started.error().code == "cancelled") throw Stream::Cancelled();
+        throw std::runtime_error(started.error().message_key);
+    }
+    finish_stream_start(false, c.id, console_label(c));
+}
+
+// Shell-side reaction to a session/game event. Called only when the session mailbox woke the
+// shell or while a visible stream overlay needs its idle countdown refreshed; never per tick
+// while pure gameplay is dormant.
+void App::service_stream_events() {
+    // During Busy/startup the worker owns the start result; only a published session (full
+    // stream or PiP browsing) hands session events to the shell.
+    if (!streaming_screen_.load(std::memory_order_acquire) && !session_overlay_) return;
+    Stream *stream = stream_live_.load(std::memory_order_acquire);
+    if (!stream) return;
+    stream_session_checks_++;
+    if (!stream->running()) {
+        auto why = stream->end_reason();
+        std::string detail = describe_console_disconnect(stream->end_detail());  // before stop_stream() frees it
+        LOGI("main", "Stream ended (%d)", static_cast<int>(why));
+        bool cloud = stream_kind_cloud_;
+        stop_stream();
+        std::string text = why == Stream::EndReason::ConsoleDisconnected
+                               ? (cloud ? "Your cloud session ended." : "Your Xbox ended the stream.")
+                               : (cloud ? "The connection to your cloud session was lost."
+                                        : "The connection to your Xbox was lost.");
+        if (!detail.empty()) text += "\n\n" + std::string(i18n::tr("Reason given")) + ": " + detail;
+        show_error("The stream ended", text, "Reconnect");
+        return;
+    }
+    if (sink_.failed()) {
+        stop_stream();
+        show_error("Couldn\xE2\x80\x99t start the video", "The TV\xE2\x80\x99s video decoder failed to open.");
+        return;
+    }
+    if (session_overlay_ && stream_ && !pip_paused_ && sink_.take_pip_failure()) {
+        pip_paused_ = true;
+        pip_live_ = false;
+        sink_.set_background(true);
+        session_use_case_.set_background(true);
+        mark_ui_dirty();
+        LOGW("main", "NDL video plane cannot resize; pausing stream while browsing");
+    }
+    const int idle = stream->idle_kick_seconds();
+    if (idle != stream_idle_kick_) {
+        stream_idle_kick_ = idle;
+        if (streaming_screen_.load(std::memory_order_acquire))
+            mark_stream_dirty();
+        else
+            mark_ui_dirty();
+    }
+    if (ports::log_debug_enabled() && std::chrono::steady_clock::now() - last_stats_ > std::chrono::seconds(5)) {
+        log_stats(stream_adapter_, sink_);
+        last_stats_ = std::chrono::steady_clock::now();
+    }
+}
+
+// V2 sessions aggregate every active physical controller into wire slot 0. Normal 2+ pad play
+// with Local co-op off shows the shared-Player-1 notice; a Local co-op request forced onto a
+// V2-only service shows a distinct legacy-unavailable notice once per session episode.
+void App::service_coop_notice(bool reset) {
+    std::lock_guard<std::mutex> lock(m_);
+    bool changed = reset;
+    if (reset) {
+        active_coop_notice_ = application::InputCoopNotice::None;
+        toasts_.dismiss("coop_share");
+        toasts_.dismiss("coop_forced_v2");
+        toasts_.dismiss("coop_restart");
+    }
+    const uint8_t pads_mask = physical_pads_mask_.load(std::memory_order_acquire);
+    const application::InputCoopNotice notice = application::input_coop_notice(
+        stream_ != nullptr, stream_local_coop_, stream_modern_input_, pads_mask);
+    if (notice == active_coop_notice_) {
+        if (changed) {
+            mark_ui_dirty();
+            if (streaming_screen_.load(std::memory_order_acquire)) mark_stream_dirty();
+        }
+        return;
+    }
+    if (active_coop_notice_ == application::InputCoopNotice::SharedPlayerOne) toasts_.dismiss("coop_share");
+    if (active_coop_notice_ == application::InputCoopNotice::LocalCoopUnavailableV2)
+        toasts_.dismiss("coop_forced_v2");
+    active_coop_notice_ = notice;
+    if (notice == application::InputCoopNotice::SharedPlayerOne) {
+        LOGW("input",
+             "V2 single-player aggregation: %d physical controllers share wire slot 0 (requested_local_coop=off, "
+             "effective_local_coop=off, fallback_reason=%s); enable Local co-op and restart for separate players",
+             application::present_pad_count(pads_mask),
+             application::input_coop_fallback_reason(false, true));
+        toasts_.push("coop_share",
+                     i18n::tr("Controllers share Player 1 because Local co-op is off. Turn on Local co-op in "
+                              "Settings and restart the session for separate players."),
+                     clock_.monotonic_ms(), 10000);
+    } else if (notice == application::InputCoopNotice::LocalCoopUnavailableV2) {
+        LOGW("input",
+             "Local co-op requested but service offered no legacy input; controllers share wire slot 0 "
+             "(requested_local_coop=on, effective_local_coop=off, fallback_reason=%s, physical_pads=%d)",
+             application::input_coop_fallback_reason(true, true), application::present_pad_count(pads_mask));
+        toasts_.push("coop_forced_v2",
+                     i18n::tr("Local co-op is unavailable because this service only offers V2 input. Controllers "
+                              "share Player 1 for this session; restart when legacy input is available."),
+                     clock_.monotonic_ms(), 10000);
+    }
+    mark_ui_dirty();
+    if (streaming_screen_.load(std::memory_order_acquire)) mark_stream_dirty();
+}
+
+// Caches the shell-visible toast overlay for the streaming path. Only runs on events or the
+// toast deadline; the transparent stream path reads the cache without locking or copying per tick.
+void App::sync_stream_toasts(bool advance) {
+    std::vector<std::string> lines;
+    int64_t remaining = -1;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        const bool visible = toast_visible_locked();
+        if (advance) toasts_.advance(clock_.monotonic_ms(), visible);
+        if (visible && !toasts_.empty()) {
+            remaining = toast_remaining_ms_locked();
+            for (const auto &entry : toasts_.entries()) lines.push_back(entry.text);
+        }
+    }
+    if (lines != stream_toast_lines_) {
+        stream_toast_lines_ = std::move(lines);
+        mark_stream_dirty();
+    }
+    stream_toast_deadline_ms_ = remaining >= 0 ? steady_now_ms() + remaining : -1;
+}
+
+void App::update_hud() {
+    if (!stream_) return;
+    auto now = std::chrono::steady_clock::now();
+    if (last_hud_.time_since_epoch().count() == 0) {
+        auto initial = stream_adapter_.stats_snapshot();
+        last_hud_ = now;
+        hud_prev_frames_ = initial.video_frames;
+        hud_prev_bytes_ = initial.video_bytes;
+        return;
+    }
+    double dt = std::chrono::duration<double>(now - last_hud_).count();
+    auto s = stream_adapter_.stats_snapshot();
+    uint64_t frames = s.video_frames, bytes = s.video_bytes;
+    double fps = dt > 0.05 ? (frames - hud_prev_frames_) / dt : 0;
+    double mbps = dt > 0.05 ? (bytes - hud_prev_bytes_) * 8.0 / dt / 1e6 : 0;
+    last_hud_ = now;
+    hud_prev_frames_ = frames;
+    hud_prev_bytes_ = bytes;
+    const int requested_w = s.requested_width ? static_cast<int>(s.requested_width) : stream_width_.load();
+    const int requested_h = s.requested_height ? static_cast<int>(s.requested_height) : stream_height_.load();
+    const bool have_delivered = s.delivered_resolution_valid;
+    const uint32_t delivered_w = s.delivered_width;
+    const uint32_t delivered_h = s.delivered_height;
+    application::HudInputs in;
+    in.stats = std::move(s);
+    in.cloud = stream_kind_cloud_;
+    in.width = requested_w;
+    in.height = requested_h;
+    if (have_delivered) {
+        in.delivered_width = delivered_w;
+        in.delivered_height = delivered_h;
+    }
+    in.fps_tenths = static_cast<uint32_t>(std::max(0.0, fps) * 10.0 + 0.5);
+    in.mbps_tenths = static_cast<uint32_t>(std::max(0.0, mbps) * 10.0 + 0.5);
+    in.decoded_frames = sink_.fed();
+    in.decoder_errors = sink_.errors();
+    const uint64_t dropped = sink_.audio_dropped();
+    in.audio_dropped_ms_tenths = static_cast<uint32_t>((dropped * 10 + 24) / 48);
+    in.audio_feed_errors = sink_.audio_feed_errors();
+    hud_lines_ = application::format_hud_lines(in, &i18n::tr);
+}
+
+// Main thread only, with the worker finished or not touching the stream.
+void App::stop_stream() {
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        stream_ = nullptr;
+        stream_live_.store(nullptr, std::memory_order_release);
+        streaming_screen_.store(false, std::memory_order_release);
+        stream_modern_input_ = false;
+        stream_local_coop_ = false;
+        stream_idle_kick_ = 0;
+        active_coop_notice_ = application::InputCoopNotice::None;
+        toasts_.dismiss("coop_share");
+        toasts_.dismiss("coop_forced_v2");
+        toasts_.dismiss("coop_restart");
+        game_input_.set_stream_sink({});
+        game_input_.set_stream_aggregate_pads(false);
+        refresh_input_live_locked();
+    }
+    remote_pad_.clear();
+    pad_buttons_ = 0;
+    game_input_.set_remote_buttons(0);
+    menu_open_ = false;
+    stream_confirm_ = 0;
+    stream_dialog_focus_ = 1;
+    stream_kind_cloud_ = true;
+    stream_console_id_.clear();
+    stream_desc_.clear();
+    stream_started_ = {};
+    stream_toast_lines_.clear();
+    stream_toast_deadline_ms_ = -1;
+    hud_lines_.clear();
+    drawn_hud_lines_.clear();
+    drawn_log_lines_.clear();
+    drawn_toast_lines_.clear();
+    drew_hud_ = false;
+    drew_log_ = false;
+    drew_transparent_ = false;
+    drew_stream_hint_ = false;
+    drew_idle_ = 0;
+    last_hud_ = {};
+    session_overlay_ = false;
+    pip_live_ = false;
+    pip_paused_ = false;
+    app_paused_stream_ = false;
+    session_use_case_.stop();
+    sink_.close();
+    if (stream_shell_ticks_ > 0) {
+        LOGI("perf", "Stream runtime: main-loop ticks=%llu shell draws=%llu session checks=%llu",
+             static_cast<unsigned long long>(stream_shell_ticks_),
+             static_cast<unsigned long long>(stream_shell_draws_),
+             static_cast<unsigned long long>(stream_session_checks_));
+        stream_shell_ticks_ = 0;
+        stream_shell_draws_ = 0;
+        stream_session_checks_ = 0;
+    }
+    wake_ui();
+}
+
+}  // namespace xs::webos::app_detail

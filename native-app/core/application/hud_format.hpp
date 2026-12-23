@@ -21,11 +21,12 @@ struct HudInputs {
     int height = 0;
     uint32_t fps_tenths = 0;
     uint32_t mbps_tenths = 0;
+    uint32_t delivered_width = 0;   // 0 = unknown; falls back to width/height
+    uint32_t delivered_height = 0;
     uint64_t decoded_frames = 0;
     uint64_t decoder_errors = 0;
     uint32_t audio_dropped_ms_tenths = 0;
     uint64_t audio_feed_errors = 0;
-    int64_t video_latency_us = -1;  // <0 when SS4S_PlayerGetVideoLatency is unavailable
 };
 
 inline std::string fixed1(uint32_t tenths) {
@@ -107,15 +108,21 @@ inline std::vector<std::string> format_hud_lines(const HudInputs &in, TranslateF
     lines.push_back(std::move(header));
 
     // Video / cap / reason
-    const char *reason = s.cap_reason == CapReason::User
-                             ? "User"
-                             : s.cap_reason == CapReason::Loss
-                                   ? "Loss"
-                                   : s.cap_reason == CapReason::Gap ? "Gap" : "Auto";
+    const char *reason = s.cap_reason == CapReason::User ? "User" : "Auto";
     std::string cap = s.effective_cap_kbps ? format_mbps(s.effective_cap_kbps) + " " + tr("Mbit/s") : dash;
-    std::string video = std::string(tr("Video")) + " " + std::to_string(in.width) + "x" + std::to_string(in.height) +
-                        sep + fixed1(in.fps_tenths) + " " + tr("fps") + sep + fixed1(in.mbps_tenths) + " " +
-                        tr("Mbit/s") + sep + tr("Cap") + " " + cap + " (" + tr(reason) + ")";
+    const uint32_t requested_w = in.width > 0 ? static_cast<uint32_t>(in.width) : 0;
+    const uint32_t requested_h = in.height > 0 ? static_cast<uint32_t>(in.height) : 0;
+    const bool has_delivered = in.delivered_width > 0 && in.delivered_height > 0;
+    const uint32_t shown_w = has_delivered ? in.delivered_width : requested_w;
+    const uint32_t shown_h = has_delivered ? in.delivered_height : requested_h;
+    std::string video = std::string(tr("Video")) + " " + std::to_string(shown_w) + "x" + std::to_string(shown_h);
+    if (has_delivered && requested_w > 0 && requested_h > 0 &&
+        (shown_w != requested_w || shown_h != requested_h)) {
+        video += " (" + std::string(tr("requested")) + " " + std::to_string(requested_w) + "x" +
+                 std::to_string(requested_h) + ")";
+    }
+    video += sep + fixed1(in.fps_tenths) + " " + tr("fps") + sep + fixed1(in.mbps_tenths) + " " +
+             tr("Mbit/s") + sep + tr("Cap") + " " + cap + " (" + tr(reason) + ")";
     lines.push_back(std::move(video));
 
     // Network: ping / delivery gap / jitter
@@ -142,21 +149,15 @@ inline std::vector<std::string> format_hud_lines(const HudInputs &in, TranslateF
                       tr("NACK") + " " + std::to_string(w.nacks) + sep + tr("PLI") + " " + std::to_string(w.plis);
     lines.push_back(std::move(rtp));
 
-    // Decode: frames/errors, module-reported video lag, keyframe age, queues
-    std::string lag = dash;
-    if (in.video_latency_us >= 0) {
-        const uint32_t tenths_ms = static_cast<uint32_t>((in.video_latency_us + 50) / 100);
-        lag = fixed1(tenths_ms) + " " + tr("ms");
-    }
+    // Decode: frames/errors, keyframe age, queues
     std::string key = dash;
     if (s.keyframe_age_valid) {
         const uint32_t tenths_s = (s.keyframe_age_ms + 50) / 100;
         key = std::to_string(s.keyframes) + " (" + fixed1(tenths_s) + " " + tr("s") + ")";
     }
     std::string decode = std::string(tr("Decode")) + sep + tr("Frames") + " " + std::to_string(in.decoded_frames) +
-                         sep + tr("Errors") + " " + std::to_string(in.decoder_errors) + sep +
-                         tr("Video lag (module-reported)") + " " + lag + sep + tr("Keyframes") + " " + key + sep +
-                         tr("Queue") + " " + std::to_string(s.reorder_buffer) + "/" +
+                         sep + tr("Errors") + " " + std::to_string(in.decoder_errors) + sep + tr("Keyframes") +
+                         " " + key + sep + tr("Queue") + " " + std::to_string(s.reorder_buffer) + "/" +
                          std::to_string(s.pending_missing) + "/" + std::to_string(s.frame_queue);
     lines.push_back(std::move(decode));
 

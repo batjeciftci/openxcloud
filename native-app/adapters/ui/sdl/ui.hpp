@@ -12,6 +12,9 @@
 #include <unordered_map>
 #include <vector>
 
+#include "adapters/ui/sdl/bounded_lru.hpp"
+#include "adapters/ui/sdl/layer_cache_state.hpp"
+
 namespace xs::ui {
 
 struct Color {
@@ -51,6 +54,23 @@ public:
     int height() const { return logical_h_; }
     int output_width() const { return out_w_; }
     int output_height() const { return out_h_; }
+
+    // Re-reads renderer scale/logical and output size (called once per frame by begin_frame()).
+    void refresh_render_state();
+    uint64_t render_state_key() const;
+
+    // Full-screen retained layer cache: renders the current screen region to an output-size
+    // target texture when the renderer supports targets, then blits it with one draw call.
+    // Callers fall back to direct drawing when caching is unsupported or too large.
+    bool cached_layer_supported() const;
+    bool draw_cached_layer(uint64_t key);
+    bool begin_cached_layer(uint64_t key);
+    void end_cached_layer();
+    void release_cached_layer();
+
+    // Host measurement hooks: count of SDL draw submissions issued by Ui since reset.
+    uint64_t draw_calls() const { return draw_calls_; }
+    void reset_draw_calls() { draw_calls_ = 0; }
 
     void clear(Color c);
     void fill(int x, int y, int w, int h, Color c);
@@ -113,14 +133,24 @@ public:
     void spinner(int cx, int cy, int radius, double t, Color c);
 
 private:
+    static constexpr size_t kTextCacheMax = 512;
+    static constexpr size_t kTextCacheMaxBytes = 8u * 1024u * 1024u;
+    static constexpr size_t kRoundedMaskMax = 64;
+    static constexpr size_t kRoundedMaskMaxBytes = 2u * 1024u * 1024u;
+    static constexpr size_t kLayerMaxBytes = 12u * 1024u * 1024u;
+    static constexpr size_t kTextPrewarmMaxChars = 48;
+
     struct Cached {
-        SDL_Texture *tex;
-        int w, h;
-        std::list<std::string>::iterator lru;
+        SDL_Texture *tex = nullptr;
+        int w = 0, h = 0;
     };
-    struct ShapeEntry {
-        SDL_Texture *tex;
-        std::list<uint64_t>::iterator lru;
+    struct MaskEntry {
+        SDL_Texture *tex = nullptr;
+        size_t bytes = 0;
+    };
+    struct CornerEntry {
+        SDL_Texture *tex[4] = {nullptr, nullptr, nullptr, nullptr};
+        std::list<int>::iterator lru;
     };
     struct GradKey {
         uint32_t a = 0, b = 0;
@@ -143,15 +173,19 @@ private:
     int text_px(int logical_size) const;
     SDL_FRect snap(float x, float y, float w, float h) const;
     void fill_px(int px, int py, int pw, int ph, Color c);
-    SDL_Texture *shape(int pw, int ph, int pr);  // anti-aliased rounded rect coverage texture
+    MaskEntry *rounded_mask_entry(int pw, int ph, int pr, double radius_px);
+    CornerEntry *corner_entry(double radius_px, int extent);
     SDL_Texture *corner_mask(int which);
     SDL_Texture *icon_texture(Icon ic);
     SDL_Texture *glow_texture();
     SDL_Texture *spinner_texture();
     SDL_Texture *gradient_texture(Color a, Color b, bool horizontal);
     void draw_shape(SDL_Texture *t, const SDL_FRect &dst, Color c);
-    std::unordered_map<uint64_t, ShapeEntry> shapes_;
-    std::list<uint64_t> shape_lru_;
+    Cached &store_text(const std::string &s, int pixel_size, Weight w, int tracking_px, const std::string &key);
+    std::unordered_map<uint64_t, MaskEntry> rounded_masks_;
+    BoundedLru<uint64_t> mask_lru_{kRoundedMaskMax, kRoundedMaskMaxBytes};
+    std::unordered_map<int, CornerEntry> corners_;
+    std::list<int> corner_lru_;
     std::unordered_map<int, SDL_Texture *> glyphs_;
     std::unordered_map<int, SDL_Texture *> icons_;
     std::unordered_map<GradKey, SDL_Texture *, GradHash> gradients_;
@@ -159,13 +193,18 @@ private:
     SDL_Texture *corner_masks_[4] = {nullptr, nullptr, nullptr, nullptr};
     SDL_Texture *glow_tex_ = nullptr;
     SDL_Texture *spinner_tex_ = nullptr;
+    SDL_Texture *layer_tex_ = nullptr;
+    LayerCacheState layer_state_;
+    int layer_w_ = 0, layer_h_ = 0;
     Cached &render(const std::string &s, int size, Weight w, int tracking_px = 0);
 
     SDL_Renderer *ren_;
     int logical_w_ = 1920, logical_h_ = 1080, out_w_ = 1920, out_h_ = 1080;
+    float scale_ = 1.0f, scale_y_ = 1.0f;
+    uint64_t draw_calls_ = 0;
     std::unique_ptr<Font> light_, regular_, bold_;
     std::unordered_map<std::string, Cached> cache_;
-    std::list<std::string> lru_;
+    BoundedLru<std::string> text_lru_{kTextCacheMax, kTextCacheMaxBytes};
     std::unordered_map<std::string, int> measure_cache_;
     std::vector<HitRegion> hits_;
     int pointer_x_ = 0, pointer_y_ = 0;

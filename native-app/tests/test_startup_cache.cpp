@@ -1,0 +1,600 @@
+// Host tests for warm-start snapshot caching/validation, startup decisions and lazy artwork loading.
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <set>
+#include <sstream>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "adapters/fake/fake_ports.hpp"
+#include "adapters/storage/file/startup_cache_store.hpp"
+#include "adapters/ui/sdl/artwork.hpp"
+#include "core/application/startup_cache.hpp"
+
+using namespace xs;
+
+static int g_fail = 0, g_checks = 0;
+
+#define CHECK(cond)                                                              \
+    do {                                                                         \
+        g_checks++;                                                              \
+        if (!(cond)) {                                                           \
+            g_fail++;                                                            \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);      \
+        }                                                                        \
+    } while (0)
+
+#define CHECK_EQ(a, b)                                                           \
+    do {                                                                         \
+        g_checks++;                                                              \
+        auto _a = (a);                                                           \
+        auto _b = (b);                                                           \
+        if (!(_a == _b)) {                                                       \
+            g_fail++;                                                            \
+            fprintf(stderr, "FAIL %s:%d: %s == %s\n", __FILE__, __LINE__, #a, #b); \
+        }                                                                        \
+    } while (0)
+
+namespace {
+
+template <typename Predicate>
+bool wait_until(Predicate predicate, int timeout_ms = 3000) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+    while (!predicate()) {
+        if (std::chrono::steady_clock::now() >= deadline) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return true;
+}
+
+application::StartupSnapshot sample_snapshot() {
+    application::StartupSnapshot snapshot;
+    snapshot.profile.gamertag = "Player#1234";
+    snapshot.profile.display_name = "Alex Example";
+    snapshot.profile.real_name = "Alex";
+    snapshot.profile.picture_url = "https://example.test/avatar.png";
+    Game recent;
+    recent.id = "HALO";
+    recent.product_id = "PROD-HALO";
+    recent.name = "Halo Infinite";
+    recent.artwork = "art";
+    recent.entitlement.owned = true;
+    recent.entitlement.game_pass = true;
+    recent.entitlement.free_to_play = true;
+    recent.entitlement.early_access = true;
+    recent.cloud_playable = true;
+    recent.recent = true;
+    recent.recent_rank = 0;
+    recent.meta_loaded = true;
+    recent.programs = {"GPULTIMATE", "XGP"};
+    Game other;
+    other.id = "FORZA";
+    other.product_id = "PROD-FORZA";
+    other.name = "Forza Horizon 5";
+    other.cloud_playable = true;
+    snapshot.titles = {recent, other};
+    snapshot.consoles = {{"console-1", "Living Room", "XboxSeriesX", ConsoleStatus::Online},
+                         {"console-2", "Bedroom", "XboxOneS", ConsoleStatus::Standby}};
+    return snapshot;
+}
+
+void test_startup_decisions() {
+    using namespace application;
+    StartupSnapshot snapshot = sample_snapshot();
+    CHECK(startup_snapshot_usable(snapshot));
+
+    StartupSnapshot old = snapshot;
+    old.version = kStartupSnapshotVersion - 1;
+    CHECK(!startup_snapshot_usable(old));
+
+    StartupSnapshot no_profile = snapshot;
+    no_profile.profile = {};
+    CHECK(!startup_snapshot_usable(no_profile));
+
+    StartupSnapshot consoles_only = snapshot;
+    consoles_only.titles.clear();
+    CHECK(startup_snapshot_usable(consoles_only));
+
+    StartupSnapshot empty = snapshot;
+    empty.titles.clear();
+    empty.consoles.clear();
+    CHECK(!startup_snapshot_usable(empty));
+
+    StartupSnapshot bad_title = snapshot;
+    bad_title.titles[0].id.clear();
+    CHECK(!startup_snapshot_usable(bad_title));
+
+    // No session never publishes cached account data, even with a valid snapshot.
+    CHECK(startup_mode(false, true) == StartupMode::SignIn);
+    CHECK(startup_mode(false, false) == StartupMode::SignIn);
+    CHECK(startup_mode(true, true) == StartupMode::Warm);
+    CHECK(startup_mode(true, false) == StartupMode::Cold);
+    CHECK_EQ(std::string(startup_mode_name(StartupMode::Warm)), std::string("warm"));
+
+    CHECK(startup_refresh_action(StartupRefreshOutcome::Success, true) == StartupRefreshAction::PublishFresh);
+    CHECK(startup_refresh_action(StartupRefreshOutcome::AuthRejected, true) ==
+          StartupRefreshAction::ClearCacheAndSignIn);
+    CHECK(startup_refresh_action(StartupRefreshOutcome::AuthRejected, false) ==
+          StartupRefreshAction::ClearCacheAndSignIn);
+    CHECK(startup_refresh_action(StartupRefreshOutcome::TransientError, true) ==
+          StartupRefreshAction::KeepCachedWithRetry);
+    CHECK(startup_refresh_action(StartupRefreshOutcome::TransientError, false) ==
+          StartupRefreshAction::ShowError);
+}
+
+void test_store_roundtrip_versioning_privacy() {
+    using namespace storage;
+    fake::StoragePort storage;
+    StartupCacheStore store(storage);
+    application::StartupSnapshot snapshot = sample_snapshot();
+    CHECK(!store.load_snapshot().has_value());
+    CHECK(!store.load_avatar().has_value());
+    CHECK(store.save_snapshot(snapshot));
+    CHECK(store.save_avatar("avatar-bytes"));
+
+    auto loaded = store.load_snapshot();
+    CHECK(loaded.has_value());
+    if (loaded) {
+        CHECK(application::startup_snapshot_usable(*loaded));
+        CHECK_EQ(loaded->version, application::kStartupSnapshotVersion);
+        CHECK_EQ(loaded->profile.gamertag, snapshot.profile.gamertag);
+        CHECK_EQ(loaded->profile.display_name, snapshot.profile.display_name);
+        CHECK_EQ(loaded->profile.real_name, snapshot.profile.real_name);
+        CHECK_EQ(loaded->profile.picture_url, snapshot.profile.picture_url);
+        CHECK_EQ(loaded->titles.size(), 2u);
+        if (loaded->titles.size() == 2u) {
+            CHECK_EQ(loaded->titles[0].id, std::string("HALO"));
+            CHECK_EQ(loaded->titles[0].product_id, std::string("PROD-HALO"));
+            CHECK_EQ(loaded->titles[0].name, std::string("Halo Infinite"));
+            CHECK_EQ(loaded->titles[0].artwork, std::string("art"));
+            CHECK(loaded->titles[0].entitlement.owned);
+            CHECK(loaded->titles[0].entitlement.game_pass);
+            CHECK(loaded->titles[0].entitlement.free_to_play);
+            CHECK(loaded->titles[0].entitlement.early_access);
+            CHECK(loaded->titles[0].cloud_playable);
+            CHECK(loaded->titles[0].recent);
+            CHECK_EQ(loaded->titles[0].recent_rank, 0);
+            CHECK(loaded->titles[0].meta_loaded);
+            CHECK_EQ(loaded->titles[0].programs.size(), 2u);
+            CHECK_EQ(loaded->titles[1].id, std::string("FORZA"));
+        }
+        CHECK_EQ(loaded->consoles.size(), 2u);
+        if (loaded->consoles.size() == 2u) {
+            CHECK_EQ(loaded->consoles[0].id, std::string("console-1"));
+            CHECK_EQ(loaded->consoles[0].name, std::string("Living Room"));
+            CHECK_EQ(loaded->consoles[0].type, std::string("XboxSeriesX"));
+            CHECK(loaded->consoles[0].status == ConsoleStatus::Online);
+            CHECK(loaded->consoles[1].status == ConsoleStatus::Standby);
+        }
+    }
+    auto avatar = store.load_avatar();
+    CHECK(avatar.has_value());
+    if (avatar) CHECK_EQ(*avatar, std::string("avatar-bytes"));
+
+    // Non-secret cache: no token fields are ever serialized.
+    const std::string &raw = storage.files[StartupCacheStore::kSnapshotKey];
+    CHECK(raw.find("refresh_token") == std::string::npos);
+    CHECK(raw.find("gsToken") == std::string::npos);
+    CHECK(raw.find("access_token") == std::string::npos);
+    CHECK(raw.find("token") == std::string::npos);
+
+    // Bounded title cache keeps the most recent entries when a large catalog is saved.
+    application::StartupSnapshot many = snapshot;
+    many.titles.clear();
+    for (int i = 0; i < 1600; i++) {
+        Game game;
+        game.id = "T" + std::to_string(i);
+        game.name = game.id;
+        game.recent = i == 1599;
+        many.titles.push_back(std::move(game));
+    }
+    CHECK(store.save_snapshot(many));
+    auto capped = store.load_snapshot();
+    CHECK(capped.has_value());
+    if (capped) {
+        CHECK_EQ(capped->titles.size(), 1500u);
+        CHECK_EQ(capped->titles[0].id, std::string("T1599"));
+        CHECK(capped->titles[0].recent);
+    }
+    CHECK(store.save_snapshot(snapshot));
+
+    // Old cache versions are ignored and fall back to the cold path.
+    std::string old_version = raw;
+    const std::string current = "\"version\":1";
+    const size_t pos = old_version.find(current);
+    CHECK(pos != std::string::npos);
+    if (pos != std::string::npos) old_version.replace(pos, current.size(), "\"version\":2");
+    storage.files[StartupCacheStore::kSnapshotKey] = old_version;
+    CHECK(!store.load_snapshot().has_value());
+
+    storage.files[StartupCacheStore::kSnapshotKey] = "{corrupt";
+    CHECK(!store.load_snapshot().has_value());
+    storage.files[StartupCacheStore::kSnapshotKey] = "[]";
+    CHECK(!store.load_snapshot().has_value());
+
+    // Oversized avatar is rejected instead of growing the private cache without bound.
+    const std::string oversized(600u * 1024u, 'a');
+    CHECK(!store.save_avatar(oversized));
+    storage.files[StartupCacheStore::kAvatarKey] = oversized;
+    CHECK(!store.load_avatar().has_value());
+
+    // Sign-out/rejected-auth clear removes both cached snapshot and avatar.
+    CHECK(store.save_snapshot(snapshot));
+    CHECK(store.save_avatar("avatar-bytes"));
+    store.clear();
+    CHECK(storage.files.count(StartupCacheStore::kSnapshotKey) == 0);
+    CHECK(storage.files.count(StartupCacheStore::kAvatarKey) == 0);
+    CHECK(!store.load_snapshot().has_value());
+    CHECK(!store.load_avatar().has_value());
+}
+
+class RecordingArtworkPort : public ports::ArtworkPort {
+public:
+    mutable std::mutex mutex;
+    std::vector<ProductId> requested;
+    std::thread::id fetch_thread;
+    std::atomic<int> image_calls{0};
+
+    Result<std::vector<ports::ArtworkMeta>> fetch_meta(const std::vector<ProductId> &ids) override {
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            fetch_thread = std::this_thread::get_id();
+            for (const auto &id : ids) requested.push_back(id);
+        }
+        std::vector<ports::ArtworkMeta> out;
+        for (const auto &id : ids)
+            out.push_back({id, "Name " + id, "https://tile.example/" + id, "https://hero.example/" + id});
+        return out;
+    }
+
+    Result<ports::ImageBytes> fetch_image(const std::string &, const std::string &) override {
+        image_calls++;
+        return ports::ImageBytes{"image", true};
+    }
+};
+
+std::set<std::string> drain_meta_updates(ArtService &service) {
+    std::set<std::string> ids;
+    for (const auto &update : service.take_meta_updates()) ids.insert(update.product_id);
+    return ids;
+}
+
+class SuspendingArtworkPort : public ports::ArtworkPort {
+public:
+    mutable std::mutex mutex;
+    std::condition_variable cv;
+    bool block_meta = false;
+    int meta_calls = 0;
+    int active_meta = 0;
+    int image_calls = 0;
+    bool block_image = false;
+    bool image_entered = false;
+    bool release_image = false;
+    bool cancel_observed = false;
+    CancelCheck cancel;
+
+    void set_cancel_check(CancelCheck cancelled) override {
+        std::lock_guard<std::mutex> lock(mutex);
+        cancel = std::move(cancelled);
+    }
+
+    Result<std::vector<ports::ArtworkMeta>> fetch_meta(const std::vector<ProductId> &ids) override {
+        {
+            std::unique_lock<std::mutex> lock(mutex);
+            meta_calls++;
+            active_meta++;
+            cv.notify_all();
+            if (block_meta) {
+                while (block_meta) {
+                    if (cancel && cancel()) {
+                        cancel_observed = true;
+                        block_meta = false;
+                        break;
+                    }
+                    cv.wait_for(lock, std::chrono::milliseconds(1));
+                }
+            }
+            active_meta--;
+            cv.notify_all();
+        }
+        std::vector<ports::ArtworkMeta> out;
+        for (const auto &id : ids)
+            out.push_back({id, "Name " + id, "https://tile.example/" + id, "https://hero.example/" + id});
+        return out;
+    }
+
+    Result<ports::ImageBytes> fetch_image(const std::string &, const std::string &) override {
+        std::unique_lock<std::mutex> lock(mutex);
+        image_calls++;
+        image_entered = true;
+        cv.notify_all();
+        if (block_image) cv.wait(lock, [this] { return release_image; });
+        return ports::ImageBytes{"image", true};
+    }
+
+};
+
+void test_lazy_art_service() {
+    char dir_template[] = "/tmp/xc-startup-art-XXXXXX";
+    char *dir = mkdtemp(dir_template);
+    CHECK(dir != nullptr);
+    if (!dir) return;
+    const std::string base(dir);
+    const std::string cache_path = base + "/titles.json";
+    {
+        std::ofstream f(cache_path, std::ios::binary | std::ios::trunc);
+        f << "{\"CACHED\":{\"n\":\"Cached Name\",\"t\":\"https://tile.example/cached\",\"h\":\"\"}}";
+    }
+
+    const std::thread::id main_thread = std::this_thread::get_id();
+    RecordingArtworkPort port;
+    {
+        ArtService service(port, cache_path);
+        // Constructor must not parse the cache synchronously on the main composition thread.
+        CHECK(!service.has_meta("CACHED"));
+        service.start();
+        CHECK(wait_until([&] { return service.has_meta("CACHED"); }));
+        CHECK(port.requested.empty());  // disk metadata is reused, not re-fetched
+        const auto cached_updates = drain_meta_updates(service);
+        CHECK(cached_updates.count("CACHED") == 1);
+
+        // Only requested visible ids are fetched, on the worker thread, without duplicates.
+        std::vector<std::string> first = {"A", "B"};
+        service.request_meta(first);
+        service.request_meta(first);
+        std::set<std::string> got;
+        CHECK(wait_until([&] {
+            for (const auto &id : drain_meta_updates(service)) got.insert(id);
+            return got.count("A") == 1 && got.count("B") == 1;
+        }));
+        CHECK(service.has_meta("CACHED"));
+        CHECK(!service.has_meta("UNREQUESTED"));
+        {
+            std::lock_guard<std::mutex> lock(port.mutex);
+            CHECK_EQ(port.requested.size(), 2u);
+            CHECK(port.fetch_thread != main_thread);
+            for (const auto &id : port.requested) CHECK(id == "A" || id == "B");
+        }
+        service.request_meta({"A", "B"});  // already attempted: no duplicate fetch
+        service.request_meta({"C"});
+        CHECK(wait_until([&] {
+            for (const auto &id : drain_meta_updates(service)) got.insert(id);
+            return got.count("C") == 1;
+        }));
+        {
+            std::lock_guard<std::mutex> lock(port.mutex);
+            CHECK_EQ(port.requested.size(), 3u);
+        }
+        service.stop();
+    }
+
+    // Dirty metadata is flushed by the worker and reused on the next warm load.
+    RecordingArtworkPort next_port;
+    {
+        ArtService service(next_port, cache_path);
+        CHECK(!service.has_meta("A"));
+        service.start();
+        CHECK(wait_until([&] { return service.has_meta("A"); }));
+        CHECK(next_port.requested.empty());
+        service.stop();
+    }
+
+    // Corrupt cache is ignored and falls back to network metadata.
+    {
+        std::ofstream f(cache_path, std::ios::binary | std::ios::trunc);
+        f << "{not-json";
+    }
+    {
+        RecordingArtworkPort corrupt_port;
+        ArtService service(corrupt_port, cache_path);
+        service.start();
+        std::set<std::string> got;
+        service.request_meta({"D"});
+        CHECK(wait_until([&] {
+            for (const auto &id : drain_meta_updates(service)) got.insert(id);
+            return got.count("D") == 1;
+        }));
+        {
+            std::lock_guard<std::mutex> lock(corrupt_port.mutex);
+            CHECK_EQ(corrupt_port.requested.size(), 1u);
+            if (!corrupt_port.requested.empty()) CHECK_EQ(corrupt_port.requested[0], std::string("D"));
+        }
+        service.stop();
+    }
+
+    unlink(cache_path.c_str());
+    unlink((cache_path + ".tmp").c_str());
+    rmdir(base.c_str());
+}
+
+void test_art_service_suspend_resume() {
+    char dir_template[] = "/tmp/xc-suspend-art-XXXXXX";
+    char *dir = mkdtemp(dir_template);
+    CHECK(dir != nullptr);
+    if (!dir) return;
+    const std::string base(dir);
+    const std::string cache_path = base + "/titles.json";
+    {
+        std::ofstream f(cache_path, std::ios::binary | std::ios::trunc);
+        f << "{\"CACHED\":{\"n\":\"Cached Name\",\"t\":\"https://tile.example/cached\",\"h\":\"\"}}";
+    }
+
+    SuspendingArtworkPort port;
+    ArtService service(port, cache_path);
+    service.start();
+    CHECK(wait_until([&] { return service.has_meta("CACHED"); }));
+    drain_meta_updates(service);
+
+    std::vector<std::string> ids;
+    for (int i = 0; i < 40; i++) ids.push_back("M" + std::to_string(i));
+    {
+        std::lock_guard<std::mutex> lock(port.mutex);
+        port.block_meta = true;
+    }
+    // 3 workers saturate on 12-id batches (36 ids); 4 ids remain queued for later workers.
+    service.request_meta(ids);
+    {
+        std::unique_lock<std::mutex> lock(port.mutex);
+        CHECK(port.cv.wait_for(lock, std::chrono::seconds(2), [&] { return port.active_meta >= 3; }));
+    }
+    service.request_image("K1", "https://img.example/1");
+
+    service.suspend();
+    CHECK(service.suspended());
+    // Requests issued while suspended are dropped instead of queuing network work.
+    service.request_meta({"E"});
+    service.request_image("K2", "https://img.example/2");
+    {
+        std::unique_lock<std::mutex> lock(port.mutex);
+        CHECK(port.cv.wait_for(lock, std::chrono::seconds(2), [&] { return port.active_meta == 0; }));
+    }
+    // Stop joins the workers so we can assert no in-flight result was cached/published.
+    service.stop();
+    CHECK(port.cancel_observed);
+    CHECK(!service.has_meta("M0"));
+    CHECK(!service.has_meta("M39"));
+    CHECK(!service.has_meta("E"));
+    CHECK(service.take_meta_updates().empty());
+    CHECK(service.take_image_results().empty());
+    CHECK_EQ(port.image_calls, 0);
+    {
+        std::ifstream f(cache_path, std::ios::binary);
+        std::stringstream ss;
+        ss << f.rdbuf();
+        CHECK(ss.str().find("\"M0\"") == std::string::npos);
+    }
+
+    // Resume/restart clears the suspend gate and restores requestability of dropped keys.
+    service.start();
+    service.resume();
+    CHECK(!service.suspended());
+    service.request_meta(ids);
+    std::set<std::string> got;
+    CHECK(wait_until([&] {
+        for (const auto &id : drain_meta_updates(service)) got.insert(id);
+        return got.size() == ids.size();
+    }));
+    CHECK_EQ(got.count("E"), size_t{0});
+    service.request_image("K3", "https://img.example/3");
+    bool image_ok = false;
+    bool stale_k2 = false;
+    CHECK(wait_until([&] {
+        for (const auto &result : service.take_image_results()) {
+            if (result.key == "K2") stale_k2 = true;
+            if (result.key == "K3" && result.ok) image_ok = true;
+        }
+        return image_ok;
+    }));
+    CHECK(!stale_k2);
+    CHECK_EQ(port.image_calls, 1);
+    // Suspended stop must not flush dirty metadata to disk.
+    service.suspend();
+    service.stop();
+    {
+        std::ifstream f(cache_path, std::ios::binary);
+        std::stringstream ss;
+        ss << f.rdbuf();
+        CHECK(ss.str().find("\"M0\"") == std::string::npos);
+    }
+
+    unlink(cache_path.c_str());
+    unlink((cache_path + ".tmp").c_str());
+    rmdir(base.c_str());
+}
+
+void test_art_service_stop_cancels_inflight() {
+    char dir_template[] = "/tmp/xc-stop-art-XXXXXX";
+    char *dir = mkdtemp(dir_template);
+    CHECK(dir != nullptr);
+    if (!dir) return;
+    const std::string base(dir);
+    const std::string cache_path = base + "/titles.json";
+    {
+        std::ofstream f(cache_path, std::ios::binary | std::ios::trunc);
+        f << "{\"CACHED\":{\"n\":\"Cached Name\",\"t\":\"https://tile.example/cached\",\"h\":\"\"}}";
+    }
+    SuspendingArtworkPort port;
+    {
+        std::lock_guard<std::mutex> lock(port.mutex);
+        port.block_meta = true;
+    }
+    ArtService service(port, cache_path);
+    service.start();
+    CHECK(wait_until([&] { return service.has_meta("CACHED"); }));
+    drain_meta_updates(service);
+    service.request_meta({"STOP"});
+    {
+        std::unique_lock<std::mutex> lock(port.mutex);
+        CHECK(port.cv.wait_for(lock, std::chrono::seconds(2), [&] { return port.active_meta >= 1; }));
+    }
+    service.stop();  // cancels in-flight HTTP and joins workers
+    CHECK(port.cancel_observed);
+    CHECK(!service.has_meta("STOP"));
+    CHECK(service.take_meta_updates().empty());
+    service.stop();  // idempotent
+    unlink(cache_path.c_str());
+    unlink((cache_path + ".tmp").c_str());
+    rmdir(base.c_str());
+}
+
+void test_art_service_suspend_drops_inflight_image() {
+    char dir_template[] = "/tmp/xc-suspend-img-XXXXXX";
+    char *dir = mkdtemp(dir_template);
+    CHECK(dir != nullptr);
+    if (!dir) return;
+    const std::string base(dir);
+    const std::string cache_path = base + "/titles.json";
+    SuspendingArtworkPort port;
+    {
+        std::lock_guard<std::mutex> lock(port.mutex);
+        port.block_image = true;
+    }
+    ArtService service(port, cache_path);
+    service.start();
+    service.request_image("RACE", "https://img.example/race");
+    {
+        std::unique_lock<std::mutex> lock(port.mutex);
+        CHECK(port.cv.wait_for(lock, std::chrono::seconds(2), [&] { return port.image_entered; }));
+    }
+    service.suspend();
+    CHECK(service.suspended());
+    // Release the downloaded bytes after suspend; the worker must drop them without writing.
+    {
+        std::lock_guard<std::mutex> lock(port.mutex);
+        port.block_image = false;
+        port.release_image = true;
+    }
+    port.cv.notify_all();
+    service.stop();
+    CHECK(service.take_image_results().empty());
+    struct stat st {};
+    CHECK(stat((base + "/art-cache").c_str(), &st) != 0);
+    unlink(cache_path.c_str());
+    unlink((cache_path + ".tmp").c_str());
+    rmdir(base.c_str());
+}
+
+}  // namespace
+
+int main() {
+    test_startup_decisions();
+    test_store_roundtrip_versioning_privacy();
+    test_lazy_art_service();
+    test_art_service_suspend_resume();
+    test_art_service_stop_cancels_inflight();
+    test_art_service_suspend_drops_inflight_image();
+    if (g_fail) {
+        fprintf(stderr, "%d checks, %d failures\n", g_checks, g_fail);
+        return 1;
+    }
+    printf("%d checks, 0 failures\n", g_checks);
+    return 0;
+}

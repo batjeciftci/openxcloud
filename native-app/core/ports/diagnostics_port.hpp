@@ -39,7 +39,7 @@ struct DiagnosticSettingsView {
     int logs = 0;
     int codec_profile = 0;
     int prefer_ipv6 = 0;
-    int auto_update_check = 0;
+    int local_coop = 0;
     std::string resolution_label;
     std::string fps_label;
     std::string bitrate_label;
@@ -81,6 +81,12 @@ struct DiagnosticStreamView {
     uint64_t video_bytes = 0;
     uint64_t keyframes = 0;
     uint64_t audio_packets = 0;
+    uint64_t video_queue_overflows = 0;
+    uint64_t video_queue_oversize = 0;
+    uint64_t audio_queue_drops = 0;
+    uint64_t resync_dropped_frames = 0;
+    uint64_t resync_keyframe_requests = 0;
+    uint64_t resync_keyframe_request_attempts = 0;
     uint64_t decoded_frames = 0;
     uint64_t decode_errors = 0;
     uint64_t audio_dropped_samples = 0;
@@ -98,6 +104,13 @@ struct DiagnosticInputView {
     std::vector<std::string> capabilities;
     bool physical_gamepad = false;
     std::string pad_name;
+    std::string transport = "idle";    // idle/v2/legacy
+    std::string aggregation = "none";  // none/shared_slot0/per_controller
+    int physical_pads = 0;
+    bool local_coop = false;            // persisted setting
+    bool local_coop_requested = false;  // active session requested co-op setting
+    bool local_coop_effective = false;  // negotiated per-controller legacy slots active
+    std::string fallback_reason = "none";  // none/legacy_input_unavailable/v2_input_unavailable
     bool pointer_active = false;
     bool pointer_visible = false;
     int pointer_x = 0;

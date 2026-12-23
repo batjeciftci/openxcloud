@@ -1,226 +1,132 @@
 # Local diagnostics and preview bridge
 
-OpenXCloud keeps **0% telemetry** and **100% privacy** in release builds. The diagnostics bridge is an
-opt-in, local-only development adapter for bug fixing, hardware verification, worker reviews and
-screenshot capture. It starts no remote server, makes no external connection, has no backend, and is
-compiled in but inert unless explicitly enabled with the existing developer opt-in:
+The diagnostics bridge is an opt-in, local-only development adapter. Release builds never
+start it unless debug is enabled with `conf/debug` or `XS_DEBUG=1`. Without that opt-in no
+socket, listener, thread or ring buffer is created.
 
-- `XS_DEBUG=1` environment variable, or
-- `conf/debug` file in the app directory.
+## Boundary and resources
 
-Without that opt-in, no socket, thread, ring buffer or hook is created; the release app loop only
-checks null bridge pointers and has no user-visible UI changes.
+- `DiagnosticsPort` in `core/ports/diagnostics_port.hpp` exposes sanitized state/log events
+  only; core never sees sockets or files.
+- `adapters/diagnostics/local/` implements a mode-0600 Unix socket at
+  `$HOME/conf/diagnostics.sock`. It never binds TCP or LAN.
+- `adapters/input/virtual/` implements the debug-only virtual `InputSourcePort`; actions are
+  drained through the normal input path.
+- `adapters/platform/webos/webos_screenshot.*` optionally calls webOS `executeOneShot` for
+  full TV/NDL composite captures.
+- Redaction and semantic action validation live in `core/application/diagnostics_redaction.*`
+  and `core/application/ui_automation.*`.
 
-## Architecture and security boundary
+Hard limits:
 
-| Piece | Location | Role |
-|---|---|---|
-| `DiagnosticsPort` | `core/ports/diagnostics_port.hpp` | Domain-facing sanitized snapshot/event/log sink. Core never sees sockets, files or platforms. |
-| Redaction and action validation | `core/application/diagnostics_redaction.*`, `core/application/ui_automation.*` | Pure C++17 redactor, semantic action allow-list, exclusive lease and action rate limiter. |
-| Local adapter | `adapters/diagnostics/local/` | Unix domain socket server, bounded log ring, line framing, commands, leases, rate limiting, panic. |
-| Virtual input adapter | `adapters/input/virtual/` | Dev-only `InputSourcePort` queue drained by the app loop through the production input path. |
-| webOS composite capture | `adapters/platform/webos/webos_screenshot.*` | Optional `executeOneShot` call for full TV/NDL composite screenshots; no external network. |
-| Composition root | `app/webos/main_webos.cpp` | Wires the bridge and virtual input only when `debug` is enabled; masks/refuses sensitive UI screenshots. |
-
-Hard rules:
-
-- **Local access only.** The bridge listens on an `AF_UNIX` stream socket at
-  `$HOME/conf/diagnostics.sock` with mode `0600`. It never binds TCP, LAN or Wi-Fi interfaces, so no
-  dev token or password is needed on the socket. The directory is app-private (`$HOME` is the app
-  directory on webOS, where `conf/` is shipped `root:jailer`).
-- **No input injection in release.** Virtual input is created only in the debug composition root and
-  only reachable over the local socket. It is cleaned up when the app exits.
-- **No arbitrary commands.** `act` accepts a strict allow-list of semantic UI actions. There is no
-  shell, eval, file write, HTTP request, token read or account query command.
-- **Redaction before exposing.** Tokens, bearer/basic credentials, auth/device codes, emails,
-  gamertag/account fields, private IPv4/IPv6 addresses, MAC/Bluetooth addresses, serial-like and
-  account/session identifiers, URL query strings and long opaque tokens are redacted before log
-  records or snapshots leave the process. Snapshot state never contains the profile gamertag,
-  display/real name, avatar, tokens, device code, QR URL or session identifiers.
-- **Bounded memory.** Enabled bridge resources are a 512-record log ring (2048-byte max message),
-  at most 8 socket clients, 8192-byte request frames, 16 queued main-thread requests and a 64-event
-  virtual input queue. Oversized frames are rejected with `frame_too_large` and the client is closed.
-- **One driver at a time.** A lease serializes workers; accepted actions are rate limited to one per
+- No shell, file write, HTTP, token read or account query command exists.
+- `act` accepts only the semantic action allow list.
+- Tokens, auth/device codes, emails, gamertags/account fields, private IPs, MAC/Bluetooth
+  addresses, serials, session IDs, URL query strings and long opaque tokens are redacted
+  before leaving the process.
+- Resources: 512-record log ring (2048-byte max message), 8 socket clients, 8192-byte request
+  frames and 16 queued requests. Oversized frames return `frame_too_large` and close the
+  client.
+- One exclusive lease allows one driver at a time; accepted actions are limited to one per
   120 ms; `panic` drops queued input, releases the lease and stops the active session.
 
-## Enable on the dev TV
+## Enable and connect
 
-The app is normally launched by webOS. Two ways to opt in:
+Create `conf/debug` in the installed app's `conf/` directory (do not create `conf/` itself on
+a TV) and restart the app, or launch with `XS_DEBUG=1`. The log reports:
 
-1. Create the marker file `conf/debug` in the installed app's `conf/` directory (the same directory
-   that holds `settings.json`; never create `conf/` itself on a TV), then restart the app.
-2. Launch the binary manually with `XS_DEBUG=1`.
+```text
+[diag] Local diagnostics bridge ready at <path> (0600 Unix socket)
+```
 
-The debug log line `[diag] Local diagnostics bridge ready at <path> (0600 Unix socket)` reports the
-exact socket path (it is also written to `/tmp/xcloud-native.log` when stderr is redirected by
-webOS). If the socket cannot be created (for example `conf/` is missing), the app logs a warning
-and continues normally.
-
-### SSH tunnel from the host
-
-Forward the TV-side Unix socket to a local socket under the git-ignored `.local/` directory with
-OpenSSH's Unix-socket forwarding (`ssh -L local_socket:remote_socket`):
+Forward that TV-side socket with OpenSSH Unix-socket forwarding:
 
 ```sh
-# Run from the repository/worktree root on the host (OpenSSH >= 6.7).
 mkdir -p .local
-# Release install:
 REMOTE_SOCK=/media/developer/apps/usr/palm/applications/io.github.batjeciftci.openxcloud/conf/diagnostics.sock
-# Preview install side by side (own app directory/conf, separate sign-in and debug marker):
-# REMOTE_SOCK=/media/developer/apps/usr/palm/applications/io.github.batjeciftci.openxcloud.preview/conf/diagnostics.sock
+# Preview install uses io.github.batjeciftci.openxcloud.preview instead.
 ssh -N -L "$PWD/.local/tv-diag.sock:$REMOTE_SOCK" tv
 ```
 
-Use the path printed by the debug log for `REMOTE_SOCK` (it depends on the app install location and
-webOS version). Preview builds install under app id
-`io.github.batjeciftci.openxcloud.preview` with their own `$HOME/conf` (isolated tokens/settings;
-do not auto-copy release tokens). Keep this tunnel open in a separate terminal while running the
-CLI. The CLI defaults to `.local/tv-diag.sock`; override it with `--socket PATH` or
-`XC_DIAG_SOCKET`. No TCP port is opened on the TV.
+The CLI defaults to `.local/tv-diag.sock`; override with `--socket` or `XC_DIAG_SOCKET`.
 
 ## Host CLI
-
-`native-app/tools/xc-diag` is a Python 3 standard-library CLI. Run it from `native-app/` (as
-`tools/xc-diag`) or from the repository root (`native-app/tools/xc-diag`); it locates the repository's
-git-ignored `.local/` directory from its own path. Every artifact it writes must stay inside that
-`.local/` directory; paths outside `.local/` are refused with `artifact_path`. Pass `--socket` or set
-`XC_DIAG_SOCKET` to use a different local forwarded Unix socket.
 
 Run from `native-app/`:
 
 ```sh
 tools/xc-diag ping
-tools/xc-diag state                            # sanitized snapshot JSON on stdout
+tools/xc-diag state
 tools/xc-diag state --out .local/diag/state.json
-tools/xc-diag logs --since 0 --limit 100       # sanitized structured logs (query/filter/diff)
+tools/xc-diag logs --since 0 --limit 100
 tools/xc-diag logs --level error --tag auth --grep sign
 tools/xc-diag marker checkpoint-1 --detail "home loaded"
-tools/xc-diag screenshot --mode ui --name home # .local/diagnostics/home.png (release masks account chip; audit/mask before sharing, see screenshot policy)
+tools/xc-diag screenshot --mode ui --name home
 tools/xc-diag screenshot --mode full --name settings-tv-composite
-tools/xc-diag screenshot --out .local/diag/foo.png
+tools/xc-diag lock --owner worker-a --ttl 30
+tools/xc-diag unlock --lease TOKEN
+tools/xc-diag panic
+tools/xc-diag resume
 ```
 
-`xc-diag screenshot` converts the app's 32-bit BMP UI readback to PNG (preserving alpha) by default;
-a `.bmp` output path writes the raw readback. `--mode full` returns the webOS PNG bytes unchanged
-when the platform capture service is available.
+`xc-diag` refuses to write outside the git-ignored `.local/` directory. `screenshot` writes
+PNG for UI readback (converting the app's 32-bit BMP while preserving alpha) or PNG bytes from
+the webOS capture service for `--mode full`; a `.bmp` path keeps the raw readback.
 
-### Semantic UI contract
+`state` includes sanitized fields:
 
-`state` / `ui state` returns the current sanitized state:
+- `screen`: `signin`, `busy`, `home`, `library`, `consoles`, `settings`, `pair`, `streaming`,
+  `error`; `modal`: `none`, `home_quit`, `guide`, `profile`, `profile_sign_out`,
+  `settings_sign_out`, `settings_restore_defaults`, update dialogs, pair/stream dialogs.
+  `loading` is true while Busy or while a warm-start cached Home is refreshing in the
+  background.
+- `focus`: `{path, kind, id, label}` for header, cards, filters, search/keyboard, rows,
+  categories, menu/dialog buttons. Header paths are `<screen>/header/<id>`; Library paths use
+  `library/search/...`, `library/filters/filter:<slug>`, `library/grid/title:<gameId>`.
+- `actions`: visible semantic IDs and focused/selected flags (`nav:*`, `title:*`,
+  `console:*`, `featured:*`, `filter:*`, `guide:*`, `profile:*`, `category:*`, `setting:*`,
+  `key:*`, `pair:*`, `menu:*`, `dialog:*`, `action:*`). Only viewport Library cards and the
+  active Settings category are listed.
+- `settings` values, `update` fields (`auto_check`, dialog/checking/latest/toast state),
+  `stream` flags and RTP/audio/queue stats (`video_queue_overflows`, `video_queue_oversize`,
+  `audio_queue_drops`, `resync_dropped_frames`, `resync_keyframe_requests` for actual wire
+  sends, `resync_keyframe_request_attempts` for resync generation attempts including
+  rate-limited/deferred ones), `input`, `signin` waiting state (never the
+  device code, URI or QR data), `search` query/result/scroll state, `pair` and `device`.
+  `stream.background` reflects the paused media gate; `stream.pip_live` and
+  `stream.pip_paused` distinguish live PiP from the paused fallback.
 
-- `screen`: `signin`, `busy`, `home`, `library`, `consoles`, `settings`, `pair`,
-  `streaming`, `error`.
-- `modal`: `none`, `home_quit`, `guide`, `profile`, `profile_sign_out`, `settings_sign_out`,
-  `settings_restore_defaults`, `update_checking`, `update_up_to_date`, `update_available`,
-  `update_error`, `update_browser_error`, `pair_unpair`, `stream_end_session`, `stream_quit_app`,
-  `stream_restart_console`.
-- `idle`, `busy`, `loading`, `busy_title`, `busy_detail`, `has_error`, error fields.
-- `focus`: `{path, kind, id, label}` for the focused header entry, Jump back in card, Home lower
-  console/featured tile, Library search field/keyboard/filter/card, Console card, Guide/Profile
-  row, Settings category or row, Pair row, stream menu or dialog button. Current paths:
-  - header: `<screen>/header/<id>` (for example `home/header/nav:home`; IDs `nav:guide`,
-    `nav:home`, `nav:consoles`, `nav:library`, `nav:controllers`, `nav:profile`); empty Home and
-    Consoles screens keep the header focused so D-pad input is never a dead end;
-  - Home: `home/jump/title:<gameId>`, `home/lower/console:<n>`, `home/lower/featured:<gameId>`;
-  - Library: `library/search/search:field`, `library/search/keyboard/key:<KEY>`,
-    `library/filters/filter:<slug>`, `library/grid/title:<gameId>`;
-  - Consoles: `consoles/grid/console:<n>`;
-  - Guide/Profile overlays: `<screen>/guide/guide:<id>`, `<screen>/profile/profile:<id>`;
-  - Settings: `settings/categories/category:<slug>`, `settings/rows/setting:<slug>`;
-  - Pair: `pair/pair:scan`, `pair/pair:paired:<n>`, `pair/pair:device:<n>`;
-  - Streaming menu: `streaming/menu/menu:<id>`; dialogs: `<screen>/dialog/dialog:confirm|cancel`.
-- `actions`: visible semantic actions for the current screen and visible Library scroll viewport, with stable IDs and labels
-  (`nav:*` including `nav:consoles`, `search:field`, `search:clear`, `title:<gameId>`,
-  `console:<n>`, `featured:<gameId>`, `filter:<slug>` for six multi-select facets, `guide:*`,
-  `profile:*` including `profile:close`, `category:<slug>`, `setting:<slug>` including
-  `setting:check_for_updates` and `setting:automatic_update_check`, `key:<KEY>`, `pair:*`,
-  `menu:*`, `dialog:*`, `action:*`), plus selected/focused booleans. Only cards in the
-  visible Library scroll viewport are listed (absolute title IDs follow the scroll offset),
-  Settings lists the active category's rows, and an open Guide/Profile/confirm/update dialog
-  replaces the background page's actions. Update status dialogs expose `dialog:confirm` (primary:
-  `Close`, `Open release page` or `Try again`) and, for available/error dialogs, `dialog:cancel`
-  (`Close`). The selected dialog action is reported in `focus` (`kind: "dialog"`, `id`
-  `dialog:confirm` or `dialog:cancel`, path `<screen>/dialog/<id>`) and mirrored by each action's
-  `focused` boolean; there is no separate update focus field. `update.dialog` identifies the
-  visible status dialog and `update.checking` reports whether a check is in flight. While the
-  inline Library keyboard is open it lists all keyboard keys and reports the focused key.
-- `settings`: all setting indices and visible values (resolution, fps, bitrate, codec, audio buffer,
-  locale, cloud region, IPv6, HUD, logs, controller layout/deadzone, automatic update check).
-- `update`: `current_version`, `auto_check`, `checking`, `dialog` (`none`, `checking`,
-  `up_to_date`, `available`, `network_error`, `server_error`, `browser_error`),
-  `latest_version`, `release_url` (only the fixed release page URL built from a validated
-  version), `toast_count`, `toast_visible` and `toast_text`. Update state is sanitized and
-  contains no account or device identifiers; the toast overlay is informational and hidden
-  (with paused expiry) whenever a modal, overlay, dialog or full-screen screen is active, so
-  automation drives updates through the Settings rows and dialog actions.
-- `stream`: active/streaming/menu/PiP live/paused/background/cloud/item/region/dimensions/codec/
-  cap, and `stats` (video frames/bytes/keyframes/audio packets, decoded/errors, dropped audio,
-  RTP packets/lost/recovered/nacks/PLIs). `background` reflects the session background flag that
-  gates paused media/RTCP/REMB/adaptive work while Stream's keepalive continues; `pip_live` is live
-  NDL PiP and `pip_paused` is the paused fallback after an NDL resize failure.
-- `input`: capabilities list, physical gamepad presence/name, pointer state, virtual input pending
-  count.
-- `signin`: waiting/code_ready/seconds_left/error only. The device code, verification URI and QR
-  contents are never included.
-- `search`: inline Library `query`, matching `results` count, first visible grid `scroll_row`
-  and `visible_rows`; present on all screens as the retained Library search state.
-- `pair`, `device` summaries.
+Allowed `act` actions:
 
-`act` / `ui act` accepts only this allow-list:
+- `up`, `down`, `left`, `right`, `confirm`, `back`, `menu`, `exit`, `page_up`, `page_down`:
+  semantic remote actions; during streaming they go through the virtual gamepad path.
+- `tab` (`cloud`, `consoles`, `settings`, `library`) and `filter` (`recent`, `all`,
+  `game_pass`, `cloud`, `free_to_play`, `owned`): legacy navigation/destination helpers.
+- `pointer_move` and `pointer_click` with logical 1920x1080 `x`/`y`: pointer hover/click
+  through the same logical hit-testing path as Magic Remote input.
 
-| Action | Extra fields | Behavior |
-|---|---|---|
-| `up`, `down`, `left`, `right`, `confirm`, `back`, `menu`, `exit`, `page_up`, `page_down` | none | Remote semantic action; in UI screens goes through `on_key`; while streaming with the menu closed goes through the production virtual gamepad path (a minimum-hold tap); `menu` toggles Guide on shell screens and `menu`/`exit` opens the stream menu while streaming. |
-| `tab` | `value`: `cloud`, `consoles`, `settings`, `library` | Legacy semantic navigation through the production pointer path: `cloud` opens Home, `consoles` opens the Consoles screen, `settings` opens the floating Settings overlay and `library` opens the Library screen. These are destinations, not visible tab widgets. |
-| `filter` | `value`: `recent`, `all`, `game_pass`, `cloud` (`cloud_gaming`/`cloud_playable` aliases), `free_to_play`, `owned` | Toggles that Library facet with AND semantics (All clears all facets); opens Library focused on the filter chip row when needed. |
-| `pointer_move` | `x`, `y` in logical 1920x1080 canvas | Synthetic Magic Remote/mouse hover move through `set_pointer_logical`. |
-| `pointer_click` | `x`, `y` in logical 1920x1080 canvas | Pointer move + `hit_at` + `dispatch_pointer`, the same path as a remote click. |
+Unknown fields, actions, values or out-of-bounds pointer coordinates are rejected before
+queueing. Input changes state only through the app loop's normal handlers.
 
-Unknown actions, unknown/missing fields, bad tab/filter values, out-of-bounds or missing pointer
-coordinates are rejected before input is queued. Unknown top-level request fields are rejected too.
-Input is never applied by mutating app state directly: `adapters/input/virtual` implements
-`InputSourcePort` and the app drains it in `tick()` next to the SDL/remote and evdev paths.
-
-### Wait primitives
-
-Waits poll `state` on the host with a hard timeout and do not block the TV:
+Waits poll host-side state with a timeout:
 
 ```sh
 tools/xc-diag wait-state screen=home modal=none --timeout 10
-tools/xc-diag wait-state screen=consoles modal=none --timeout 10
 tools/xc-diag wait-state stream.pip=true focus.kind=title --timeout 15
 tools/xc-diag wait-screen settings --timeout 10
-tools/xc-diag wait-screen streaming --require-no-modal --timeout 45
 tools/xc-diag wait-idle --timeout 10
 ```
 
-Key paths use dot notation into `state` (`stream.pip`, `focus.id`, `input.pending_virtual`, list
-indices are numeric). Values compare against JSON scalars as text (`true`, `false`, `null`, numbers,
-strings). Aliases with underscores (`wait_state`, `wait_screen`, `wait_idle`) are accepted. Exit code
-`2` means timeout or validation error; the last observed screen/focus is included in stderr.
+Dotted paths address JSON fields; scalar values compare as text. Exit code `2` means timeout
+or validation error.
 
-### Leases, rate limiting and panic
+Leases expire after TTL (1 to 300 s, default 30 s). Actions require the matching `--lease
+TOKEN` while held. `panic` clears queued input, releases the lease, latches rejection of
+further actions and ends the active stream/busy job; `resume` clears the latch.
 
-- `tools/xc-diag lock --owner worker-a --ttl 30` returns a lease token. While a lease is active,
-  `act` must carry the matching `--lease TOKEN`; acts without a lease get `lease_busy` and stale
-  tokens get `lease_invalid`. Leases expire after the TTL (clamped to 1..300 s, default 30 s), so a
-  crashed worker cannot hold the TV forever. `unlock --lease TOKEN` releases it early.
-- Accepted actions are globally rate limited to one per 120 ms; rejected calls return
-  `rate_limited` with `retry_ms`. Invalid actions and bad validation happen before the limiter
-  consumes a slot.
-- `tools/xc-diag panic` clears the bounded virtual input queue, releases any lease, sets a panic
-  latch (further `act` calls return `panic_active` until `resume`), and on the app main thread
-  releases pressed buttons, cancels a busy startup or ends an active streaming session and returns
-  Home. `resume` clears the latch.
+## Scenarios
 
-### Scenarios and checkpoints
-
-`tools/xc-diag-scenario` (or `xc-diag scenario FILE`) runs a deterministic JSON scenario. It takes
-the exclusive lease for the whole run, executes steps in order, and releases the lease at the end.
-On error or interrupt it writes `error.json` under the scenario directory and, unless
-`"panic_on_fail": false`, sends `panic` to stop the session and queued input.
-
-Scenario file:
+`tools/xc-diag-scenario FILE` or `xc-diag scenario FILE` runs a JSON scenario under one lease:
 
 ```json
 {
@@ -232,9 +138,7 @@ Scenario file:
     {"checkpoint": "01-home"},
     {"act": "tab", "value": "settings"},
     {"wait_screen": "settings"},
-    {"wait_state": {"focus.id": "setting:video_quality"}},
     {"act": "down"},
-    {"wait_state": {"focus.id": "setting:frame_rate"}},
     {"screenshot": "02-settings-rows"},
     {"act": "back"},
     {"wait_screen": "home"}
@@ -242,194 +146,280 @@ Scenario file:
 }
 ```
 
-Supported steps: `wait_screen`, `wait_state`, `wait_idle`, `act` (plus `value`/`x`/`y`), `sleep`,
-`marker`, `screenshot` (UI or full), and `checkpoint`. Each `checkpoint` writes a directory under
-`.local/diagnostics/<scenario>/checkpoints/<label>/` containing:
+Steps: `wait_screen` (optional `modal` or `no_modal`), `wait_state`, `wait_idle`, `act`,
+`expect`, `log_contains`, `log_absent`, `sleep`, `marker`, `screenshot`, `checkpoint`.
+In full screenshot mode checkpoints write `state.json`, `logs.json`, `screenshot.png` and
+`screenshot.json` under `<out-dir>/checkpoints/<label>/` (default
+`.local/diagnostics/<scenario>/`), or `screenshot-error.txt` when capture is refused or
+times out after retries. In assertion-only mode (`--no-screenshots`/`--assert-only`)
+checkpoints write only `state.json` and `logs.json` and never request a screenshot, so no
+screenshot artifacts or `screenshot-error.txt` are produced. Labels are sanitized and path
+traversal is rejected. On failure the tool writes `error.json` and sends `panic` unless
+`"panic_on_fail": false`. Scenario top-level fields may also include `description`, `live`,
+`live_reason` and `tags`; `live: true` marks scenarios that need external services and the
+Beanjar harness skips them for `--all`.
 
-- `state.json` - sanitized state snapshot at the settled checkpoint,
-- `logs.json` - sanitized bounded log query,
-- `screenshot.png` - UI screenshot when the screen allows capture,
-- `screenshot.json` - screenshot metadata/note,
-- or `screenshot-error.txt` when capture is intentionally refused (for example sign-in or a visible
-  log overlay).
+### Assertions
 
-Step labels/names are sanitized and path traversal is rejected. Example scenarios live in
-`native-app/tools/diagnostics/scenarios/` (`home-settings.json`, `settings-update.json`,
-`consoles-browse.json`, `guide-profile.json`, `library-search-filters.json`,
-`streaming-menu.json`). The `settings-update` scenario opens Settings, pages to Account and
-verifies the Check for updates / Automatic update check rows without triggering a network check.
-The `consoles-browse` scenario expects the Consoles screen (`screen: consoles`) before returning
-Home; `guide-profile` opens the Guide via `menu`, opens Profile through the header avatar pointer
-target, then clicks the Sign out row and expects the `profile_sign_out` confirmation (not a
-dismissed overlay), cancels it with Back, and dismisses Profile by clicking outside the panel.
-`library-search-filters` opens Library through `tab: library`, toggles Game Pass + Cloud gaming
-(focusing the second chip), clears with All, opens the inline keyboard through the search field
-pointer target, and closes it with Back before returning Home. The repository's `.local/`
-directory is git-ignored; keep raw captures and artifacts there and copy only selected, audited
-images into tracked docs as described in the screenshot policy below.
+`expect` (alias `assert`) reads the sanitized state once and fails immediately (exit nonzero,
+`error.json` code `assertion`) when any expectation does not match. A scalar value means exact
+equality; an object applies one or more `eq`, `ne`, `gt`, `ge`, `lt`, `le` or `exists`
+operators to a dotted state path:
 
-## Screenshots and preview policy
+```json
+{
+  "expect": {
+    "screen": "home",
+    "modal": {"ne": "settings"},
+    "focus.path": {"exists": true},
+    "stream.stats.video_queue_overflows": {"le": 0},
+    "stream.stats.keyframes": {"gt": 10}
+  }
+}
+```
 
-### Authoritative captures versus development renders
+- `eq`/`ne` compare scalar values as text (`true`/`false`, numbers, strings); `gt`/`ge`/`lt`/`le`
+  require numeric state values and numeric operands. Booleans are not numbers.
+- `exists` takes a boolean. Paths must exist for all operators except `exists: false`.
+- Every mismatch is reported in one message with path, expected operator/value and actual
+  value or `missing`; assertions do not poll or sleep.
 
-- **Authoritative verification, reference and README/marketing captures** come from the
-  live TV with **real catalog, library, console, Remote Play and game data**. PII must be
-  removed or masked before publication; no synthetic or fixture-data capture is a final
-  reference.
-- **Deterministic host fixture renders** (`native-app/tools/render-ui-preview.sh`,
-  `native-app/app/preview/ui_preview.cpp` and the tracked fixtures in
-  `native-app/tools/preview/fixtures/`) are for fast development smoke and layout checks
-  only. They use placeholder identity and fixture art/avatar, perform no network requests and
-  must not be published as authoritative references. Update-related preview states cover the
-  Settings update rows, status dialogs, localized long strings, toasts on Home/Library/Settings,
-  stacked toasts and PiP-safe placement (`settings-update-*`, `home-toast*`, `library-toast`,
-  `settings-toast`, `settings-pip-toast`, `home-pip-toast`). Preview build binaries also disable
-  the opt-in automatic update check network call entirely.
-- Raw captures and inspection artifacts stay under the git-ignored `.local/` directory.
-  Only selected, audited, compressed images may be copied into tracked docs/assets. Record
-  the source with each published image (TV model, webOS version, build/app id, capture mode
-  and date) and keep a PII audit with the task/report.
-- Review every candidate image and its metadata/logs for PII, notifications, account data
-  and third-party marks before publication. If anything personal or uncertain remains, do
-  not publish it.
+Log-ring assertions use the same sanitized `logs` command (`grep` matches message or tag,
+`level` is exact, `tag` is exact, `since` returns records with `seq > since`). When `since`
+is omitted, the assertion starts at the scenario's baseline (the ring's `latest` sequence
+after the lock is acquired), so pre-existing ring entries cannot satisfy `log_contains` or
+fail `log_absent`; pass an explicit `since` (including `0`) to inspect older entries:
 
-### Capture paths
+```json
+{"log_contains": "bridge ready"}
+{"log_contains": {"grep": "slow frame", "level": "warn", "tag": "ui", "since": 1}, "timeout": 2}
+{"log_absent": {"level": "error", "grep": "diag.invalid_action"}}
+```
 
-1. **UI-only readback (`--mode ui`)** reads the SDL renderer right before `SDL_RenderPresent`
-   as 32-bit RGBA/BMP and preserves alpha. The NDL hardware video plane is not part of the
-   SDL renderer, so on webOS the live game video will not appear in this capture. In PiP
-   mode the transparent rounded video hole is intentional and stays alpha 0 in the
-   BMP/PNG; flattening it for a published image shows a dark rectangle where the hardware
-   plane sits. Use UI readback for shell/settings/reference UI evidence, not as proof of
-   game video.
-2. **Full TV/NDL composite (`--mode full`)** asks the webOS screenshot service for
-   `executeOneShot` with method `SCREEN_WITH_SOURCE_VIDEO` (trying
-   `luna://com.webos.service.tv.capture/executeOneShot`, then
-   `luna://com.webos.service.capture/executeOneShot`). Availability depends on TV
-   model/firmware and HDCP/content protection; test it on the actual TV before relying on
-   it for game video. When it succeeds, the service writes a PNG (UI plus source video
-   plane where supported) which the bridge reads and returns over the local socket. If the
-   service is unavailable, returns an error, or cannot include the NDL source plane, report
-   that limitation exactly and use source-only UI evidence where appropriate; never fake,
-   composite or edit game frames. Source-only captures must be labelled as such and must
-   not be presented as full composite proof.
+- `log_contains` needs `grep` (string shorthand or object field). It fails immediately by
+  default; an explicit step `"timeout"` polls until the log appears or the bound expires.
+- `log_absent` needs at least one of `grep`, `level` or `tag` and is checked immediately;
+  it fails with the matching sequence numbers/levels/tags/messages.
+- Both paginate the ring (up to 200 records per query) so assertions see more than one page.
+- Full-mode checkpoint and screenshot requests retry up to three times on a bridge timeout
+  before recording `screenshot-error.txt`; explicit capture refusals fail immediately.
+  Assertion-only mode sends no screenshot requests and records no `screenshot-error.txt`.
+- Scenario runs default to full evidence with screenshots. Pass `--no-screenshots`
+  (`--assert-only`) to skip checkpoint/screenshot capture, base64 transfer and BMP-to-PNG
+  conversion: checkpoints still wait idle and write `state.json`/`logs.json`, assertions and
+  log checks still run, and explicit screenshot steps are skipped without bridge screenshot
+  requests. Pass `--screenshots` to force full capture explicitly.
+- On a step failure after the lease is acquired, the runner writes `failure-state.json` and
+  `failure-logs.json` (with `-error.txt` notes when capture fails) alongside `error.json`;
+  it does not capture a failure screenshot unless a scenario explicitly requests one.
+- Scenario `act` steps are paced at the bridge's 120 ms minimum interval (tracking the last
+  accepted action) and safely retry `rate_limited` with the server's `retry_ms` before
+  advancing, so back-to-back actions keep order without relying on sleeps in the scenario.
+- A scenario panics only when it successfully acquired its own lease. If `lock` fails
+  (`lease_busy`, connection or validation failure), no `panic` is sent and no lease is
+  unlocked; after an owned-lease `panic`, the released lease is not unlocked again.
 
-### Privacy, PII and identity rules
+Every bundled scenario validates without connecting to a bridge:
 
-Mask or replace all PII in any image or artifact that leaves `.local/`:
+```sh
+tools/xc-diag scenario tools/diagnostics/scenarios/app-sweep.json --validate
+tools/xc-diag scenario tools/diagnostics/scenarios/app-sweep.json --dry-run
+tools/xc-diag-scenario --validate tools/diagnostics/scenarios/home-settings.json
+```
 
-- gamertag, display name, real name, email and Microsoft account IDs;
-- tokens, authorization codes, device codes, session IDs and console serials;
-- private IPv4/IPv6 addresses, MAC addresses and Bluetooth device addresses;
-- personal console names;
-- personal avatar photos.
+`--validate`/`--dry-run` parses the JSON and checks top-level metadata, step shapes and step
+fields, action names and pointer bounds, assertion operators and log filters. It exits `2` on
+schema errors and never opens a socket or acquires a lease.
 
-Use the preview placeholder identity text (`Player#1234`, `Alex Example`, empty real
-name; console names `Living Room`, `Bedroom`, `Studio`) and a neutral avatar when masking
-identity. Real catalog art and game titles are allowed in audited captures after review.
-Real avatar retention is allowed only when the photo is non-personal or explicitly
-approved; otherwise replace it with a neutral avatar.
+## Beanjar E2E harness
 
-- Release-build UI readback masks the top-right account-chip/header area on Home, Library,
-  Consoles and Settings before encoding, plus the open Guide sidebar or Profile panel on
-  Home, Library and Consoles, and records `account chip masked` in `note`.
-- Preview builds (`tools/build-webos.sh --preview`) compile in `preview_identity.hpp`:
-  profile text becomes `Player#1234` / `Alex Example` with an empty real name and console
-  names become `Living Room`, `Bedroom`, `Studio`, while the real avatar photo URL is still
-  retained (the photo is not cleared or skipped) and real tokens/catalog requests use the
-  signed-in account. Preview UI readback leaves those placeholder account surfaces (and open
-  Guide/Profile overlays) unmasked on Home, Library, Consoles and Settings so preview captures
-  look complete and records `preview placeholder text identity unmasked (avatar retained)` in
-  `note`. This is preview
-  capture behavior, not a publication exemption: a personal avatar photo must still be
-  replaced or masked (or documented as non-personal/approved) before publishing.
-- Preview builds install side by side under app id
-  `io.github.batjeciftci.openxcloud.preview` with their own `$HOME/conf` and tokens. Sign
-  in separately in the preview app or deliberately seed local credentials into the preview
-  `conf/`, never print secrets, and leave release data untouched. Preview IPKs are
-  local-only and never published to Homebrew; release builds keep account-chip masking and
-  all screenshot refusals unchanged.
-- UI screenshots are refused on the sign-in screen (device code/QR are credentials), on
-  the controller pairing screen (device addresses), and whenever a raw on-screen log panel
-  is visible (the Busy/Error log overlay or Streaming with session logs enabled; use the
-  sanitized `logs` command or disable the log overlay). This is enforced by the app in all
-  builds, including preview.
-- Full composite capture is raw TV pixels and is refused on the sign-in screen, on Home,
-  Library and Consoles (account avatar/header), on controller pairing and whenever a raw log
-  panel is visible (show log overlay or Streaming with session logs enabled), also in preview
-  builds. Settings and Streaming without the log panel are allowed; the CLI `--mode full`
-  example above uses Settings so it is allowed. Always review composite captures for PII and
-  crop/redact account identifiers before keeping or sharing them.
-- The CLI refuses to write outside `.local/`; raw captures remain local until a selected,
-  audited image is copied into tracked docs with source metadata.
+`tools/e2e-beanjar.sh` drives the preview app
+(`io.github.batjeciftci.openxcloud.preview`) in the warm Beanjar TV container from
+`tools/containers.sh`. It reuses `XC_TV_STATE` (default repo `.local/beanjar`), never resets
+VM state or tokens/settings, and writes all artifacts under git-ignored `.local/e2e/<run>/`.
+Firmware is needed only when creating a new VM (`XC_FIRMWARE=/path/fw.epk` or a firmware
+argument to `up`).
 
-### Third-party and game imagery
+```sh
+cd native-app
+# Cold or warm (not --fast): boot VM if needed, build/install if asked, enable debug, launch, run.
+XC_FIRMWARE=/path/firmware.epk tools/e2e-beanjar.sh up
+tools/e2e-beanjar.sh --build --all
 
-Game titles, game art, console UI screenshots and gameplay captures are shown for
-nominative reference and UI demonstration only. OpenXCloud is an independent hobby project
-and is not affiliated with, endorsed by or sponsored by Microsoft/Xbox, game publishers,
-LG/webOS or Samsung/Tizen. Do not use game logos or third-party artwork as project branding.
-Avoid store or paid-marketing use of third-party game imagery without permission. Include
-attribution and the project disclaimer (see
-[README](../README.md#disclaimer-and-licence)) when publishing game screenshots or art.
+# Fast loop once the VM is up and the app is installed/debug-ready: no reboot/build/install.
+tools/e2e-beanjar.sh --fast --all
+tools/e2e-beanjar.sh --fast --scenario app-sweep
+tools/e2e-beanjar.sh smoke
+```
 
-A GTA 6 Remote Play capture is allowed only if the linked Xbox has the game installed and
-licensed and a real full-TV composite capture succeeds. If either condition is not met,
-report the limitation; never fabricate, substitute or edit game frames to imply a capture.
+Commands: `run` (default), `up [FIRMWARE]`, `build`, `install`, `enable-debug`,
+`disable-debug`, `launch`, `status`, `down`, `smoke` (implies `--smoke --fast`).
+Options: `--fast`, `--scenario FILE`
+(repeatable; path or file name under `tools/diagnostics/scenarios/`), `--all`, `--smoke`,
+`--include-live`, `--ipk PATH`, `--build`, `--no-install`, `--screenshots`,
+`--no-screenshots`/`--assert-only`, `--keep-debug`, `--keep-vm` (default), `--stop-vm`,
+`--ready-timeout N` (default 45), `--run-name NAME`.
 
-## Worker/QA real-device workflow
+Behavior:
 
-1. Use the local dev TV signed in for the real catalog, library, console and Remote Play data
-   being verified. Preview builds install side by side under app id
-   `io.github.batjeciftci.openxcloud.preview` with an isolated `$HOME/conf`; sign in separately
-   on the preview app or deliberately seed local test credentials into the preview `conf/`,
-   never print secrets, leave release app data untouched, and add the preview app's own
-   `conf/debug` marker. Mask PII per the screenshot policy before any artifact leaves `.local/`.
-2. Enable debug (`conf/debug` or `XS_DEBUG=1`) and launch the app; confirm the `[diag]` log line
-   reports the socket path.
-3. Open the SSH Unix-socket tunnel from the host (see above) to `.local/tv-diag.sock`.
-4. From `native-app/`, run `tools/xc-diag ping` and `tools/xc-diag state`, then run a scenario or individual actions.
-   Wait for `wait-idle`/`wait-screen`; check `state` focus/actions/modal, then take checkpoints.
-5. Inspect artifacts under `.local/diagnostics/<scenario>/`. Keep real stream/session checks on the
-   local dev TV; state what was verified (TV model, webOS version, stream/PiP/codec) and what was
-   not device-tested.
-6. If a worker crashes or a flow stalls, run `tools/xc-diag panic`; it releases the lease and ends
-   the active session.
+- **Fast path (`--fast`)**: requires the TV container and Beanjar `tv1` to be running and the
+  preview app installed; skips VM boot, IPK build and install. It starts the persistent relay;
+  when `xc-diag ping` already succeeds it skips enabling `conf/debug` and launching. Fast runs
+  default to `--no-screenshots`/assertion-only scenarios (no checkpoint or final screenshot
+  capture/transfer); pass `--screenshots` with `--fast` for full evidence. If the bridge is not
+  live it creates `conf/debug` only inside the existing preview `conf/` directory (never
+  `mkdir conf`) and relaunches the preview app.
+  When the container is running but `tv1` is stopped, `tools/containers.sh tv up` reads
+  `beanjar show tv1 --json` (`state` values `Running`, `Off`, `Starting`, `Stopping`), starts
+  `tv1` when off, and waits for it without resetting VM state or firmware.
+- **Warm/cold (default)**: boots `tv1` via `tools/containers.sh tv up` when needed, builds
+  when `--build` is passed, installs `--ipk` or the newest
+  `dist/io.github.batjeciftci.openxcloud.preview_*_arm.ipk` (reusing an already installed app
+  when no IPK exists), then enables debug and launches only if the bridge is not already
+  answering. Warm/cold runs capture screenshots by default; `--no-screenshots`/`--assert-only`
+  skips them. Before any VM call, `run` and `install` select and verify IPK control, package
+  and app metadata to target only `io.github.batjeciftci.openxcloud.preview` with the preview
+  title and matching versions, and reject absolute/`..` tar member paths, so a release IPK, a
+  renamed package, malformed JSON, non-object metadata or traversal member is refused without
+  starting or touching the VM. Installing never removes or recreates `conf/`, tokens or
+  settings.
+- **Scenarios**: `--all` runs every deterministic scenario in
+  `tools/diagnostics/scenarios/` sorted by path and skips scenarios marked `"live": true`.
+  `smoke`/`--smoke` runs `app-sweep.json` and implies `--fast` plus assertion-only scenarios
+  (add `--screenshots` for full evidence); it therefore requires a running VM and installed
+  app. Explicit `--scenario streaming-menu` (or `--all --include-live`) opts into live
+  scenarios. Every scenario is validated on the host before touching the VM. A failed
+  scenario keeps its artifacts, sends `resume` so later scenarios can still run, and makes the
+  harness exit nonzero.
+- **Artifacts**: `.local/e2e/<run>/` contains `run.json` (container, IPK, timings, per-scenario
+  exit codes), `final-state.json`, `final-logs.json` and (full mode only)
+  `final-screenshot.png`, `relay.out` (relay/guest-shell stderr), `scenarios/<name>.log` plus
+  `scenarios/<name>/` with the scenario's `lease.json`, `error.json`, `failure-state.json` and
+  `failure-logs.json` on failure, checkpoints (`state.json`/`logs.json`; screenshots in full
+  mode) and any full-mode screenshots.
+- **Prerequisite and diagnostics**: the guest needs a Python interpreter for the relay. The
+  relay script is Python 2.7 and Python 3 compatible; the guest wrapper selects `python3`,
+  then `python2.7`, `python2` or `python`. WebOS 4.10.2 guests provide Python 2.7 and no
+  python3. `run` checks for an interpreter inside `tv1` before launching; `status` prints
+  `guest_python=python3|python2.7|python2|python|none`; relay/guest-shell stderr is kept in
+  `relay.out`.
+- **Relay**: `tools/e2e_beanjar.py relay` exposes the guest diagnostics socket
+  `/media/developer/apps/usr/palm/applications/io.github.batjeciftci.openxcloud.preview/conf/diagnostics.sock`
+  on a host Unix socket inside a unique per-run `mktemp -d` directory under `TMPDIR` (mode
+  0700, socket mode 0600; the `.local/e2e` path can exceed the Unix socket path limit). The
+  socket is logged in `relay.out` and the directory is removed on exit. One persistent
+  `podman exec -i <container> beanjar shell tv1 -- sh -c ...` process forwards
+  newline-delimited JSON frames; polling costs one socket round trip instead of spawning a
+  guest shell per request. The relay forwards only diagnostics protocol frames to that guest
+  socket, adds no commands, writes no guest temp scripts, uses no TCP/LAN listener and removes
+  its socket and guest shell process group on exit.
+- **Cleanup and state**: by default the harness kills the relay, removes the host socket and
+  guest shell, releases leases through the scenario runner, and removes `conf/debug` only if
+  this run created it (`--keep-debug` leaves it). A pre-existing `conf/debug` is left
+  untouched unless `disable-debug` is called explicitly. The VM/container stays running unless
+  `--stop-vm` is passed or `down` is invoked; `XC_TV_STATE` is never wiped. The preview app
+  must be signed in for Home scenarios; the app itself may refresh `conf/tokens.json` or
+  rewrite `conf/settings.json` during launch, while the harness never deletes them.
 
-## Wire protocol (for reviewers and custom clients)
+Measured warm and cold stages on the TCG Beanjar webOS 4.10.2 workbench (guest Python 2.7,
+preview IPK `0.3.2-e2e-final-preview`, wall-clock and load-dependent):
 
-Newline-delimited JSON over the Unix socket; one JSON request per line, one JSON response per line.
-Request frames larger than 8192 bytes are rejected (`frame_too_large`) and the connection is closed.
-Responses are `{"id":<id>,"ok":true,...}` or `{"id":<id>,"ok":false,"error":"...","message":"..."}`.
+| Stage | Command (from `native-app/`) | Measured |
+|---|---|---|
+| Cold boot | `tools/containers.sh tv up` | ~78 s |
+| Preview install | `tools/e2e-beanjar.sh install --ipk <preview.ipk>` | ~13 s |
+| First fast run (enable debug, launch app, `app-sweep`) | `tools/e2e-beanjar.sh --fast --scenario app-sweep` | ~54 s |
+| Warm assertion-only `app-sweep` | `tools/e2e-beanjar.sh --fast --scenario app-sweep` | ~8 s (8.05 s) |
+| Warm assertion-only smoke | `tools/e2e-beanjar.sh smoke` | ~8 s |
+| Warm assertion-only all deterministic scenarios | `tools/e2e-beanjar.sh --fast --all` | ~14 s |
+| Teardown | `tools/containers.sh tv down` | ~38 s |
+
+For comparison, the same warm runs with full screenshot evidence (`--screenshots`) measured
+~79 s (78.86 s) for `app-sweep` and ~181 s (181.32 s) for `--all`; screenshot capture,
+base64 transfer and BMP-to-PNG conversion dominate that time and are skipped by the
+assertion-only default. TCG VM boot and cold app launch dominate cold runs; the warm
+assertion-only feedback loop is ~8 s for `app-sweep` and ~14 s for all six deterministic
+scenarios while keeping idle waits, state/log assertions and state/log checkpoint artifacts.
+
+Live cloud/BO6 matchmaking and game UI are external and cannot be a deterministic gate. The
+bundled `streaming-menu.json` scenario is marked live and opt-in; it is fixed-step,
+timeout-bounded and asserts only app-side state/logs after a session already exists. Add
+deterministic UI/shell coverage to scenarios under `tools/diagnostics/scenarios/` instead of a
+matchmaking pass/fail gate.
+
+## Wire protocol
+
+Newline-delimited JSON over the Unix socket, one response per request. Frames over 8192 bytes
+return `frame_too_large` and close the connection. Responses are
+`{"id":<id>,"ok":true,...}` or `{"id":<id>,"ok":false,"error":"...","message":"..."}`.
 
 | Command | Fields | Result |
 |---|---|---|
 | `ping` | none | `pong`, `protocol` |
-| `state` or `ui` `op=state` | none | `state` snapshot |
-| `logs` | `since`, `limit` (1..200), `level`, `tag`, `grep` | `logs` array, `next` cursor, `latest` seq |
-| `marker` | `name` (1..128), optional `detail` (<=1024) | `seq` in the sanitized log ring |
-| `screenshot` or `ui` `op=screenshot` | `mode`: `ui` or `full` | `image`: mode, mime, dimensions, size, base64 bytes, note |
-| `act` or `ui` `op=act` | `action`, optional `value`/`x`/`y`/`lease` | validated queued action |
-| `lock` | optional `owner`, `ttl_ms` | exclusive lease token, clamped TTL |
-| `unlock` | `lease` | releases matching lease |
-| `panic` | none | clears input/lease, latches actions, stops active session |
-| `resume` | none | clears the panic latch |
+| `state` / `ui op=state` | none | sanitized `state` |
+| `logs` | `since`, `limit` 1..200, `level`, `tag`, `grep` | `logs`, `next`, `latest` |
+| `marker` | `name` <=128, optional `detail` <=1024 | `seq` |
+| `screenshot` / `ui op=screenshot` | `mode`: `ui` or `full` | `image`: mode, mime, dimensions, size, base64, note |
+| `act` / `ui op=act` | `action`, optional `value`/`x`/`y`/`lease` | queued semantic action |
+| `lock` | optional `owner`, `ttl_ms` | lease token |
+| `unlock` | `lease` | release lease |
+| `panic` | none | clear input/lease, latch actions, stop session |
+| `resume` | none | clear panic latch |
 
-## Tests
+## Screenshots and preview policy
 
-Host tests cover only the high-risk pure pieces and local adapter boundaries:
+- **Authoritative and reference captures** come from a live TV with real catalog, library,
+  console and game data, PII removed or masked. **Host fixture renders** from
+  `tools/render-ui-preview.sh`, `app/preview/ui_preview.cpp` and `tools/preview/fixtures/` are
+  development smoke/layout checks only and must not be published as final references.
+- Raw captures stay in git-ignored `.local/`; copy only audited, compressed images into
+  `docs/`. Record TV model, webOS version, build/app id, capture mode and date, and review
+  metadata/logs for PII before publication.
+- **UI mode** captures the SDL renderer right before `SDL_RenderPresent` as 32-bit RGBA/BMP
+  with alpha. It excludes the NDL hardware video plane, so game video is absent and PiP
+  video holes stay transparent. Do not present UI readback as gameplay proof.
+- **Full mode** is refused on sign-in (device code/QR), Home, Library, Consoles (account
+  chip/avatar), pairing (device addresses) and whenever a raw log panel is visible. Settings
+  and Streaming without logs are allowed. It calls `executeOneShot` with
+  `SCREEN_WITH_SOURCE_VIDEO` (`luna://com.webos.service.tv.capture/executeOneShot`, then
+  `com.webos.service.capture`); availability depends on TV/firmware/HDCP. If unavailable,
+  report that limitation and never fake or edit video frames.
+- **UI capture refusals:** sign-in, pairing and visible log overlays are refused in every
+  build. Release UI readback masks the account chip/header on Home, Library, Consoles and
+  Settings (plus open Guide/Profile) and records `account chip masked`.
+- **Preview builds** compile placeholder profile text (`Player#1234`, `Alex Example`) and
+  console names (`Living Room`, `Bedroom`, `Studio`) while retaining the real avatar URL and
+  signed-in catalog/session access. Preview readback leaves the placeholder identity
+  unmasked and records `preview placeholder text identity unmasked (avatar retained)`.
+  Publication still requires masking or replacing personal avatar photos; preview is not a
+  PII exemption.
+- **Preview installs** use app id `io.github.batjeciftci.openxcloud.preview` and separate
+  `$HOME/conf`. Preview builds may be published only through the preview channel manifest,
+  never into release manifests or release assets. Release IDs, manifests and data stay
+  untouched.
+- Mask or replace: gamertags, display/real names, emails, Microsoft account IDs, tokens,
+  auth/device codes, session IDs, serials, private IPv4/IPv6 addresses, MAC/Bluetooth
+  addresses, personal console names and personal avatar photos. Real catalog art/titles are
+  allowed after audit; use a neutral avatar unless retention is approved.
+- Game titles, cover art, console UI and gameplay captures are third-party material for
+  nominative reference and UI demonstration only. Never use game logos or artwork as project
+  branding or in paid marketing without permission. Include attribution and the project
+  disclaimer. Full-TV composite captures must be real hardware captures; never fabricate,
+  substitute or edit game frames.
 
-- `native-app/tests/test_diagnostics.cpp`: redaction of tokens/codes/emails/logins/IPs/MACs/query
-  secrets/long tokens, state sanitization, bounded log ring/truncation/query filters, JSON
-  framing/escapes/limits, BMP/PNG/base64 helpers, semantic action validation/bounds, lease
-  transitions/expiry, rate limiter, and a real Unix-socket server round trip (framing, rejection,
-  redaction, state/screenshot/act/lock/panic and timeout bounds).
-- `native-app/tests/test_diagnostics_cli.py`: mock-bridge tests for wait success/timeout bounds,
-  wait-idle, act field framing/allow-list normalization, lock/unlock/panic/resume commands,
-  refusal to write outside `.local/`, and scenario lease/checkpoint artifact creation.
+## Verification
 
-Run them with the normal host suite:
+Host tests cover redaction, sanitization, log ring/query, JSON framing and limits,
+BMP/PNG/base64 helpers, action validation, lease/rate limits, Unix-socket round trips, CLI
+waits, scenario assertions/validation, assertion-only checkpoints/failure evidence,
+paced/retried actions, log baseline defaults, lease safety, preview IPK metadata and tar
+member verification, stopped-VM `tv up` recovery, refusal to write outside `.local/`,
+scenario checkpoints, and the E2E relay with a mock diagnostics socket and stub podman
+(no VM needed):
 
 ```sh
 cd native-app && ./tests/run-host-tests.sh
 ```
+
+Live Beanjar VM verification of `tools/e2e-beanjar.sh` depends on the container/VM being
+available and free; host tests do not start, stop or touch VM state.

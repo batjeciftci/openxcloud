@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "adapters/transport/webrtc/session_teardown.hpp"
 #include "adapters/transport/webrtc/stream.hpp"
 #include "core/ports/media_ports.hpp"
 #include "core/ports/session_auth_port.hpp"
@@ -23,13 +24,14 @@ class StreamSessionAdapter : public ports::SessionPort,
 public:
     using StreamObserver = std::function<void(Stream *)>;
 
-    StreamSessionAdapter(ports::SessionAuthPort &auth, MediaSink &sink)
-        : auth_(auth), sink_(sink) {}
+    StreamSessionAdapter(ports::SessionAuthPort &auth, MediaSink &sink);
     ~StreamSessionAdapter() override;
 
     void set_options(StreamOptions options) { options_ = std::move(options); }
     void set_stream_observer(StreamObserver observer) { observer_ = std::move(observer); }
     Stream *stream() { return stream_.get(); }
+    // Cancels and joins the tracked session-DELETE worker before process/static teardown.
+    void shutdown_teardown();
 
     // SessionPort
     Result<Session> start_cloud(const GameId &game_id) override;
@@ -53,7 +55,6 @@ public:
     void set_background(bool enabled) override;
     void set_picture_in_picture(bool enabled) override;
     StreamStats stats_snapshot() const override;
-    bool network_trouble() const override;
 
 private:
     Result<Session> start_session(bool console, const std::string &id);
@@ -62,6 +63,7 @@ private:
     ports::SessionAuthPort &auth_;
     MediaSink &sink_;
     StreamOptions options_;
+    SessionTeardown teardown_;
     std::unique_ptr<Stream> stream_;
     StreamObserver observer_;
     Session session_;

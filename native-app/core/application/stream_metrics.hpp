@@ -1,6 +1,6 @@
 // Pure fixed-window stream metrics estimator (integer timestamps, no clocks/threads/atomics).
 // Fed by the transport adapter with media arrival timestamps; produces jitter, max/p95 delivery
-// gap and recovery counter deltas for the network policy and HUD.
+// gap and recovery counter deltas for adaptive bitrate feedback and HUD/debug diagnostics.
 #pragma once
 
 #include <algorithm>
@@ -52,19 +52,21 @@ public:
         has_arrival_ = true;
 
         if (is_rtx) return;
-        // Transit in RTP clock ticks: arrival_ms * clock_rate_hz / 1000 - rtp_timestamp.
+        // Arrival delta in RTP clock ticks minus the wrap-safe 32-bit RTP timestamp delta.
         const int64_t ticks_per_ms = clock_rate_hz_ / 1000;
-        int64_t arrival_ticks = ticks_per_ms > 0
-                                    ? arrival_ms * ticks_per_ms
-                                    : arrival_ms * static_cast<int64_t>(clock_rate_hz_) / 1000;
-        const int64_t transit = arrival_ticks - static_cast<int64_t>(rtp_ts);
+        const int64_t arrival_ticks = ticks_per_ms > 0
+                                          ? arrival_ms * ticks_per_ms
+                                          : arrival_ms * static_cast<int64_t>(clock_rate_hz_) / 1000;
         if (has_transit_) {
-            int64_t d = transit - last_transit_;
+            const int64_t arrival_delta = arrival_ticks - last_arrival_ticks_;
+            const int32_t rtp_delta = static_cast<int32_t>(rtp_ts - last_rtp_ts_);
+            int64_t d = arrival_delta - static_cast<int64_t>(rtp_delta);
             if (d < 0) d = -d;
             jitter_ticks_ += (d - jitter_ticks_) / 16;
             if (jitter_ticks_ < 0) jitter_ticks_ = 0;
         }
-        last_transit_ = transit;
+        last_rtp_ts_ = rtp_ts;
+        last_arrival_ticks_ = arrival_ticks;
         has_transit_ = true;
     }
 
@@ -99,7 +101,8 @@ private:
         last_gap_ms_ = 0;
         arrival_count_ = 0;
         has_transit_ = false;
-        last_transit_ = 0;
+        last_rtp_ts_ = 0;
+        last_arrival_ticks_ = 0;
         jitter_ticks_ = 0;
     }
 
@@ -160,7 +163,8 @@ private:
     int64_t last_arrival_ms_ = 0;
     uint32_t arrival_count_ = 0;
     bool has_transit_ = false;
-    int64_t last_transit_ = 0;
+    uint32_t last_rtp_ts_ = 0;
+    int64_t last_arrival_ticks_ = 0;
     int64_t jitter_ticks_ = 0;
     RecoveryCounters baseline_;
     bool window_started_ = false;

@@ -1,4 +1,4 @@
-// Pure version parsing, update decisions and the opt-in automatic-check gate.
+// Pure version parsing, update decisions and the always-on automatic-check gate.
 #pragma once
 
 #include <optional>
@@ -23,9 +23,10 @@ std::string canonical_version(const ParsedVersion &version);
 bool is_valid_version(std::string_view text);
 bool is_newer_version(std::string_view current_version, std::string_view candidate_version);
 
-// Fixed release page URL built only from a validated version; empty when invalid.
-std::string release_page_url(std::string_view version);
-// True only for an exact https release page URL built from a validated version.
+// Fixed channel page URL: release tag from a validated version, or the preview channel page.
+std::string release_page_url(std::string_view version,
+                             ports::UpdateChannel channel = ports::UpdateChannel::Release);
+// True only for an exact validated release page URL or the fixed preview channel page URL.
 bool is_release_page_url(std::string_view url);
 
 enum class UpdateCheckStatus { UpToDate, Available, Invalid, Error };
@@ -47,14 +48,14 @@ struct UpdateCheckResult {
 };
 
 // Latest equal/lower/invalid versions are never reported as available.
-UpdateCheckResult evaluate_update(const std::string &current_version, const std::string &latest_version);
+UpdateCheckResult evaluate_update(const std::string &current_version, const std::string &latest_version,
+                                  ports::UpdateChannel channel = ports::UpdateChannel::Release);
 
 // Fetches through the narrow port and maps failures to clean error results.
-UpdateCheckResult check_for_update(ports::UpdatePort &port, const std::string &current_version);
+UpdateCheckResult check_for_update(ports::UpdatePort &port, const std::string &current_version,
+                                   ports::UpdateChannel channel = ports::UpdateChannel::Release);
 
 struct UpdateAutoCheckGate {
-    bool enabled = false;
-    bool preview_build = false;
     bool already_attempted = false;
     bool check_in_flight = false;
     bool home_screen = false;
@@ -64,9 +65,9 @@ struct UpdateAutoCheckGate {
     bool active_session = false;  // stream, session worker, background stream or PiP is active
 };
 
-// Automatic check runs at most once per app session, after Home is idle with no active
-// streaming/PiP session, never in preview builds and never while a modal, overlay, fullscreen
-// stream or busy screen is active.
+// Automatic check is always enabled in both channels, runs at most once per app session after
+// Home is idle with no active streaming/PiP session, and never while a modal, overlay,
+// fullscreen stream or busy screen is active.
 bool should_start_auto_update_check(const UpdateAutoCheckGate &gate);
 
 }  // namespace xs::application

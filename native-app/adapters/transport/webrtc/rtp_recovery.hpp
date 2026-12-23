@@ -41,16 +41,29 @@ public:
         // 0 = derive from the RTT/gap wait policy; explicit values inject a fixed wait.
         std::chrono::milliseconds max_wait{0};
         std::chrono::milliseconds nack_retry{0};
-        int max_nacks = 3;
+        int max_nacks = 10;
         size_t max_queue_packets = 512;    // bound reorder buffer memory
         size_t max_missing_packets = 1024; // bound tracked sequence gaps
         bool metrics_enabled = false;      // timestamp arrivals for gap/jitter metrics when true
         std::function<application::RecoveryTiming(int rtt_ms, int observed_gap_ms)> timing_policy;
+        std::function<std::chrono::steady_clock::time_point()> now_fn;  // test-injectable clock
     };
 
     explicit RtpRecovery(Config config);
 
     void incoming(rtc::message_vector &messages, const rtc::message_callback &send) override;
+    // Same as incoming() but with per-message steady-clock arrival milliseconds (same order and
+    // size as messages) captured by the receive callback, not worker processing time.
+    void incoming(rtc::message_vector &messages, const rtc::message_callback &send,
+                  const std::vector<int64_t> &arrival_ms);
+    // Timer/watchdog path for media silence: retries NACKs, expires missing gaps and requests
+    // a keyframe without new incoming packets. now_ms is steady-clock milliseconds.
+    void tick(int64_t now_ms, const rtc::message_callback &send);
+    void tick(int64_t now_ms);  // uses the callback captured from the media chain
+    // Absolute steady-clock ms deadline for the next watchdog action, or -1 when idle/paused.
+    int64_t next_deadline_ms(int64_t now_ms) const;
+    // Wakes the Stream timer thread when a missing gap is first tracked; callback must not block.
+    void on_watchdog_needed(std::function<void()> cb);
 
     const RecoveryStats &stats() const { return stats_; }
     // Called (from the network thread) when a packet was given up on.
@@ -59,7 +72,6 @@ public:
     // Metrics are zero-cost when disabled: no estimator work or timestamp conversion in incoming().
     void set_metrics_enabled(bool enabled, int64_t now_ms);
     bool metrics_enabled() const;
-    void reset_metrics_window(int64_t now_ms);
     // Paused/background: drop media without NACK/PLI/recovery work and reset ordering state so
     // resuming starts cleanly from the next sequence number.
     void set_paused(bool paused, int64_t now_ms);
@@ -69,7 +81,7 @@ public:
     RecoveryCounters counters_snapshot() const;
     // Snapshot under lock for the HUD/transport; does not reset the estimator window.
     RecoverySnapshot snapshot(int64_t now_ms);
-    // Closes the fixed metrics window and returns its deltas (used by the adaptive policy).
+    // Closes the fixed metrics window and returns its deltas for per-second diagnostics.
     WindowMetrics take_window_metrics(int64_t now_ms);
 
 private:
@@ -78,11 +90,28 @@ private:
         int nacks = 0;
     };
 
+    using Clock = std::chrono::steady_clock;
+
+    void incoming_impl(rtc::message_vector &messages, const rtc::message_callback &send,
+                       const std::vector<int64_t> *arrival_ms);
     int64_t unwrap(uint16_t seq);
     rtc::message_ptr unwrap_rtx(const rtc::message_ptr &msg, uint8_t media_pt);
     void send_nack(const std::vector<int64_t> &seqs, const rtc::message_callback &send);
-    void send_pli(const rtc::message_callback &send);
+    void send_pli(const rtc::message_callback &send, Clock::time_point now);
     application::RecoveryTiming timing() const;
+    void retry_nacks_locked(Clock::time_point now, const application::RecoveryTiming &wait,
+                            std::vector<int64_t> &to_nack);
+    bool release_in_order_locked(Clock::time_point now, const application::RecoveryTiming &wait,
+                                 rtc::message_vector &out);
+    void tick_locked(int64_t now_ms, const rtc::message_callback &send);
+    enum class HoldEnd : uint8_t { Recovered, WaitExpired, NackExhausted, MemoryBound, Overdue };
+    void start_hold_locked(int64_t seq, Clock::time_point first);
+    void finish_hold_locked(Clock::time_point now, HoldEnd end);
+    void expire_gap_hold_locked(int64_t seq, const Missing &missing, Clock::time_point now,
+                                const application::RecoveryTiming &wait, bool over_memory);
+    void cancel_hold_locked();
+    static HoldEnd hold_end_reason(const Missing &missing, const application::RecoveryTiming &wait,
+                                   bool over_memory);
 
     Config config_;
     mutable std::mutex mutex_;
@@ -91,15 +120,21 @@ private:
     uint32_t media_ssrc_ = 0;
     std::map<int64_t, rtc::message_ptr> buffer_;
     std::map<int64_t, Missing> missing_;
-    std::chrono::steady_clock::time_point last_pli_{};
+    Clock::time_point last_pli_{};
     RecoveryStats stats_;
     std::function<void()> on_loss_;
+    std::function<void()> watchdog_wake_;
+    rtc::message_callback watchdog_send_;
     double test_drop_percent_ = 0;
 
     bool metrics_enabled_ = false;  // guarded by mutex_
     bool paused_ = false;           // guarded by mutex_
     std::atomic<int> rtt_ms_{-1};
     application::StreamMetricsEstimator metrics_;
+    RecoveryHoldStats hold_stats_;
+    bool hold_active_ = false;
+    int64_t hold_seq_ = 0;
+    Clock::time_point hold_start_{};
 };
 
 }  // namespace xs

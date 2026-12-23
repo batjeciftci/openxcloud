@@ -12,9 +12,6 @@
     {"act": "page_down"},
     {"wait_state": {"focus.id": "setting:check_for_updates"}},
     {"checkpoint": "01-settings-update-row"},
-    {"act": "down"},
-    {"wait_state": {"focus.id": "setting:automatic_update_check"}},
-    {"checkpoint": "02-settings-auto-update"},
     {"act": "back"},
     {"wait_screen": "home"},
     {"wait_idle": true}

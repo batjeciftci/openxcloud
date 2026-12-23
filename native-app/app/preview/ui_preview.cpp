@@ -58,7 +58,13 @@ int main(int argc, char *argv[]) {
         }
         if (argc > 4 && argv[4][0]) {
             std::string bytes = read_file(argv[4]);
-            if (!bytes.empty()) logo = ui.load_image_white(bytes, false);
+            if (!bytes.empty()) {
+#if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
+                logo = ui.load_image(bytes, false);
+#else
+                logo = ui.load_image_white(bytes, false);
+#endif
+            }
         }
         screens::set_logo(logo);
 
@@ -166,14 +172,14 @@ int main(int argc, char *argv[]) {
 
         std::vector<screens::SettingRow> settings_rows = {
             {"Video quality", "Auto (1080p)",
-             "Auto picks 1080p on newer TVs and 720p on webOS 4. 1080p HQ requests the Tizen profile; some Xbox 360 titles may not support it.",
-             false, ui::Icon::Display, screens::kGroupAudioVideo, 0, 4},
+             "Auto picks 1080p on newer TVs and 720p on webOS 3.5-4. 1080p HQ requests the Tizen profile; 1440p uses the modern web profile on webOS 5+. Some titles may deliver lower.",
+             false, ui::Icon::Display, screens::kGroupAudioVideo, 0, 5},
             {"Frame rate", "Auto (60 fps)",
-             "Auto uses this TV's maximum decoder rate: 60 fps on webOS 5+, 30 fps on webOS 4.", false,
+             "Auto uses this TV's maximum decoder rate: 60 fps on webOS 5+, 30 fps on webOS 3.5-4.", false,
              ui::Icon::Gauge, screens::kGroupAudioVideo, 0, 3},
             {"Maximum bitrate", "Auto",
-             "Auto uses up to 20 Mbit/s for capable 1080p60 (Wi-Fi starts at 15 and ramps when clean; Ethernet starts at 20), keeps 15 Mbit/s Ethernet / 12 Mbit/s Wi-Fi on legacy 720p30, and adapts to loss or stalls. Explicit caps win; Ethernet is recommended if Wi-Fi stutters.",
-             false, ui::Icon::Signal, screens::kGroupAudioVideo, 0, 6},
+             "Auto uses the Xbox profile ceilings: up to 21 Mbit/s for 1080p60 (Wi-Fi starts at 12), 30 Mbit/s for 1440p (Wi-Fi starts at 15), and 15 Mbit/s Ethernet / 12 Mbit/s Wi-Fi on legacy 720p30. It gently lowers on sustained loss or delivery gaps and slowly recovers after three clean windows. Manual caps are a hard maximum: feedback may lower below them but never above, and low manual caps are never raised by the floor. Ethernet is recommended if Wi-Fi stutters.",
+             false, ui::Icon::Signal, screens::kGroupAudioVideo, 0, 9},
             {"Video codec", "Compatibility",
              "Auto offers H.264 Main for 60 fps with Baseline fallback. Compatibility forces Baseline.", false,
              ui::Icon::Display, screens::kGroupAudioVideo, 0, 3},
@@ -187,22 +193,22 @@ int main(int argc, char *argv[]) {
             {"Prefer IPv6", "Off", "Try IPv6 server candidates first; IPv4 candidates stay available as fallback.",
              false, ui::Icon::Globe, screens::kGroupStreaming, -1, 0, true},
             {"Performance HUD", "On",
-             "Shows live fps, bitrate, cap, ping, codec, backend, region, delivery gap, jitter, loss and module-reported video lag while streaming.",
+             "Shows live fps, bitrate, cap, ping, codec, backend, region, delivery gap, jitter and loss while streaming.",
              false, ui::Icon::PictureInPicture, screens::kGroupStreaming, -1, 0, true},
             {"Controllers", "Manage",
              "View connected controllers; pair new ones in the TV's Bluetooth settings.", true,
              ui::Icon::Controller, screens::kGroupInput, -1, 0},
+            {"Local co-op", "Off",
+             "Off shares Player 1 across controllers over low-latency V2 input. On gives each controller its own slot on ordered legacy input. Applies on the next session.",
+             false, ui::Icon::Controller, screens::kGroupInput, -1, 0, true},
             {"Controller layout", "Swap A/B + X/Y",
              "Remap A/B or X/Y for streaming; PS4/PS5 controllers show PlayStation prompts automatically.", false,
              ui::Icon::Layout, screens::kGroupInput, 0, 4},
-            {"Controller deadzone", "4%", "Ignore small stick movement near the center.", false, ui::Icon::Target,
-             screens::kGroupInput, 1, 4},
+            {"Controller deadzone", "Off", "Off sends the official client's raw axes; higher values ignore small stick movement near the center.", false, ui::Icon::Target,
+             screens::kGroupInput, 0, 4},
             {"Check for updates", screens::app_version(),
              "Checks the latest Homebrew release. OpenXCloud only notifies you and never downloads or installs updates.",
              true, ui::Icon::Info, screens::kGroupAccount, -1, 0},
-            {"Automatic update check", "Off",
-             "Checks once per app session after Home is idle and shows a notification when an update is available. Off by default.",
-             false, ui::Icon::Info, screens::kGroupAccount, -1, 0, true},
             {"Restore defaults", "Reset", "Reset all settings to their recommended values.", true, ui::Icon::Reset,
              screens::kGroupAccount, -1, 0},
             {"Sign out", "Sign out", "Remove your Microsoft account from this TV.", true, ui::Icon::SignOut,
@@ -560,32 +566,32 @@ int main(int argc, char *argv[]) {
             v.category = screens::kGroupInput;
             screens::settings(ui, settings_rows, v, &base_home, &base_shell);
         }});
-        shots.push_back({"settings-deadzone-off", [&] {
+        shots.push_back({"settings-deadzone-4pct", [&] {
             auto rows = settings_rows;
-            rows[11].value = "Off";
-            rows[11].value_index = 0;
+            rows[12].value = "4%";
+            rows[12].value_index = 1;
             screens::SettingsState v;
-            v.focus = 11;
+            v.focus = 12;
             v.category = screens::kGroupInput;
             screens::settings(ui, rows, v, &base_home, &base_shell);
         }});
         shots.push_back({"settings-account", [&] {
             screens::SettingsState v;
-            v.focus = 12;
+            v.focus = 13;
             v.category = screens::kGroupAccount;
             screens::settings(ui, settings_rows, v, &base_home, &base_shell);
         }});
         shots.push_back({"settings-update-auto", [&] {
             auto rows = settings_rows;
-            rows[13].value = "On";
+            rows[14].value = "On";
             screens::SettingsState v;
-            v.focus = 13;
+            v.focus = 14;
             v.category = screens::kGroupAccount;
             screens::settings(ui, rows, v, &base_home, &base_shell);
         }});
         shots.push_back({"settings-confirm", [&] {
             screens::SettingsState v;
-            v.focus = 14;
+            v.focus = 15;
             v.category = screens::kGroupAccount;
             v.confirm_action = 2;
             v.dialog_focus = 1;
@@ -593,7 +599,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-checking", [&] {
             screens::SettingsState v;
-            v.focus = 12;
+            v.focus = 13;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kChecking;
             v.update_dialog_focus = 0;
@@ -602,7 +608,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-up-to-date", [&] {
             screens::SettingsState v;
-            v.focus = 12;
+            v.focus = 13;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kUpToDate;
             v.update_dialog_focus = 0;
@@ -611,7 +617,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-available", [&] {
             screens::SettingsState v;
-            v.focus = 12;
+            v.focus = 13;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kAvailable;
             v.update_dialog_focus = 0;
@@ -620,7 +626,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-error", [&] {
             screens::SettingsState v;
-            v.focus = 12;
+            v.focus = 13;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kNetworkError;
             v.update_dialog_focus = 1;
@@ -628,7 +634,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-browser-error", [&] {
             screens::SettingsState v;
-            v.focus = 12;
+            v.focus = 13;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kBrowserError;
             v.update_dialog_focus = 0;
@@ -636,7 +642,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"settings-update-server-error", [&] {
             screens::SettingsState v;
-            v.focus = 12;
+            v.focus = 13;
             v.category = screens::kGroupAccount;
             v.update_dialog = screens::update_dialog::kServerError;
             v.update_dialog_focus = 0;
@@ -645,7 +651,7 @@ int main(int argc, char *argv[]) {
         shots.push_back({"settings-toast", [&] {
             std::vector<std::string> toasts = {i18n::tr_format("Update {version} available", "0.2.10")};
             screens::SettingsState v;
-            v.focus = 12;
+            v.focus = 13;
             v.category = screens::kGroupAccount;
             v.toast_height = screens::toast_overlay_height(ui, toasts, false);
             screens::settings(ui, settings_rows, v, &base_home, &base_shell);
@@ -662,7 +668,7 @@ int main(int argc, char *argv[]) {
         shots.push_back({"settings-pip-toast", [&] {
             std::vector<std::string> toasts = {i18n::tr_format("Update {version} available", "0.2.10")};
             screens::SettingsState v;
-            v.focus = 12;
+            v.focus = 13;
             v.category = screens::kGroupAccount;
             v.pip = true;
             v.toast_height = screens::toast_overlay_height(ui, toasts, true);
@@ -675,7 +681,7 @@ int main(int argc, char *argv[]) {
         {
             static const char *const locales[] = {"nl", "tr", "fr", "de", "es", "it", "pt", "pl", "ru"};
             static const char *const cat_ids[] = {"audio", "streaming", "input", "account"};
-            static const int cat_focus[] = {2, 8, 11, 12};
+            static const int cat_focus[] = {2, 8, 10, 13};
             for (const char *locale : locales) {
                 for (int cat = 0; cat < screens::kSettingCategories; cat++) {
                     const std::string lang = locale;
@@ -698,9 +704,9 @@ int main(int argc, char *argv[]) {
                 shots.push_back({std::string("settings-update-auto-") + locale, [&, locale] {
                                      i18n::set_language(locale);
                                      auto rows = settings_rows;
-                                     rows[13].value = i18n::tr("On");
+                                     rows[14].value = i18n::tr("On");
                                      screens::SettingsState v;
-                                     v.focus = 13;
+                                     v.focus = 14;
                                      v.category = screens::kGroupAccount;
                                      screens::settings(ui, rows, v, &base_home, &base_shell);
                                      i18n::set_language("en");
@@ -708,7 +714,7 @@ int main(int argc, char *argv[]) {
                 shots.push_back({std::string("settings-update-available-") + locale, [&, locale] {
                                      i18n::set_language(locale);
                                      screens::SettingsState v;
-                                     v.focus = 12;
+                                     v.focus = 13;
                                      v.category = screens::kGroupAccount;
                                      v.update_dialog = screens::update_dialog::kAvailable;
                                      v.update_dialog_focus = 0;
@@ -763,6 +769,14 @@ int main(int argc, char *argv[]) {
             auto p = base_pair;
             p.can_pair = false;
             p.status.clear();
+            p.connected = {"Xbox Wireless Controller", "DualSense Wireless Controller"};
+            screens::pairing(ui, p);
+        }});
+        shots.push_back({"pairing-tvsettings-empty", [&] {
+            auto p = base_pair;
+            p.can_pair = false;
+            p.status.clear();
+            p.connected.clear();
             screens::pairing(ui, p);
         }});
         shots.push_back({"signin", [&] {
@@ -783,19 +797,22 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"idle", [&] { screens::idle_warning(ui, 117); }});
         shots.push_back({"stream-menu", [&] {
-            screens::stream_menu(ui, 1, true, false, "Sea of Thieves", true);
+            screens::stream_menu(ui, 1, true, false, false, false, "Sea of Thieves", true);
+        }});
+        shots.push_back({"stream-menu-coop-pending", [&] {
+            screens::stream_menu(ui, 4, true, false, true, true, "Sea of Thieves", true);
         }});
         shots.push_back({"stream-menu-confirm", [&] {
-            screens::stream_menu(ui, 4, true, false, "Sea of Thieves", true, 1, 1);
+            screens::stream_menu(ui, 5, true, false, false, false, "Sea of Thieves", true, 1, 1);
         }});
         shots.push_back({"stream-menu-quit-confirm", [&] {
-            screens::stream_menu(ui, 5, true, false, "Sea of Thieves", true, 2, 1);
+            screens::stream_menu(ui, 6, true, false, false, false, "Sea of Thieves", true, 2, 1);
         }});
         shots.push_back({"stream-menu-remote", [&] {
-            screens::stream_menu(ui, 5, true, false, "Sea of Thieves", false);
+            screens::stream_menu(ui, 6, true, false, false, false, "Sea of Thieves", false);
         }});
         shots.push_back({"stream-menu-restart-confirm", [&] {
-            screens::stream_menu(ui, 5, true, false, "Sea of Thieves", false, 3, 1);
+            screens::stream_menu(ui, 6, true, false, false, false, "Sea of Thieves", false, 3, 1);
         }});
         shots.push_back({"stream-hint", [&] {
             clear_transparent(ui);
@@ -813,7 +830,6 @@ int main(int argc, char *argv[]) {
             in.decoder_errors = 0;
             in.audio_dropped_ms_tenths = 0;
             in.audio_feed_errors = 0;
-            in.video_latency_us = 42000;
             in.stats.region = "weu";
             in.stats.video_codec = "H.264 Main L4.2";
             in.stats.backend = "ndl-webos5";
@@ -851,6 +867,7 @@ int main(int argc, char *argv[]) {
             SDL_SetRenderDrawColor(ren, 5, 7, 12, 255);
             SDL_RenderClear(ren);
             draw();
+            screens::preview_watermark(ui);
             SDL_RenderPresent(ren);
             std::string path = std::string(argv[2]) + "/" + name + ".bmp";
             SDL_SaveBMP(surf, path.c_str());

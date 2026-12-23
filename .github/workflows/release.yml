@@ -1,4 +1,4 @@
-# Release workflow: tag vX.Y.Z -> cross-build IPK -> draft GitHub release.
+# Release workflow: tag vX.Y.Z on stable main -> cross-build IPK -> draft GitHub release.
 # Maintainer publishes the draft after verifying the IPK and ipkHash/ipkSize/ipkUrl in
 # homebrew/apps.json (see docs/SEMVER.md).
 name: Release

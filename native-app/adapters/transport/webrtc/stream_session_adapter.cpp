@@ -2,11 +2,40 @@
 
 #include <exception>
 
+#include "adapters/protocol/xbox/http.hpp"
 #include "core/ports/log_port.hpp"
 
 namespace xs {
 
-StreamSessionAdapter::~StreamSessionAdapter() { release_stream(); }
+StreamSessionAdapter::StreamSessionAdapter(ports::SessionAuthPort &auth, MediaSink &sink)
+    : auth_(auth), sink_(sink),
+      teardown_([](const SessionDeleteRequest &request, const SessionTeardown::CancelCheck &cancelled) {
+          const char *kind = request.home ? "Remote Play" : "Cloud";
+          if (cancelled && cancelled()) {
+              LOGI("stream", "%s session delete cancelled at shutdown", kind);
+              return;
+          }
+          try {
+              http::RequestOptions options;
+              options.timeout_ms = 5000;
+              options.connect_timeout_ms = 3000;
+              options.cancelled = cancelled;
+              Response r = http::request("DELETE", request.url, request.headers, {}, options);
+              if (cancelled && cancelled())
+                  LOGI("stream", "%s session delete cancelled at shutdown", kind);
+              else
+                  LOGI("stream", "%s session deleted -> %ld", kind, r.status);
+          } catch (const std::exception &e) {
+              LOGW("stream", "Session delete failed: %s", e.what());
+          }
+      }) {}
+
+StreamSessionAdapter::~StreamSessionAdapter() {
+    release_stream();
+    shutdown_teardown();
+}
+
+void StreamSessionAdapter::shutdown_teardown() { teardown_.shutdown(); }
 
 void StreamSessionAdapter::release_stream() {
     if (stream_) {
@@ -16,6 +45,7 @@ void StreamSessionAdapter::release_stream() {
         } catch (const std::exception &e) {
             LOGW("stream", "Session stop failed during cleanup: %s", e.what());
         }
+        if (auto request = stream->take_session_delete()) teardown_.enqueue(std::move(*request));
         if (observer_) observer_(nullptr);
         stream_.reset();
     }
@@ -27,6 +57,7 @@ void StreamSessionAdapter::release_stream() {
 
 Result<Session> StreamSessionAdapter::start_session(bool console, const std::string &id) {
     release_stream();
+    teardown_.quiesce();  // prior session DELETE must finish before the next session starts
     stream_ = std::make_unique<Stream>(auth_, sink_, options_);
     stream_->set_background(background_);
     stream_->set_picture_in_picture(picture_in_picture_);
@@ -113,10 +144,6 @@ void StreamSessionAdapter::set_picture_in_picture(bool enabled) {
 
 StreamStats StreamSessionAdapter::stats_snapshot() const {
     return stream_ ? stream_->stats() : StreamStats{};
-}
-
-bool StreamSessionAdapter::network_trouble() const {
-    return stream_ && stream_->network_trouble();
 }
 
 }  // namespace xs

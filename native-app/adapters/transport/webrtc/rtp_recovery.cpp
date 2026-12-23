@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <random>
 #include <vector>
 
@@ -54,11 +55,6 @@ bool RtpRecovery::metrics_enabled() const {
     return metrics_enabled_;
 }
 
-void RtpRecovery::reset_metrics_window(int64_t now_ms) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (metrics_enabled_) metrics_.start(now_ms, counters_snapshot());
-}
-
 void RtpRecovery::set_paused(bool paused, int64_t now_ms) {
     std::lock_guard<std::mutex> lock(mutex_);
     paused_ = paused;
@@ -68,6 +64,7 @@ void RtpRecovery::set_paused(bool paused, int64_t now_ms) {
         started_ = false;
         next_ = 0;
         highest_ = -1;
+        cancel_hold_locked();
     }
     if (metrics_enabled_) metrics_.start(now_ms, counters_snapshot());
 }
@@ -93,6 +90,7 @@ RecoverySnapshot RtpRecovery::snapshot(int64_t now_ms) {
     std::lock_guard<std::mutex> lock(mutex_);
     RecoverySnapshot out;
     out.counters = counters_snapshot();
+    out.holds = hold_stats_;
     out.window = metrics_enabled_ ? metrics_.snapshot(now_ms, out.counters) : WindowMetrics{};
     out.reorder_buffer = static_cast<uint32_t>(std::min<size_t>(buffer_.size(), 0xffffffffu));
     out.pending_missing = static_cast<uint32_t>(std::min<size_t>(missing_.size(), 0xffffffffu));
@@ -103,6 +101,42 @@ WindowMetrics RtpRecovery::take_window_metrics(int64_t now_ms) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (!metrics_enabled_) return {};
     return metrics_.take_window(now_ms, counters_snapshot());
+}
+
+void RtpRecovery::on_watchdog_needed(std::function<void()> cb) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    watchdog_wake_ = std::move(cb);
+}
+
+void RtpRecovery::tick(int64_t now_ms, const rtc::message_callback &send) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    tick_locked(now_ms, send);
+}
+
+void RtpRecovery::tick(int64_t now_ms) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    tick_locked(now_ms, watchdog_send_);
+}
+
+int64_t RtpRecovery::next_deadline_ms(int64_t now_ms) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (paused_ || !started_ || missing_.empty()) return -1;
+    const application::RecoveryTiming wait = timing();
+    const bool over_memory = buffer_.size() > config_.max_queue_packets ||
+                             missing_.size() > config_.max_missing_packets;
+    if (over_memory) return now_ms;
+    int64_t best = std::numeric_limits<int64_t>::max();
+    for (const auto &[seq, miss] : missing_) {
+        if (miss.nacks < wait.max_nacks) {
+            int64_t due = steady_ms(miss.last_nack) + static_cast<int64_t>(wait.nack_retry_ms);
+            if (due < now_ms) due = now_ms;
+            best = std::min(best, due);
+        }
+        int64_t expiry = steady_ms(miss.first) + static_cast<int64_t>(wait.max_wait_ms);
+        if (expiry < now_ms) expiry = now_ms;
+        best = std::min(best, expiry);
+    }
+    return best == std::numeric_limits<int64_t>::max() ? -1 : best;
 }
 
 // Extend a 16-bit sequence number to 64 bits, choosing the value nearest the newest seen.
@@ -162,15 +196,18 @@ void RtpRecovery::send_nack(const std::vector<int64_t> &seqs, const rtc::message
         memcpy(p + 12 + 4 * i, &pid, 2);
         memcpy(p + 14 + 4 * i, &blp, 2);
     }
-    send(rtc::make_message(std::move(pkt), rtc::Message::Control));
+    try {
+        send(rtc::make_message(std::move(pkt), rtc::Message::Control));
+    } catch (const std::exception &e) {
+        LOGW("rtp", "NACK send failed: %s", e.what());
+        return;
+    }
     stats_.nacks++;
 }
 
 // RFC 4585 Picture Loss Indication: PT=206 FMT=1. Rate-limited.
-void RtpRecovery::send_pli(const rtc::message_callback &send) {
-    auto now = clock_type::now();
+void RtpRecovery::send_pli(const rtc::message_callback &send, clock_type::time_point now) {
     if (media_ssrc_ == 0 || now - last_pli_ < std::chrono::milliseconds(200)) return;
-    last_pli_ = now;
     rtc::binary pkt(12);
     auto *p = reinterpret_cast<uint8_t *>(pkt.data());
     p[0] = 0x80 | 1;
@@ -180,26 +217,202 @@ void RtpRecovery::send_pli(const rtc::message_callback &send) {
     uint32_t sender = htonl(1), media = htonl(media_ssrc_);
     memcpy(p + 4, &sender, 4);
     memcpy(p + 8, &media, 4);
-    send(rtc::make_message(std::move(pkt), rtc::Message::Control));
+    try {
+        send(rtc::make_message(std::move(pkt), rtc::Message::Control));
+    } catch (const std::exception &e) {
+        LOGW("rtp", "PLI send failed: %s", e.what());
+        return;
+    }
+    last_pli_ = now;
     stats_.plis++;
 }
 
+RtpRecovery::HoldEnd RtpRecovery::hold_end_reason(const Missing &missing,
+                                                  const application::RecoveryTiming &wait,
+                                                  bool over_memory) {
+    if (over_memory) return HoldEnd::MemoryBound;
+    return missing.nacks >= wait.max_nacks ? HoldEnd::NackExhausted : HoldEnd::WaitExpired;
+}
+
+void RtpRecovery::start_hold_locked(int64_t seq, clock_type::time_point first) {
+    if (hold_active_) {
+        if (hold_seq_ == seq) return;
+        cancel_hold_locked();
+    }
+    hold_active_ = true;
+    hold_seq_ = seq;
+    hold_start_ = first;
+}
+
+void RtpRecovery::finish_hold_locked(clock_type::time_point now, HoldEnd end) {
+    if (!hold_active_) return;
+    const int64_t raw_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(now - hold_start_).count();
+    const uint32_t ms = raw_ms <= 0 ? 0
+                        : raw_ms > static_cast<int64_t>(std::numeric_limits<uint32_t>::max())
+                            ? std::numeric_limits<uint32_t>::max()
+                            : static_cast<uint32_t>(raw_ms);
+    hold_stats_.holds++;
+    hold_stats_.last_hold_ms = ms;
+    if (ms > hold_stats_.max_hold_ms) hold_stats_.max_hold_ms = ms;
+    switch (end) {
+        case HoldEnd::Recovered: hold_stats_.recovered++; break;
+        case HoldEnd::WaitExpired: hold_stats_.wait_expired++; break;
+        case HoldEnd::NackExhausted: hold_stats_.nack_exhausted++; break;
+        case HoldEnd::MemoryBound: hold_stats_.memory_bound++; break;
+        case HoldEnd::Overdue: hold_stats_.overdue++; break;
+    }
+    hold_active_ = false;
+    hold_seq_ = 0;
+    hold_start_ = {};
+}
+
+void RtpRecovery::expire_gap_hold_locked(int64_t seq, const Missing &missing, clock_type::time_point now,
+                                         const application::RecoveryTiming &wait, bool over_memory) {
+    const HoldEnd end = hold_end_reason(missing, wait, over_memory);
+    if (hold_active_ && hold_seq_ == seq) {
+        finish_hold_locked(now, end);
+        return;
+    }
+    const bool saved_active = hold_active_;
+    const int64_t saved_seq = hold_seq_;
+    const clock_type::time_point saved_start = hold_start_;
+    hold_active_ = true;
+    hold_seq_ = seq;
+    hold_start_ = missing.first;
+    finish_hold_locked(now, end);
+    hold_active_ = saved_active;
+    hold_seq_ = saved_seq;
+    hold_start_ = saved_start;
+}
+
+void RtpRecovery::cancel_hold_locked() {
+    hold_active_ = false;
+    hold_seq_ = 0;
+    hold_start_ = {};
+}
+
+void RtpRecovery::retry_nacks_locked(clock_type::time_point now, const application::RecoveryTiming &wait,
+                                     std::vector<int64_t> &to_nack) {
+    const auto nack_retry = std::chrono::milliseconds(wait.nack_retry_ms);
+    for (auto &[s, m] : missing_) {
+        if (m.nacks < wait.max_nacks && now - m.last_nack >= nack_retry) {
+            m.last_nack = now;
+            m.nacks++;
+            to_nack.push_back(s);
+        }
+    }
+}
+
+// Releases in-order packets; skips a missing one once it has waited too long or the reorder
+// memory bound is reached (bounded reorder buffer and missing map).
+bool RtpRecovery::release_in_order_locked(clock_type::time_point now, const application::RecoveryTiming &wait,
+                                          rtc::message_vector &out) {
+    const auto max_wait = std::chrono::milliseconds(wait.max_wait_ms);
+    bool gave_up = false;
+    while (!buffer_.empty()) {
+        auto it = buffer_.find(next_);
+        if (it != buffer_.end()) {
+            out.push_back(it->second);
+            buffer_.erase(it);
+            next_++;
+            continue;
+        }
+        auto miss = missing_.find(next_);
+        if (miss != missing_.end()) {
+            const bool over_memory = buffer_.size() > config_.max_queue_packets ||
+                                     missing_.size() > config_.max_missing_packets;
+            if (!over_memory && now - miss->second.first < max_wait) {
+                start_hold_locked(next_, miss->second.first);
+                break;
+            }
+            start_hold_locked(next_, miss->second.first);
+            finish_hold_locked(now, hold_end_reason(miss->second, wait, over_memory));
+            missing_.erase(miss);
+            stats_.lost++;
+            gave_up = true;
+            next_++;
+            continue;
+        }
+        next_ = buffer_.begin()->first;  // nothing known about this gap; jump ahead
+    }
+    return gave_up;
+}
+
+// Media-silence watchdog: no incoming packet vector exists here to hand released packets to
+// the depacketizer. Retry NACKs while gaps are still within their wait windows; when any
+// missing gap expires (or memory is over bound), skip all expired gaps while keeping later
+// buffered packets and ordering intact for the next incoming call, then request a fresh IDR.
+// Bounded by missing_ (<= max_missing_packets) and buffer_ (<= max_queue_packets).
+void RtpRecovery::tick_locked(int64_t now_ms, const rtc::message_callback &send) {
+    if (!send || paused_ || !started_ || missing_.empty()) return;
+    const auto now = clock_type::time_point(std::chrono::milliseconds(now_ms));
+    const application::RecoveryTiming wait = timing();
+    std::vector<int64_t> to_nack;
+    retry_nacks_locked(now, wait, to_nack);
+    if (!to_nack.empty()) {
+        std::sort(to_nack.begin(), to_nack.end());
+        send_nack(to_nack, send);
+    }
+    const auto max_wait = std::chrono::milliseconds(wait.max_wait_ms);
+    bool gave_up = false;
+    for (auto it = missing_.begin(); it != missing_.end();) {
+        const bool over_memory = buffer_.size() > config_.max_queue_packets ||
+                                 missing_.size() > config_.max_missing_packets;
+        if (!over_memory && now - it->second.first < max_wait) {
+            ++it;
+            continue;
+        }
+        expire_gap_hold_locked(it->first, it->second, now, wait, over_memory);
+        it = missing_.erase(it);
+        stats_.lost++;
+        gave_up = true;
+    }
+    if (!gave_up) return;
+    // Keep next_ pointing at the earliest undelivered buffered or still-missing sequence so
+    // subsequent incoming packets release buffered data in order.
+    if (buffer_.find(next_) == buffer_.end() && missing_.find(next_) == missing_.end()) {
+        int64_t candidate = std::numeric_limits<int64_t>::max();
+        if (!buffer_.empty()) candidate = buffer_.begin()->first;
+        if (!missing_.empty()) candidate = std::min(candidate, missing_.begin()->first);
+        if (candidate != std::numeric_limits<int64_t>::max()) next_ = candidate;
+        else if (highest_ >= next_) next_ = highest_ + 1;
+    }
+    send_pli(send, now);
+    if (on_loss_) on_loss_();
+}
+
 void RtpRecovery::incoming(rtc::message_vector &messages, const rtc::message_callback &send) {
+    incoming_impl(messages, send, nullptr);
+}
+
+void RtpRecovery::incoming(rtc::message_vector &messages, const rtc::message_callback &send,
+                           const std::vector<int64_t> &arrival_ms) {
+    incoming_impl(messages, send, &arrival_ms);
+}
+
+void RtpRecovery::incoming_impl(rtc::message_vector &messages, const rtc::message_callback &send,
+                                const std::vector<int64_t> *arrival_ms) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (paused_) {
         messages.clear();  // no depacketizer/sink work, NACK or PLI while paused/backgrounded
         return;
     }
-    auto now = clock_type::now();
-    const int64_t arrival_ms = metrics_enabled_ ? steady_ms(now) : 0;
-    const application::RecoveryTiming wait = timing();
-    const auto max_wait = std::chrono::milliseconds(wait.max_wait_ms);
-    const auto nack_retry = std::chrono::milliseconds(wait.nack_retry_ms);
+    const bool have_arrivals = arrival_ms && arrival_ms->size() >= messages.size();
+    auto now = config_.now_fn ? config_.now_fn() : clock_type::now();
+    if (have_arrivals && !messages.empty())
+        now = clock_type::time_point(std::chrono::milliseconds((*arrival_ms)[0]));
+    application::RecoveryTiming wait = timing();
     rtc::message_vector out;
     std::vector<int64_t> to_nack;
     bool gave_up = false;
+    bool added_missing = false;
+    if (!watchdog_send_) watchdog_send_ = send;
 
-    for (auto &msg : messages) {
+    for (size_t i = 0; i < messages.size(); ++i) {
+        auto &msg = messages[i];
+        if (have_arrivals) now = clock_type::time_point(std::chrono::milliseconds((*arrival_ms)[i]));
+        wait = timing();
         if (msg->type == rtc::Message::Control || msg->size() < sizeof(rtc::RtpHeader)) {
             out.push_back(std::move(msg));
             continue;
@@ -236,67 +449,67 @@ void RtpRecovery::incoming(rtc::message_vector &messages, const rtc::message_cal
             for (auto &[s, m] : buffer_) out.push_back(m);
             buffer_.clear();
             missing_.clear();
+            cancel_hold_locked();
             next_ = seq;
             highest_ = seq - 1;
         }
         if (seq < next_ || buffer_.count(seq)) continue;  // late or duplicate
 
-        if (metrics_enabled_) metrics_.on_packet(arrival_ms, h->timestamp(), is_rtx);
-        if (missing_.erase(seq)) stats_.recovered++;
-        else stats_.packets++;
+        if (metrics_enabled_) metrics_.on_packet(steady_ms(now), h->timestamp(), is_rtx);
+        auto missing_it = missing_.find(seq);
+        if (missing_it != missing_.end()) {
+            if (hold_active_ && hold_seq_ == seq) {
+                const auto max_wait = std::chrono::milliseconds(wait.max_wait_ms);
+                const bool overdue = now - missing_it->second.first >= max_wait;
+                finish_hold_locked(now, overdue ? HoldEnd::Overdue : HoldEnd::Recovered);
+            }
+            missing_.erase(missing_it);
+            stats_.recovered++;
+        }
+        stats_.packets++;
+
+        // Common in-order case: release directly without allocating map nodes.
+        if (buffer_.empty() && missing_.empty() && seq == next_) {
+            if (seq > highest_) highest_ = seq;
+            out.push_back(std::move(msg));
+            next_++;
+            continue;
+        }
+
         buffer_.emplace(seq, msg);
 
         if (seq > highest_) {
             for (int64_t s = highest_ + 1; s < seq; s++) {
-                if (!buffer_.count(s) && missing_.size() < config_.max_missing_packets) {
+                if (buffer_.count(s)) continue;
+                if (missing_.size() < config_.max_missing_packets) {
                     missing_[s] = Missing{now, now, 1};
                     to_nack.push_back(s);
                     stats_.missing++;
+                    added_missing = true;
+                } else {
+                    // Missing map full: count the skipped gap and request a keyframe instead of
+                    // silently jumping next_ past it later.
+                    stats_.lost++;
+                    gave_up = true;
                 }
             }
             highest_ = seq;
         }
     }
 
-    // Retry NACKs for packets still missing.
-    for (auto &[s, m] : missing_) {
-        if (m.nacks < wait.max_nacks && now - m.last_nack >= nack_retry) {
-            m.last_nack = now;
-            m.nacks++;
-            to_nack.push_back(s);
-        }
+    retry_nacks_locked(now, wait, to_nack);
+    if (!to_nack.empty()) {
+        std::sort(to_nack.begin(), to_nack.end());
+        send_nack(to_nack, send);
     }
-    send_nack(to_nack, send);
-
-    // Release packets in order; skip a missing one once it has waited too long or queue memory
-    // reached its bound (bounded reorder buffer and missing map).
-    while (!buffer_.empty()) {
-        auto it = buffer_.find(next_);
-        if (it != buffer_.end()) {
-            out.push_back(it->second);
-            buffer_.erase(it);
-            next_++;
-            continue;
-        }
-        auto miss = missing_.find(next_);
-        if (miss != missing_.end()) {
-            const bool over_memory = buffer_.size() > config_.max_queue_packets ||
-                                     missing_.size() > config_.max_missing_packets;
-            if (!over_memory && now - miss->second.first < max_wait) break;
-            missing_.erase(miss);
-            stats_.lost++;
-            gave_up = true;
-            next_++;
-            continue;
-        }
-        next_ = buffer_.begin()->first;  // nothing known about this gap; jump ahead
-    }
+    if (release_in_order_locked(now, wait, out)) gave_up = true;
 
     if (gave_up) {
-        send_pli(send);
+        send_pli(send, now);
         if (on_loss_) on_loss_();
     }
     messages.swap(out);
+    if (added_missing && watchdog_wake_) watchdog_wake_();
 }
 
 }  // namespace xs

@@ -11,7 +11,12 @@ set -euo pipefail
 ipk=${1:?usage: tools/tv-install.sh <file.ipk>}
 host=${TV_HOST:-tv}
 key=${TV_KEY:-}
-ssh_opts=()
+# Reuse one multiplexed SSH connection for copy, install, launch and log follow.
+control_dir=${TMPDIR:-/tmp}/xcloud-ssh-$(id -u)
+mkdir -p "$control_dir"
+chmod 700 "$control_dir" 2>/dev/null || true
+ssh_opts=(-o ControlMaster=auto -o "ControlPath=$control_dir/%C" -o ControlPersist=60
+          -o ServerAliveInterval=2 -o ServerAliveCountMax=3)
 [[ -n $key ]] && ssh_opts+=(-i "$key" -o IdentitiesOnly=yes)
 id=$(basename "$ipk" | cut -d_ -f1)
 remote=/tmp/$(basename "$ipk")
@@ -22,3 +27,5 @@ ssh -tt "${ssh_opts[@]}" "$host" "if timeout -t 1 true >/dev/null 2>&1; then to=
   \$to luna-send -i -f luna://com.webos.appInstallService/dev/install \
   '{\"id\":\"$id\",\"ipkUrl\":\"$remote\",\"subscribe\":true}' 2>&1 \
   | grep -E '\"(state|errorText|reason)\"' | sed '/\"installed\"\\|failed/q'; rm -f '$remote'" </dev/null
+# Empty when a mocked ssh leaves no control socket; real persisted masters keep the directory.
+rmdir "$control_dir" 2>/dev/null || true

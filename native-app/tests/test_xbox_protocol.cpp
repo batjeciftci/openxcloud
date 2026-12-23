@@ -1,6 +1,7 @@
 // Host unit tests for the pure Xbox protocol adapter + core domain/application + input state helpers.
 // Build/run: tests/run-host-tests.sh (no TV, network, SDL, curl or libdatachannel needed).
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -108,7 +109,7 @@ static void test_badges_filter_search() {
     CHECK(titles[0].entitlement.game_pass);
     CHECK(titles[0].entitlement.early_access);
     CHECK(!titles[0].entitlement.owned);
-    CHECK(titles[0].cloud_playable);  // Game Pass program row is streamable even without hasEntitlement
+    CHECK(!titles[0].cloud_playable);  // Game Pass program alone is not cloud playable without account access
     CHECK(titles[1].entitlement.free_to_play);
     CHECK(!titles[1].entitlement.game_pass);
     CHECK(titles[1].cloud_playable);
@@ -116,7 +117,8 @@ static void test_badges_filter_search() {
     CHECK(titles[2].entitlement.owned);
     CHECK(titles[2].cloud_playable);
     CHECK(matches_filters(titles[0], catalog_filter::kGamePass));
-    CHECK(matches_filters(titles[0], catalog_filter::kGamePass | catalog_filter::kCloudPlayable));
+    CHECK(!matches_filters(titles[0], catalog_filter::kCloudPlayable));
+    CHECK(!matches_filters(titles[0], catalog_filter::kGamePass | catalog_filter::kCloudPlayable));
     CHECK(!matches_filters(titles[0], catalog_filter::kFreeToPlay));
     CHECK(matches_filters(titles[1], catalog_filter::kFreeToPlay));
     CHECK(matches_filters(titles[1], catalog_filter::kCloudPlayable));
@@ -141,7 +143,7 @@ static void test_badges_filter_search() {
     CHECK_EQ(counts.all, 3);
     CHECK_EQ(counts.recent, 2);
     CHECK_EQ(counts.game_pass, 2);
-    CHECK_EQ(counts.cloud_playable, 3);
+    CHECK_EQ(counts.cloud_playable, 2);
     CHECK_EQ(counts.free_to_play, 1);
     CHECK_EQ(counts.owned, 1);
 }
@@ -164,14 +166,14 @@ static void test_cloud_semantics_and_duplicate_rows() {
                           {"programs", {"GPESSENTIAL"}}}}},
         json{{"titleId", "DUP"},
              {"details", {{"name", "Merged Cloud Title"}, {"productId", "DUP-P"}, {"hasEntitlement", true},
-                          {"isFreeInStore", true}, {"cloudPlayable", true},
+                          {"isFreeInStore", true},
                           {"earlyAccessProductIds", {"E"}}}}},
     });
     auto titles = parse_titles(body);
     CHECK_EQ(titles.size(), 5u);
     CHECK_EQ(titles[0].id, std::string("GAMEPASSNOENT"));
     CHECK(titles[0].entitlement.game_pass);
-    CHECK(titles[0].cloud_playable);
+    CHECK(!titles[0].cloud_playable);  // Game Pass program + no account access is unavailable
     CHECK(!titles[1].cloud_playable);  // explicit negative wins over entitlement/program
     CHECK(titles[2].cloud_playable);
     CHECK(!titles[3].cloud_playable);  // absent/false-only facts stay unconfirmed
@@ -183,8 +185,74 @@ static void test_cloud_semantics_and_duplicate_rows() {
     CHECK(dup.entitlement.game_pass);
     CHECK(dup.entitlement.free_to_play);
     CHECK(dup.entitlement.early_access);
-    CHECK(dup.cloud_playable);
+    CHECK(dup.cloud_playable);  // access facts merged from either scope preserve playability
     CHECK_EQ(dup.programs.size(), 1u);
+
+    // Duplicate Game Pass-only console rows stay unavailable across scopes; a genuine
+    // entitlement from either scope restores playability and is preserved on the merge.
+    json duplicate_gp = json::object();
+    duplicate_gp["results"] = json::array({
+        json{{"titleId", "DUPCONSOLE"},
+             {"details", {{"name", "Console Game Pass"}, {"hasEntitlement", false}, {"isFreeInStore", false},
+                          {"programs", {"GPULTIMATE"}}}}},
+        json{{"titleId", "DUPCONSOLE"},
+             {"details", {{"name", "Console Game Pass"}, {"hasEntitlement", false}, {"isFreeInStore", false},
+                          {"userSubscriptions", {"GPULTIMATE"}}}}},
+        json{{"titleId", "DUPACCESS"},
+             {"details", {{"name", "Owned Cloud"}, {"hasEntitlement", false}, {"isFreeInStore", false},
+                          {"programs", {"GPULTIMATE"}}}}},
+        json{{"titleId", "DUPACCESS"},
+             {"details", {{"name", "Owned Cloud"}, {"hasEntitlement", true}, {"isFreeInStore", false}}}},
+    });
+    auto duplicates = parse_titles(duplicate_gp);
+    CHECK_EQ(duplicates.size(), 2u);
+    CHECK_EQ(duplicates[0].id, std::string("DUPCONSOLE"));
+    CHECK(duplicates[0].entitlement.game_pass);
+    CHECK(!duplicates[0].cloud_playable);
+    CHECK_EQ(duplicates[1].id, std::string("DUPACCESS"));
+    CHECK(duplicates[1].entitlement.game_pass);
+    CHECK(duplicates[1].entitlement.owned);
+    CHECK(duplicates[1].cloud_playable);
+}
+
+static void test_user_program_cloud_access() {
+    json mixed_programs = json::array();
+    mixed_programs.push_back(42);
+    mixed_programs.push_back(nullptr);
+    mixed_programs.push_back("UNKNOWN");
+    json body = json::object();
+    body["results"] = json::array({
+        json{{"titleId", "USERPROGCALLISTO"},
+             {"details", {{"name", "Callisto"}, {"hasEntitlement", false}, {"isFreeInStore", false},
+                          {"programs", {"GPULTIMATE"}}, {"userPrograms", {"CALLISTO"}}}}},
+        json{{"titleId", "USERPROGF2P"},
+             {"details", {{"name", "F2P"}, {"hasEntitlement", false}, {"isFreeInStore", false},
+                          {"userPrograms", {"f2p"}}}}},
+        json{{"titleId", "USERPROGBYOG"},
+             {"details", {{"name", "BYOG"}, {"hasEntitlement", false}, {"isFreeInStore", false},
+                          {"userPrograms", {" BYOG "}}}}},
+        json{{"titleId", "USERPROGFERDINAND"},
+             {"details", {{"name", "Ferdinand"}, {"hasEntitlement", false}, {"isFreeInStore", false},
+                          {"userPrograms", {"FERDINAND"}}}}},
+        json{{"titleId", "USERPROGUNKNOWN"},
+             {"details", {{"name", "Unknown"}, {"hasEntitlement", false}, {"isFreeInStore", false},
+                          {"programs", {"GPULTIMATE"}}, {"userPrograms", {"UNKNOWN"}}}}},
+        json{{"titleId", "USERPROGMALFORMED"},
+             {"details", {{"name", "Malformed"}, {"hasEntitlement", false}, {"isFreeInStore", false},
+                          {"userPrograms", "CALLISTO"}}}},
+        json{{"titleId", "USERPROGMIXED"},
+             {"details", {{"name", "Mixed"}, {"hasEntitlement", false}, {"isFreeInStore", false},
+                          {"userPrograms", mixed_programs}}}},
+    });
+    auto titles = parse_titles(body);
+    CHECK_EQ(titles.size(), 7u);
+    CHECK(titles[0].cloud_playable);
+    CHECK(titles[1].cloud_playable);
+    CHECK(titles[2].cloud_playable);
+    CHECK(titles[3].cloud_playable);
+    CHECK(!titles[4].cloud_playable);  // unknown account program does not grant cloud access
+    CHECK(!titles[5].cloud_playable);  // malformed non-array userPrograms is ignored
+    CHECK(!titles[6].cloud_playable);
 }
 
 static void test_wait_time_and_queue() {
@@ -215,6 +283,14 @@ static void test_failure() {
     CHECK(g.find("can't play this title") != std::string::npos);
     auto h = describe_session_failure(json{{"state", "Failed"}}, "raw failure text");
     CHECK(h.find("raw failure text") != std::string::npos);
+}
+
+static void test_keepalive_expiry() {
+    CHECK(keepalive_reports_session_ended(404, ""));
+    CHECK(keepalive_reports_session_ended(200, "{\"errorCode\":\"SessionNotActive\"}"));
+    CHECK(keepalive_reports_session_ended(200, "{\"errorCode\":\"SessionNotFound\"}"));
+    CHECK(!keepalive_reports_session_ended(200, "{\"state\":\"Active\"}"));
+    CHECK(!keepalive_reports_session_ended(500, "InternalServerError"));
 }
 
 static void test_device_info_and_play_body() {
@@ -296,7 +372,19 @@ static void test_input_domain() {
     stick.rx = 3000;
     GamepadState dz = apply_deadzone(stick, 8);
     CHECK_EQ(dz.lx, int16_t(0));
-    CHECK_EQ(dz.rx, int16_t(3000));
+    CHECK(dz.rx > 0);
+    CHECK(dz.rx < 1000);  // radial deadzone rescales the remaining travel
+    GamepadState diagonal;
+    diagonal.lx = 1200;
+    diagonal.ly = 1200;  // each axis below 8%, radial magnitude ~5.2%
+    GamepadState dz_diag = apply_deadzone(diagonal, 8);
+    CHECK_EQ(dz_diag.lx, int16_t(0));
+    CHECK_EQ(dz_diag.ly, int16_t(0));
+    GamepadState full;
+    full.lx = 32767;
+    full.ly = 0;
+    GamepadState dz_full = apply_deadzone(full, 15);
+    CHECK_EQ(dz_full.lx, int16_t(32767));
     CHECK(is_playstation_gamepad("DualSense Wireless Controller"));
     CHECK(is_playstation_gamepad("Sony Interactive Entertainment DualSense"));
     CHECK(is_playstation_gamepad("Wireless Controller"));
@@ -414,19 +502,415 @@ static void test_sdp_bitrate_patch() {
     CHECK_EQ(patch_sdp_video_bitrate(crlf, 9000), expected);
 }
 
+static void test_rtx_ssrc_sdp_patch() {
+    // Missing explicit a=ssrc:<rtx> per FID in multiple media sections: insert per section.
+    const std::string sdp =
+        "v=0\r\n"
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+        "a=ssrc:1111 cname:audio\r\n"
+        "a=ssrc-group:FID 1111 1112\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 99 100\r\n"
+        "a=ssrc-group:FID 2222 2223\r\n"
+        "a=ssrc-group:FID 3333 3334\r\n"
+        "a=ssrc:3334 cname:existing\r\n";
+    const std::string expected =
+        "v=0\r\n"
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+        "a=ssrc:1111 cname:audio\r\n"
+        "a=ssrc-group:FID 1111 1112\r\n"
+        "a=ssrc:1112\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 99 100\r\n"
+        "a=ssrc-group:FID 2222 2223\r\n"
+        "a=ssrc-group:FID 3333 3334\r\n"
+        "a=ssrc:3334 cname:existing\r\n"
+        "a=ssrc:2223\r\n";
+    CHECK_EQ(ensure_rtx_ssrc_lines(sdp), expected);
+
+    // Explicit RTX SSRC (with or without cname) is never duplicated; no FID leaves SDP untouched.
+    const std::string explicit_rtx =
+        "v=0\nm=video 9 RTP/AVP 99 100\na=ssrc-group:FID 10 20\na=ssrc:20 cname:rtx\n";
+    CHECK_EQ(ensure_rtx_ssrc_lines(explicit_rtx), explicit_rtx);
+    const std::string no_fid = "v=0\nm=video 9 RTP/AVP 99\nc=IN IP4 0.0.0.0\n";
+    CHECK_EQ(ensure_rtx_ssrc_lines(no_fid), no_fid);
+    CHECK_EQ(ensure_rtx_ssrc_lines(""), std::string(""));
+    // Malformed FID/SSRC lines are ignored rather than generating bogus attributes.
+    const std::string malformed =
+        "m=video 9 RTP/AVP 99\na=ssrc-group:FID x 20\na=ssrc:20extra\n";
+    CHECK_EQ(ensure_rtx_ssrc_lines(malformed), malformed);
+}
+
+static uint32_t read_u32(const std::vector<uint8_t> &b, size_t off) {
+    return static_cast<uint32_t>(b[off]) | (static_cast<uint32_t>(b[off + 1]) << 8) |
+           (static_cast<uint32_t>(b[off + 2]) << 16) | (static_cast<uint32_t>(b[off + 3]) << 24);
+}
+
+static void test_modern_input_protocol() {
+    auto answer = parse_sdp_answer(json{{"status", "success"},
+                                        {"sdp", "v=0"},
+                                        {"input", 10},
+                                        {"unreliableinput", 10},
+                                        {"reliableinput", 10}});
+    CHECK(answer.ok);
+    CHECK_EQ(answer.sdp, std::string("v=0"));
+    CHECK_EQ(answer.input_version, 10);
+    CHECK_EQ(answer.unreliable_input_version, 10);
+    CHECK_EQ(answer.reliable_input_version, 10);
+    auto legacy = parse_sdp_answer(json{{"status", "success"}, {"sdp", "v=0"}, {"input", 9}});
+    CHECK_EQ(legacy.input_version, 9);
+    CHECK_EQ(legacy.unreliable_input_version, 0);
+    CHECK_EQ(legacy.reliable_input_version, 0);
+
+    const auto default_offer = make_sdp_offer_body("v=0");
+    CHECK_EQ(default_offer["configuration"]["useUnreliableInput"].get<bool>(), false);
+    CHECK_EQ(default_offer["configuration"]["input"]["maxVersion"].get<int>(), 10);
+    InputOfferConfig offer_cfg;
+    offer_cfg.use_unreliable = true;
+    offer_cfg.max_version = 9;
+    const auto modern_offer = make_sdp_offer_body("v=0", offer_cfg);
+    CHECK_EQ(modern_offer["configuration"]["useUnreliableInput"].get<bool>(), true);
+    CHECK_EQ(modern_offer["configuration"]["input"]["maxVersion"].get<int>(), 9);
+    CHECK_EQ(modern_offer["configuration"]["unreliableinput"]["maxVersion"].get<int>(), 9);
+    CHECK_EQ(modern_offer["configuration"]["reliableinput"]["maxVersion"].get<int>(), 9);
+    const auto server_override = parse_input_offer_config(json{
+        {"keepAlivePulseInSeconds", 60},
+        {"clientStreamingConfigOverrides",
+         R"({"inputConfiguration":{"useUnreliableInput":true,"inputChannelMaxVersion":9}})"}});
+    CHECK(server_override.use_unreliable);
+    CHECK_EQ(server_override.max_version, 9);
+    const auto object_override = parse_input_offer_config(json{
+        {"clientStreamingConfigOverrides",
+         {{"inputConfiguration", {{"useUnreliableInput", false}, {"inputChannelMaxVersion", 10}}}}}});
+    CHECK(!object_override.use_unreliable);
+    CHECK_EQ(object_override.max_version, 10);
+    const auto absent_override = parse_input_offer_config(json{{"keepAlivePulseInSeconds", 60}});
+    CHECK(!absent_override.use_unreliable);
+    CHECK_EQ(absent_override.max_version, 10);
+
+    // Local co-op off keeps service-offered V2; local co-op on keeps ordered legacy.
+    const auto single_v2 = resolve_input_offer(server_override, true);
+    CHECK(single_v2.use_unreliable);
+    CHECK_EQ(single_v2.max_version, 9);
+    const auto coop_legacy = resolve_input_offer(server_override, false);
+    CHECK(!coop_legacy.use_unreliable);
+    CHECK_EQ(coop_legacy.max_version, 9);
+    CHECK(!resolve_input_offer(absent_override, true).use_unreliable);
+    CHECK(!resolve_input_offer(object_override, true).use_unreliable);
+
+    ModernGamepadSlot slot;
+    CHECK(!slot.record(GamepadState{}));
+    slot.attach();
+    GamepadState pressed;
+    pressed.buttons = GamepadButton::kA | GamepadButton::kLB;
+    pressed.lx = 100;
+    pressed.lt = 500;
+    CHECK(slot.record(pressed));
+    ModernInputPad snap = slot.snapshot(2);
+    CHECK_EQ(snap.index, 2);
+    CHECK_EQ(snap.transition_counters[8], 1);   // LB
+    CHECK_EQ(snap.transition_counters[12], 1);  // A
+    CHECK_EQ(snap.left_trigger, 500);
+    const uint32_t expected_phys = (1u << 8) | (1u << 12) | (1u << 16) | (1u << 18) | (1u << 19);
+    CHECK_EQ(snap.physicality, expected_phys);
+    CHECK(!slot.record(pressed));
+    // Official physicality: both stick bits when hypot > threshold, threshold 0 fresh / 0.1 settle.
+    CHECK_EQ(gamepad_physicality(pressed, 0.0), expected_phys);
+    CHECK_EQ(gamepad_physicality(pressed, 0.1), (1u << 8) | (1u << 12) | (1u << 16));
+    CHECK(slot.needs_physicality_settle());
+    CHECK(slot.settle_physicality());
+    snap = slot.snapshot(2);
+    CHECK_EQ(snap.physicality, (1u << 8) | (1u << 12) | (1u << 16));
+    CHECK_EQ(snap.left_x, int16_t(100));
+    CHECK_EQ(snap.transition_counters[12], 1);
+    CHECK(!slot.settle_physicality());
+    CHECK(!slot.needs_physicality_settle());
+    GamepadState threshold;
+    threshold.lx = 3277;
+    CHECK(gamepad_physicality(threshold, 0.1) == ((1u << 18) | (1u << 19)));
+    threshold.lx = 3276;
+    CHECK(gamepad_physicality(threshold, 0.1) == 0u);
+    threshold.lx = 0;
+    threshold.rx = 3276;
+    CHECK(gamepad_physicality(threshold, 0.0) == ((1u << 20) | (1u << 21)));
+    threshold.rx = 0;
+    threshold.buttons = GamepadButton::kA;
+    CHECK(gamepad_physicality(threshold, 0.1) == (1u << 12));
+    GamepadState released;
+    CHECK(slot.record(released));
+    snap = slot.snapshot(0);
+    CHECK_EQ(snap.transition_counters[8], 2);
+    CHECK_EQ(snap.transition_counters[12], 2);
+    CHECK_EQ(snap.physicality, 0u);
+    slot.detach();
+
+    auto meta = make_modern_input_client_metadata(9, 42, 1234.5);
+    CHECK_EQ(meta.size(), 15u);
+    CHECK_EQ(meta[0], 8);
+    CHECK_EQ(meta[1], 0);
+    CHECK_EQ(read_u32(meta, 2), 42u);
+    CHECK_EQ(meta[14], 0);
+    double meta_ts = 0;
+    memcpy(&meta_ts, meta.data() + 6, sizeof meta_ts);
+    CHECK(meta_ts == 1234.5);
+    CHECK(make_modern_input_client_metadata(8, 1, 0).empty());
+
+    ModernInputFrame frame;
+    frame.frame_id = 7;
+    frame.pad_count = 1;
+    frame.pads[0] = snap;
+    frame.pads[0].index = 3;
+    frame.pads[0].transition_counters[15] = 9;
+    frame.pads[0].left_trigger = 1234;
+    frame.pads[0].right_trigger = 4321;
+    frame.pads[0].left_x = -5;
+    frame.pads[0].left_y = 6;
+    frame.pads[0].right_x = -7;
+    frame.pads[0].right_y = 8;
+    frame.pads[0].physicality = 0x12345678u;
+    frame.pads[0].virtual_physicality = 0x9abcdef0u;
+
+    auto rep9 = make_modern_input_report(9, 99, 2000.0, frame);
+    CHECK_EQ(rep9.size(), 60u);
+    CHECK_EQ(rep9[0], 0);
+    CHECK_EQ(rep9[1], 2);  // flags 1 << 9
+    CHECK_EQ(read_u32(rep9, 2), 99u);
+    CHECK_EQ(read_u32(rep9, 14), 7u);
+    CHECK_EQ(rep9[18], 1);
+    CHECK_EQ(rep9[19], 3);
+    CHECK_EQ(rep9[20 + 15], 9);
+    CHECK_EQ(rep9[36], static_cast<uint8_t>(1234 & 0xff));
+    CHECK_EQ(rep9[44], static_cast<uint8_t>(-7 & 0xff));
+    CHECK_EQ(read_u32(rep9, 48), 0x12345678u);
+    CHECK_EQ(read_u32(rep9, 52), 0x9abcdef0u);
+    for (size_t i = 56; i < 60; i++) CHECK_EQ(rep9[i], 0);
+
+    auto rep10 = make_modern_input_report(10, 99, 2000.0, frame);
+    CHECK_EQ(rep10.size(), 61u);
+    CHECK_EQ(rep10[59], 0);
+    CHECK_EQ(rep10[60], 0);
+    CHECK(make_modern_input_report(8, 1, 0, frame).empty());
+    CHECK(make_modern_input_report(11, 1, 0, frame).empty());
+
+    const uint8_t ack[6] = {0x00, 0x04, 0x78, 0x56, 0x34, 0x12};
+    uint32_t ack_frame = 0;
+    CHECK(parse_modern_input_ack(ack, sizeof ack, ack_frame));
+    CHECK_EQ(ack_frame, 0x12345678u);
+    const uint8_t wrong[6] = {0x10, 0x00, 1, 0, 0, 0};
+    CHECK(!parse_modern_input_ack(wrong, sizeof wrong, ack_frame));
+    CHECK(!parse_modern_input_ack(ack, 5, ack_frame));
+}
+
+struct TestBitWriter {
+    std::vector<uint8_t> bytes;
+    int bits_left = 0;
+
+    void bit(bool value) {
+        if (bits_left == 0) {
+            bytes.push_back(0);
+            bits_left = 8;
+        }
+        bits_left--;
+        if (value) bytes.back() |= static_cast<uint8_t>(1u << bits_left);
+    }
+    void bits(uint32_t value, int count) {
+        for (int i = count - 1; i >= 0; i--) bit(((value >> i) & 1u) != 0);
+    }
+    void ue(uint32_t value) {
+        const uint32_t code = value + 1;
+        int width = 0;
+        while ((code >> (width + 1)) != 0) width++;
+        for (int i = 0; i < width; i++) bit(false);
+        for (int i = width; i >= 0; i--) bit(((code >> i) & 1u) != 0);
+    }
+};
+
+static std::vector<uint8_t> annexb_nal(uint8_t header, const std::vector<uint8_t> &rbsp) {
+    std::vector<uint8_t> out = {0, 0, 0, 1, header};
+    int zeros = 0;
+    for (uint8_t b : rbsp) {
+        if (zeros >= 2 && b <= 3) {
+            out.push_back(3);
+            zeros = 0;
+        }
+        out.push_back(b);
+        zeros = b == 0 ? zeros + 1 : 0;
+    }
+    return out;
+}
+
+static std::vector<uint8_t> make_test_sps(uint8_t profile, uint32_t width, uint32_t height) {
+    TestBitWriter w;
+    w.bits(profile, 8);
+    w.bits(0, 8);   // constraint flags + reserved
+    w.bits(30, 8);  // level
+    w.ue(0);        // sps id
+    if (profile == 100) {
+        w.ue(1);    // chroma_format_idc 4:2:0
+        w.ue(0);    // bit_depth_luma_minus8
+        w.ue(0);    // bit_depth_chroma_minus8
+        w.bit(false);  // qpprime_y_zero_transform_bypass_flag
+        w.bit(false);  // seq_scaling_matrix_present_flag
+    }
+    w.ue(0);        // log2_max_frame_num_minus4
+    w.ue(0);        // pic_order_cnt_type
+    w.ue(0);        // log2_max_pic_order_cnt_lsb_minus4
+    w.ue(1);        // max_num_ref_frames
+    w.bit(false);   // gaps_in_frame_num_value_allowed_flag
+    w.ue(width / 16 - 1);
+    w.ue(height / 16 - 1);
+    w.bit(true);    // frame_mbs_only_flag
+    w.bit(true);    // direct_8x8_inference_flag
+    w.bit(false);   // frame_cropping_flag
+    w.bit(true);    // rbsp_stop_one_bit
+    return annexb_nal(0x67, w.bytes);
+}
+
+static std::vector<uint8_t> make_test_slice(uint8_t nal_type) {
+    return {0, 0, 1, static_cast<uint8_t>(0x60u | nal_type), 0x80};
+}
+
+static void test_http_body_cap() {
+    std::string body;
+    CHECK(http::append_http_body(body, nullptr, 0, 5));
+    CHECK(body.empty());
+    CHECK(!http::append_http_body(body, nullptr, 1, 5));
+    CHECK(http::append_http_body(body, "hello", 5, 5));
+    CHECK_EQ(body, std::string("hello"));
+    CHECK(!http::append_http_body(body, "x", 1, 5));
+    CHECK_EQ(body, std::string("hello"));
+    CHECK(!http::append_http_body(body, "x", 5, 5));
+    CHECK_EQ(body, std::string("hello"));
+
+    std::string partial("abc");
+    CHECK(http::append_http_body(partial, "de", 2, 5));
+    CHECK_EQ(partial, std::string("abcde"));
+    CHECK(http::append_http_body(partial, "", 0, 5));
+
+    std::string empty;
+    CHECK(!http::append_http_body(empty, "123456", 6, 5));
+    CHECK(empty.empty());
+    CHECK_EQ(http::kMaxHttpResponseBytes, size_t(4u * 1024u * 1024u));
+    CHECK(http::append_http_body(empty, "x", 1));
+    CHECK_EQ(empty, std::string("x"));
+}
+
+static void test_modern_web_profile_and_resolution() {
+    const json old_info = make_device_info("windows", 1920, 1080);
+    CHECK_EQ(old_info["appInfo"]["env"]["clientSdkVersion"].get<std::string>(), std::string("8.5.3"));
+    CHECK(!old_info["appInfo"]["env"].contains("clientAppVersion"));
+    CHECK_EQ(old_info["dev"]["displayInfo"]["dimensions"]["widthInPixels"].get<int>(), 1920);
+    CHECK_EQ(old_info["dev"]["displayInfo"]["dimensions"]["heightInPixels"].get<int>(), 1080);
+
+    const json modern = make_device_info("macOS", 2560, 1440, true);
+    CHECK_EQ(modern["appInfo"]["env"]["clientAppVersion"].get<std::string>(), std::string("29.19.17"));
+    CHECK_EQ(modern["appInfo"]["env"]["clientSdkVersion"].get<std::string>(), std::string("10.6.57"));
+    CHECK_EQ(modern["dev"]["displayInfo"]["dimensions"]["widthInPixels"].get<int>(), 2560);
+    CHECK_EQ(modern["dev"]["displayInfo"]["dimensions"]["heightInPixels"].get<int>(), 1440);
+    CHECK_EQ(modern["dev"]["os"]["name"].get<std::string>(), std::string("macOS"));
+    CHECK_EQ(modern["dev"]["os"]["ver"].get<std::string>(), std::string("10.15.7"));
+    CHECK_EQ(modern["dev"]["hw"]["platformType"].get<std::string>(), std::string("desktop"));
+
+    Headers modern_headers = make_api_headers("tok", "macOS", 2560, 1440, true);
+    CHECK(modern_headers.count("User-Agent") == 1);
+    CHECK(std::string(modern_headers["User-Agent"]).find("Chrome/148") != std::string::npos);
+    CHECK_EQ(modern_headers["X-MS-Device-Info"], modern.dump());
+    CHECK_EQ(modern_headers["Authorization"], std::string("Bearer tok"));
+    Headers old_headers = make_api_headers("tok", "windows", 1920, 1080, false);
+    CHECK(old_headers.count("User-Agent") == 0);
+    CHECK_EQ(old_headers["X-MS-Device-Info"], old_info.dump());
+
+    auto valid_session_id = [](const std::string &id) {
+        if (id.size() != 22) return false;
+        for (char c : id)
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+        return true;
+    };
+    const json play = make_play_body("title-1", "macOS", "en-US", -300, true);
+    CHECK(valid_session_id(play["clientSessionId"].get<std::string>()));
+    CHECK_EQ(play["settings"]["osName"].get<std::string>(), std::string("macOS"));
+    CHECK_EQ(play["settings"]["locale"].get<std::string>(), std::string("en-US"));
+    const json old_play = make_play_body("title-1", "windows", "en-US", -300, false);
+    CHECK_EQ(old_play["clientSessionId"].get<std::string>(), std::string(""));
+    const json console_play = make_console_play_body("console-1", "macOS", "en-US", -300, true);
+    CHECK(valid_session_id(console_play["clientSessionId"].get<std::string>()));
+    CHECK_EQ(console_play["serverId"].get<std::string>(), std::string("console-1"));
+    const json old_console_play = make_console_play_body("console-1", "windows", "en-US", -300, false);
+    CHECK_EQ(old_console_play["clientSessionId"].get<std::string>(), std::string(""));
+
+    const json resolution_msg =
+        json::parse(make_user_requested_resolution_update_message("1440"), nullptr, false);
+    CHECK(resolution_msg.is_object());
+    CHECK_EQ(resolution_msg["message"].get<std::string>(), std::string("userRequestedResolutionUpdate"));
+    CHECK_EQ(resolution_msg["resolutionAlias"].get<std::string>(), std::string("1440"));
+}
+
+static void test_h264_access_unit_inspection() {
+    const std::vector<uint8_t> sps = make_test_sps(100, 2560, 1440);
+    const std::vector<uint8_t> baseline_sps = make_test_sps(66, 1280, 720);
+    const std::vector<uint8_t> non_idr = make_test_slice(1);
+    const std::vector<uint8_t> idr = make_test_slice(5);
+
+    // SPS carries dimensions but is not an IDR keyframe.
+    H264AccessUnitInfo info = inspect_h264_access_unit(sps.data(), sps.size());
+    CHECK(!info.has_idr);
+    CHECK_EQ(info.width, 2560u);
+    CHECK_EQ(info.height, 1440u);
+    info = inspect_h264_access_unit(baseline_sps.data(), baseline_sps.size());
+    CHECK(!info.has_idr);
+    CHECK_EQ(info.width, 1280u);
+    CHECK_EQ(info.height, 720u);
+
+    // SPS + non-IDR slice: still no keyframe, dimensions retained.
+    std::vector<uint8_t> access = sps;
+    access.insert(access.end(), non_idr.begin(), non_idr.end());
+    info = inspect_h264_access_unit(access.data(), access.size());
+    CHECK(!info.has_idr);
+    CHECK_EQ(info.width, 2560u);
+    CHECK_EQ(info.height, 1440u);
+
+    // Adding an IDR slice (NAL type 5) marks the access unit as a keyframe.
+    access.insert(access.end(), idr.begin(), idr.end());
+    info = inspect_h264_access_unit(access.data(), access.size());
+    CHECK(info.has_idr);
+    CHECK_EQ(info.width, 2560u);
+    CHECK_EQ(info.height, 1440u);
+
+    // An IDR alone is a keyframe; malformed/truncated SPS must not invent dimensions.
+    info = inspect_h264_access_unit(idr.data(), idr.size());
+    CHECK(info.has_idr);
+    CHECK_EQ(info.width, 0u);
+    CHECK_EQ(info.height, 0u);
+    const uint8_t truncated_sps[] = {0, 0, 0, 1, 0x67, 0x64, 0x00};
+    info = inspect_h264_access_unit(truncated_sps, sizeof truncated_sps);
+    CHECK(!info.has_idr);
+    CHECK_EQ(info.width, 0u);
+    CHECK_EQ(info.height, 0u);
+    const uint8_t garbage[] = {1, 2, 3, 4, 5, 6};
+    info = inspect_h264_access_unit(garbage, sizeof garbage);
+    CHECK(!info.has_idr);
+    info = inspect_h264_access_unit(nullptr, 0);
+    CHECK(!info.has_idr);
+}
+
 int main() {
     test_parse_titles();
     test_badges_filter_search();
     test_cloud_semantics_and_duplicate_rows();
+    test_user_program_cloud_access();
     test_wait_time_and_queue();
     test_failure();
+    test_keepalive_expiry();
     test_device_info_and_play_body();
     test_session_urls();
     test_restart_console_protocol();
     test_artwork_url_selection();
     test_sdp_bitrate_patch();
+    test_rtx_ssrc_sdp_patch();
+    test_modern_input_protocol();
     test_uuid();
     test_input_domain();
+    test_http_body_cap();
+    test_modern_web_profile_and_resolution();
+    test_h264_access_unit_inspection();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

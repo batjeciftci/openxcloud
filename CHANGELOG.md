@@ -8,6 +8,334 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Added
+
+- Legacy webOS 3.5+ support on the NDL v1 (`ndl-webos4`) 720p30 path: release probing keeps
+  a host-tested `/etc/starfish-release` fallback when `/var/run/nyx/os_info.json` is absent
+  (the webOS app jail exposes `os_info.json` at runtime), packaging preserves the `conf/`
+  group 5000 on webOS 3.x opkg/libbb extraction, and the guest E2E relay runs without the
+  guest Python `json` module. In-app Bluetooth2 pairing is gated to webOS 4.x; the webOS 3.x
+  Controllers screen is read-only and points to TV Bluetooth settings. webOS 3.9.3 is
+  container-verified in Beanjar for deterministic scenarios, diagnostics and a live cloud
+  stream with NDL v1 video/audio; real-TV verification and webOS 3.5 hardware remain pending,
+  and 2017 `m16p` direct NDL audio stays disabled by SS4S.
+- Warm start from a versioned, bounded, atomic private snapshot (`conf/cache/startup.json`
+  plus a separate avatar file) of the profile, catalog and linked consoles. When a sign-in
+  session is present Home is published from that snapshot without waiting for profile,
+  catalog, console, avatar or artwork network calls, then refreshed in the background while a
+  non-intrusive "Refreshing Home..." state is shown. Rejected sign-in or sign-out clears the
+  snapshot and returns to sign-in; transient network errors keep cached Home usable with an
+  error toast and automatic retry. Preview builds still substitute placeholder profile and
+  console text.
+- Automated Preview channel with a Git Flow-lite branch model: feature and fix PRs target
+  the `preview` branch, which publishes the side-by-side `OpenXCloud Preview` app with a
+  CI-only numeric version and a rolling GitHub prerelease containing the IPK, preview
+  description and preview-only Homebrew manifest. `main` stays stable; promotion is
+  `preview` -> `main`, and releases remain `vX.Y.Z` tags on `main`. Repository `VERSION`,
+  release `appinfo.json` and release Homebrew manifests are never changed by preview builds.
+  Testers add
+  `https://github.com/batjeciftci/openxcloud/releases/download/preview/apps.json` as a second
+  Homebrew custom repo and receive updates through Homebrew.
+- Preview builds now apply the diagonal PREVIEW ribbon to the in-app logo and webOS launch
+  splash in addition to both app icons, and the preview channel manifest and description use
+  the ribbon icon. The in-app brand mark stays monochrome white so the ribbon is its only
+  colour; release branding assets and manifests stay unchanged.
+- Scriptable deterministic E2E tooling: `tools/xc-diag` scenarios gained immediate
+  `expect` state assertions (`eq/ne/gt/ge/lt/le/exists` on dotted paths), `log_contains` and
+  `log_absent` log-ring assertions, and offline `--validate`/`--dry-run` scenario checks.
+  `tools/e2e-beanjar.sh` plus `tools/e2e_beanjar.py` boot/reuse the Beanjar preview VM,
+  enable `conf/debug` only inside the shipped `conf/`, relay the guest diagnostics socket over
+  a persistent local Unix relay, run deterministic scenarios (`app-sweep.json` included), and
+  collect state/logs/screenshots under `.local/e2e/<run>/`; `--fast` reuses a warm VM and
+  installed app without rebooting or rebuilding. Scenario actions pace/retry the 120 ms rate
+  limit, log assertions baseline at scenario start, lease-busy failures do not disturb another
+  worker, and IPK installs verify preview-only package metadata before any VM call. Scenario
+  `--no-screenshots`/`--assert-only` skips screenshot capture/transfer while keeping
+  state/log assertions and failure evidence; `--fast` and `smoke`/`--smoke` use it by default
+  and `--screenshots` opts back into full evidence. The guest relay works with Python 2.7
+  (webOS 4) and Python 3, uses a unique per-run host socket directory, retries transient
+  screenshot timeouts, rejects traversal and link tar members, and `tools/containers.sh tv up`
+  recovers a stopped `tv1` in a running
+  container. Live streaming scenarios are opt-in and matchmaking/game UI remains external.
+
+### Changed
+
+- Logging and debug diagnostics recording no longer block gameplay: log lines, sanitized
+  diagnostics records and SS4S/NDL output messages are written on bounded background queues,
+  with overflow dropping debug/info/oldest entries instead of stalling input, media or UI
+  threads, and repeated per-event/button/feed logs removed or rate-limited. The on-screen log
+  overlay still reads recent lines from the in-memory ring.
+- Controller input defaults now match the official web client: Controller deadzone defaults to
+  Off (raw stick axes, optional 4/8/15% radial deadzone remains selectable and persisted
+  nonzero values still load), evdev stick normalization follows Chromium joydev
+  center/flat slope math (kernel `flat` threaded from EVIOCGABS), trigger values pass the
+  joydev-corrected axis through Chromium AxisToButton without a custom release zone, and both
+  V2 and legacy physicality use the official stick-hypot threshold with an idle settle frame
+  that clears only the stick physicality bits while preserving axes and transition counters
+  (legacy v1 has no physicality field and skips idle settle). V2 acknowledgements follow the
+  official frame-id floor, retiring pending frames through the acknowledged id or the whole
+  queue for a newer unknown id.
+- RTP recovery, RTCP reception, depacketization, H.264 access-unit inspection, statistics and
+  NDL/SS4S feeding now run on bounded off-receive workers instead of the DTLS/SCTP receive
+  callback, so slow recovery sends, sink feeds, Opus decode or frame inspection cannot stall
+  incoming RTP, RTCP, data-channel acknowledgements or input. The receive callback only
+  enqueues bounded raw RTP/RTCP for the video RTP pipeline worker (`RtpRecovery ->
+  RtcpReceivingSession -> H.264 depacketizer`) and raw audio RTP for a dedicated audio media
+  worker, while a separate video media worker handles video inspection/feed and keyframe
+  state; audio backlog cannot starve video and media worker queue/inspection/decode work is
+  isolated. Because bundled SS4S/NDL only has per-stream feed guards and cross-stream
+  feed/reload concurrency is not proven safe, the sink serializes its stateful SS4S player and
+  NDL calls (video/audio open/close/fallback, audio reset, SetArea, buffer query and both
+  feeds) behind one hardware mutex; static module-name lookup and the UI diagnostics buffer
+  query remain outside the lock. Receive-thread packet timestamps are carried through worker
+  batches so recovery gap/jitter metrics and observed-gap waits use arrival time rather than
+  worker batch time.
+  Queues are bounded to 16 video frames/4 MiB and
+  64 audio packets/256 KiB; video overflow clears queued video, drops delta frames until a
+  keyframe and requests one keyframe once per overflow/oversize resync generation on the
+  background thread (rate-limited/deferred first attempts keep the background retry), while
+  audio overflow drops oldest packets. Pause clears both queues and the raw receive queue,
+  resets recovery ordering and the depacketizer partial access unit, and advances the shared
+  sink feed epoch. Video overflow resync is generation-scoped
+  so an older in-flight keyframe may feed but cannot clear a newer overflow's keyframe wait or
+  trigger a duplicate request. Cumulative overflow/oversize, audio-drop, resync-dropped,
+  sent resync-keyframe-request and resync-generation-attempt counters are exposed in stream
+  stats, the periodic debug stats line and diagnostics state while the drop log stays
+  rate-limited.
+  Background/pause clears queued media and advances the monotonic pause epoch without
+  waiting for an in-flight sink feed; the worker passes the item epoch to both video and
+  audio sink feeds and the sink rejects stale pre-pause feeds (including an IDR before it can
+  clear resume `await_keyframe`, and Opus PCM callback blocks after decode), while the sink
+  background gate stops an in-flight feed. Pending sink keyframe needs are left untouched
+  while paused and consumed once by the resume transition, which arms a single coalesced
+  post-resume keyframe request; the background loop paused clear, resume consume/arm and
+  background pending snapshot are serialized with resync/oversize request admission and
+  retry-state updates under the pause lock, with pause-generation checks and an arm-time
+  sent sequence so stale or preempted items cannot duplicate the resume request, a
+  successfully sent immediate request clears pending resume retry state while
+  rate-limited/deferred requests keep their retry, and resync-dropped frames drain sink
+  needs without duplicate retries. Stop joins the video/audio media workers and RTP pipeline
+  worker before closing the peer connection, waiting for at most one in-flight sink
+  feed/packet per worker. Video/audio frame counters count only sink-accepted feeds (resync-dropped
+  deltas and stale-epoch rejections are excluded and logged rate-limited), and on-frame
+  timings now measure media-worker processing instead of the receive callback; feed timings
+  measure the serialized SS4S calls and exclude hardware-lock wait. Controller deadzone and
+  input value behavior are unchanged.
+- Controller event discovery now runs on a separate inotify-driven thread that opens and
+  initializes pads before handing them to the input thread, retries transient node/probe
+  failures with bounded backoff, reconciles claimed pads after inotify overflow, and falls
+  back to periodic discovery or a self-pipe wake when those facilities are unavailable, so
+  hotplug scans and capability probing never block gameplay input; the input thread blocks in
+  poll without periodic resync timers and reconciles state only on open, device
+  removal/errors or SYN_DROPPED (with a bounded deadline if no SYN_REPORT follows).
+- Video recovery now adds missing explicit `a=ssrc:<rtx>` lines from remote SDP
+  `a=ssrc-group:FID` pairs per media section before `setRemoteDescription`, so libdatachannel
+  routes incoming RTX packets to the video track; RTP recovery retries NACKs up to a bounded
+  10 attempts and on watchdog expiry skips all expired missing sequences while keeping later
+  buffered packets and ordering instead of clearing them. Full receiver jitter/playout
+  buffering and A/V sync remain follow-up work.
+- Startup no longer blocks first Home on the gamerpic download or on an 18-title Store
+  metadata prefetch. Profile refresh, catalog, consoles and avatar requests run concurrently
+  where safe; catalog scopes are fetched in parallel; MSA, Xbox user, XSTS and cloud/xHome
+  provisioning calls are reused instead of repeated; and Store metadata/artwork loads lazily
+  for visible and near-visible tiles, with cached metadata loading and saving moved off the
+  main thread. Startup phase timings are logged.
+- Documentation, READMEs, PR/MR templates and repository guides were condensed to plain
+  reference material. Microsoft/Xbox account authentication is described only as a required
+  service flow, not as a feature or selling point.
+- Automatic update checks are now always enabled in both release and preview builds and cannot
+  be disabled: the Automatic update check setting row was removed and legacy
+  `auto_update_check` settings are ignored. Release builds check the fixed release manifest and
+  package id; preview builds check the fixed preview-channel manifest and preview id. Checks
+  run at most once per app session after Home is idle with no active streaming/PiP session,
+  busy screen, overlay or dialog, stay notify-only with a toast once per available version,
+  and never download or install. Manual Check for updates checks the same channel manifest.
+- Auto bitrate now uses conservative native bandwidth feedback. Auto uses the Xbox profile
+  ceilings: 1080p60 up to 21 Mbit/s (Wi-Fi starts at 12 Mbit/s), opt-in 1440p up to 30 Mbit/s
+  (Wi-Fi starts at 15 Mbit/s), and legacy 720p30 15 Mbit/s Ethernet/unknown or 12 Mbit/s
+  Wi-Fi. Active 1 s windows cut the cap 10% on sustained loss (>= 4 lost packets and >= 2% of
+  packets) and 15% on delivery gaps (> 100 ms max or > 40 ms p95), never below a 4 Mbit/s floor
+  (6 Mbit/s on 1080p60/1440p), and three clean windows ramp 10% (minimum 250 kbit/s) back
+  toward the ceiling. Explicit user caps, including the added 3, 2 and 1 Mbit/s caps, are a
+  hard maximum: feedback may lower below them but never above, and the floor is clamped to the
+  cap so low manual caps are never lifted. The service still decides the actual bitrate.
+- Streaming debug logging now emits a compact 1 s stats line while media is active, independent
+  of shell overlays and skipped while paused/backgrounded: stream fps/bitrate, input sender
+  sample-to-send delay, ack RTT, retransmits, frames sent/acked, queued/backpressure/stale-drop
+  counters and pending age, RTP recovery
+  hold durations with recovery/wait-expiry/NACK-exhausted/memory-bound/overdue reasons, current
+  RTP window max/p95 gap, jitter and loss, plus debug-gated timings for full video/audio
+  onFrame callbacks, H.264 access-unit inspection, NDL audio-buffer queries and SS4S video/audio
+  feed calls with duration and slow-call counts. The existing detailed debug stats log includes
+  the same feed timing fields.
+- Input now negotiates Xbox's V2 transport (`unreliableinput` + `reliableinput` 2.0) by
+  default when Local co-op is off, sending transition-counted frames immediately on an
+  unordered, zero-retransmit channel with server frame acknowledgements (immediate changed
+  frames, unchanged newest frame retried at 16 ms). Input sends have no byte-size bufferedAmount
+  threshold: any existing libdatachannel queued backlog (`bufferedAmount > 0`) defers new
+  messages, V2 preserves every button/trigger/mask edge while coalescing stale intermediate
+  analog stick states and cumulative transition counters, legacy ordered input trims stale
+  history only under sustained backpressure, and recovery sends current/recent state once.
+  Closed sends keep the closed-channel retry; bytes already accepted by usrsctp but
+  unacknowledged remain invisible to the client, which is documented with queued/backpressure/
+  stale-drop stream stats, debug logs and rate-limited warnings. The unordered V2 channel
+  avoids ordered SCTP head-of-line stalls and stale input queuing under packet loss. All active
+  physical controllers aggregate deterministically into V2 wire slot 0 (buttons OR, triggers
+  max, sticks sum clamped, releases recomputed; a sole pad at any local slot maps to slot 0),
+  and two or more pads show a shared-Player-1 notice explaining how to enable Local co-op.
+  Settings adds a persisted Local co-op toggle (default Off): On selects the ordered legacy
+  channel for per-controller slots, and changing it during a session shows a restart notice
+  without renegotiating the active stream. If Local co-op is requested but the service offers
+  only V2, both logs and diagnostics distinguish requested vs effective mode and a localized
+  notice explains that legacy input is unavailable so controllers share Player 1. Legacy v1
+  input remains ordered, change-driven per-pad snapshots with bounded history as a fallback
+  when V2 is not offered.
+- Controller input now flows through one normalized router into the transport: evdev
+  calibration selects stick/trigger roles from static kernel axis capabilities/range signs and
+  the device layout hint (including Bluetooth Xbox/Android, webOS 4 generic HID and
+  hid-playstation layouts), applies trigger release deadzone and user deadzone/layout once,
+  recovers cached state after `SYN_DROPPED` or quiet input stalls, surfaces broken device
+  handles as disconnects, emits per-frame edges for fast press/release, bounds and coalesces
+  queued input, and avoids periodic rescan/resync stalls on the active input path. Menus, PiP
+  and paused states forward neutral snapshots while retaining live controller state, which
+  resumes immediately on return to gameplay; held buttons no longer wait for another
+  controller event to take effect.
+- The media sink no longer polls SS4S/NDL video latency or reopens the hardware decoder when
+  reported queue lag stays high, matching the official browser client; the Performance HUD
+  drops the module-reported video lag field.
+- Preview builds show a fixed bottom-left `PREVIEW <label>` watermark on every screen, including
+  streaming overlays, and default to the next patch after repository `VERSION` (`0.3.1` ->
+  `0.3.2`) instead of incrementing patch numbers on every local build. The IPK filename and
+  watermark append a UTC `-preview-YYYYMMDD-HHMMSS` suffix for uniqueness while numeric
+  appinfo/package metadata keeps the target version; release builds are unchanged.
+- RTP recovery waits at most 180 ms for missing packets instead of 300 ms on high-latency or
+  lossy links.
+- Settings adds an opt-in 1440p video quality on modern webOS that uses the modern Microsoft web
+  profile and resolution-update handshake, falls back to 1080p when the decoder or service
+  rejects it, and reports requested versus delivered resolution in the Performance HUD.
+- Connection robustness: API response bodies are capped at 4 MiB, RTP loss recovery retries
+  NACKs and requests a keyframe even when media goes silent, late local ICE candidates are
+  reposted within a bounded retry window, and queued controller snapshots preserve button edges
+  under backlog.
+
+### Fixed
+
+- Controller hotplug discovery now recovers when `/dev/input/eventN` nodes are pre-created and
+  attaching or detaching a pad leaves node stat identity unchanged with no inotify events:
+  discovery keeps a bounded slow backstop while slots are free, resets exhausted probe retries
+  and revalidates rejected non-gamepad nodes after a short TTL on the discovery thread, treats
+  empty-name/probe/open failures as transient, and forgets rejected state on inotify node
+  events, while gameplay input remains fully event-driven and pad discovery still assigns the
+  lowest free slot.
+- Background shell work now pauses while a cloud/Remote Play session or PiP is active:
+  startup refresh and avatar downloads, art metadata/image fetches, cache writes/pruning and
+  art decoding stop or are cancelled, pending art queues are cleared and stale decoded results
+  are dropped. Nonessential refresh resumes after the session is fully inactive and a shell
+  screen is visible again; manual Check for updates is refused during an active session, and
+  the session DELETE request runs on a tracked teardown worker that is quiesced before the next
+  session instead of a detached thread that could overlap gameplay, and queued deletes drain at
+  shutdown without blocking the UI thread.
+- Quitting from the in-stream menu now closes the app immediately instead of leaving the
+  stream dormant and the app unresponsive. A quit confirmed by controller, remote, pointer or
+  virtual input is checked before the main loop waits and after input and frame processing,
+  so the app never enters a blocking stream wait before shutdown.
+- Legacy/co-op ordered input is now event-driven: changed per-pad snapshots (up to four
+  physical slots) drain in arrival order immediately without 40/50 ms edge dwell, release
+  priority, 8 ms analog cadence or 500 ms heartbeat timers. Same-edge analog updates coalesce
+  to the newest snapshot and history stays bounded at 64 snapshots; short backpressure keeps
+  every queued edge, sustained backpressure (>=100 ms) trims stale history older than the recent
+  100 ms window while preserving recent edges and the newest state, and recovery sends only
+  those recent edges/newest state once. A closed-channel send failure retries the pending
+  ordered edge at the existing closed interval without replaying stale state.
+- Gameplay controller input keeps V2 on the plain changed-frame path: every changed edge
+  updates the cumulative transition counters/state and sends immediately on the next input
+  tick while the channel is not backpressured, the unchanged newest unacknowledged frame
+  retries every 16 ms until acknowledged or replaced, and any libdatachannel queued backlog
+  (`bufferedAmount > 0`, no byte-size threshold) defers new messages. During backpressure V2
+  preserves every button, trigger press/release and pad-mask edge in order, coalesces only
+  stale intermediate analog stick states into the newest edge state, and recovers with
+  cumulative transition counters and the latest state; libdatachannel-queued sends are counted
+  and reported through stream stats/debug logs and rate-limited backpressure/stale-drop
+  warnings. Residual: bytes already accepted by usrsctp but unacknowledged are not visible to
+  libdatachannel, so ack-silent service sessions still rely on the unordered zero-retransmit
+  channel and this coalescing. Release-only timers and multi-stage retry backoff are removed so
+  rapid L1/LB presses and camera releases are delivered without artificial delays or collapsed
+  edges; legacy/co-op snapshots use the same immediate ordered path, and periodic controller
+  scans no longer reopen unchanged non-gamepad input devices while rescanning recreated nodes.
+- Gameplay streaming no longer runs shell housekeeping on the main loop. The shell sleeps
+  while a session is active and closed (no draw/SDL present, no toast/log/HUD/art/update/
+  catalog locks or copies) and wakes only for explicit events: a Guide/Home 650 ms long hold,
+  TV remote Exit/menu, stream ended/failed, idle warning or visible overlay deadlines.
+  Stream keyframe requests are serviced on the transport media path. Gameplay and shell
+  controller input use separate routers and locks: live gameplay
+  goes straight to the stream sink without shell UI actions or neutral snapshots, shell open
+  neutralizes input once, and closing resumes the current physical pad state immediately.
+  The shell controller wake is signal-first and bounded to 8 ms while shell input is active
+  (without polling during gameplay, background or idle streaming), and pointer motion only
+  redraws when the hover hit target, pointer visibility or active state changes.
+- V2 input on a service that sends no ack feedback keeps retrying the newest unacknowledged
+  frame every 16 ms, and the unacknowledged-frame warning is logged once when no ack feedback
+  exists while malformed, mismatched or previously-working acks keep reporting every 2 seconds.
+  New button, trigger and stick changes send immediately with cumulative transition counters,
+  and the pending frame history stays bounded.
+- Controller D-pad and button navigation on Guide, Settings and other menus now wakes the
+  UI thread directly instead of relying only on SDL's cross-thread Wayland wakeup roundtrip,
+  so rapid presses keep every edge, render individually and land in order instead of pausing
+  and jumping. Queued controller actions drain without an artificial wait, streaming
+  housekeeping and stream-failure checks run at frame cadence instead of a 4 ms spin, and
+  pending virtual remote releases keep their 150 ms hold deadline.
+- Shell screens, Guide/Profile overlays, confirm/update dialogs, toasts and PiP now repaint
+  only when visible state changes or an animation is active (spinners, sign-in countdown,
+  stream HUD/log refresh, toast expiry); input still wakes the main loop immediately and idle
+  polling drops to 10 Hz. Rounded rectangles, pills and cards now use cached corner masks with
+  solid fills instead of allocating and uploading a full-size coverage texture per shape size,
+  removing Guide-open and focus-change texture stalls while preserving anti-aliasing and exact
+  720p/1080p preview output.
+- Xbox 360/XInput receivers handled by xpad now map `BTN_NORTH`/`BTN_WEST`
+  (`BTN_X`/`BTN_Y`) to X/Y instead of the positional PlayStation/Nintendo order; the layout is
+  selected from evdev capabilities and axis ranges, so hid-generic pads and PlayStation
+  controllers keep their existing mappings.
+- Generic hid-input gamepads now use Linux's sequential button order (`BTN_NORTH`/`BTN_WEST`
+  as X/Y) instead of positional Xbox codes, and ambiguous all-unipolar axis layouts are
+  resolved from the initial neutral snapshot at open (right stick on `ABS_Z`/`ABS_RZ`, triggers
+  on `ABS_RX`/`ABS_RY` when centred/low respectively). This fixes swapped X/Y and stuck
+  right-stick/phantom-trigger input on generic Bluetooth/Android gamepads without
+  controller-specific name rules; positional drivers and legacy PlayStation HID keep their
+  existing mappings.
+- Bluetooth Xbox Wireless and Elite controllers now use their Android-style evdev layout
+  (right stick `ABS_Z`/`ABS_RZ`, triggers `ABS_BRAKE`/`ABS_GAS`, no `ABS_RX`/`ABS_RY`) instead
+  of sending the centered right-stick axes as half-pressed LT/RT, fixing Xbox Home jumping and
+  restoring right-stick/trigger control.
+- Streaming teardown and cancellation now abort in-flight curl work promptly, remove the blocking session DELETE from the UI path, deliver the initial and resumed REMB cap as soon as media arrives, report a single keyframe request per loss event, keep the first-send RTT for input acknowledgement metrics, avoid reusing V2 frame IDs across channel reconnects, and resume the app/OS background state without stale video-latency reloads. Device behavior still needs real-TV burst/Wi-Fi validation.
+- The in-stream Guide menu now repaints only when its state changes and wakes the main loop
+  immediately for controller UI actions, removing continuous 4 ms polling and full-overlay
+  redraw work during menu navigation.
+
+- Controller input bootstrap now follows the Xbox web/independent-client order: client
+  metadata is sent when its input channel opens, controller registration and gameplay reports
+  wait until the video sink is actually decoding, and data channels are created in xbox.com
+  order so SCTP stream IDs match the web input model. With Local co-op off (default), V2 is
+  offered regardless of pad count and reports carry one aggregated logical pad on wire slot 0;
+  with Local co-op on, streams select legacy per-controller slots. Legacy input now queues
+  every button, trigger, and pad-mask edge so quick menu taps cannot collapse to neutral before
+  the next input wake; queued snapshots drain in arrival order with bounded history and
+  closed-channel retries preserve the pending edge without stale replay.
+
+- Cloud playability is now conservative: static Game Pass membership no longer marks a title as
+  streamable on Xbox Cloud Gaming. Titles require an explicit cloud availability flag or account
+  access (entitlement/owned, free-to-play, or recognized account `userPrograms` cloud paths such
+  as CALLISTO/F2P/BYOG/FERDINAND); Game Pass-only console titles such as GTA VI now show
+  Unavailable in Library, stay out of Home playable shelves, and are blocked by the launch guard
+  with "Can't play on Cloud" instead of failing session startup with a NoEntitlement error.
+  Duplicate-scope merges preserve genuine access facts without reintroducing the false positive.
+- Connected controllers from the TV's Bluetooth settings now appear on the Controllers screen on
+  modern TVs, merged with evdev controllers and deduplicated by name; the read-only connected list
+  replaces the TV Settings card whenever a controller is connected.
+
+- Remote Play xHome now ends stale sessions when `POST /keepalive` returns 404,
+  `SessionNotActive` or `SessionNotFound`, matching cloud-session expiry handling; healthy
+  keepalive responses are unaffected.
+
 ## [0.3.1] - 2026-12-17
 
 ### Fixed
@@ -363,7 +691,7 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Branding: "Open Stream" mark (an open ring with a play triangle exiting the opening),
   Signal Lime `#7CF25A` on Ink `#0B1115`, new app icons, platform-neutral splash and brand
   master files under `brand/` shared by webOS, Tizen and future platforms, with
-  cross-platform application rules in `brand/PLATFORMS.md`. Identity is explicitly an
+  asset and preview rules in `brand/README.md`. Identity is explicitly an
   independent hobby/community project (not part of or affiliated with Xbox/Microsoft,
   LG/webOS or Samsung/Tizen), focused on native performance on all TVs/devices and
   keeping older hardware usable.

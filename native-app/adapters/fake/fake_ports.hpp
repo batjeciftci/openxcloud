@@ -154,7 +154,6 @@ class TransportPort : public xs::ports::TransportPort {
 public:
     bool connected = false;
     bool keyframe_requested = false;
-    bool trouble = false;
     bool background = false;
     bool picture_in_picture = false;
     StreamStats snapshot;
@@ -177,7 +176,6 @@ public:
     void set_background(bool enabled) override { background = enabled; }
     void set_picture_in_picture(bool enabled) override { picture_in_picture = enabled; }
     StreamStats stats_snapshot() const override { return snapshot; }
-    bool network_trouble() const override { return trouble; }
 };
 
 class InputSourcePort : public xs::ports::InputSourcePort {

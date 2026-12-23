@@ -1,4 +1,4 @@
-// Narrow update port: asks an adapter for the latest published release version.
+// Narrow update port: asks an adapter for the latest published build version in a channel.
 // No network, JSON or HTTP types cross into core.
 #pragma once
 
@@ -8,8 +8,10 @@
 
 namespace xs::ports {
 
+enum class UpdateChannel { Release, Preview };
+
 struct LatestRelease {
-    std::string version;  // raw version string as published by the release manifest
+    std::string version;  // raw version string as published by the channel manifest
 };
 
 class UpdatePort {

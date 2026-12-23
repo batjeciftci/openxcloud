@@ -1,4 +1,4 @@
-// Pure update version parsing, comparison and release URL policy.
+// Pure update version parsing, comparison and channel page URL policy.
 #include "application/update_check.hpp"
 
 #include <algorithm>
@@ -11,6 +11,8 @@ namespace {
 
 constexpr const char *kReleasePagePrefix =
     "https://github.com/batjeciftci/openxcloud/releases/tag/v";
+constexpr const char *kPreviewPageUrl =
+    "https://github.com/batjeciftci/openxcloud/releases/tag/preview";
 
 std::string_view trim_ascii(std::string_view s) {
     auto is_space = [](char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; };
@@ -78,13 +80,15 @@ bool is_newer_version(std::string_view current_version, std::string_view candida
     return compare_versions(*candidate, *current) > 0;
 }
 
-std::string release_page_url(std::string_view version) {
+std::string release_page_url(std::string_view version, ports::UpdateChannel channel) {
     const auto parsed = parse_version(version);
     if (!parsed) return {};
+    if (channel == ports::UpdateChannel::Preview) return kPreviewPageUrl;
     return std::string(kReleasePagePrefix) + canonical_version(*parsed);
 }
 
 bool is_release_page_url(std::string_view url) {
+    if (url == kPreviewPageUrl) return true;
     const std::string_view prefix(kReleasePagePrefix);
     if (url.size() <= prefix.size() || url.substr(0, prefix.size()) != prefix) return false;
     const std::string_view version = url.substr(prefix.size());
@@ -94,7 +98,8 @@ bool is_release_page_url(std::string_view url) {
     return canonical_version(*parsed) == version;
 }
 
-UpdateCheckResult evaluate_update(const std::string &current_version, const std::string &latest_version) {
+UpdateCheckResult evaluate_update(const std::string &current_version, const std::string &latest_version,
+                                  ports::UpdateChannel channel) {
     UpdateCheckResult result;
     result.info.current_version = current_version;
     const auto current = parse_version(current_version);
@@ -113,14 +118,15 @@ UpdateCheckResult evaluate_update(const std::string &current_version, const std:
     result.info.latest_version = canonical_version(*latest);
     if (compare_versions(*latest, *current) > 0) {
         result.status = UpdateCheckStatus::Available;
-        result.info.release_url = release_page_url(result.info.latest_version);
+        result.info.release_url = release_page_url(result.info.latest_version, channel);
     } else {
         result.status = UpdateCheckStatus::UpToDate;
     }
     return result;
 }
 
-UpdateCheckResult check_for_update(ports::UpdatePort &port, const std::string &current_version) {
+UpdateCheckResult check_for_update(ports::UpdatePort &port, const std::string &current_version,
+                                   ports::UpdateChannel channel) {
     if (!parse_version(current_version)) {
         UpdateCheckResult result;
         result.status = UpdateCheckStatus::Invalid;
@@ -136,11 +142,11 @@ UpdateCheckResult check_for_update(ports::UpdatePort &port, const std::string &c
         result.error_code = latest.error().code.empty() ? "update.network" : latest.error().code;
         return result;
     }
-    return evaluate_update(current_version, latest->version);
+    return evaluate_update(current_version, latest->version, channel);
 }
 
 bool should_start_auto_update_check(const UpdateAutoCheckGate &gate) {
-    return gate.enabled && !gate.preview_build && !gate.already_attempted && !gate.check_in_flight &&
+    return !gate.already_attempted && !gate.check_in_flight &&
            gate.home_screen && gate.home_idle && !gate.modal_or_overlay && !gate.streaming_or_busy &&
            !gate.active_session;
 }

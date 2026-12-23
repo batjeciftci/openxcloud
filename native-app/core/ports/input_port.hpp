@@ -39,4 +39,12 @@ public:
     virtual std::vector<InputEvent> poll() = 0;
 };
 
+// Normalized gameplay state sink between the controller router and the streaming transport.
+// Implemented by Stream::set_input_state; keeps shell/UI code from depending on Stream internals.
+class GamepadInputPort {
+public:
+    virtual ~GamepadInputPort() = default;
+    virtual void set_input_state(const GamepadState pads[4], uint8_t mask) = 0;
+};
+
 }  // namespace xs::ports

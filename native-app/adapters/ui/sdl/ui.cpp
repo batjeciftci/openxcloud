@@ -1,6 +1,7 @@
 #include "adapters/ui/sdl/ui.hpp"
 
 #include "adapters/ui/sdl/i18n.hpp"
+#include "adapters/ui/sdl/rounded_rect_mask.hpp"
 
 #include <algorithm>
 #include <array>
@@ -30,8 +31,7 @@ extern "C" {
 namespace xs::ui {
 
 namespace {
-constexpr size_t kCacheMax = 256;    // rendered strings kept as textures
-constexpr size_t kShapeMax = 220;    // rounded rectangles / rings kept as textures
+constexpr size_t kCornerMax = 48;    // rounded-rect corner masks kept as textures
 constexpr size_t kGradientMax = 48;  // cached 1-D gradients
 
 inline std::string text_key(int size, Weight w, int tracking_px, const std::string &s) {
@@ -143,17 +143,7 @@ private:
 };
 
 Ui::Ui(SDL_Renderer *renderer, const std::vector<std::string> &font_dirs) : ren_(renderer) {
-    int lw = 0, lh = 0, ow = 0, oh = 0;
-    SDL_RenderGetLogicalSize(ren_, &lw, &lh);
-    if (lw > 0 && lh > 0) {
-        logical_w_ = lw;
-        logical_h_ = lh;
-    }
-    SDL_GetRendererOutputSize(ren_, &ow, &oh);
-    if (ow > 0 && oh > 0) {
-        out_w_ = ow;
-        out_h_ = oh;
-    }
+    refresh_render_state();
     SDL_SetRenderDrawBlendMode(ren_, SDL_BLENDMODE_BLEND);
     // LG's UI font where available (the TV), with fallbacks.
     auto load = [&](std::initializer_list<const char *> names) -> std::unique_ptr<Font> {
@@ -176,19 +166,118 @@ Ui::Ui(SDL_Renderer *renderer, const std::vector<std::string> &font_dirs) : ren_
 
 Ui::~Ui() {
     for (auto &[key, c] : cache_) SDL_DestroyTexture(c.tex);
-    for (auto &[key, e] : shapes_) SDL_DestroyTexture(e.tex);
+    for (auto &[key, m] : rounded_masks_) SDL_DestroyTexture(m.tex);
+    for (auto &[key, e] : corners_)
+        for (SDL_Texture *t : e.tex) SDL_DestroyTexture(t);
     for (auto &[key, t] : glyphs_) SDL_DestroyTexture(t);
     for (auto &[key, t] : icons_) SDL_DestroyTexture(t);
     for (auto &[key, t] : gradients_) SDL_DestroyTexture(t);
     for (auto *t : corner_masks_) SDL_DestroyTexture(t);
     if (glow_tex_) SDL_DestroyTexture(glow_tex_);
     if (spinner_tex_) SDL_DestroyTexture(spinner_tex_);
+    if (layer_tex_) SDL_DestroyTexture(layer_tex_);
 }
 
-float Ui::k() const {
+float Ui::k() const { return scale_; }
+
+void Ui::refresh_render_state() {
+    if (!ren_) return;
     float sx = 1, sy = 1;
     SDL_RenderGetScale(ren_, &sx, &sy);
-    return sx > 0 ? sx : 1;
+    scale_ = sx > 0 ? sx : 1.0f;
+    scale_y_ = sy > 0 ? sy : 1.0f;
+    int ow = 0, oh = 0;
+    SDL_GetRendererOutputSize(ren_, &ow, &oh);
+    if (ow > 0 && oh > 0 && (ow != out_w_ || oh != out_h_)) {
+        out_w_ = ow;
+        out_h_ = oh;
+        release_cached_layer();
+    }
+    int lw = 0, lh = 0;
+    SDL_RenderGetLogicalSize(ren_, &lw, &lh);
+    if (lw > 0 && lh > 0) {
+        logical_w_ = lw;
+        logical_h_ = lh;
+    }
+}
+
+uint64_t Ui::render_state_key() const {
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&](uint64_t v) {
+        h ^= v;
+        h *= 1099511628211ull;
+    };
+    mix(static_cast<uint64_t>(logical_w_));
+    mix(static_cast<uint64_t>(logical_h_));
+    mix(static_cast<uint64_t>(out_w_));
+    mix(static_cast<uint64_t>(out_h_));
+    mix(static_cast<uint64_t>(std::lround(scale_ * 10000.0f)));
+    mix(static_cast<uint64_t>(std::lround(scale_y_ * 10000.0f)));
+    return h;
+}
+
+bool Ui::cached_layer_supported() const {
+    if (!ren_ || !SDL_RenderTargetSupported(ren_)) return false;
+    if (out_w_ <= 0 || out_h_ <= 0 || logical_w_ <= 0 || logical_h_ <= 0) return false;
+    if (static_cast<int64_t>(out_w_) * logical_h_ != static_cast<int64_t>(out_h_) * logical_w_) return false;
+    if (std::abs(scale_ - scale_y_) > 1e-4f) return false;
+    if (std::abs(scale_ * static_cast<float>(logical_w_) - static_cast<float>(out_w_)) > 1.5f) return false;
+    if (std::abs(scale_ * static_cast<float>(logical_h_) - static_cast<float>(out_h_)) > 1.5f) return false;
+    const size_t bytes = static_cast<size_t>(out_w_) * static_cast<size_t>(out_h_) * 4u;
+    return bytes <= kLayerMaxBytes;
+}
+
+bool Ui::draw_cached_layer(uint64_t key) {
+    if (!layer_tex_ || !layer_state_.matches(key)) return false;
+    if (layer_w_ != out_w_ || layer_h_ != out_h_) return false;
+    SDL_SetTextureBlendMode(layer_tex_, SDL_BLENDMODE_NONE);
+    SDL_FRect dst{0.0f, 0.0f, static_cast<float>(logical_w_), static_cast<float>(logical_h_)};
+    SDL_RenderCopyF(ren_, layer_tex_, nullptr, &dst);
+    ++draw_calls_;
+    return true;
+}
+
+bool Ui::begin_cached_layer(uint64_t key) {
+    if (layer_state_.capturing || !cached_layer_supported()) return false;
+    if (!layer_tex_ || layer_w_ != out_w_ || layer_h_ != out_h_) {
+        if (layer_tex_) SDL_DestroyTexture(layer_tex_);
+        layer_state_.release();
+        layer_tex_ = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_TARGET, out_w_, out_h_);
+        layer_w_ = layer_tex_ ? out_w_ : 0;
+        layer_h_ = layer_tex_ ? out_h_ : 0;
+        if (!layer_tex_) return false;
+        SDL_SetTextureBlendMode(layer_tex_, SDL_BLENDMODE_NONE);
+        SDL_SetTextureScaleMode(layer_tex_, SDL_ScaleModeNearest);
+    }
+    if (SDL_SetRenderTarget(ren_, layer_tex_) != 0) return false;
+    if (SDL_RenderSetLogicalSize(ren_, 0, 0) != 0 || SDL_RenderSetScale(ren_, scale_, scale_) != 0) {
+        SDL_SetRenderTarget(ren_, nullptr);
+        SDL_RenderSetLogicalSize(ren_, logical_w_, logical_h_);
+        return false;
+    }
+    // With the explicit scale active the viewport is expressed in logical coordinates; keeping
+    // the output-resolution target fully covered requires the logical canvas rect.
+    const SDL_Rect logical_viewport{0, 0, logical_w_, logical_h_};
+    SDL_RenderSetViewport(ren_, &logical_viewport);
+    if (!layer_state_.begin_capture(key)) return false;
+    return true;
+}
+
+void Ui::end_cached_layer() {
+    if (!layer_state_.capturing) return;
+    SDL_SetRenderTarget(ren_, nullptr);
+    SDL_RenderSetLogicalSize(ren_, logical_w_, logical_h_);
+    layer_state_.finish_capture();
+}
+
+void Ui::release_cached_layer() {
+    if (layer_state_.capturing) return;  // screen draw helpers may clear the active capture target
+    if (layer_tex_) {
+        SDL_DestroyTexture(layer_tex_);
+        layer_tex_ = nullptr;
+    }
+    layer_w_ = layer_h_ = 0;
+    layer_state_.release();
 }
 
 // Rasterise at the TV's real pixel density, with a gentle TV-size/density boost: 4K-class UI
@@ -212,54 +301,92 @@ SDL_FRect Ui::snap(float x, float y, float w, float h) const {
 }
 
 void Ui::fill_px(int px, int py, int pw, int ph, Color c) {
-    float s = k();
+    float s = scale_;
     SDL_SetRenderDrawColor(ren_, c.r, c.g, c.b, c.a);
     SDL_FRect r{px / s, py / s, pw / s, ph / s};
     SDL_RenderFillRectF(ren_, &r);
+    ++draw_calls_;
 }
 
-// Anti-aliased white coverage mask, in output pixels: a rounded rect pw x ph with corner radius pr.
-SDL_Texture *Ui::shape(int pw, int ph, int pr) {
-    uint64_t key = (uint64_t(pw & 0xFFFF) << 48) | (uint64_t(ph & 0xFFFF) << 32) |
-                   (uint64_t(pr & 0xFFFF) << 16);
-    if (auto it = shapes_.find(key); it != shapes_.end()) {
-        shape_lru_.splice(shape_lru_.begin(), shape_lru_, it->second.lru);
-        return it->second.tex;
+Ui::MaskEntry *Ui::rounded_mask_entry(int pw, int ph, int pr, double radius_px) {
+    const int r2 = static_cast<int>(std::lround(radius_px * 2.0));
+    const uint64_t key = rounded_mask_key(pw, ph, r2);
+    if (auto it = rounded_masks_.find(key); it != rounded_masks_.end()) {
+        mask_lru_.touch(key);
+        return &it->second;
     }
-    if (shapes_.size() >= kShapeMax && !shape_lru_.empty()) {
-        auto old = shapes_.find(shape_lru_.back());
-        if (old != shapes_.end()) {
-            SDL_DestroyTexture(old->second.tex);
-            shapes_.erase(old);
-        }
-        shape_lru_.pop_back();
-    }
-    int W = pw, H = ph;
-    // Signed distance to a rounded rect centred at (cx, cy) with half size (hw, hh) and radius r.
-    auto sdf = [](double x, double y, double cx, double cy, double hw, double hh, double r) {
-        double qx = std::abs(x - cx) - (hw - r), qy = std::abs(y - cy) - (hh - r);
-        double ox = std::max(qx, 0.0), oy = std::max(qy, 0.0);
-        return std::hypot(ox, oy) + std::min(std::max(qx, qy), 0.0) - r;
-    };
-    std::vector<uint32_t> px(static_cast<size_t>(W) * H);
-    double cx = W / 2.0, cy = H / 2.0;
-    double r = std::min({double(pr), pw / 2.0, ph / 2.0});
-    for (int y = 0; y < H; y++)
-        for (int x = 0; x < W; x++) {
-            double fx = x + 0.5, fy = y + 0.5;
-            double cov = std::clamp(0.5 - sdf(fx, fy, cx, cy, pw / 2.0, ph / 2.0, r), 0.0, 1.0);
-            px[static_cast<size_t>(y) * W + x] = (uint32_t(std::lround(cov * 255)) << 24) | 0xFFFFFF;
-        }
-    SDL_Texture *t = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, W, H);
-    if (!t) return nullptr;
-    if (SDL_UpdateTexture(t, nullptr, px.data(), W * 4) != 0) {
-        SDL_DestroyTexture(t);
+    if (!rounded_mask_cache_eligible(pw, ph)) return nullptr;
+    const size_t count = static_cast<size_t>(pw) * static_cast<size_t>(ph);
+    const size_t bytes = count * 4u;
+    std::vector<uint32_t> px(count);
+    fill_rounded_rect_mask_fast(px.data(), pw, ph, pr);
+    SDL_Texture *t = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, pw, ph);
+    if (!t || SDL_UpdateTexture(t, nullptr, px.data(), pw * 4) != 0) {
+        if (t) SDL_DestroyTexture(t);
         return nullptr;
     }
     SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
-    shape_lru_.push_front(key);
-    shapes_[key] = ShapeEntry{t, shape_lru_.begin()};
-    return t;
+    std::vector<uint64_t> evicted;
+    if (!mask_lru_.put(key, bytes, evicted)) {
+        SDL_DestroyTexture(t);
+        return nullptr;
+    }
+    for (uint64_t old_key : evicted) {
+        auto old = rounded_masks_.find(old_key);
+        if (old != rounded_masks_.end()) {
+            SDL_DestroyTexture(old->second.tex);
+            rounded_masks_.erase(old);
+        }
+    }
+    MaskEntry &stored = rounded_masks_.emplace(key, MaskEntry{t, bytes}).first->second;
+    return &stored;
+}
+
+// Anti-aliased corner coverage mask cached by effective radius (in half-pixel units). Only the
+// corner box is rasterised; straight edges and the interior are solid fills in rounded().
+Ui::CornerEntry *Ui::corner_entry(double radius_px, int extent) {
+    const int key = static_cast<int>(std::lround(radius_px * 2.0));
+    if (auto it = corners_.find(key); it != corners_.end()) {
+        corner_lru_.splice(corner_lru_.begin(), corner_lru_, it->second.lru);
+        return &it->second;
+    }
+    if (corners_.size() >= kCornerMax && !corner_lru_.empty()) {
+        auto old = corners_.find(corner_lru_.back());
+        if (old != corners_.end()) {
+            for (SDL_Texture *t : old->second.tex) SDL_DestroyTexture(t);
+            corners_.erase(old);
+        }
+        corner_lru_.pop_back();
+    }
+    const size_t count = static_cast<size_t>(extent) * extent;
+    std::vector<uint32_t> corner(count), px(count);
+    fill_rounded_corner_mask(corner.data(), extent, radius_px);
+    CornerEntry entry;
+    bool ok = true;
+    for (int which = 0; which < 4 && ok; which++) {
+        for (int y = 0; y < extent; y++)
+            for (int x = 0; x < extent; x++) {
+                const int sx = (which & 1) ? extent - 1 - x : x;
+                const int sy = (which & 2) ? extent - 1 - y : y;
+                px[static_cast<size_t>(y) * extent + x] = corner[static_cast<size_t>(sy) * extent + sx];
+            }
+        SDL_Texture *t = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, extent, extent);
+        if (!t || SDL_UpdateTexture(t, nullptr, px.data(), extent * 4) != 0) {
+            if (t) SDL_DestroyTexture(t);
+            ok = false;
+            break;
+        }
+        SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+        entry.tex[which] = t;
+    }
+    if (!ok) {
+        for (SDL_Texture *t : entry.tex) SDL_DestroyTexture(t);
+        return nullptr;
+    }
+    corner_lru_.push_front(key);
+    CornerEntry &stored = corners_.emplace(key, entry).first->second;
+    stored.lru = corner_lru_.begin();
+    return &stored;
 }
 
 void Ui::draw_shape(SDL_Texture *t, const SDL_FRect &dst, Color c) {
@@ -267,6 +394,7 @@ void Ui::draw_shape(SDL_Texture *t, const SDL_FRect &dst, Color c) {
     SDL_SetTextureColorMod(t, c.r, c.g, c.b);
     SDL_SetTextureAlphaMod(t, c.a);
     SDL_RenderCopyF(ren_, t, nullptr, &dst);
+    ++draw_calls_;
 }
 
 Font &Ui::font(Weight w) {
@@ -278,15 +406,18 @@ Font &Ui::font(Weight w) {
 void Ui::clear(Color c) {
     SDL_SetRenderDrawColor(ren_, c.r, c.g, c.b, c.a);
     SDL_RenderClear(ren_);
+    ++draw_calls_;
 }
 
 void Ui::fill(int x, int y, int w, int h, Color c) {
     SDL_SetRenderDrawColor(ren_, c.r, c.g, c.b, c.a);
     SDL_FRect r = snap(x, y, w, h);
     SDL_RenderFillRectF(ren_, &r);
+    ++draw_calls_;
 }
 
 void Ui::begin_frame() {
+    refresh_render_state();
     hits_.clear();
     hover_enabled_ = true;
 }
@@ -379,9 +510,44 @@ void Ui::glyph(Glyph g, int cx, int cy, int size, Color c) {
 void Ui::rounded(int x, int y, int w, int h, int r, Color c) {
     SDL_FRect d = snap(x, y, w, h);
     float sc = k();
-    int pw = static_cast<int>(std::lround(d.w * sc)), ph = static_cast<int>(std::lround(d.h * sc));
+    const int pw = static_cast<int>(std::lround(d.w * sc)), ph = static_cast<int>(std::lround(d.h * sc));
     if (pw <= 0 || ph <= 0) return;
-    draw_shape(shape(pw, ph, static_cast<int>(std::lround(r * sc))), d, c);
+    const int px0 = static_cast<int>(std::lround(d.x * sc)), py0 = static_cast<int>(std::lround(d.y * sc));
+    const int pr = static_cast<int>(std::lround(r * sc));
+    const double radius = rounded_effective_radius(pw, ph, pr);
+    const int extent = rounded_corner_extent(pw, ph, pr);
+    if (extent <= 0) {
+        fill_px(px0, py0, pw, ph, c);
+        return;
+    }
+    if (MaskEntry *mask = rounded_mask_entry(pw, ph, pr, radius)) {
+        const float inv = 1.0f / sc;
+        const SDL_FRect dst{px0 * inv, py0 * inv, pw * inv, ph * inv};
+        draw_shape(mask->tex, dst, c);
+        return;
+    }
+    CornerEntry *entry = corner_entry(radius, extent);
+    if (entry) {
+        const float inv = 1.0f / sc;
+        const SDL_FRect tl{px0 * inv, py0 * inv, extent * inv, extent * inv};
+        const SDL_FRect tr{(px0 + pw - extent) * inv, py0 * inv, extent * inv, extent * inv};
+        const SDL_FRect bl{px0 * inv, (py0 + ph - extent) * inv, extent * inv, extent * inv};
+        const SDL_FRect br{(px0 + pw - extent) * inv, (py0 + ph - extent) * inv, extent * inv, extent * inv};
+        draw_shape(entry->tex[0], tl, c);
+        draw_shape(entry->tex[1], tr, c);
+        draw_shape(entry->tex[2], bl, c);
+        draw_shape(entry->tex[3], br, c);
+    }
+    const int mid_w = pw - 2 * extent, mid_h = ph - 2 * extent;
+    if (mid_w > 0) {
+        fill_px(px0 + extent, py0, mid_w, extent, c);
+        fill_px(px0 + extent, py0 + ph - extent, mid_w, extent, c);
+    }
+    if (mid_h > 0) {
+        fill_px(px0, py0 + extent, extent, mid_h, c);
+        fill_px(px0 + pw - extent, py0 + extent, extent, mid_h, c);
+    }
+    if (mid_w > 0 && mid_h > 0) fill_px(px0 + extent, py0 + extent, mid_w, mid_h, c);
 }
 
 DecodedImage decode_image(const std::string &bytes) {
@@ -479,6 +645,7 @@ void Ui::image(SDL_Texture *tex, int x, int y, int w, int h) {
     if (!tex) return;
     SDL_FRect dst = snap(x, y, w, h);
     SDL_RenderCopyF(ren_, tex, nullptr, &dst);
+    ++draw_calls_;
 }
 
 void Ui::image_cover(SDL_Texture *tex, int x, int y, int w, int h) {
@@ -496,6 +663,7 @@ void Ui::image_cover(SDL_Texture *tex, int x, int y, int w, int h) {
     }
     SDL_FRect dst = snap(x, y, w, h);
     SDL_RenderCopyF(ren_, tex, &src, &dst);
+    ++draw_calls_;
 }
 
 void Ui::image_fit(SDL_Texture *tex, int x, int y, int w, int h) {
@@ -525,6 +693,7 @@ void Ui::clear_rect_transparent(int x, int y, int w, int h) {
     SDL_SetRenderDrawBlendMode(ren_, SDL_BLENDMODE_NONE);
     SDL_SetRenderDrawColor(ren_, 0, 0, 0, 0);
     SDL_RenderFillRectF(ren_, &dst);
+    ++draw_calls_;
     SDL_SetRenderDrawBlendMode(ren_, SDL_BLENDMODE_BLEND);
 }
 
@@ -627,6 +796,7 @@ void Ui::gradient(int x, int y, int w, int h, Color a, Color b, bool horizontal)
     if (!t) return;
     SDL_FRect dst = snap(x, y, w, h);
     SDL_RenderCopyF(ren_, t, nullptr, &dst);
+    ++draw_calls_;
 }
 
 namespace {
@@ -993,24 +1163,12 @@ void Ui::spinner(int cx, int cy, int radius, double t, Color c) {
     SDL_Rect dst{static_cast<int>(std::lround(r.x)), static_cast<int>(std::lround(r.y)),
                  static_cast<int>(std::lround(r.w)), static_cast<int>(std::lround(r.h))};
     SDL_RenderCopyEx(ren_, tex, nullptr, &dst, deg, nullptr, SDL_FLIP_NONE);
+    ++draw_calls_;
 }
 
-Ui::Cached &Ui::render(const std::string &s, int logical_size, Weight w, int tracking_px) {
-    int size = text_px(logical_size);
-    std::string key = text_key(size, w, tracking_px, s);
-    if (auto it = cache_.find(key); it != cache_.end()) {
-        lru_.splice(lru_.begin(), lru_, it->second.lru);
-        return it->second;
-    }
-    if (cache_.size() >= kCacheMax && !lru_.empty()) {
-        auto old = cache_.find(lru_.back());
-        if (old != cache_.end()) {
-            SDL_DestroyTexture(old->second.tex);
-            cache_.erase(old);
-        }
-        lru_.pop_back();
-    }
-    Font::Bitmap bm = font(w).layout(s, size, false, tracking_px);
+Ui::Cached &Ui::store_text(const std::string &s, int pixel_size, Weight w, int tracking_px,
+                           const std::string &key) {
+    Font::Bitmap bm = font(w).layout(s, pixel_size, false, tracking_px);
     // White glyphs with coverage as alpha; colour comes from the texture colour mod.
     std::vector<uint32_t> px(bm.alpha.size());
     for (size_t i = 0; i < px.size(); i++) px[i] = (uint32_t(bm.alpha[i]) << 24) | 0xFFFFFF;
@@ -1025,8 +1183,43 @@ Ui::Cached &Ui::render(const std::string &s, int logical_size, Weight w, int tra
             SDL_SetTextureBlendMode(tex, SDL_BLENDMODE_BLEND);
         }
     }
-    lru_.push_front(key);
-    return cache_[key] = Cached{tex, bm.w, bm.h, lru_.begin()};
+    const size_t bytes = (bm.w > 0 && bm.h > 0) ? static_cast<size_t>(bm.w) * static_cast<size_t>(bm.h) * 4u : 0u;
+    std::vector<std::string> evicted;
+    if (!text_lru_.put(key, bytes, evicted)) {
+        if (tex) SDL_DestroyTexture(tex);
+        static Cached empty{};
+        return empty;
+    }
+    for (const std::string &old_key : evicted) {
+        auto old = cache_.find(old_key);
+        if (old != cache_.end()) {
+            SDL_DestroyTexture(old->second.tex);
+            cache_.erase(old);
+        }
+    }
+    auto stored = cache_.emplace(key, Cached{tex, bm.w, bm.h});
+    if (!stored.second && tex) SDL_DestroyTexture(tex);
+    return stored.first->second;
+}
+
+Ui::Cached &Ui::render(const std::string &s, int logical_size, Weight w, int tracking_px) {
+    int size = text_px(logical_size);
+    std::string key = text_key(size, w, tracking_px, s);
+    if (auto it = cache_.find(key); it != cache_.end()) {
+        text_lru_.touch(key);
+        return it->second;
+    }
+    Cached &slot = store_text(s, size, w, tracking_px, key);
+    // Prewarm the Bold counterpart of short labels while drawing the unfocused state so focus
+    // moves do not rasterise glyphs mid-navigation.
+    if (slot.tex && w != Weight::Bold && s.size() <= kTextPrewarmMaxChars) {
+        std::string bold_key = text_key(size, Weight::Bold, tracking_px, s);
+        if (!cache_.count(bold_key)) (void)store_text(s, size, Weight::Bold, tracking_px, bold_key);
+        auto it = cache_.find(key);
+        if (it == cache_.end()) return store_text(s, size, w, tracking_px, key);
+        return it->second;
+    }
+    return slot;
 }
 
 int Ui::line_height(int size, Weight w) {
@@ -1073,6 +1266,7 @@ int Ui::text_raw(const std::string &s, int x, int y, int size, Color c, Weight w
     SDL_SetTextureAlphaMod(t.tex, c.a);
     SDL_FRect dst{std::round(lx * sc) / sc, std::round(y * sc) / sc, lw, t.h / sc};
     SDL_RenderCopyF(ren_, t.tex, nullptr, &dst);
+    ++draw_calls_;
     return static_cast<int>(std::lround(lw));
 }
 
