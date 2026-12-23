@@ -8,6 +8,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-23
+
 ### Added
 
 - Legacy webOS 3.5+ support on the NDL v1 (`ndl-webos4`) 720p30 path: release probing keeps
@@ -723,7 +725,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/batjeciftci/openxcloud/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/batjeciftci/openxcloud/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/batjeciftci/openxcloud/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/batjeciftci/openxcloud/compare/v0.2.0...v0.2.1

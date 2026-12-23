@@ -16,7 +16,7 @@ OpenXCloud is a native C++17 cloud gaming and Remote Play client for LG webOS TV
 webOS 3.5 ARMv7 through webOS 11.x. It renders through SDL2 and uses hardware video decoding,
 Opus audio and raw controller input, with no Chromium, Electron or browser runtime.
 
-> **Status:** 0.3.1 public preview. Verified on LG OLED65G45LW (webOS 11.2.0). Legacy webOS
+> **Status:** 0.4.0 public preview. Verified on LG OLED65G45LW (webOS 11.2.0). Legacy webOS
 > 3.9.3 is container-verified in Beanjar (ndl-webos4, 720p30 target, diagnostics and live cloud
 > stream); real-TV verification for webOS 3.5-4.10.2 and the remaining 1.0.0 exit criteria are
 > still pending.

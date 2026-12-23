@@ -5,7 +5,7 @@ libdatachannel WebRTC, SS4S/NDL hardware decode, Opus to PCM audio, SDL2 UI.
 
 - App ids: release `io.github.batjeciftci.openxcloud`; preview
   `io.github.batjeciftci.openxcloud.preview` (`OpenXCloud Preview`); binary `bin/xcloud-native`
-- Version: `0.3.1` in [`../VERSION`](../VERSION); `1.0.0` is the first stable release
+- Version: `0.4.0` in [`../VERSION`](../VERSION); `1.0.0` is the first stable release
 - Targets: webOS 3.5+ ARMv7 (legacy NDL v1 via `ndl-webos4`, 720p30 target) and webOS 5+/11.x
   (`ndl-webos5`, up to 1080p60)
 - Licence: MIT, forked from TDGalea/xbStreamTV; notices in
@@ -75,7 +75,7 @@ cmake --build build/host --target xcloud-native-host
 ## Preview builds and channels
 
 - Local preview: `tools/build-webos.sh --preview [version]`. Omitted version uses the next
-  patch after `VERSION` (`0.3.1` -> `0.3.2`); explicit versions set the numeric base.
+  patch after `VERSION` (`0.4.0` -> `0.4.1`); explicit versions set the numeric base.
   `PREVIEW_BUILD=1` and legacy `<version>-preview` are accepted.
 - Preview stages the `.preview` app id/title and the ribbon assets in `tools/preview/` for
   both icons, the monochrome white in-app logo and splash. It compiles `XC_PREVIEW_BUILD=1`
@@ -91,7 +91,7 @@ cmake --build build/host --target xcloud-native-host
   and writes `preview_full_description.html` as the description asset.
 - `.github/workflows/preview.yml` runs on push to the `preview` branch and manual dispatch
   on `preview`.
-  It builds with a CI-only numeric version `<major>.<minor+1>.<run>` (`0.3.1` -> `0.4.<run>`),
+  It builds with a CI-only numeric version `<major>.<minor+1>.<run>` (`0.4.0` -> `0.5.<run>`),
   generates the preview manifest and publishes the IPK, description and manifests (manifest
   last) to the rolling `preview` prerelease. Repository `VERSION` and release manifests are
   never changed. Pull requests are not published.

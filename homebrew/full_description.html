@@ -8,7 +8,7 @@
 <body>
   <h1>OpenXCloud</h1>
   <p>OpenXCloud is an open-source, non-commercial native cloud gaming and Remote Play client for LG webOS TVs, written in C++17 with no Chromium or browser runtime. It uses hardware video and audio, raw gamepad input, configurable bitrate caps and a floating picture-in-picture window.</p>
-  <p>The app supports Xbox Cloud Gaming and Remote Play on webOS 4.x ARMv7 through webOS 11.x. Its TV-first shell includes Home, Library search and multi-select filters, Consoles, Guide, Profile, Settings, controller support for up to four pads and localization in ten languages.</p>
+  <p>The app supports Xbox Cloud Gaming and Remote Play on webOS 3.5 ARMv7 through webOS 11.x. Its TV-first shell includes Home, Library search and multi-select filters, Consoles, Guide, Profile, Settings, controller support for up to four pads and localization in ten languages.</p>
   <ul>
     <li>Native C++17 client with NDL/SS4S hardware decoding and Opus audio</li>
     <li>Open source under the MIT licence with a self-hostable Homebrew manifest</li>
@@ -16,6 +16,9 @@
   </ul>
   <h2>What is new</h2>
   <ul>
+    <li>Legacy webOS 3.5+ support on the 720p30 NDL v1 (<code>ndl-webos4</code>) path. webOS 3.9.3 is container-verified in Beanjar with NDL v1 video/audio and a live cloud stream; real-TV verification for webOS 3.5-4.10.2 and webOS 3.5 hardware remain pending. In-app Bluetooth2 pairing is limited to webOS 4.x, and 2017 <code>m16p</code> direct NDL audio stays disabled by SS4S.</li>
+    <li>Smoother gameplay: RTP recovery, depacketization, video inspection and NDL/SS4S feeding run on isolated media/RTP/audio workers with bounded queues and serialized sink calls; logging and background work no longer block gameplay, and background refresh quiesces during active sessions.</li>
+    <li>Input backpressure and stale-frame guards keep controller input current during transport congestion: V2 preserves every button, trigger and stick edge while coalescing stale intermediate analog states, and legacy/co-op input trims stale history under sustained backpressure.</li>
     <li>Low-latency input is now the default: the app negotiates Xbox's newer V2 input transport, avoiding ordered-channel stalls and stale input when packets are lost.</li>
     <li>Settings adds a Local co-op toggle (default Off). Off combines active controllers into Player 1 and shows a shared-Player-1 notice when two or more pads are connected; On uses separate controller slots. Changing it during a session shows a restart notice.</li>
     <li>Smoother menus, dialogs and overlays: screens redraw only when something changes, rounded cards no longer stall when they first appear, and controller input wakes the UI immediately.</li>
