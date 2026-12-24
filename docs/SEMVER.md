@@ -1,7 +1,7 @@
 # Versioning and release policy
 
 OpenXCloud follows [Semantic Versioning 2.0.0](https://semver.org/) from the first public
-release. The version lives in [`../VERSION`](../VERSION) (currently `0.4.0`). `1.0.0` is the
+release. The version lives in [`../VERSION`](../VERSION) (currently `0.4.1`). `1.0.0` is the
 first stable release.
 
 ## Version line
@@ -67,7 +67,7 @@ next patch tag.
 - Preview app id: `io.github.batjeciftci.openxcloud.preview`; title: `OpenXCloud Preview`.
   It installs beside the release app with separate `$HOME/conf` tokens and settings.
 - Local command: `tools/build-webos.sh --preview [version]`. Omitted version uses the next
-  patch after `VERSION` (`0.4.0` -> `0.4.1`); explicit numeric versions set the base.
+  patch after `VERSION` (`0.4.1` -> `0.4.2`); explicit numeric versions set the base.
   `PREVIEW_SUFFIX` overrides the UTC timestamp suffix.
 - Preview builds stage the PREVIEW ribbon icons, logo and splash from
   `native-app/tools/preview/`. The in-app logo mark stays monochrome white; only the ribbon
@@ -83,7 +83,7 @@ next patch tag.
   ribbon icon and emits `preview_full_description.html`.
 - `.github/workflows/preview.yml` publishes on push to `preview` and manual dispatch. It
   builds with CI-only numeric version `<major>.<minor+1>.<GITHUB_RUN_NUMBER>` (current
-  `0.4.0` -> `0.5.<run>`), suffix `preview-<run>-<short sha>`, and attaches the IPK,
+  `0.4.1` -> `0.5.<run>`), suffix `preview-<run>-<short sha>`, and attaches the IPK,
   preview description, single manifest and `apps.json` (manifest last) to the rolling
   `preview` GitHub prerelease. This tag is not `v*`, not `releases/latest`, and never touches
   release metadata.

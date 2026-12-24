@@ -22,7 +22,7 @@ JavaScript runtime anywhere in the binary. One native codebase targets legacy we
 ARMv7 sets (container-verified on 3.9.3; real-TV verification pending) alongside modern webOS
 5+ and 11.x OLEDs.
 
-> **Status:** 0.4.0 public preview. Verified on LG OLED65G45LW (webOS 11.2.0). Legacy webOS
+> **Status:** 0.4.1 public preview. Verified on LG OLED65G45LW (webOS 11.2.0). Legacy webOS
 > 3.9.3 is container-verified in Beanjar (ndl-webos4, 720p30 target, diagnostics and live cloud
 > stream); real-TV verification for webOS 3.5-4.10.2 and the remaining 1.0.0 exit criteria are
 > still pending.

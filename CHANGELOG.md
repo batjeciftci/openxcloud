@@ -8,6 +8,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-25
+
 ### Changed
 
 - Controller input pacing rewrite: even-span DualSense stick axes are centered and trigger
@@ -748,7 +750,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/batjeciftci/openxcloud/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/batjeciftci/openxcloud/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/batjeciftci/openxcloud/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/batjeciftci/openxcloud/compare/v0.2.1...v0.3.0
