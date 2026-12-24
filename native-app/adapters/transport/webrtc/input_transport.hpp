@@ -84,9 +84,13 @@ InputSendDisposition send_input_channel_message(InputChannel channel, Channel &d
 class InputTransport {
 public:
     static constexpr int64_t kNoDeadline = std::numeric_limits<int64_t>::max();
-    // V2 changed frames send immediately; only the unchanged newest unacknowledged frame is
-    // retried every 16 ms until acknowledged or superseded.
+    // V2 edges send immediately; analog-only updates coalesce for 8 ms and unchanged reports
+    // retry every 16 ms, bounded when the server never acknowledges.
     static constexpr int64_t kRetransmitIntervalUs = 16000;
+    static constexpr int64_t kAnalogSendIntervalUs = 8000;
+    static constexpr int64_t kEdgeDrainIntervalUs = 8000;
+    static constexpr uint8_t kUnackedRepeatLimit = 3;
+    static constexpr uint8_t kAckStallRepeatLimit = 8;
     static constexpr int64_t kPhysicalitySettleUs = 16000;   // idle settle after the last input change
     static constexpr int64_t kMetadataSettleUs = 8000;       // metadata must precede first report
     static constexpr int64_t kBackpressureRetryUs = 8000;    // queued send backlog retry/poll
@@ -129,6 +133,9 @@ public:
     // Accepts an ack for any unacknowledged frame (reference semantics); now_us times ack RTT.
     bool acknowledge(uint32_t frame_id, int64_t now_us = 0);
     void tick(int64_t now_us);
+    void note_channel_writable() {
+        if (backpressured_) report_retry_at_us_ = 0;
+    }
     int64_t next_wake_us(int64_t now_us) const;
 
     const InputTransportConfig &config() const { return config_; }
@@ -186,6 +193,9 @@ private:
     void push_pending_frame(uint32_t frame_id);
     bool mark_pending_frame_sent(uint32_t frame_id, int64_t now_us);
     void build_modern_frame();
+    uint8_t repeat_limit() const {
+        return received_ack_ ? kAckStallRepeatLimit : kUnackedRepeatLimit;
+    }
 
     InputTransportConfig config_;
     InputSendFn send_;
@@ -212,6 +222,11 @@ private:
     ModernInputFrame latest_frame_{};
     bool has_latest_frame_ = false;
     bool pending_unacked_ = false;
+    bool received_ack_ = false;
+    uint8_t unacked_repeats_ = 0;
+    int64_t last_edge_send_us_ = 0;
+    bool analog_pending_ = false;
+    int64_t analog_due_us_ = 0;
     bool modern_dirty_ = false;
     bool modern_needs_sync_ = true;
     bool metadata_sent_ = false;

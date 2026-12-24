@@ -36,9 +36,9 @@ inline bool media_result_is_audio_drop(MediaEnqueueResult result) {
 }
 
 struct MediaQueueLimits {
-    size_t video_max_items = 16;
+    size_t video_max_items = 8;
     size_t video_max_bytes = 4u * 1024u * 1024u;
-    size_t audio_max_items = 64;
+    size_t audio_max_items = 32;
     size_t audio_max_bytes = 256u * 1024u;
 };
 

@@ -266,21 +266,30 @@ static void test_stream_pause_control() {
 }
 
 static void test_recovery_timing() {
-    CHECK_EQ(recovery_max_wait_ms(-1), 120u);
-    CHECK_EQ(recovery_max_wait_ms(0), 120u);
-    CHECK_EQ(recovery_max_wait_ms(20), 120u);
-    CHECK_EQ(recovery_max_wait_ms(60), 120u);
+    CHECK_EQ(recovery_max_wait_ms(-1), 65u);
+    CHECK_EQ(recovery_max_wait_ms(0), 65u);
+    CHECK_EQ(recovery_max_wait_ms(10), 45u);
+    CHECK_EQ(recovery_max_wait_ms(15), 45u);
+    CHECK_EQ(recovery_max_wait_ms(20), 55u);
+    CHECK_EQ(recovery_max_wait_ms(60), 135u);
     CHECK_EQ(recovery_max_wait_ms(100), 180u);
     CHECK_EQ(recovery_max_wait_ms(200), 180u);
-    CHECK_EQ(recovery_max_wait_ms(20, 235), 180u);
+    CHECK_EQ(recovery_max_wait_ms(20, 100), 100u);
     CHECK_EQ(recovery_max_wait_ms(20, 1000), 180u);
     CHECK_EQ(recovery_max_wait_ms(100, 235), 180u);
     CHECK_EQ(recovery_nack_retry_ms(5), 20u);
     CHECK_EQ(recovery_nack_retry_ms(80), 80u);
     CHECK_EQ(recovery_nack_retry_ms(500), 120u);
+    RecoveryTiming low = recovery_timing(10, 0, 4);
+    CHECK_EQ(low.max_wait_ms, 45u);
+    CHECK(low.nack_retry_ms <= low.max_wait_ms / 2);
+    RecoveryTiming high = recovery_timing(100, 0, 4);
+    CHECK_EQ(high.max_wait_ms, 180u);
+    CHECK(high.nack_retry_ms <= high.max_wait_ms / 2);
     RecoveryTiming rt = recovery_timing(100, 235, 4);
     CHECK_EQ(rt.max_wait_ms, 180u);
-    CHECK_EQ(rt.nack_retry_ms, 100u);
+    CHECK_EQ(rt.nack_retry_ms, 90u);
+    CHECK(rt.nack_retry_ms <= rt.max_wait_ms / 2);
     CHECK_EQ(rt.max_nacks, 4);
     CHECK_EQ(recovery_timing(20, 0).max_nacks, 10);
     CHECK_EQ(recovery_timing(20, 0, 0).max_nacks, 1);

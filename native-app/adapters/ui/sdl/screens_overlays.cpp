@@ -156,7 +156,7 @@ void hud(Ui &ui, const std::vector<std::string> &lines) {
     const int fs = scaled(17);
     int max_w = 0;
     for (size_t i = 0; i < lines.size(); i++) {
-        max_w = std::max(max_w, ui.measure(lines[i], fs, i == 0 ? Weight::Bold : Weight::Regular));
+        max_w = std::max(max_w, ui.measure_raw(lines[i], fs, i == 0 ? Weight::Bold : Weight::Regular));
     }
     const int w = std::clamp(max_w + scaled(44), scaled(360), W - scaled(48));
     const int lh = scaled(27);
@@ -165,12 +165,12 @@ void hud(Ui &ui, const std::vector<std::string> &lines) {
     const int x = scaled(24), y = scaled(22);
     const int pad_x = scaled(20);
     ui.rounded(x, y, w, h, kRadiusTile, alpha(kBase, 238));
-    fit_text(ui, lines[0], x + pad_x, y + scaled(10), fs, scaled(14), w - 2 * pad_x, kText, Weight::Bold,
-             Align::Left);
+    fit_text_raw(ui, lines[0], x + pad_x, y + scaled(10), fs, scaled(14), w - 2 * pad_x, kText, Weight::Bold,
+                 Align::Left);
     int ly = y + scaled(44);
     for (size_t i = 1; i < lines.size(); i++) {
-        fit_text(ui, lines[i], x + pad_x, ly, fs, scaled(13), w - 2 * pad_x, kTextSoft, Weight::Regular,
-                 Align::Left);
+        fit_text_raw(ui, lines[i], x + pad_x, ly, fs, scaled(13), w - 2 * pad_x, kTextSoft, Weight::Regular,
+                     Align::Left);
         ly += lh;
     }
 }
@@ -188,8 +188,8 @@ void log_overlay(Ui &ui, const std::vector<std::string> &lines) {
     ui.text(T("Session log"), x + pad_x, y + scaled(8), fs, kTextMuted, Weight::Bold);
     int ly = y + scaled(42);
     for (int i = static_cast<int>(lines.size()) - n; i < static_cast<int>(lines.size()); i++) {
-        fit_text(ui, lines[static_cast<size_t>(i)], x + pad_x, ly, fs, scaled(13), w - 2 * pad_x, kTextSoft,
-                 Weight::Regular, Align::Left);
+        fit_text_raw(ui, lines[static_cast<size_t>(i)], x + pad_x, ly, fs, scaled(13), w - 2 * pad_x, kTextSoft,
+                     Weight::Regular, Align::Left);
         ly += lh;
     }
 }

@@ -309,6 +309,10 @@ def check_build_webos_preview(root, env, td):
     assert f"-DXC_APP_VERSION={NEXT_VERSION}" in cmake_log, cmake_log
     assert "-DXC_PREVIEW_BUILD=1" in cmake_log, cmake_log
     assert f"-DXC_PREVIEW_LABEL={preview_label}" in cmake_log, cmake_log
+    config_key = (root / "build" / "tv-webos" / ".xc-build-config").read_text(encoding="utf-8").strip()
+    assert config_key.endswith("|Release|-O2"), config_key
+    deps_stamp = (root / "third_party" / "install-webos" / ".xc-deps-flags").read_text(encoding="utf-8").strip()
+    assert deps_stamp == "-O2 -DNDEBUG", deps_stamp
     preview_ipk = root / "dist" / f"{PREVIEW_ID}_{preview_label}_arm.ipk"
     assert preview_ipk.is_file(), list((root / "dist").iterdir())
     files, dirs, control = read_ipk(preview_ipk)
@@ -357,7 +361,8 @@ def main():
         work_tmp.mkdir()
         root = td / "native-app"
         (root / "tools" / "preview").mkdir(parents=True)
-        for name in ("stage-app.sh", "make-ipk.sh", "make-homebrew.sh", "build-webos.sh", "tv-install.sh"):
+        for name in ("stage-app.sh", "make-ipk.sh", "make-homebrew.sh", "build-webos.sh", "build-deps.sh",
+                     "tv-install.sh"):
             shutil.copy2(TOOLS / name, root / "tools" / name)
         shutil.copytree(NATIVE_APP / "webos", root / "webos")
         (td / "VERSION").write_text(VERSION + "\n", encoding="utf-8")

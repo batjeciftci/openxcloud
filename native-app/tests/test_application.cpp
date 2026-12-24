@@ -853,6 +853,15 @@ static void test_text_wrap_edge_cases() {
     CHECK(wrap_text_lines("raw text", 0, measure) == (Lines{"raw text"}));
 
     auto ascii = wrap_text_lines("abcdefghij", 40, measure);
+    size_t probes = 0;
+    const std::string long_token(1024, 'x');
+    const auto counted_measure = [&probes](const std::string &s) {
+        ++probes;
+        return static_cast<int>(s.size());
+    };
+    const auto long_lines = wrap_text_lines(long_token, 100, counted_measure);
+    CHECK_EQ(long_lines.size(), size_t(11));
+    CHECK(probes < 240);
     CHECK(ascii == (Lines{"abcd", "efgh", "ij"}));
     CHECK_EQ(join(ascii), std::string("abcdefghij"));
 
@@ -1120,16 +1129,15 @@ static void test_frame_wait_policy() {
     in.stream_hint_remaining_ms = 5;
     CHECK_EQ(frame_wait_ms(in), 5);
     in = FrameWaitInputs{};
-    // Stream menu is shell input capture; without a controller it is event-driven (no timer),
-    // while a present controller bounds wake latency to 8 ms.
+    // Stream menu remains event-driven; controller wakes use a coalesced SDL user event.
     in.streaming = true;
     in.shell_active = true;
     in.stream_menu_open = true;
     CHECK_EQ(frame_wait_ms(in), application::kFrameWaitDormantMs);
     in.controller_present = true;
-    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitControllerWakeMs);
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitDormantMs);
     in.animating = true;
-    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitControllerWakeMs);
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitDormantMs);
     in = FrameWaitInputs{};
     // Visible stream overlays clamp to their explicit deadlines; gameplay input never polls.
     in.streaming = true;
@@ -1146,16 +1154,25 @@ static void test_frame_wait_policy() {
     CHECK_EQ(frame_wait_ms(in), 200);
     in.logs_remaining_ms = 0;
     CHECK_EQ(frame_wait_ms(in), 1);
+    in.hud_remaining_ms = 0;
+    CHECK_EQ(frame_wait_ms(in), 1);
+    in.hud_remaining_ms = -1;
     in.logs_remaining_ms = -1;
     in.idle_warning_remaining_ms = application::kFrameWaitStreamMs;
     CHECK_EQ(frame_wait_ms(in), application::kFrameWaitStreamMs);
+    // Opaque overlays never request a transparent clear, so an idle warning cannot leave the
+    // main loop spinning with HUD/log deadlines while it owns the screen.
+    CHECK(application::stream_shell_needs_transparent_clear(false, false, false));
+    CHECK(!application::stream_shell_needs_transparent_clear(false, true, false));
+    CHECK(!application::stream_shell_needs_transparent_clear(true, false, false));
+    CHECK(!application::stream_shell_needs_transparent_clear(false, false, true));
     in = FrameWaitInputs{};
     // Shell screens including paused/live PiP browsing are demand-driven (100 ms), not 16 ms,
     // unless an animation or visible overlay deadline asks for it.
     in.session_overlay = true;
     CHECK_EQ(frame_wait_ms(in), 100);
     in.controller_present = true;
-    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitControllerWakeMs);
+    CHECK_EQ(frame_wait_ms(in), 100);
     in.controller_present = false;
     in.animating = true;
     CHECK_EQ(frame_wait_ms(in), 16);

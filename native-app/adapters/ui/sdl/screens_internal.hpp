@@ -41,6 +41,8 @@ const char *T(const char *english);
 std::string ellipsize(Ui &ui, std::string text, int size, Weight w, int max_w);
 int fit_text(Ui &ui, const std::string &s, int x, int y, int size, int min_size, int max_w, Color c, Weight w,
              Align a = Align::Left);
+int fit_text_raw(Ui &ui, const std::string &s, int x, int y, int size, int min_size, int max_w, Color c, Weight w,
+                 Align a = Align::Left);
 int vcenter(Ui &ui, int y, int h, int size, Weight w = Weight::Regular);
 int draw_wrapped(Ui &ui, const std::string &text, int x, int y, int size, int max_w, int line_gap, Color c,
                  Weight w, Align a = Align::Left, int max_lines = 2);

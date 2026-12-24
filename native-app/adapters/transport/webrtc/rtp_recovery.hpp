@@ -8,10 +8,12 @@
 //   track->chainMediaHandler(rtcpSession);
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <vector>
@@ -92,6 +94,87 @@ private:
 
     using Clock = std::chrono::steady_clock;
 
+    template <typename T>
+    class RingTable {
+    public:
+        static constexpr size_t kCapacity = 4096;
+        T *find(int64_t key) {
+            Slot &slot = slots_[static_cast<uint64_t>(key) & (kCapacity - 1)];
+            return slot.occupied && slot.key == key ? &slot.value : nullptr;
+        }
+        const T *find(int64_t key) const {
+            const Slot &slot = slots_[static_cast<uint64_t>(key) & (kCapacity - 1)];
+            return slot.occupied && slot.key == key ? &slot.value : nullptr;
+        }
+        bool insert(int64_t key, T value) {
+            Slot &slot = slots_[static_cast<uint64_t>(key) & (kCapacity - 1)];
+            if (slot.occupied) return false;
+            slot.key = key;
+            slot.value = std::move(value);
+            slot.occupied = true;
+            ++size_;
+            return true;
+        }
+        bool erase(int64_t key) {
+            Slot &slot = slots_[static_cast<uint64_t>(key) & (kCapacity - 1)];
+            if (!slot.occupied || slot.key != key) return false;
+            slot.value = T{};
+            slot.occupied = false;
+            --size_;
+            return true;
+        }
+        void clear() {
+            if (size_ == 0) return;
+            for (Slot &slot : slots_) {
+                slot.value = T{};
+                slot.occupied = false;
+            }
+            size_ = 0;
+        }
+        size_t size() const { return size_; }
+        bool empty() const { return size_ == 0; }
+        template <typename Fn>
+        void for_each(Fn &&fn) {
+            if (size_ == 0) return;
+            // Snapshot count: callbacks may erase visited slots, decreasing size_ during the scan.
+            size_t remaining = size_;
+            for (Slot &slot : slots_) {
+                if (!slot.occupied) continue;
+                fn(slot.key, slot.value);
+                if (--remaining == 0) return;
+            }
+        }
+        template <typename Fn>
+        void for_each(Fn &&fn) const {
+            if (size_ == 0) return;
+            size_t remaining = size_;
+            for (const Slot &slot : slots_) {
+                if (!slot.occupied) continue;
+                fn(slot.key, slot.value);
+                if (--remaining == 0) return;
+            }
+        }
+        int64_t first_key() const {
+            if (size_ == 0) return std::numeric_limits<int64_t>::max();
+            int64_t first = std::numeric_limits<int64_t>::max();
+            size_t seen = 0;
+            for (const Slot &slot : slots_) {
+                if (!slot.occupied) continue;
+                if (slot.key < first) first = slot.key;
+                if (++seen == size_) break;
+            }
+            return first;
+        }
+    private:
+        struct Slot {
+            int64_t key = 0;
+            T value{};
+            bool occupied = false;
+        };
+        std::array<Slot, kCapacity> slots_{};
+        size_t size_ = 0;
+    };
+
     void incoming_impl(rtc::message_vector &messages, const rtc::message_callback &send,
                        const std::vector<int64_t> *arrival_ms);
     int64_t unwrap(uint16_t seq);
@@ -118,8 +201,8 @@ private:
     bool started_ = false;
     int64_t next_ = 0, highest_ = -1;
     uint32_t media_ssrc_ = 0;
-    std::map<int64_t, rtc::message_ptr> buffer_;
-    std::map<int64_t, Missing> missing_;
+    RingTable<rtc::message_ptr> buffer_;
+    RingTable<Missing> missing_;
     Clock::time_point last_pli_{};
     RecoveryStats stats_;
     std::function<void()> on_loss_;

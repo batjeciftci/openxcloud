@@ -8,6 +8,29 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Changed
+
+- Controller input pacing rewrite: even-span DualSense stick axes are centered and trigger
+  rest/flat mapping corrected, healthy evdev rediscovery no longer rescans continuously, analog
+  reports coalesce while discrete edges stay ordered, and unacknowledged reports retry with a
+  bounded count so idle controllers do not flood the input channel.
+- Low-latency media pipeline: RTP recovery uses fixed sequence-indexed rings with shorter
+  adaptive NACK waits, tighter video/audio queue caps, a faster H.264 access-unit scan and an
+  NDL audio fast path, and the webOS build compiles the app and ARMv7 third-party libraries
+  (`libopus`, `libdatachannel`) at `-O2` instead of `-O1`/`MinSizeRel`.
+- Main-loop and UI performance: SDL wake events coalesce, idle shell screens no longer wake on a
+  fixed controller timer, text measurement cache growth is bounded, Luna calls avoid shell
+  interpolation, browser launch runs off the UI thread, auth device-code polling releases its
+  lock during waits, and the Session log overlay skips translation lookup on raw lines.
+
+### Fixed
+
+- Network setup no longer races the first ICE candidate wakeup against the SDP offer wait (which
+  could stall negotiation for 6 seconds), and the input loop only clears backpressure retry
+  scheduling when the active input channel is actually drained.
+- Bluetooth2 controller pairing reads multiple Luna subscription responses so `endPairing` is
+  received, and child `luna-send` processes close their redirected descriptors cleanly.
+
 ## [0.4.0] - 2026-12-23
 
 ### Added

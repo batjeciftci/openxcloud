@@ -156,7 +156,8 @@ void App::draw(App::Screen screen, double t) {
             return;
         }
         auto now = std::chrono::steady_clock::now();
-        if (want_hud && now - last_hud_ > std::chrono::milliseconds(400)) {
+        if (want_hud && (last_hud_.time_since_epoch().count() == 0 ||
+                         now - last_hud_ >= std::chrono::milliseconds(400))) {
             update_hud();
             last_hud_ = now;
         }
@@ -164,7 +165,8 @@ void App::draw(App::Screen screen, double t) {
         const std::vector<std::string> *logs = &drawn_log_lines_;
         bool logs_refreshed = false;
         if (want_logs) {
-            if (!drew_log_ || now - last_logs_ > std::chrono::milliseconds(200)) {
+            if (!drew_log_ || last_logs_.time_since_epoch().count() == 0 ||
+                now - last_logs_ >= std::chrono::milliseconds(200)) {
                 fresh_logs = log_tail(9);
                 last_logs_ = now;
                 logs = &fresh_logs;

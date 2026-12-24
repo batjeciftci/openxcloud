@@ -39,6 +39,12 @@ uint8_t id_of(const Queue::Item &item) {
 }
 
 void test_fifo_and_moves() {
+    Queue default_limits;
+    for (uint8_t i = 0; i < 8; ++i)
+        CHECK(default_limits.push(MediaKind::Video, payload(i), i) == MediaEnqueueResult::Enqueued);
+    CHECK(default_limits.push(MediaKind::Video, payload(8), 8) == MediaEnqueueResult::VideoOverflowCleared);
+    CHECK(default_limits.video_items() == 1);
+
     Queue q;
     CHECK(q.push(MediaKind::Audio, payload(1), 10) == MediaEnqueueResult::Enqueued);
     CHECK(q.push(MediaKind::Video, payload(2), 20) == MediaEnqueueResult::Enqueued);

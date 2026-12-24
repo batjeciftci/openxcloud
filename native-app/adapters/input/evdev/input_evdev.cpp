@@ -556,7 +556,8 @@ void EvdevGamepad::Impl::discovery_loop() {
         auto next = std::chrono::steady_clock::time_point::max();
         const bool slots_available = claimed.size() < evdev::DeviceSlotTable::kMaxSlots;
         if (slots_available && due_ms != evdev::ProbeRetryTable::kNoDeadline) next = time_from_ms(due_ms);
-        const int64_t backstop_ms = backstop.schedule(slots_available || periodic, steady_now_ms());
+        const int64_t backstop_ms =
+            backstop.schedule(slots_available || periodic, steady_now_ms(), periodic ? 1000 : 20000);
         if (backstop_ms != evdev::DiscoveryBackstop::kNoDeadline) {
             const auto backstop_at = time_from_ms(backstop_ms);
             if (backstop_at < next) next = backstop_at;
@@ -661,7 +662,7 @@ void EvdevGamepad::Impl::discovery_loop() {
             retries.reset_exhausted();
             evdev::prune_rejected_nodes(rejected, now_ms);
             reconcile_claimed_nodes();
-            backstop.advance(now_ms);
+            backstop.advance(now_ms, periodic ? 1000 : 20000);
             schedule_scan(now);
         }
         if (now >= next_scan_at) {

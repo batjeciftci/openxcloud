@@ -15,13 +15,16 @@ struct RecoveryTiming {
     int max_nacks = 10;
 };
 
-// Wait for a missing RTP packet: ~2x SCTP RTT (clamped to 120..180 ms), raised toward an
-// observed delivery gap but still bounded to 180 ms. Unknown RTT (<=0) uses the 120 ms floor.
+// Keep retransmission waits fast on low-RTT links while allowing high-RTT links enough time
+// to recover a packet before expiry.
 inline unsigned recovery_max_wait_ms(int rtt_ms, int observed_gap_ms = 0) {
-    long long base = rtt_ms > 0 ? static_cast<long long>(rtt_ms) * 2 : 120;
-    if (observed_gap_ms > 0 && observed_gap_ms > base) base = observed_gap_ms;
-    if (base < 120) base = 120;
+    long long base = rtt_ms > 0 ? static_cast<long long>(rtt_ms) * 2 + 15 : 65;
+    if (base < 45) base = 45;
     if (base > 180) base = 180;
+    if (observed_gap_ms > 0) {
+        const long long gap = std::min<long long>(observed_gap_ms, 180);
+        if (gap > base) base = gap;
+    }
     return static_cast<unsigned>(base);
 }
 
@@ -39,6 +42,7 @@ inline RecoveryTiming recovery_timing(int rtt_ms, int observed_gap_ms, int max_n
     RecoveryTiming t;
     t.max_wait_ms = recovery_max_wait_ms(rtt_ms, observed_gap_ms);
     t.nack_retry_ms = recovery_nack_retry_ms(rtt_ms);
+    t.nack_retry_ms = std::min(t.nack_retry_ms, std::max<unsigned>(20, t.max_wait_ms / 2));
     t.max_nacks = max_nacks > 0 ? max_nacks : 1;
     return t;
 }

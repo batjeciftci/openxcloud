@@ -415,6 +415,7 @@ void Stream::setup_peer() {
         std::string mid = candidate.mid();
         if (mid.empty()) mid = "0";
         bool notify = false;
+        bool first_candidate = false;
         {
             std::lock_guard<std::mutex> lock(ice_mutex_);
             if (local_ice_.size() >= 64) return;
@@ -426,10 +427,17 @@ void Stream::setup_peer() {
                 }
             }
             if (!duplicate) local_ice_.push_back({std::move(cs), std::move(mid)});
+            if (!duplicate)
+                first_candidate = !ice_candidate_seen_.exchange(true, std::memory_order_acq_rel);
             if (ice_trickle_enabled_) {
                 ice_late_pending_.store(true, std::memory_order_release);
                 notify = true;
             }
+        }
+        if (first_candidate) {
+            // Pair with negotiate()'s mutex_ predicate so the first-candidate wakeup is not lost.
+            { std::lock_guard<std::mutex> lock(mutex_); }
+            cv_.notify_all();
         }
         if (notify) cv_.notify_all();
     });
@@ -613,9 +621,14 @@ void Stream::negotiate() {
     bool gathering_complete = false;
     {
         std::unique_lock<std::mutex> lock(mutex_);
-        gathering_complete = cv_.wait_for(lock, 12s, [this] { return gathering_done_ || cancelled_.load(); });
+        const bool candidate_seen = cv_.wait_for(lock, 6s, [this] {
+            return gathering_done_ || cancelled_.load() || ice_candidate_seen_.load(std::memory_order_acquire);
+        });
+        if (candidate_seen && !gathering_done_ && !cancelled_.load())
+            cv_.wait_for(lock, 2s, [this] { return gathering_done_ || cancelled_.load(); });
+        gathering_complete = gathering_done_;
         if (!gathering_complete && !cancelled_.load())
-            LOGW("webrtc", "ICE gathering incomplete after 12s; continuing with partial candidates and trickle");
+            LOGW("webrtc", "ICE gathering incomplete; continuing with partial candidates and trickle");
     }
     check_cancel();
     auto local = pc_->localDescription();

@@ -20,12 +20,11 @@ struct AxisSpec {
 // low rest.
 AxisSpec make_axis_spec(int minimum, int maximum, int current, int flat = 0);
 
-// Chromium joydev JS_CORR_BROKEN mapping to [-32767, 32767]: center=(min+max)/2, center+/-flat
-// maps to 0, flat-adjusted slope, clamped endpoints.
+// Symmetric centered mapping to [-32767, 32767], with both integer samples around an even-span
+// center mapping to zero and the kernel flat deadband removed from the remaining range.
 int16_t normalize_stick(const AxisSpec &axis, int raw);
 
-// Official Gamepad API mapping: joydev-corrected axis through Chromium AxisToButton, then *65535
-// truncating to [0, 65535], including the kernel flat deadband.
+// Unipolar trigger mapping from minimum + kernel flat to maximum, clamped to [0, 65535].
 uint16_t normalize_trigger(const AxisSpec &axis, int raw);
 
 // Analog trigger axes win over duplicate digital trigger bits some drivers expose.

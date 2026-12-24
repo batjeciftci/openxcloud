@@ -2,8 +2,16 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cstdio>
+#include <cerrno>
+#include <chrono>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -22,20 +30,71 @@ nlohmann::json parse_first_json(const std::string &text) {
 }
 }  // namespace
 
-std::string command_capture(const std::string &cmd) {
-    FILE *p = popen(cmd.c_str(), "r");
-    if (!p) return "";
+std::string luna_send(const std::string &uri, const std::string &json_body, int timeout_ms,
+                      int max_responses) {
+    int pipefd[2];
+    if (pipe(pipefd) != 0) return {};
+    const std::string wait = std::to_string(timeout_ms);
+    const std::string responses = std::to_string(std::max(1, max_responses));
+    char *const argv[] = {const_cast<char *>("/usr/bin/luna-send"), const_cast<char *>("-n"),
+                          const_cast<char *>(responses.c_str()), const_cast<char *>("-f"), const_cast<char *>("-w"),
+                          const_cast<char *>(wait.c_str()), const_cast<char *>(uri.c_str()),
+                          const_cast<char *>(json_body.c_str()), nullptr};
+    const pid_t child = fork();
+    if (child < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return {};
+    }
+    if (child == 0) {
+        close(pipefd[0]);
+        dup2(pipefd[1], STDOUT_FILENO);
+        const int null_fd = open("/dev/null", O_WRONLY);
+        if (null_fd >= 0) {
+            dup2(null_fd, STDERR_FILENO);
+            if (null_fd > STDERR_FILENO) close(null_fd);
+        }
+        close(pipefd[1]);
+        execv(argv[0], argv);
+        _exit(127);
+    }
+    close(pipefd[1]);
     std::string out;
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(std::max(timeout_ms, 0) + 1000);
     char buf[4096];
-    while (fgets(buf, sizeof buf, p)) out += buf;
-    pclose(p);
+    bool done = false;
+    while (!done) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline) break;
+        const int remaining = static_cast<int>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count());
+        pollfd fd{pipefd[0], POLLIN | POLLHUP, 0};
+        const int ready = poll(&fd, 1, remaining);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready <= 0) break;
+        const ssize_t n = read(pipefd[0], buf, sizeof(buf));
+        if (n > 0) out.append(buf, static_cast<size_t>(n));
+        else if (n < 0 && errno == EINTR) continue;
+        else done = true;
+    }
+    close(pipefd[0]);
+    int status = 0;
+    const auto reap_deadline =
+        std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(250));
+    pid_t waited = 0;
+    for (;;) {
+        waited = waitpid(child, &status, WNOHANG);
+        if (waited == child) break;
+        if (waited < 0 && errno != EINTR) break;
+        if (std::chrono::steady_clock::now() >= reap_deadline) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    if (waited == 0) {
+        kill(child, SIGKILL);
+        while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+    }
     return out;
-}
-
-std::string luna_send(const std::string &uri, const std::string &json_body, int timeout_ms) {
-    std::string cmd = "/usr/bin/luna-send -n 1 -f -w " + std::to_string(timeout_ms) + " " + uri + " '" + json_body +
-                      "' 2>/dev/null";
-    return command_capture(cmd);
 }
 
 bool contains_true(const std::string &text) {

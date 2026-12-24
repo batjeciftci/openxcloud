@@ -115,7 +115,9 @@ if [[ ! -d $tp/libdatachannel || ! -d $tp/ss4s || ! -d $tp/opus || ! -d $tp/sdl2
     tools/fetch-deps.sh
 fi
 
-if [[ ! -f $tp/install-webos/lib/libdatachannel.a || ! -f $tp/install-webos/lib/libopus.a ]]; then
+deps_flags="-O2 -DNDEBUG"
+if [[ ! -f $tp/install-webos/lib/libdatachannel.a || ! -f $tp/install-webos/lib/libopus.a ||
+      "$(cat "$tp/install-webos/.xc-deps-flags" 2>/dev/null || true)" != "$deps_flags" ]]; then
     echo "== Building third-party dependencies for webOS"
     WEBOS_TOOLCHAIN="$tc" tools/build-deps.sh webos
 fi
@@ -126,13 +128,15 @@ export PKG_CONFIG_LIBDIR="$sysroot/usr/lib/pkgconfig:$sysroot/usr/share/pkgconfi
 export PKG_CONFIG_PATH=""
 
 echo "== Configuring ($build)"
-config_key="$version|$preview|$preview_label|$tc"
+config_key="$version|$preview|$preview_label|$tc|Release|-O2"
 if [[ -f "$build/build.ninja" && -f "$build/CMakeCache.txt" &&
       "$(cat "$build/.xc-build-config" 2>/dev/null || true)" == "$config_key" ]]; then
     echo "== Reusing configured build ($build)"
 else
     cmake -S . -B "$build" -G Ninja \
-        -DCMAKE_BUILD_TYPE=MinSizeRel \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" \
+        -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" \
         -DCMAKE_TOOLCHAIN_FILE="$here/cmake/webos-toolchain.cmake" \
         -DWEBOS_TOOLCHAIN="$tc" \
         -DXC_APP_VERSION="$version" \
