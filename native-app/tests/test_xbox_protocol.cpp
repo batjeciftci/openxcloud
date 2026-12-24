@@ -867,8 +867,17 @@ static void test_h264_access_unit_inspection() {
     CHECK_EQ(info.width, 2560u);
     CHECK_EQ(info.height, 1440u);
 
-    // Adding an IDR slice (NAL type 5) marks the access unit as a keyframe.
+    // SPS followed by the first VCL IDR slice marks the access unit as a keyframe.
+    access = sps;
     access.insert(access.end(), idr.begin(), idr.end());
+    info = inspect_h264_access_unit(access.data(), access.size());
+    CHECK(info.has_idr);
+    CHECK_EQ(info.width, 2560u);
+    CHECK_EQ(info.height, 1440u);
+
+    // SPS following the IDR is retained for access units that carry parameter sets after VCL.
+    access = idr;
+    access.insert(access.end(), sps.begin(), sps.end());
     info = inspect_h264_access_unit(access.data(), access.size());
     CHECK(info.has_idr);
     CHECK_EQ(info.width, 2560u);

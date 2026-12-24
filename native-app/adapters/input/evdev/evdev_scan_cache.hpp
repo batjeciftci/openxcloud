@@ -26,7 +26,7 @@ inline bool same_device_node(const DeviceNodeIdentity &a, const DeviceNodeIdenti
            a.ctime_nsec == b.ctime_nsec;
 }
 
-inline constexpr int64_t kRejectedNodeRevalidateMs = 5000;
+inline constexpr int64_t kRejectedNodeRevalidateMs = 20000;
 
 struct RejectedNode {
     std::string path;

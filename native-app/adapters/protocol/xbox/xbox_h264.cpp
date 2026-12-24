@@ -220,19 +220,23 @@ H264AccessUnitInfo inspect_h264_access_unit(const uint8_t *data, size_t size) {
     size_t code_pos = 0, payload = 0;
     if (!find_start_code(0, code_pos, payload)) return info;
     while (payload < size) {
+        const uint8_t type = data[payload] & 0x1fu;
+        if (type >= 1 && type <= 4) break;
+        if (type == 5) {
+            info.has_idr = true;
+            if (info.width != 0 || info.height != 0) break;
+        }
+
         size_t next_code = 0, next_payload = 0;
         const bool has_next = find_start_code(payload, next_code, next_payload);
         const size_t end = has_next ? next_code : size;
-        if (end > payload) {
-            const uint8_t type = data[payload] & 0x1fu;
-            if (type == 5) info.has_idr = true;
-            else if (type == 7 && info.width == 0 && info.height == 0) {
-                uint32_t w = 0, h = 0;
-                if (parse_h264_sps_dimensions(data + payload, end - payload, w, h)) {
-                    info.width = w;
-                    info.height = h;
-                }
+        if (type == 7 && info.width == 0 && info.height == 0) {
+            uint32_t w = 0, h = 0;
+            if (parse_h264_sps_dimensions(data + payload, end - payload, w, h)) {
+                info.width = w;
+                info.height = h;
             }
+            if (info.has_idr) break;
         }
         if (!has_next) break;
         payload = next_payload;

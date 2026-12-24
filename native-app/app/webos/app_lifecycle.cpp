@@ -5,21 +5,12 @@
 namespace xs::webos::app_detail {
 namespace {
 
-constexpr int kUiWakeSignal = SIGUSR1;
+
 constexpr int64_t kShellHousekeepingMs = 100;
 constexpr auto kStreamStartHint = std::chrono::seconds(6);
 constexpr auto kHudRefresh = std::chrono::milliseconds(400);
 constexpr auto kLogRefresh = std::chrono::milliseconds(200);
 
-void on_ui_wake_signal(int) {}
-
-void install_ui_wake_signal() {
-    struct sigaction sa {};
-    sa.sa_handler = on_ui_wake_signal;
-    sigemptyset(&sa.sa_mask);
-    sa.sa_flags = SA_RESTART;
-    sigaction(kUiWakeSignal, &sa, nullptr);
-}
 
 int64_t steady_now_us() {
     return std::chrono::duration_cast<std::chrono::microseconds>(
@@ -53,7 +44,7 @@ App::App(ports::AuthPort &auth, ports::ConsoleControlPort &console_control, appl
                g_modern_tv ? 48u * 1024u * 1024u : 20u * 1024u * 1024u) {
     ui_thread_ = pthread_self();
     ui_thread_id_ = std::this_thread::get_id();
-    install_ui_wake_signal();
+
     // Prewarm the four face-button glyph textures outside the first controller input frame.
     ui_.glyph(ui::Glyph::Cross, 0, 0, 1, ui::Color{0, 0, 0, 0});
     ui_.glyph(ui::Glyph::Circle, 0, 0, 1, ui::Color{0, 0, 0, 0});
@@ -98,22 +89,14 @@ const char *App::screen_id(App::Screen s) {
 
 void App::wake_ui() {
     mark_ui_dirty();
-    // Signal first so a blocked SDL/Wayland wait wakes immediately; push the SDL user event
-    // afterwards as the reliable queue wake when the signal cannot interrupt the wait.
-    if (std::this_thread::get_id() != ui_thread_id_)
-        (void)pthread_kill(ui_thread_, kUiWakeSignal);
+    bool expected = false;
+    if (!ui_wake_pending_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
     SDL_Event wake{};
     wake.type = SDL_USEREVENT;
-    SDL_PushEvent(&wake);
+    if (SDL_PushEvent(&wake) <= 0) ui_wake_pending_.store(false, std::memory_order_release);
 }
 
-void App::wake_ui_controller() {
-    mark_ui_dirty();
-    // Controller UI actions are read from the shell input queue, never the SDL queue. The shell
-    // controller wake bound plus signal-first keeps latency bounded without a Wayland push.
-    if (std::this_thread::get_id() != ui_thread_id_)
-        (void)pthread_kill(ui_thread_, kUiWakeSignal);
-}
+void App::wake_ui_controller() { wake_ui(); }
 
 void App::request_shell_event(uint32_t bits) {
     shell_events_.fetch_or(bits, std::memory_order_acq_rel);
@@ -179,6 +162,7 @@ void App::open_stream_menu() {
         std::lock_guard<std::mutex> lock(m_);
         release_pad_locked();
         menu_open_ = true;
+        drew_stream_menu_ = false;
         menu_focus_ = 0;
         stream_confirm_ = 0;
         stream_dialog_focus_ = 1;
@@ -283,7 +267,9 @@ bool App::tick(double t) {
     if (wait_result > 0 && !handle_sdl_event(e)) return false;
     while (SDL_PollEvent(&e))
         if (!handle_sdl_event(e)) return false;
+    ui_wake_pending_.store(false, std::memory_order_release);
     if (quit_) return false;
+    poll_browser_launch();
     if (app_backgrounded_) return true;
     if (virtual_input_ && virtual_input_->pending() != 0) {
         std::vector<ports::InputEvent> events = virtual_input_->poll();
@@ -311,26 +297,30 @@ void App::refresh_stream_wait(application::FrameWaitInputs &in) {
     in.controller_present = physical_pads_mask_.load(std::memory_order_acquire) != 0;
     in.pending_input = shell_input_.has_ui_actions() ||
                        (virtual_input_ && virtual_input_->pending() != 0);
+    const bool needs_transparent_clear = application::stream_shell_needs_transparent_clear(
+        menu_open_, stream_idle_kick_ > 0, drew_transparent_);
     in.dirty = in.shell_active && (stream_dirty_.load(std::memory_order_acquire) ||
                                    pending_ui_screenshot_ != nullptr ||
                                    shell_events_.load(std::memory_order_acquire) != 0 ||
                                    rejected_.load() || (after_cancel_.load() && job_finished_.load()) ||
-                                   !drew_transparent_);
+                                   needs_transparent_clear);
     in.release_remaining_ms =
         remote_pad_.pending() ? remote_pad_.release_remaining_ms(steady_now_us()) : -1;
     if (!menu_open_ && in.shell_active) {
         const auto now = std::chrono::steady_clock::now();
-        if (settings_.hud != 0) {
-            if (last_hud_.time_since_epoch().count() == 0 || now - last_hud_ > kHudRefresh)
-                in.hud_remaining_ms = 0;
-            else
-                in.hud_remaining_ms = remaining_ms(last_hud_ + kHudRefresh, now);
-        }
-        if (settings_.logs != 0) {
-            if (!drew_log_ || last_logs_.time_since_epoch().count() == 0 || now - last_logs_ > kLogRefresh)
-                in.logs_remaining_ms = 0;
-            else
-                in.logs_remaining_ms = remaining_ms(last_logs_ + kLogRefresh, now);
+        if (stream_idle_kick_ == 0) {
+            if (settings_.hud != 0) {
+                if (last_hud_.time_since_epoch().count() == 0 || now - last_hud_ >= kHudRefresh)
+                    in.hud_remaining_ms = 0;
+                else
+                    in.hud_remaining_ms = remaining_ms(last_hud_ + kHudRefresh, now);
+            }
+            if (settings_.logs != 0) {
+                if (!drew_log_ || last_logs_.time_since_epoch().count() == 0 || now - last_logs_ >= kLogRefresh)
+                    in.logs_remaining_ms = 0;
+                else
+                    in.logs_remaining_ms = remaining_ms(last_logs_ + kLogRefresh, now);
+            }
         }
         int64_t hint_remaining = -1;
         const bool active_hint =
@@ -402,19 +392,21 @@ bool App::process_streaming_frame(double t) {
         return true;
     }
     const auto now = std::chrono::steady_clock::now();
+    const bool needs_transparent_clear = application::stream_shell_needs_transparent_clear(
+        menu_open_, stream_idle_kick_ > 0, drew_transparent_);
     bool due = stream_dirty_.exchange(false, std::memory_order_acq_rel) || pending_ui_screenshot_ ||
-               !drew_transparent_ || stream_toast_lines_ != drawn_toast_lines_ ||
+               needs_transparent_clear || stream_toast_lines_ != drawn_toast_lines_ ||
                stream_idle_kick_ != drew_idle_;
     if (!due) {
         const bool active_hint =
             stream_started_.time_since_epoch().count() != 0 && now - stream_started_ < kStreamStartHint;
         if (drew_stream_hint_ != active_hint) due = true;
     }
-    if (!due && settings_.hud != 0) {
-        if (last_hud_.time_since_epoch().count() == 0 || now - last_hud_ > kHudRefresh) due = true;
+    if (!due && stream_idle_kick_ == 0 && settings_.hud != 0) {
+        if (last_hud_.time_since_epoch().count() == 0 || now - last_hud_ >= kHudRefresh) due = true;
     }
-    if (!due && settings_.logs != 0) {
-        if (!drew_log_ || last_logs_.time_since_epoch().count() == 0 || now - last_logs_ > kLogRefresh)
+    if (!due && stream_idle_kick_ == 0 && settings_.logs != 0) {
+        if (!drew_log_ || last_logs_.time_since_epoch().count() == 0 || now - last_logs_ >= kLogRefresh)
             due = true;
     }
     if (due) {
@@ -838,6 +830,7 @@ void App::shutdown() {
         [] {});
     update_port_.cancel();
     if (update_thread_.joinable()) update_thread_.join();
+    if (browser_thread_.joinable()) browser_thread_.join();
     stop_stream();
     stream_adapter_.shutdown_teardown();
     stream_adapter_.set_stream_observer({});

@@ -75,12 +75,27 @@ std::vector<std::string> wrap_text_lines(const std::string &text, int max_w, Mea
                     line.clear();
                     continue;
                 }
-                const size_t cp = utf8_first_codepoint_size(word);
-                std::string chunk = word;
-                while (chunk.size() > cp && measure(chunk) > max_w) trim_last_utf8_codepoint(chunk);
+                std::vector<size_t> boundaries{0};
+                for (size_t p = 0; p < word.size();) {
+                    p += utf8_first_codepoint_size(word, p);
+                    boundaries.push_back(p);
+                }
+                size_t lo = 1, hi = boundaries.size() - 1;
+                size_t best = 1;
+                while (lo <= hi) {
+                    const size_t mid = lo + (hi - lo) / 2;
+                    if (measure(word.substr(0, boundaries[mid])) <= max_w) {
+                        best = mid;
+                        lo = mid + 1;
+                    } else {
+                        hi = mid - 1;
+                    }
+                }
+                const size_t chunk_size = boundaries[best];
+                std::string chunk = word.substr(0, chunk_size);
                 if (!emit(chunk)) return lines;
                 emitted_in_para = true;
-                word.erase(0, chunk.size());
+                word.erase(0, chunk_size);
             }
         }
         if (!line.empty()) {

@@ -1,7 +1,5 @@
 // Pure main-loop wait policy. Active gameplay with the shell closed sleeps until an input or
-// session event; visible shell overlays only wake for their real deadlines. Shell input keeps
-// a bounded wake interval when a physical controller is present so a delayed SDL wake cannot
-// stall menu navigation.
+// session event; visible shell overlays only wake for their real deadlines.
 #pragma once
 
 #include <algorithm>
@@ -13,9 +11,6 @@ constexpr int kFrameWaitDormantMs = 3600000;  // event-driven backstop (gameplay
 constexpr int kFrameWaitStreamMs = 250;       // visible idle-warning countdown refresh over a stream
 constexpr int kFrameWaitAnimatedMs = 16;      // spinner/countdown cadence
 constexpr int kFrameWaitIdleMs = 100;         // static shell screen housekeeping
-// Physical controller UI actions are queued off-thread. Cap the wait while shell input is
-// captured so a delayed SDL/user-event wake cannot add tens of milliseconds to every press.
-constexpr int kFrameWaitControllerWakeMs = 8;
 
 struct FrameWaitInputs {
     bool backgrounded = false;
@@ -58,6 +53,13 @@ inline bool stream_shell_active(const StreamShellOverlayState &state) {
            state.pending_screenshot || state.dirty || !state.drew_transparent;
 }
 
+// Opaque stream overlays (menu, idle warning) leave drew_transparent false on purpose; only
+// gameplay needs the one-time transparent clear after they close.
+inline bool stream_shell_needs_transparent_clear(bool menu_open, bool idle_warning,
+                                                 bool drew_transparent) {
+    return !menu_open && !idle_warning && !drew_transparent;
+}
+
 // One main-loop turn after waiting: drain queued shell input, service the frame, and stop as
 // soon as either step sets quit, before the next blocking wait can start.
 template <typename QuitFn, typename DrainFn, typename FrameFn>
@@ -82,8 +84,6 @@ inline int frame_wait_ms(const FrameWaitInputs &in) {
         // overlay deadline asks for a redraw.
         wait = in.animating ? kFrameWaitAnimatedMs : kFrameWaitIdleMs;
     }
-    if (in.controller_present && (!in.streaming || in.stream_menu_open))
-        wait = std::min(wait, kFrameWaitControllerWakeMs);
     auto clamp_deadline = [&](int64_t remaining_ms) {
         if (remaining_ms < 0) return;
         const int64_t deadline = std::max<int64_t>(1, remaining_ms);

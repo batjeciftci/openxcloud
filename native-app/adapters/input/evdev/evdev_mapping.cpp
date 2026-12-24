@@ -11,10 +11,6 @@ namespace {
 
 int clamp_int(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 
-int64_t arithmetic_shift_right_14(int64_t v) {
-    return v >= 0 ? v >> 14 : -(((-v) + ((int64_t{1} << 14) - 1)) >> 14);
-}
-
 }  // namespace
 
 AxisSpec make_axis_spec(int minimum, int maximum, int current, int flat) {
@@ -40,28 +36,38 @@ AxisSpec make_axis_spec(int minimum, int maximum, int current, int flat) {
 int16_t normalize_stick(const AxisSpec &axis, int raw) {
     if (!axis.present || axis.maximum <= axis.minimum) return 0;
     const int v = clamp_int(raw, axis.minimum, axis.maximum);
-    const int center = (axis.minimum + axis.maximum) / 2;  // C++ integer truncation matches joydev
     const int flat = axis.flat > 0 ? axis.flat : 0;
-    const int lower = center - flat;
-    const int upper = center + flat;
-    if (v >= lower && v <= upper) return 0;
-    const int t = (axis.maximum - axis.minimum) / 2 - 2 * flat;
-    if (t <= 0) return 0;  // kernel leaves coef at 0 when flat consumes the range
-    const int64_t coef = (int64_t{1} << 29) / t;
-    const int base = v < lower ? lower : upper;
-    const int64_t scaled = arithmetic_shift_right_14(coef * (static_cast<int64_t>(v) - base));
-    return static_cast<int16_t>(std::clamp<int64_t>(scaled, -32767, 32767));
+    if (flat > 0) {
+        const int center = (axis.minimum + axis.maximum) / 2;
+        const int lower = center - flat;
+        const int upper = center + flat;
+        if (v >= lower && v <= upper) return 0;
+        const bool negative = v < lower;
+        const int boundary = negative ? lower : upper;
+        const int range = negative ? lower - axis.minimum : axis.maximum - upper;
+        if (range <= 0) return 0;
+        const int64_t scaled = static_cast<int64_t>(std::abs(v - boundary)) * 32767 / range;
+        return static_cast<int16_t>((negative ? -1 : 1) * std::clamp<int64_t>(scaled, 0, 32767));
+    }
+    const int center_twice = axis.minimum + axis.maximum;
+    const int offset_twice = 2 * v - center_twice;
+    if (center_twice % 2 != 0 && std::abs(offset_twice) == 1) return 0;
+    const int endpoint_twice = offset_twice < 0 ? 2 * axis.minimum - center_twice
+                                                : 2 * axis.maximum - center_twice;
+    const int64_t scaled = static_cast<int64_t>(std::abs(offset_twice)) * 32767 /
+                           std::abs(endpoint_twice);
+    return static_cast<int16_t>((offset_twice < 0 ? -1 : 1) *
+                                std::clamp<int64_t>(scaled, 0, 32767));
 }
 
 uint16_t normalize_trigger(const AxisSpec &axis, int raw) {
     if (!axis.present || axis.maximum <= axis.minimum) return 0;
-    // Chromium reads the joydev-corrected axis as float/32767, maps it through
-    // AxisToButton((axis + 1) / 2), then the official client multiplies by 65535 and truncates.
-    const float axis_value = static_cast<float>(normalize_stick(axis, raw)) / 32767.0f;
-    const float button_value = (axis_value + 1.0f) / 2.0f;
-    if (button_value < 0.0f) return 0;
-    const double scaled = static_cast<double>(button_value) * 65535.0;
-    return static_cast<uint16_t>(std::clamp(scaled, 0.0, 65535.0));
+    const int rest_base = axis.minimum < 0 ? axis.rest : axis.minimum;
+    const int rest = std::min(axis.maximum, rest_base + std::max(0, axis.flat));
+    if (rest == axis.maximum) return 0;
+    const int value = clamp_int(raw, rest, axis.maximum);
+    return static_cast<uint16_t>(static_cast<int64_t>(value - rest) * 65535 /
+                                 (axis.maximum - rest));
 }
 
 uint16_t resolve_trigger(uint16_t analog, bool has_axis, bool digital_pressed) {

@@ -148,6 +148,10 @@ void Stream::input_loop() {
         }
         if (!input_transport_) break;
         input_transport_->set_ready(handshake, channels, media_ready);
+        const bool active_input_open = input_config_.modern ? channels.unreliable_input : channels.input;
+        const auto &active_input_channel = input_config_.modern ? unreliable_input_ : input_;
+        if (active_input_open && active_input_channel && active_input_channel->bufferedAmount() == 0)
+            input_transport_->note_channel_writable();
         for (const auto &sample : samples)
             input_transport_->set_input(sample.pads, sample.mask, sample.captured_us);
         for (const auto &ack : acks) {
