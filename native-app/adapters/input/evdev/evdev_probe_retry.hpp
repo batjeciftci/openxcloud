@@ -20,7 +20,7 @@ public:
     static constexpr int kMaxDelayMs = 1000;
     // Slow discovery backstop interval while slots are available; catches pre-created eventN
     // nodes whose attach/detach does not change stat identity or emit inotify events.
-    static constexpr int64_t kBackstopIntervalMs = 1000;
+    static constexpr int64_t kBackstopIntervalMs = 20000;
 
     static constexpr int delay_ms(int attempt) {
         if (attempt < 1 || attempt >= kMaxAttempts) return -1;
@@ -167,22 +167,23 @@ class DiscoveryBackstop {
 public:
     static constexpr int64_t kNoDeadline = ProbeRetryTable::kNoDeadline;
 
-    int64_t schedule(bool needed, int64_t now_ms) {
+    int64_t schedule(bool needed, int64_t now_ms,
+                     int64_t interval_ms = ProbeRetryPolicy::kBackstopIntervalMs) {
         if (!needed) {
             armed_ = false;
             return kNoDeadline;
         }
         if (!armed_) {
             armed_ = true;
-            due_ms_ = now_ms + ProbeRetryPolicy::kBackstopIntervalMs;
+            due_ms_ = now_ms + interval_ms;
         }
         return due_ms_;
     }
 
     bool due(int64_t now_ms) const { return armed_ && now_ms >= due_ms_; }
 
-    int64_t advance(int64_t now_ms) {
-        due_ms_ = now_ms + ProbeRetryPolicy::kBackstopIntervalMs;
+    int64_t advance(int64_t now_ms, int64_t interval_ms = ProbeRetryPolicy::kBackstopIntervalMs) {
+        due_ms_ = now_ms + interval_ms;
         return due_ms_;
     }
 
