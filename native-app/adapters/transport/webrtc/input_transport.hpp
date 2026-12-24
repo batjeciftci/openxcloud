@@ -132,7 +132,9 @@ public:
     // Accepts an ack for any unacknowledged frame (reference semantics); now_us times ack RTT.
     bool acknowledge(uint32_t frame_id, int64_t now_us = 0);
     void tick(int64_t now_us);
-    void note_channel_writable() { report_retry_at_us_ = 0; }
+    void note_channel_writable() {
+        if (backpressured_) report_retry_at_us_ = 0;
+    }
     int64_t next_wake_us(int64_t now_us) const;
 
     const InputTransportConfig &config() const { return config_; }

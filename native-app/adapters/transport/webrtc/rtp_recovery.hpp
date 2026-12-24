@@ -124,6 +124,7 @@ private:
             return true;
         }
         void clear() {
+            if (size_ == 0) return;
             for (Slot &slot : slots_) {
                 slot.value = T{};
                 slot.occupied = false;
@@ -134,18 +135,34 @@ private:
         bool empty() const { return size_ == 0; }
         template <typename Fn>
         void for_each(Fn &&fn) {
-            for (Slot &slot : slots_)
-                if (slot.occupied) fn(slot.key, slot.value);
+            if (size_ == 0) return;
+            // Snapshot count: callbacks may erase visited slots, decreasing size_ during the scan.
+            size_t remaining = size_;
+            for (Slot &slot : slots_) {
+                if (!slot.occupied) continue;
+                fn(slot.key, slot.value);
+                if (--remaining == 0) return;
+            }
         }
         template <typename Fn>
         void for_each(Fn &&fn) const {
-            for (const Slot &slot : slots_)
-                if (slot.occupied) fn(slot.key, slot.value);
+            if (size_ == 0) return;
+            size_t remaining = size_;
+            for (const Slot &slot : slots_) {
+                if (!slot.occupied) continue;
+                fn(slot.key, slot.value);
+                if (--remaining == 0) return;
+            }
         }
         int64_t first_key() const {
+            if (size_ == 0) return std::numeric_limits<int64_t>::max();
             int64_t first = std::numeric_limits<int64_t>::max();
-            for (const Slot &slot : slots_)
-                if (slot.occupied && slot.key < first) first = slot.key;
+            size_t seen = 0;
+            for (const Slot &slot : slots_) {
+                if (!slot.occupied) continue;
+                if (slot.key < first) first = slot.key;
+                if (++seen == size_) break;
+            }
             return first;
         }
     private:

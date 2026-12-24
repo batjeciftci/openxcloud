@@ -13,7 +13,8 @@ struct BluetoothDevice {
     bool connected = false;
 };
 
-std::string luna_send(const std::string &uri, const std::string &json_body, int timeout_ms = 5000);
+std::string luna_send(const std::string &uri, const std::string &json_body, int timeout_ms = 5000,
+                      int max_responses = 1);
 bool contains_true(const std::string &text);
 std::string lower_ascii(std::string s);
 bool bt_looks_like_gamepad(const std::string &name, int class_of_device);

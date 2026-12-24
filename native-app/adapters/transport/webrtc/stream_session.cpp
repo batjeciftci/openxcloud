@@ -415,6 +415,7 @@ void Stream::setup_peer() {
         std::string mid = candidate.mid();
         if (mid.empty()) mid = "0";
         bool notify = false;
+        bool first_candidate = false;
         {
             std::lock_guard<std::mutex> lock(ice_mutex_);
             if (local_ice_.size() >= 64) return;
@@ -426,11 +427,16 @@ void Stream::setup_peer() {
                 }
             }
             if (!duplicate) local_ice_.push_back({std::move(cs), std::move(mid)});
-            if (!duplicate) ice_candidate_seen_.store(true, std::memory_order_release);
+            if (!duplicate)
+                first_candidate = !ice_candidate_seen_.exchange(true, std::memory_order_acq_rel);
             if (ice_trickle_enabled_) {
                 ice_late_pending_.store(true, std::memory_order_release);
                 notify = true;
             }
+        }
+        if (first_candidate) {
+            // Pair with negotiate()'s mutex_ predicate so the first-candidate wakeup is not lost.
+            { std::lock_guard<std::mutex> lock(mutex_); }
             cv_.notify_all();
         }
         if (notify) cv_.notify_all();

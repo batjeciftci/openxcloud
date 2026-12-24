@@ -7,7 +7,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
-#include <sys/types>
+#include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #include <string>
@@ -30,12 +30,14 @@ nlohmann::json parse_first_json(const std::string &text) {
 }
 }  // namespace
 
-std::string luna_send(const std::string &uri, const std::string &json_body, int timeout_ms) {
+std::string luna_send(const std::string &uri, const std::string &json_body, int timeout_ms,
+                      int max_responses) {
     int pipefd[2];
     if (pipe(pipefd) != 0) return {};
     const std::string wait = std::to_string(timeout_ms);
+    const std::string responses = std::to_string(std::max(1, max_responses));
     char *const argv[] = {const_cast<char *>("/usr/bin/luna-send"), const_cast<char *>("-n"),
-                          const_cast<char *>("1"), const_cast<char *>("-f"), const_cast<char *>("-w"),
+                          const_cast<char *>(responses.c_str()), const_cast<char *>("-f"), const_cast<char *>("-w"),
                           const_cast<char *>(wait.c_str()), const_cast<char *>(uri.c_str()),
                           const_cast<char *>(json_body.c_str()), nullptr};
     const pid_t child = fork();
@@ -48,7 +50,10 @@ std::string luna_send(const std::string &uri, const std::string &json_body, int 
         close(pipefd[0]);
         dup2(pipefd[1], STDOUT_FILENO);
         const int null_fd = open("/dev/null", O_WRONLY);
-        if (null_fd >= 0) dup2(null_fd, STDERR_FILENO);
+        if (null_fd >= 0) {
+            dup2(null_fd, STDERR_FILENO);
+            if (null_fd > STDERR_FILENO) close(null_fd);
+        }
         close(pipefd[1]);
         execv(argv[0], argv);
         _exit(127);

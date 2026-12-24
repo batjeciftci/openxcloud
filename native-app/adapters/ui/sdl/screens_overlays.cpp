@@ -188,8 +188,8 @@ void log_overlay(Ui &ui, const std::vector<std::string> &lines) {
     ui.text(T("Session log"), x + pad_x, y + scaled(8), fs, kTextMuted, Weight::Bold);
     int ly = y + scaled(42);
     for (int i = static_cast<int>(lines.size()) - n; i < static_cast<int>(lines.size()); i++) {
-        fit_text(ui, lines[static_cast<size_t>(i)], x + pad_x, ly, fs, scaled(13), w - 2 * pad_x, kTextSoft,
-                 Weight::Regular, Align::Left);
+        fit_text_raw(ui, lines[static_cast<size_t>(i)], x + pad_x, ly, fs, scaled(13), w - 2 * pad_x, kTextSoft,
+                     Weight::Regular, Align::Left);
         ly += lh;
     }
 }

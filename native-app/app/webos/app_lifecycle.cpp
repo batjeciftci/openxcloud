@@ -297,11 +297,14 @@ void App::refresh_stream_wait(application::FrameWaitInputs &in) {
     in.controller_present = physical_pads_mask_.load(std::memory_order_acquire) != 0;
     in.pending_input = shell_input_.has_ui_actions() ||
                        (virtual_input_ && virtual_input_->pending() != 0);
+    // The opaque stream menu intentionally leaves drew_transparent_ false; only the gameplay
+    // overlay needs a one-time transparent clear after the menu closes.
+    const bool needs_transparent_clear = !menu_open_ && !drew_transparent_;
     in.dirty = in.shell_active && (stream_dirty_.load(std::memory_order_acquire) ||
                                    pending_ui_screenshot_ != nullptr ||
                                    shell_events_.load(std::memory_order_acquire) != 0 ||
                                    rejected_.load() || (after_cancel_.load() && job_finished_.load()) ||
-                                   !drew_transparent_);
+                                   needs_transparent_clear);
     in.release_remaining_ms =
         remote_pad_.pending() ? remote_pad_.release_remaining_ms(steady_now_us()) : -1;
     if (!menu_open_ && in.shell_active) {
