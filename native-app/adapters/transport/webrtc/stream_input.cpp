@@ -148,6 +148,8 @@ void Stream::input_loop() {
         }
         if (!input_transport_) break;
         input_transport_->set_ready(handshake, channels, media_ready);
+        if (channels.unreliable_input && unreliable_input_ && unreliable_input_->bufferedAmount() == 0)
+            input_transport_->note_channel_writable();
         for (const auto &sample : samples)
             input_transport_->set_input(sample.pads, sample.mask, sample.captured_us);
         for (const auto &ack : acks) {

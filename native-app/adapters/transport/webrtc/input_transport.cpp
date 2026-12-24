@@ -71,6 +71,11 @@ void InputTransport::reset_modern_state() {
     has_latest_frame_ = false;
     latest_frame_ = {};
     pending_unacked_ = false;
+    received_ack_ = false;
+    unacked_repeats_ = 0;
+    last_edge_send_us_ = 0;
+    analog_pending_ = false;
+    analog_due_us_ = 0;
     modern_dirty_ = false;
     modern_needs_sync_ = true;
     // Keep frame_id_counter_ monotonic across channel reconnects: a late ack from the old
@@ -215,18 +220,30 @@ bool InputTransport::input_state_changed(const GamepadState pads[4], uint8_t mas
 
 void InputTransport::set_input(const GamepadState pads[4], uint8_t mask, int64_t captured_us) {
     if (!input_state_changed(pads, mask)) return;
+    bool discrete_change = input_mask_ != static_cast<uint8_t>((mask & 0x0f) ? (mask & 0x0f) : 1);
+    if (!discrete_change) {
+        for (int i = 0; i < 4; i++) {
+            if (!(input_mask_ & (1u << i))) continue;
+            if (pads[i].buttons != pads_[i].buttons || (pads[i].lt != 0) != (pads_[i].lt != 0) ||
+                (pads[i].rt != 0) != (pads_[i].rt != 0)) {
+                discrete_change = true;
+                break;
+            }
+        }
+    }
     normalize_input(pads, mask);
     input_changed_since_settle_ = true;
     reset_physicality_settle_schedule();
     if (config_.modern) {
         if (modern_trackable()) {
-            if (backpressured_ || !pending_states_.empty()) {
-                // Keep every button/trigger/mask edge in order; coalesce only analog-only
-                // updates into the newest edge. Slot counters are recorded when the backlog drains.
+            if (discrete_change || backpressured_ || !pending_states_.empty()) {
                 if (enqueue_pending_state(pads_, input_mask_, captured_us)) stats_.stale_states_dropped++;
+                analog_pending_ = false;
+                analog_due_us_ = 0;
             } else {
+                if (!analog_pending_) analog_due_us_ = 0;
+                analog_pending_ = true;
                 if (pending_change_us_ == 0 && captured_us > 0) pending_change_us_ = captured_us;
-                sync_modern_slots();
             }
         }
         return;
@@ -367,6 +384,7 @@ void InputTransport::build_modern_frame() {
     latest_frame_ = frame;
     has_latest_frame_ = true;
     pending_unacked_ = true;
+    unacked_repeats_ = 0;
     stats_.last_report_pad_count = frame.pad_count;
     pending_since_us_ = 0;
     modern_dirty_ = false;
@@ -399,6 +417,7 @@ bool InputTransport::acknowledge(uint32_t frame_id, int64_t now_us) {
     }
     stats_.last_ack_frame_id = target.frame_id;
     acknowledged_frame_id_ = target.frame_id;
+    received_ack_ = true;
     const bool acked_latest = target.frame_id >= latest_frame_.frame_id;
     pending_head_ = (pending_head_ + retire) % kMaxPendingFrames;
     pending_count_ -= retire;
@@ -471,6 +490,8 @@ void InputTransport::drain_modern_backlog(int64_t now_us) {
         if (first_send && latest_frame_change_us_ > 0) {
             record_sample_delay(now_us - latest_frame_change_us_);
             latest_frame_change_us_ = 0;
+        } else if (retransmit && !received_ack_) {
+            ++unacked_repeats_;
         }
         have_sent_report_ = true;
         last_sent_frame_id_ = latest_frame_.frame_id;
@@ -485,13 +506,15 @@ void InputTransport::drain_modern_backlog(int64_t now_us) {
             const auto disposition = send_current(now_us);
             if (disposition == InputSendDisposition::Accepted) {
                 report_retry_at_us_ = 0;
+                last_edge_send_us_ = now_us;
                 if (pending_states_.empty()) {
                     note_send_accepted();
                     maybe_schedule_modern_settle(now_us);
                     return;
                 }
                 note_send_accepted();
-                continue;
+                report_retry_at_us_ = now_us + kEdgeDrainIntervalUs;
+                return;
             }
             if (disposition == InputSendDisposition::Queued) {
                 note_backpressured(now_us);
@@ -516,13 +539,11 @@ void InputTransport::drain_modern_backlog(int64_t now_us) {
                 const auto disposition = send_current(now_us);
                 if (disposition == InputSendDisposition::Accepted) {
                     report_retry_at_us_ = 0;
-                    if (pending_states_.empty()) {
-                        note_send_accepted();
-                        maybe_schedule_modern_settle(now_us);
-                        return;
-                    }
+                    last_edge_send_us_ = now_us;
                     note_send_accepted();
-                    continue;
+                    if (pending_states_.empty()) maybe_schedule_modern_settle(now_us);
+                    else report_retry_at_us_ = now_us + kEdgeDrainIntervalUs;
+                    return;
                 }
                 if (disposition == InputSendDisposition::Queued) {
                     note_backpressured(now_us);
@@ -604,8 +625,22 @@ void InputTransport::tick(int64_t now_us) {
             if (registration_diff(diff) && !flush_registration(now_us)) return;
         }
         if (modern_needs_sync_) sync_modern_slots();
+        if (analog_pending_) {
+            if (analog_due_us_ == 0)
+                analog_due_us_ = have_sent_report_ ? last_sent_us_ + kAnalogSendIntervalUs : now_us;
+            if (now_us < analog_due_us_) return;
+            analog_pending_ = false;
+            analog_due_us_ = 0;
+            if (pending_change_us_ == 0) pending_change_us_ = now_us;
+            sync_modern_slots();
+        }
         if (backpressured_ || !pending_states_.empty()) {
             if (report_retry_at_us_ != 0 && now_us < report_retry_at_us_) return;
+            if (!pending_states_.empty() && last_edge_send_us_ > 0 &&
+                now_us < last_edge_send_us_ + kEdgeDrainIntervalUs) {
+                report_retry_at_us_ = last_edge_send_us_ + kEdgeDrainIntervalUs;
+                return;
+            }
             drain_modern_backlog(now_us);
             return;
         }
@@ -617,6 +652,7 @@ void InputTransport::tick(int64_t now_us) {
             if (report_retry_at_us_ != 0 && now_us < report_retry_at_us_) return;
             const bool retransmit = have_sent_report_ && latest_frame_.frame_id == last_sent_frame_id_;
             if (retransmit && now_us < last_sent_us_ + kRetransmitIntervalUs) return;
+            if (retransmit && !received_ack_ && unacked_repeats_ >= kUnackedRepeatLimit) return;
         }
         if (!pending_unacked_ || !has_latest_frame_) return;
         const bool retransmit = have_sent_report_ && latest_frame_.frame_id == last_sent_frame_id_;
@@ -631,7 +667,10 @@ void InputTransport::tick(int64_t now_us) {
                 LOGI("input", "V2 report stream started: %u logical pad slot(s) per frame, aggregation=%s",
                      latest_frame_.pad_count, config_.aggregate_pads ? "shared_slot0" : "per_controller_slots");
             stats_.reports_sent++;
-            if (retransmit) stats_.retransmits++;
+            if (retransmit) {
+                stats_.retransmits++;
+                if (!received_ack_) ++unacked_repeats_;
+            }
             const bool first_send = mark_pending_frame_sent(latest_frame_.frame_id, now_us);
             if (first_send) {
                 if (latest_frame_change_us_ > 0) {
@@ -829,6 +868,12 @@ int64_t InputTransport::next_wake_us(int64_t now_us) const {
                 return best;
             }
         }
+        if (analog_pending_) {
+            const int64_t due = analog_due_us_ == 0
+                                    ? (have_sent_report_ ? last_sent_us_ + kAnalogSendIntervalUs : now_us)
+                                    : analog_due_us_;
+            consider(std::max(report_ready_us, due));
+        }
         if (backpressured_ || !pending_states_.empty()) {
             int64_t due = report_ready_us;
             if (report_retry_at_us_ > 0) due = std::max(due, report_retry_at_us_);
@@ -841,8 +886,10 @@ int64_t InputTransport::next_wake_us(int64_t now_us) const {
             consider(due);
         } else if (pending_unacked_) {
             int64_t due = report_ready_us;
-            if (have_sent_report_ && latest_frame_.frame_id == last_sent_frame_id_)
+            if (have_sent_report_ && latest_frame_.frame_id == last_sent_frame_id_) {
                 due = std::max(due, last_sent_us_ + kRetransmitIntervalUs);
+                if (!received_ack_ && unacked_repeats_ >= kUnackedRepeatLimit) return best;
+            }
             if (report_retry_at_us_ > due) due = report_retry_at_us_;
             if (due < now_us) due = now_us;
             consider(due);
