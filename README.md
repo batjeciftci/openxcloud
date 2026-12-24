@@ -2,7 +2,7 @@
 
 <h1 align="center">OpenXCloud</h1>
 
-<p align="center"><b>Native to the metal. Zero browser bloat. 2017 ARMv7 to modern OLED.</b></p>
+<p align="center"><b>Cloud gaming, natively. Xbox Cloud Gaming and Remote Play on LG webOS in pure C++17, zero Chromium, from 2017 ARMv7 sets to modern OLED.</b></p>
 
 <p align="center">
   <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-2ea44f.svg"></a>
@@ -17,7 +17,7 @@ Most TV streaming clients ship a browser engine to a television with a 1 GHz ARM
 call it an app. OpenXCloud skips the browser. It is a pure C++17 webOS native client built on
 SDL2 that speaks WebRTC directly through libdatachannel, decodes H.264 on the TV's hardware
 decoder through NDL/SS4S, plays Opus audio, and reads raw Linux evdev controllers. The entire
-0.4.0 IPK is **4,145,852 bytes** (under the 5 MB target), with no Chromium, Electron or
+0.4.0 IPK is **~4.1 MB** (under the 5 MB target), with no Chromium, Electron or
 JavaScript runtime anywhere in the binary. It runs on 2017 webOS 3.5 ARMv7 sets and modern
 webOS 11.x OLEDs from the same native codebase.
 
@@ -26,7 +26,7 @@ webOS 11.x OLEDs from the same native codebase.
 > stream); real-TV verification for webOS 3.5-4.10.2 and the remaining 1.0.0 exit criteria are
 > still pending.
 
-## Screenshots: Real UI on a Real LG OLED
+## Real TVs, Real Pixels
 
 | Home | Library |
 |:---:|:---:|
@@ -38,7 +38,7 @@ webOS 11.x OLEDs from the same native codebase.
 Captured on LG OLED65G45LW (webOS 11.2.0) with real catalog data and preview placeholders.
 [More screenshots](docs/SCREENSHOTS.md).
 
-## GTA VI Remote Play: Live Over xHome
+### GTA VI Remote Play Over xHome
 
 | | |
 |:---:|:---:|
@@ -59,7 +59,7 @@ and reference only, not OpenXCloud branding, store art or paid marketing without
 OpenXCloud is an independent, non-commercial project.
 [Capture provenance and all screenshots](docs/SCREENSHOTS.md#gta-vi-remote-play-gallery).
 
-## Engineering: Why It Hits Different
+## Built Like a Console App, Not a Web Page
 
 - **No browser tax.** C++17, SDL2, libdatachannel WebRTC, Opus audio and direct NDL/SS4S
   hardware H.264 decode. Zero Chromium, Electron or browser runtime in the package.
@@ -70,10 +70,10 @@ OpenXCloud is an independent, non-commercial project.
   errors keep cached Home usable.
 - **Media work stays off the receive thread.** The DTLS/SCTP receive callback only enqueues
   raw RTP/RTCP. Separate video RTP, audio media and video media workers handle recovery,
-  depacketization, inspection and sink feeding behind bounded queues (16 video frames / 4 MiB,
-  64 audio packets / 256 KiB) and fixed sequence-indexed RTP recovery rings, so a slow NACK,
-  Opus decode or hardware feed cannot stall incoming packets, acknowledgements or input.
-- **Armv7 builds at `-O2`.** The webOS app and its ARMv7 third-party libraries (`libopus`,
+  depacketization, inspection and sink feeding behind tightly bounded queues (8 video frames /
+  4 MiB, 32 audio packets / 256 KiB) and fixed sequence-indexed RTP recovery rings, so a slow
+  NACK, Opus decode or hardware feed cannot stall incoming packets, acknowledgements or input.
+- **ARMv7 builds at `-O2`.** The webOS app and its ARMv7 third-party libraries (`libopus`,
   `libdatachannel`) compile at `-O2` instead of `-O1`/`MinSizeRel`, keeping legacy hardware
   responsive without giving up native code generation.
 - **Controller math from the official raw axes.** Stick normalization follows Chromium joydev
@@ -91,7 +91,7 @@ OpenXCloud is an independent, non-commercial project.
   `OpenXCloud Preview` use separate app IDs and isolated `conf/` storage, so test builds never
   touch release tokens or settings.
 
-## At a Glance: Verified Specs
+## By the Numbers
 
 | Area | What ships |
 |---|---|
@@ -101,13 +101,13 @@ OpenXCloud is an independent, non-commercial project.
 | Audio | Opus, software decoded off the UI and receive threads |
 | Transport | libdatachannel WebRTC for Xbox Cloud Gaming and Remote Play over xHome |
 | Input | Raw Linux evdev pads (DualSense, DS4, Xbox, Switch, third-party), TV and Magic Remote |
-| Package size | 4,145,852 bytes for the 0.4.0 release IPK (target under 5 MB) |
+| Package size | ~4.1 MB (0.4.0 IPK, under the 5 MB target) |
 | Telemetry | 0%: no backend, no analytics, no crash reporting |
 | Storage | App-private `conf/` for tokens, settings and the bounded Home startup snapshot |
 | Targets | webOS 3.5 to 11.x ARMv7 shipping; Samsung Tizen and Android TV planned on shared core |
 | Distribution | Stable and Preview Homebrew channels, installable side by side |
 
-## Install: Homebrew Channels or Manual IPK
+## Install in Two Minutes
 
 An Xbox/Microsoft account with access to Xbox Cloud Gaming and/or Remote Play is required.
 Sign-in uses the device code shown on the TV at `microsoft.com/link`.
@@ -136,7 +136,7 @@ are release build inputs, not a live preview manifest. See [docs/SEMVER.md](docs
 Download `io.github.batjeciftci.openxcloud_<version>_arm.ipk` from a GitHub Release and install
 it through Homebrew Channel, webOS Dev Manager or `luna-send`.
 
-## TV Compatibility: What Runs Where
+## From 2017 ARMv7 to Modern OLED
 
 | Platform | Status | Notes |
 |---|---|---|
@@ -145,7 +145,7 @@ it through Homebrew Channel, webOS Dev Manager or `luna-send`.
 | Samsung Tizen | Planned | Shared core; platform media/input adapters needed |
 | Android TV / Android | Planned | Shared core; platform media/input adapters needed |
 
-## Privacy and Network: What Leaves the TV
+## Zero Telemetry, Zero Middlemen
 
 OpenXCloud has no backend, analytics, telemetry or crash reporting. Signing out deletes saved
 credentials from the app's private `conf/` directory.
