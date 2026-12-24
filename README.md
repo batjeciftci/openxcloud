@@ -17,7 +17,7 @@ Most TV streaming clients ship a browser engine to a television with a 1 GHz ARM
 call it an app. OpenXCloud skips the browser. It is a pure C++17 webOS native client built on
 SDL2 that speaks WebRTC directly through libdatachannel, decodes H.264 on the TV's hardware
 decoder through NDL/SS4S, plays Opus audio, and reads raw Linux evdev controllers. The entire
-0.4.0 IPK is **~4.1 MB** (under the 5 MB target), with no Chromium, Electron or
+0.4.1 IPK is **~4.5 MB** (under the 5 MB target), with no Chromium, Electron or
 JavaScript runtime anywhere in the binary. One native codebase targets legacy webOS 3.5-4.x
 ARMv7 sets (container-verified on 3.9.3; real-TV verification pending) alongside modern webOS
 5+ and 11.x OLEDs.
@@ -102,7 +102,7 @@ OpenXCloud is an independent, non-commercial project.
 | Audio | Opus, software decoded off the UI and receive threads |
 | Transport | libdatachannel WebRTC for Xbox Cloud Gaming and Remote Play over xHome |
 | Input | Raw Linux evdev pads (DualSense, DS4, Xbox, Switch, third-party), TV and Magic Remote |
-| Package size | ~4.1 MB (0.4.0 IPK, under the 5 MB target) |
+| Package size | ~4.5 MB (0.4.1 IPK, under the 5 MB target) |
 | Telemetry | 0%: no backend, no analytics, no crash reporting |
 | Storage | App-private `conf/` for tokens, settings and the bounded Home startup snapshot |
 | Targets | LG webOS 5+/11.x verified, webOS 3.5-4.x legacy target (3.9.3 Beanjar-verified, real-TV pending); Samsung Tizen and Android TV planned on shared core |
