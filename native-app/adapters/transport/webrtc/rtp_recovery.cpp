@@ -397,7 +397,7 @@ void RtpRecovery::incoming_impl(rtc::message_vector &messages, const rtc::messag
     auto now = config_.now_fn ? config_.now_fn() : clock_type::now();
     if (have_arrivals && !messages.empty())
         now = clock_type::time_point(std::chrono::milliseconds((*arrival_ms)[0]));
-    const application::RecoveryTiming wait = timing();
+    application::RecoveryTiming wait = timing();
     rtc::message_vector out;
     std::vector<int64_t> to_nack;
     bool gave_up = false;
@@ -452,7 +452,10 @@ void RtpRecovery::incoming_impl(rtc::message_vector &messages, const rtc::messag
         }
         if (seq < next_ || buffer_.find(seq)) continue;  // late or duplicate
 
-        if (metrics_enabled_) metrics_.on_packet(steady_ms(now), h->timestamp(), is_rtx);
+        if (metrics_enabled_) {
+            metrics_.on_packet(steady_ms(now), h->timestamp(), is_rtx);
+            if (static_cast<unsigned>(metrics_.last_gap_ms()) > wait.max_wait_ms) wait = timing();
+        }
         if (auto *missing = missing_.find(seq)) {
             if (hold_active_ && hold_seq_ == seq) {
                 const auto max_wait = std::chrono::milliseconds(wait.max_wait_ms);

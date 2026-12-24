@@ -1160,6 +1160,12 @@ static void test_frame_wait_policy() {
     in.logs_remaining_ms = -1;
     in.idle_warning_remaining_ms = application::kFrameWaitStreamMs;
     CHECK_EQ(frame_wait_ms(in), application::kFrameWaitStreamMs);
+    // Opaque overlays never request a transparent clear, so an idle warning cannot leave the
+    // main loop spinning with HUD/log deadlines while it owns the screen.
+    CHECK(application::stream_shell_needs_transparent_clear(false, false, false));
+    CHECK(!application::stream_shell_needs_transparent_clear(false, true, false));
+    CHECK(!application::stream_shell_needs_transparent_clear(true, false, false));
+    CHECK(!application::stream_shell_needs_transparent_clear(false, false, true));
     in = FrameWaitInputs{};
     // Shell screens including paused/live PiP browsing are demand-driven (100 ms), not 16 ms,
     // unless an animation or visible overlay deadline asks for it.

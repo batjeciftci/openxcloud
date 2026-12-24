@@ -53,6 +53,13 @@ inline bool stream_shell_active(const StreamShellOverlayState &state) {
            state.pending_screenshot || state.dirty || !state.drew_transparent;
 }
 
+// Opaque stream overlays (menu, idle warning) leave drew_transparent false on purpose; only
+// gameplay needs the one-time transparent clear after they close.
+inline bool stream_shell_needs_transparent_clear(bool menu_open, bool idle_warning,
+                                                 bool drew_transparent) {
+    return !menu_open && !idle_warning && !drew_transparent;
+}
+
 // One main-loop turn after waiting: drain queued shell input, service the frame, and stop as
 // soon as either step sets quit, before the next blocking wait can start.
 template <typename QuitFn, typename DrainFn, typename FrameFn>

@@ -418,6 +418,7 @@ bool InputTransport::acknowledge(uint32_t frame_id, int64_t now_us) {
     stats_.last_ack_frame_id = target.frame_id;
     acknowledged_frame_id_ = target.frame_id;
     received_ack_ = true;
+    unacked_repeats_ = 0;
     const bool acked_latest = target.frame_id >= latest_frame_.frame_id;
     pending_head_ = (pending_head_ + retire) % kMaxPendingFrames;
     pending_count_ -= retire;
@@ -490,9 +491,8 @@ void InputTransport::drain_modern_backlog(int64_t now_us) {
         if (first_send && latest_frame_change_us_ > 0) {
             record_sample_delay(now_us - latest_frame_change_us_);
             latest_frame_change_us_ = 0;
-        } else if (retransmit && !received_ack_) {
-            ++unacked_repeats_;
         }
+        if (retransmit) ++unacked_repeats_;
         have_sent_report_ = true;
         last_sent_frame_id_ = latest_frame_.frame_id;
         last_sent_us_ = now_us;
@@ -652,7 +652,7 @@ void InputTransport::tick(int64_t now_us) {
             if (report_retry_at_us_ != 0 && now_us < report_retry_at_us_) return;
             const bool retransmit = have_sent_report_ && latest_frame_.frame_id == last_sent_frame_id_;
             if (retransmit && now_us < last_sent_us_ + kRetransmitIntervalUs) return;
-            if (retransmit && !received_ack_ && unacked_repeats_ >= kUnackedRepeatLimit) return;
+            if (retransmit && unacked_repeats_ >= repeat_limit()) return;
         }
         if (!pending_unacked_ || !has_latest_frame_) return;
         const bool retransmit = have_sent_report_ && latest_frame_.frame_id == last_sent_frame_id_;
@@ -669,7 +669,7 @@ void InputTransport::tick(int64_t now_us) {
             stats_.reports_sent++;
             if (retransmit) {
                 stats_.retransmits++;
-                if (!received_ack_) ++unacked_repeats_;
+                ++unacked_repeats_;
             }
             const bool first_send = mark_pending_frame_sent(latest_frame_.frame_id, now_us);
             if (first_send) {
@@ -888,7 +888,7 @@ int64_t InputTransport::next_wake_us(int64_t now_us) const {
             int64_t due = report_ready_us;
             if (have_sent_report_ && latest_frame_.frame_id == last_sent_frame_id_) {
                 due = std::max(due, last_sent_us_ + kRetransmitIntervalUs);
-                if (!received_ack_ && unacked_repeats_ >= kUnackedRepeatLimit) return best;
+                if (unacked_repeats_ >= repeat_limit()) return best;
             }
             if (report_retry_at_us_ > due) due = report_retry_at_us_;
             if (due < now_us) due = now_us;

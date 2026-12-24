@@ -297,9 +297,8 @@ void App::refresh_stream_wait(application::FrameWaitInputs &in) {
     in.controller_present = physical_pads_mask_.load(std::memory_order_acquire) != 0;
     in.pending_input = shell_input_.has_ui_actions() ||
                        (virtual_input_ && virtual_input_->pending() != 0);
-    // The opaque stream menu intentionally leaves drew_transparent_ false; only the gameplay
-    // overlay needs a one-time transparent clear after the menu closes.
-    const bool needs_transparent_clear = !menu_open_ && !drew_transparent_;
+    const bool needs_transparent_clear = application::stream_shell_needs_transparent_clear(
+        menu_open_, stream_idle_kick_ > 0, drew_transparent_);
     in.dirty = in.shell_active && (stream_dirty_.load(std::memory_order_acquire) ||
                                    pending_ui_screenshot_ != nullptr ||
                                    shell_events_.load(std::memory_order_acquire) != 0 ||
@@ -309,17 +308,19 @@ void App::refresh_stream_wait(application::FrameWaitInputs &in) {
         remote_pad_.pending() ? remote_pad_.release_remaining_ms(steady_now_us()) : -1;
     if (!menu_open_ && in.shell_active) {
         const auto now = std::chrono::steady_clock::now();
-        if (settings_.hud != 0) {
-            if (last_hud_.time_since_epoch().count() == 0 || now - last_hud_ >= kHudRefresh)
-                in.hud_remaining_ms = 0;
-            else
-                in.hud_remaining_ms = remaining_ms(last_hud_ + kHudRefresh, now);
-        }
-        if (settings_.logs != 0) {
-            if (!drew_log_ || last_logs_.time_since_epoch().count() == 0 || now - last_logs_ >= kLogRefresh)
-                in.logs_remaining_ms = 0;
-            else
-                in.logs_remaining_ms = remaining_ms(last_logs_ + kLogRefresh, now);
+        if (stream_idle_kick_ == 0) {
+            if (settings_.hud != 0) {
+                if (last_hud_.time_since_epoch().count() == 0 || now - last_hud_ >= kHudRefresh)
+                    in.hud_remaining_ms = 0;
+                else
+                    in.hud_remaining_ms = remaining_ms(last_hud_ + kHudRefresh, now);
+            }
+            if (settings_.logs != 0) {
+                if (!drew_log_ || last_logs_.time_since_epoch().count() == 0 || now - last_logs_ >= kLogRefresh)
+                    in.logs_remaining_ms = 0;
+                else
+                    in.logs_remaining_ms = remaining_ms(last_logs_ + kLogRefresh, now);
+            }
         }
         int64_t hint_remaining = -1;
         const bool active_hint =
@@ -391,18 +392,20 @@ bool App::process_streaming_frame(double t) {
         return true;
     }
     const auto now = std::chrono::steady_clock::now();
+    const bool needs_transparent_clear = application::stream_shell_needs_transparent_clear(
+        menu_open_, stream_idle_kick_ > 0, drew_transparent_);
     bool due = stream_dirty_.exchange(false, std::memory_order_acq_rel) || pending_ui_screenshot_ ||
-               !drew_transparent_ || stream_toast_lines_ != drawn_toast_lines_ ||
+               needs_transparent_clear || stream_toast_lines_ != drawn_toast_lines_ ||
                stream_idle_kick_ != drew_idle_;
     if (!due) {
         const bool active_hint =
             stream_started_.time_since_epoch().count() != 0 && now - stream_started_ < kStreamStartHint;
         if (drew_stream_hint_ != active_hint) due = true;
     }
-    if (!due && settings_.hud != 0) {
+    if (!due && stream_idle_kick_ == 0 && settings_.hud != 0) {
         if (last_hud_.time_since_epoch().count() == 0 || now - last_hud_ >= kHudRefresh) due = true;
     }
-    if (!due && settings_.logs != 0) {
+    if (!due && stream_idle_kick_ == 0 && settings_.logs != 0) {
         if (!drew_log_ || last_logs_.time_since_epoch().count() == 0 || now - last_logs_ >= kLogRefresh)
             due = true;
     }

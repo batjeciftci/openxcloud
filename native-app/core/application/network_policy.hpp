@@ -15,13 +15,14 @@ struct RecoveryTiming {
     int max_nacks = 10;
 };
 
-// Keep retransmission waits short enough for interactive video and cap transient gap spikes.
+// Keep retransmission waits fast on low-RTT links while allowing high-RTT links enough time
+// to recover a packet before expiry.
 inline unsigned recovery_max_wait_ms(int rtt_ms, int observed_gap_ms = 0) {
     long long base = rtt_ms > 0 ? static_cast<long long>(rtt_ms) * 2 + 15 : 65;
     if (base < 45) base = 45;
-    if (base > 110) base = 110;
+    if (base > 180) base = 180;
     if (observed_gap_ms > 0) {
-        const long long gap = std::min<long long>(observed_gap_ms, 110);
+        const long long gap = std::min<long long>(observed_gap_ms, 180);
         if (gap > base) base = gap;
     }
     return static_cast<unsigned>(base);
@@ -41,6 +42,7 @@ inline RecoveryTiming recovery_timing(int rtt_ms, int observed_gap_ms, int max_n
     RecoveryTiming t;
     t.max_wait_ms = recovery_max_wait_ms(rtt_ms, observed_gap_ms);
     t.nack_retry_ms = recovery_nack_retry_ms(rtt_ms);
+    t.nack_retry_ms = std::min(t.nack_retry_ms, std::max<unsigned>(20, t.max_wait_ms / 2));
     t.max_nacks = max_nacks > 0 ? max_nacks : 1;
     return t;
 }

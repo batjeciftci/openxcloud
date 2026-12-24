@@ -75,14 +75,20 @@ std::string luna_send(const std::string &uri, const std::string &json_body, int 
         if (ready <= 0) break;
         const ssize_t n = read(pipefd[0], buf, sizeof(buf));
         if (n > 0) out.append(buf, static_cast<size_t>(n));
+        else if (n < 0 && errno == EINTR) continue;
         else done = true;
     }
     close(pipefd[0]);
     int status = 0;
-    pid_t waited = waitpid(child, &status, WNOHANG);
-    while (!done && waited == 0 && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const auto reap_deadline =
+        std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(250));
+    pid_t waited = 0;
+    for (;;) {
         waited = waitpid(child, &status, WNOHANG);
+        if (waited == child) break;
+        if (waited < 0 && errno != EINTR) break;
+        if (std::chrono::steady_clock::now() >= reap_deadline) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     if (waited == 0) {
         kill(child, SIGKILL);

@@ -149,6 +149,7 @@ void App::start_manual_update_check() {
 void App::poll_browser_launch() {
     if (!browser_result_pending_.exchange(false, std::memory_order_acq_rel)) return;
     if (browser_thread_.joinable()) browser_thread_.join();
+    browser_running_.store(false, std::memory_order_release);
     std::lock_guard<std::mutex> lock(m_);
     if (update_dialog_ != screens::update_dialog::kAvailable) return;
     if (browser_result_) {
@@ -235,7 +236,6 @@ void App::activate_update_dialog_locked(std::unique_lock<std::mutex> &lock) {
         browser_result_pending_.store(false, std::memory_order_release);
         browser_thread_ = std::thread([this, url] {
             browser_result_ = webos::open_browser_url(url);
-            browser_running_.store(false, std::memory_order_release);
             browser_result_pending_.store(true, std::memory_order_release);
             wake_ui();
         });

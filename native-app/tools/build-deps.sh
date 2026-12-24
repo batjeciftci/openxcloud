@@ -50,6 +50,8 @@ cmake -S opus -B opus/build-webos -G Ninja -DCMAKE_TOOLCHAIN_FILE="$toolchain" -
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_INSTALL_PREFIX="$tp/install-webos"
 cmake --build opus/build-webos >/dev/null
 cmake --install opus/build-webos >/dev/null
+mkdir -p "$tp/install-webos"
+printf '%s\n' "-O2 -DNDEBUG" > "$tp/install-webos/.xc-deps-flags"
 fi
 
 echo "Done."

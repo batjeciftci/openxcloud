@@ -2352,20 +2352,25 @@ static void test_v2_ack_silence_retries_and_edges() {
     CHECK(!transport.modern_pending_unacked());
     CHECK_EQ(transport.next_wake_us(paced_release_at + 235000), InputTransport::kNoDeadline);
 
-    // A known ack RTT does not stretch retry intervals: every lost frame still retries at 16 ms.
+    // A known ack RTT does not stretch retry intervals: every lost frame still retries at 16 ms,
+    // and a later ack stall is bounded so the idle controller cannot retransmit forever.
     const int64_t adaptive_at = release_at + 300000;
     pads[0] = pad_with_buttons(GamepadButton::kB);
     transport.set_input(pads, 1, adaptive_at);
     transport.tick(adaptive_at);
     CHECK_EQ(rd32(fake.last(InputChannel::UnreliableInput), 14), 4u);
+    const uint64_t retransmits_before = transport.stats().retransmits;
     int64_t adaptive_last = adaptive_at;
-    for (int i = 0; i < 20; i++) {
+    for (uint8_t i = 0; i < InputTransport::kAckStallRepeatLimit; i++) {
         const int64_t due = transport.next_wake_us(adaptive_last);
         CHECK_EQ(due, adaptive_last + InputTransport::kRetransmitIntervalUs);
         adaptive_last = due;
         transport.tick(adaptive_last);
         CHECK_EQ(rd32(fake.last(InputChannel::UnreliableInput), 14), 4u);
     }
+    CHECK_EQ(transport.stats().retransmits,
+             retransmits_before + uint64_t(InputTransport::kAckStallRepeatLimit));
+    CHECK_EQ(transport.next_wake_us(adaptive_last), InputTransport::kNoDeadline);
     CHECK(transport.acknowledge(4u, adaptive_last + 1000));
     CHECK_EQ(transport.next_wake_us(adaptive_last + 1000), InputTransport::kNoDeadline);
 
@@ -2400,7 +2405,7 @@ static void test_v2_ack_silence_retries_and_edges() {
     CHECK_EQ(burst_frame[20 + 1], uint8_t(6));  // 3 Down press+release transitions
     CHECK_EQ(rd32(burst_frame, 48), uint32_t(0));
     uint32_t burst_retries = 0;
-    for (int i = 0; i < 10; i++) {
+    for (uint8_t i = 0; i < InputTransport::kAckStallRepeatLimit; i++) {
         const int64_t due = burst.next_wake_us(burst_t);
         CHECK_EQ(due, burst_t + InputTransport::kRetransmitIntervalUs);
         burst_t = due;
@@ -2408,7 +2413,8 @@ static void test_v2_ack_silence_retries_and_edges() {
         burst_retries++;
         CHECK_EQ(rd32(burst_fake.last(InputChannel::UnreliableInput), 14), 13u);
     }
-    CHECK_EQ(burst_retries, uint32_t(10));  // valid ack keeps standard retries
+    CHECK_EQ(burst_retries, uint32_t(InputTransport::kAckStallRepeatLimit));  // valid ack keeps bounded retries
+    CHECK_EQ(burst.next_wake_us(burst_t), InputTransport::kNoDeadline);
 
     // Legacy mode stays event-driven with no dwell, heartbeat or V2 retry state.
     InputTransportConfig legacy_cfg;

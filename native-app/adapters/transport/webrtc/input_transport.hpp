@@ -90,6 +90,7 @@ public:
     static constexpr int64_t kAnalogSendIntervalUs = 8000;
     static constexpr int64_t kEdgeDrainIntervalUs = 8000;
     static constexpr uint8_t kUnackedRepeatLimit = 3;
+    static constexpr uint8_t kAckStallRepeatLimit = 8;
     static constexpr int64_t kPhysicalitySettleUs = 16000;   // idle settle after the last input change
     static constexpr int64_t kMetadataSettleUs = 8000;       // metadata must precede first report
     static constexpr int64_t kBackpressureRetryUs = 8000;    // queued send backlog retry/poll
@@ -192,6 +193,9 @@ private:
     void push_pending_frame(uint32_t frame_id);
     bool mark_pending_frame_sent(uint32_t frame_id, int64_t now_us);
     void build_modern_frame();
+    uint8_t repeat_limit() const {
+        return received_ack_ ? kAckStallRepeatLimit : kUnackedRepeatLimit;
+    }
 
     InputTransportConfig config_;
     InputSendFn send_;
