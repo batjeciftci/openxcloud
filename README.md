@@ -18,8 +18,9 @@ call it an app. OpenXCloud skips the browser. It is a pure C++17 webOS native cl
 SDL2 that speaks WebRTC directly through libdatachannel, decodes H.264 on the TV's hardware
 decoder through NDL/SS4S, plays Opus audio, and reads raw Linux evdev controllers. The entire
 0.4.0 IPK is **~4.1 MB** (under the 5 MB target), with no Chromium, Electron or
-JavaScript runtime anywhere in the binary. It runs on 2017 webOS 3.5 ARMv7 sets and modern
-webOS 11.x OLEDs from the same native codebase.
+JavaScript runtime anywhere in the binary. One native codebase targets legacy webOS 3.5-4.x
+ARMv7 sets (container-verified on 3.9.3; real-TV verification pending) alongside modern webOS
+5+ and 11.x OLEDs.
 
 > **Status:** 0.4.0 public preview. Verified on LG OLED65G45LW (webOS 11.2.0). Legacy webOS
 > 3.9.3 is container-verified in Beanjar (ndl-webos4, 720p30 target, diagnostics and live cloud
@@ -104,7 +105,7 @@ OpenXCloud is an independent, non-commercial project.
 | Package size | ~4.1 MB (0.4.0 IPK, under the 5 MB target) |
 | Telemetry | 0%: no backend, no analytics, no crash reporting |
 | Storage | App-private `conf/` for tokens, settings and the bounded Home startup snapshot |
-| Targets | webOS 3.5 to 11.x ARMv7 shipping; Samsung Tizen and Android TV planned on shared core |
+| Targets | LG webOS 5+/11.x verified, webOS 3.5-4.x legacy target (3.9.3 Beanjar-verified, real-TV pending); Samsung Tizen and Android TV planned on shared core |
 | Distribution | Stable and Preview Homebrew channels, installable side by side |
 
 ## Install in Two Minutes
