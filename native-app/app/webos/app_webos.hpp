@@ -248,6 +248,7 @@ private:
     void start_update_check(bool automatic);
     void start_manual_update_check();
     void poll_update_check();
+    void poll_browser_launch();
     void maybe_auto_update_check();
     void activate_update_dialog_locked(std::unique_lock<std::mutex> &lock);
     void settings_key(UiAction k);
@@ -369,7 +370,12 @@ private:
     std::string startup_refresh_cached_picture_url_;
     std::atomic<bool> job_finished_{true};
     std::atomic<bool> ui_dirty_{true};
+    std::atomic<bool> ui_wake_pending_{false};
     std::thread update_thread_;
+    std::thread browser_thread_;
+    std::atomic<bool> browser_running_{false};
+    std::atomic<bool> browser_result_pending_{false};
+    bool browser_result_ = false;
     std::atomic<bool> update_check_running_{false};
     std::atomic<bool> update_result_pending_{false};
     std::mutex update_mutex_;

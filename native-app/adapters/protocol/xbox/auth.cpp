@@ -142,7 +142,6 @@ bool Auth::has_refresh_token() const {
 }
 
 void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
-    std::lock_guard<std::recursive_mutex> lock(mutex_);
     auto r = http::post_form("https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode",
                              {{"client_id", client_id()}, {"scope", kScope}});
     if (!r.ok()) fail("Device code request", r);
@@ -163,14 +162,22 @@ void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
                                              {"device_code", dc.value("device_code", "")}});
         json tok = t.json_body();
         if (t.ok()) {
-            refresh_token_ = tok.value("refresh_token", "");
-            msa_access_ = tok.value("access_token", "");
-            msa_access_expires_ = msa_access_.empty() ? 0 : now() + tok.value("expires_in", 3600);
-            if (tok.contains("id_token")) id_claims_ = jwt_claims(tok.value("id_token", ""));
-            cloud_.clear();
-            save();  // keep the sign-in even if a later Xbox step fails
-            fetch_cloud(msa_access_);
-            save();
+            std::string access;
+            {
+                std::lock_guard<std::recursive_mutex> lock(mutex_);
+                refresh_token_ = tok.value("refresh_token", "");
+                msa_access_ = tok.value("access_token", "");
+                msa_access_expires_ = msa_access_.empty() ? 0 : now() + tok.value("expires_in", 3600);
+                if (tok.contains("id_token")) id_claims_ = jwt_claims(tok.value("id_token", ""));
+                cloud_.clear();
+                access = msa_access_;
+                save();  // keep the sign-in even if a later Xbox step fails
+            }
+            fetch_cloud(access);
+            {
+                std::lock_guard<std::recursive_mutex> lock(mutex_);
+                save();
+            }
             return;
         }
         std::string err = tok.is_object() ? tok.value("error", "") : "";

@@ -79,13 +79,10 @@ void log_stats(ports::TransportPort &transport, ports::MediaSinkPort &sink) {
     LOGD("stats", "audio: %llu samples decoded, %llu concealed, %llu decode errors, %llu feed errors",
          (unsigned long long) sink.audio_decoded(), (unsigned long long) sink.audio_concealed(),
          (unsigned long long) sink.audio_decode_errors(), (unsigned long long) sink.audio_feed_errors());
-    unsigned int ndl_remain = 0;
-    int ndl_rc = ndl_audio_buffered(&ndl_remain);
     auto range = sink.take_buffer_range();
-    LOGD("stats", "audio buffer now %.0f ms (rc=%d), range %.0f-%.0f ms over last 5 s; "
-                  "feed rate %.1f samples/s; dropped %.0f ms in total",
-         ndl_remain / 192.0, ndl_rc, range.first == ~0u ? 0 : range.first / 192.0, range.second / 192.0,
-         sink.audio_feed_rate(), sink.audio_dropped() / 48.0);
+    LOGD("stats", "audio buffer range %.0f-%.0f ms over last 5 s; feed rate %.1f samples/s; dropped %.0f ms in total",
+         range.first == ~0u ? 0 : range.first / 192.0, range.second / 192.0, sink.audio_feed_rate(),
+         sink.audio_dropped() / 48.0);
     LOGD("stats", "rtp: %llu packets, %llu missing, %llu recovered (%llu rtx), %llu lost, %llu nacks, "
                   "%llu keyframe requests; queue %u/%u/%u",
          (unsigned long long) s.recovery.packets, (unsigned long long) s.recovery.missing,

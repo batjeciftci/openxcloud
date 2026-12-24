@@ -146,6 +146,22 @@ void App::start_manual_update_check() {
     if (start_new) start_update_check(false);
 }
 
+void App::poll_browser_launch() {
+    if (!browser_result_pending_.exchange(false, std::memory_order_acq_rel)) return;
+    if (browser_thread_.joinable()) browser_thread_.join();
+    std::lock_guard<std::mutex> lock(m_);
+    if (update_dialog_ != screens::update_dialog::kAvailable) return;
+    if (browser_result_) {
+        close_update_dialog_locked();
+    } else {
+        update_dialog_ = screens::update_dialog::kBrowserError;
+        update_dialog_focus_ = 0;
+        update_latest_version_.clear();
+        update_dialog_url_.clear();
+    }
+    mark_ui_dirty();
+}
+
 void App::poll_update_check() {
     if (!update_result_pending_.load(std::memory_order_acquire)) return;
     application::UpdateCheckResult result;
@@ -212,19 +228,17 @@ void App::activate_update_dialog_locked(std::unique_lock<std::mutex> &lock) {
         return;
     }
     if (kind == screens::update_dialog::kAvailable) {
+        if (browser_running_.load(std::memory_order_acquire)) return;
         const std::string url = update_dialog_url_;
-        lock.unlock();
-        const bool opened = webos::open_browser_url(url);
-        lock.lock();
-        if (update_dialog_ != screens::update_dialog::kAvailable) return;
-        if (opened) {
-            close_update_dialog_locked();
-        } else {
-            update_dialog_ = screens::update_dialog::kBrowserError;
-            update_dialog_focus_ = 0;
-            update_latest_version_.clear();
-            update_dialog_url_.clear();
-        }
+        if (browser_thread_.joinable()) browser_thread_.join();
+        browser_running_.store(true, std::memory_order_release);
+        browser_result_pending_.store(false, std::memory_order_release);
+        browser_thread_ = std::thread([this, url] {
+            browser_result_ = webos::open_browser_url(url);
+            browser_running_.store(false, std::memory_order_release);
+            browser_result_pending_.store(true, std::memory_order_release);
+            wake_ui();
+        });
         return;
     }
     if (kind == screens::update_dialog::kNetworkError || kind == screens::update_dialog::kServerError) {

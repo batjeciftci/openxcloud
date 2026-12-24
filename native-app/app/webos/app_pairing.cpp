@@ -187,10 +187,8 @@ void App::job_pair_bt(const screens::PairDevice &d) {
         busy_detail_ = std::string(i18n::tr("Waiting for")) + " " + d.name + " " +
                        i18n::tr("to confirm\xE2\x80\xA6");
     }
-    std::string cmd = "/usr/bin/luna-send -n 8 -f -w 20000 luna://com.webos.service.bluetooth2/adapter/pair "
-                      "'{\"address\":\"" +
-                      d.address + "\",\"subscribe\":true}' 2>/dev/null";
-    std::string out = command_capture(cmd);
+    std::string out = luna_send("luna://com.webos.service.bluetooth2/adapter/pair",
+                                "{\"address\":\"" + d.address + "\",\"subscribe\":true}", 20000);
     LOGD("pair", "pair response: %s", out.substr(0, 300).c_str());
     bool ok = out.find("endPairing") != std::string::npos && contains_true(out);
     if (!ok) throw std::runtime_error("The controller did not finish pairing. Make sure it is in pairing mode and try again.");
