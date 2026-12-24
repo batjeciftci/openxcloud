@@ -1,7 +1,5 @@
 // Pure main-loop wait policy. Active gameplay with the shell closed sleeps until an input or
-// session event; visible shell overlays only wake for their real deadlines. Shell input keeps
-// a bounded wake interval when a physical controller is present so a delayed SDL wake cannot
-// stall menu navigation.
+// session event; visible shell overlays only wake for their real deadlines.
 #pragma once
 
 #include <algorithm>
@@ -13,9 +11,6 @@ constexpr int kFrameWaitDormantMs = 3600000;  // event-driven backstop (gameplay
 constexpr int kFrameWaitStreamMs = 250;       // visible idle-warning countdown refresh over a stream
 constexpr int kFrameWaitAnimatedMs = 16;      // spinner/countdown cadence
 constexpr int kFrameWaitIdleMs = 100;         // static shell screen housekeeping
-// Physical controller UI actions are queued off-thread. Cap the wait while shell input is
-// captured so a delayed SDL/user-event wake cannot add tens of milliseconds to every press.
-constexpr int kFrameWaitControllerWakeMs = 8;
 
 struct FrameWaitInputs {
     bool backgrounded = false;
@@ -82,8 +77,6 @@ inline int frame_wait_ms(const FrameWaitInputs &in) {
         // overlay deadline asks for a redraw.
         wait = in.animating ? kFrameWaitAnimatedMs : kFrameWaitIdleMs;
     }
-    if (in.controller_present && (!in.streaming || in.stream_menu_open))
-        wait = std::min(wait, kFrameWaitControllerWakeMs);
     auto clamp_deadline = [&](int64_t remaining_ms) {
         if (remaining_ms < 0) return;
         const int64_t deadline = std::max<int64_t>(1, remaining_ms);

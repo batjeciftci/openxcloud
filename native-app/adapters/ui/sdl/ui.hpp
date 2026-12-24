@@ -89,6 +89,7 @@ public:
     int text_raw(const std::string &s, int x, int y, int size, Color c, Weight w = Weight::Regular,
                  Align align = Align::Left, int tracking = 0);
     int measure_raw(const std::string &s, int size, Weight w = Weight::Regular, int tracking = 0);
+    int measure_raw_uncached(const std::string &s, int size, Weight w = Weight::Regular, int tracking = 0);
     // Rendered logical pixel height of a single line at `size` (includes 720p/4K raster density).
     int line_height(int size, Weight w = Weight::Regular);
 
@@ -138,7 +139,6 @@ private:
     static constexpr size_t kRoundedMaskMax = 64;
     static constexpr size_t kRoundedMaskMaxBytes = 2u * 1024u * 1024u;
     static constexpr size_t kLayerMaxBytes = 12u * 1024u * 1024u;
-    static constexpr size_t kTextPrewarmMaxChars = 48;
 
     struct Cached {
         SDL_Texture *tex = nullptr;
@@ -206,6 +206,7 @@ private:
     std::unordered_map<std::string, Cached> cache_;
     BoundedLru<std::string> text_lru_{kTextCacheMax, kTextCacheMaxBytes};
     std::unordered_map<std::string, int> measure_cache_;
+    BoundedLru<std::string> measure_lru_{8192, 8u * 1024u * 1024u};
     std::vector<HitRegion> hits_;
     int pointer_x_ = 0, pointer_y_ = 0;
     bool pointer_active_ = false;

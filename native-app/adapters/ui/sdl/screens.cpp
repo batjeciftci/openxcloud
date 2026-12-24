@@ -35,13 +35,26 @@ const char *app_version() { return XC_APP_VERSION; }
 
 std::string ellipsize(Ui &ui, std::string text, int size, Weight w, int max_w) {
     const std::string ell = "\xE2\x80\xA6";
-    if (ui.measure(text, size, w) <= max_w) return text;
-    while (!text.empty()) {
-        application::trim_last_utf8_codepoint(text);
-        std::string cand = text + ell;
-        if (ui.measure(cand, size, w) <= max_w) return cand;
+    if (ui.measure_raw_uncached(text, size, w) <= max_w) return text;
+    std::vector<size_t> boundaries{0};
+    for (size_t p = 0; p < text.size();) {
+        p += application::utf8_first_codepoint_size(text, p);
+        boundaries.push_back(p);
     }
-    return ell;
+    size_t lo = 0, hi = boundaries.size() - 1;
+    size_t best = 0;
+    while (lo <= hi) {
+        const size_t mid = lo + (hi - lo) / 2;
+        const std::string candidate = text.substr(0, boundaries[mid]) + ell;
+        if (ui.measure_raw_uncached(candidate, size, w) <= max_w) {
+            best = mid;
+            lo = mid + 1;
+        } else {
+            if (mid == 0) break;
+            hi = mid - 1;
+        }
+    }
+    return text.substr(0, boundaries[best]) + ell;
 }
 
 int fit_text(Ui &ui, const std::string &s, int x, int y, int size, int min_size, int max_w, Color c, Weight w,
@@ -61,6 +74,23 @@ int fit_text(Ui &ui, const std::string &s, int x, int y, int size, int min_size,
     return ui.text(s, x, y, lo, c, w, a);
 }
 
+int fit_text_raw(Ui &ui, const std::string &s, int x, int y, int size, int min_size, int max_w, Color c,
+                 Weight w, Align a) {
+    if (max_w <= 0 || s.empty()) return 0;
+    if (ui.measure_raw(s, size, w) <= max_w) return ui.text_raw(s, x, y, size, c, w, a);
+    if (ui.measure_raw(s, min_size, w) > max_w) {
+        const std::string cut = ellipsize(ui, s, min_size, w, max_w);
+        return ui.text_raw(cut, x, y, min_size, c, w, a);
+    }
+    int lo = min_size, hi = size;
+    while (lo < hi) {
+        const int mid = (lo + hi + 1) / 2;
+        if (ui.measure_raw(s, mid, w) <= max_w) lo = mid;
+        else hi = mid - 1;
+    }
+    return ui.text_raw(s, x, y, lo, c, w, a);
+}
+
 int vcenter(Ui &ui, int y, int h, int size, Weight w) {
     return y + (h - ui.line_height(size, w)) / 2;
 }
@@ -70,7 +100,7 @@ int draw_wrapped(Ui &ui, const std::string &text, int x, int y, int size, int ma
     if (text.empty() || max_lines <= 0 || max_w <= 0) return y;
     bool truncated = false;
     auto lines = application::wrap_text_lines(
-        text, max_w, [&](const std::string &cand) { return ui.measure_raw(cand, size, w); }, max_lines,
+        text, max_w, [&](const std::string &cand) { return ui.measure_raw_uncached(cand, size, w); }, max_lines,
         &truncated);
     if (truncated && !lines.empty()) lines.back() = ellipsize(ui, lines.back() + " \xE2\x80\xA6", size, w, max_w);
     const int lh = ui.line_height(size, w);
@@ -106,7 +136,7 @@ std::string wrap_key(Ui &ui, const std::string &text, int size, int max_w, Weigh
 WrappedLines wrap_lines(Ui &ui, const std::string &text, int size, int max_w, Weight w) {
     auto make_lines = [&]() {
         return std::make_shared<const std::vector<std::string>>(application::wrap_text_lines(
-            text, max_w, [&](const std::string &cand) { return ui.measure_raw(cand, size, w); }));
+            text, max_w, [&](const std::string &cand) { return ui.measure_raw_uncached(cand, size, w); }));
     };
     if (text.size() > WrappedLineCache::kMaxInputTextBytes) return make_lines();
     std::string key = wrap_key(ui, text, size, max_w, w);

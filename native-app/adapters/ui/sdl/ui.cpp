@@ -1210,15 +1210,6 @@ Ui::Cached &Ui::render(const std::string &s, int logical_size, Weight w, int tra
         return it->second;
     }
     Cached &slot = store_text(s, size, w, tracking_px, key);
-    // Prewarm the Bold counterpart of short labels while drawing the unfocused state so focus
-    // moves do not rasterise glyphs mid-navigation.
-    if (slot.tex && w != Weight::Bold && s.size() <= kTextPrewarmMaxChars) {
-        std::string bold_key = text_key(size, Weight::Bold, tracking_px, s);
-        if (!cache_.count(bold_key)) (void)store_text(s, size, Weight::Bold, tracking_px, bold_key);
-        auto it = cache_.find(key);
-        if (it == cache_.end()) return store_text(s, size, w, tracking_px, key);
-        return it->second;
-    }
     return slot;
 }
 
@@ -1239,11 +1230,24 @@ int Ui::measure_raw(const std::string &s, int size, Weight w, int tracking) {
     int ps = text_px(size);
     int tracking_px = static_cast<int>(std::lround(tracking * sc));
     std::string key = text_key(ps, w, tracking_px, s);
-    if (auto it = measure_cache_.find(key); it != measure_cache_.end()) return it->second;
-    int width = static_cast<int>(std::lround(font(w).layout(s, ps, true, tracking_px).w / sc));
-    if (measure_cache_.size() > 8192) measure_cache_.clear();
+    if (auto it = measure_cache_.find(key); it != measure_cache_.end()) {
+        measure_lru_.touch(key);
+        return it->second;
+    }
+    const int width = measure_raw_uncached(s, size, w, tracking);
+    std::vector<std::string> evicted;
+    const size_t bytes = key.capacity() * 2 + sizeof(int);
+    if (!measure_lru_.put(key, bytes, evicted)) return width;
+    for (const auto &old_key : evicted) measure_cache_.erase(old_key);
     measure_cache_.emplace(std::move(key), width);
     return width;
+}
+
+int Ui::measure_raw_uncached(const std::string &s, int size, Weight w, int tracking) {
+    const float sc = k();
+    const int ps = text_px(size);
+    const int tracking_px = static_cast<int>(std::lround(tracking * sc));
+    return static_cast<int>(std::lround(font(w).layout(s, ps, true, tracking_px).w / sc));
 }
 
 int Ui::text(const std::string &s, int x, int y, int size, Color c, Weight w, Align align, int tracking) {
