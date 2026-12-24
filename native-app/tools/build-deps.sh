@@ -10,7 +10,7 @@ cd "$repo/third_party"
 tp=$(pwd)
 tc_root=${WEBOS_TOOLCHAIN:-$HOME/toolchains/arm-webos-linux-gnueabi_sdk-buildroot}
 # Prefer the repo's corrected toolchain file (explicit --sysroot; the Buildroot wrapper is broken on
-# macOS arm64). Also avoid -O3: GCC 12 targeting ARM hangs in plihandler.cpp with -O3 (use -O1).
+# macOS arm64). GCC 12 targeting ARM hangs in plihandler.cpp with -O3, so use -O2.
 if [[ -f "$repo/cmake/webos-toolchain.cmake" ]]; then
     toolchain="$repo/cmake/webos-toolchain.cmake"
 else
@@ -18,7 +18,7 @@ else
 fi
 
 ldc_flags=(-DBUILD_SHARED_LIBS=OFF -DNO_WEBSOCKET=ON -DNO_EXAMPLES=ON -DNO_TESTS=ON
-    -DCMAKE_C_FLAGS_RELEASE="-O1 -DNDEBUG" -DCMAKE_CXX_FLAGS_RELEASE="-O1 -DNDEBUG"
+    -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG"
     -DWEBOS_TOOLCHAIN="$tc_root")
 
 only=${1:-all}
@@ -45,7 +45,7 @@ cmake --install libdatachannel/build-webos >/dev/null
 
 echo "== libopus (webOS, static)"
 cmake -S opus -B opus/build-webos -G Ninja -DCMAKE_TOOLCHAIN_FILE="$toolchain" -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_C_FLAGS_RELEASE="-O1 -DNDEBUG" -DWEBOS_TOOLCHAIN="$tc_root" \
+    -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" -DWEBOS_TOOLCHAIN="$tc_root" \
     -DBUILD_SHARED_LIBS=OFF -DOPUS_BUILD_TESTING=OFF -DOPUS_BUILD_PROGRAMS=OFF \
     -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DCMAKE_INSTALL_PREFIX="$tp/install-webos"
 cmake --build opus/build-webos >/dev/null
