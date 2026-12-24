@@ -211,13 +211,14 @@ public:
     bool audio_packet(const std::byte *data, size_t size, uint32_t rtp_ts,
                       uint64_t feed_epoch) override {
         if (!feed_epoch_current(feed_epoch)) return false;
-        {
-            // Decoder reset/open share the hardware lock with video feed/SetArea/open/close, but
-            // Opus decode itself runs outside it; each NDL buffer query/feed is serialized.
+        if (background_.load(std::memory_order_acquire)) return false;
+        if (audio_failed_.load(std::memory_order_acquire)) return true;
+        if (audio_reset_pending_.load(std::memory_order_acquire) ||
+            !audio_opened_.load(std::memory_order_acquire)) {
             std::lock_guard<std::mutex> hardware_lock(hardware_mutex_);
-            if (audio_reset_pending_.exchange(false)) audio_.reset();
-            if (background_.load()) return false;
-            if (audio_failed_.load()) return true;
+            if (audio_reset_pending_.exchange(false, std::memory_order_acq_rel)) audio_.reset();
+            if (background_.load(std::memory_order_acquire)) return false;
+            if (audio_failed_.load(std::memory_order_acquire)) return true;
             if (!open_audio_if_needed_locked()) return true;
         }
         bool accepted = true;

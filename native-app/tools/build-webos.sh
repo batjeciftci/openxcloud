@@ -132,7 +132,9 @@ if [[ -f "$build/build.ninja" && -f "$build/CMakeCache.txt" &&
     echo "== Reusing configured build ($build)"
 else
     cmake -S . -B "$build" -G Ninja \
-        -DCMAKE_BUILD_TYPE=MinSizeRel \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" \
+        -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" \
         -DCMAKE_TOOLCHAIN_FILE="$here/cmake/webos-toolchain.cmake" \
         -DWEBOS_TOOLCHAIN="$tc" \
         -DXC_APP_VERSION="$version" \

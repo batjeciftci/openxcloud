@@ -271,7 +271,8 @@ private:
     std::string ice_ufrag_;
     bool ice_trickle_enabled_ = false;
     int ice_late_attempts_ = 0;
-    int64_t ice_retry_after_ms_ = 0;
+    std::atomic<int64_t> ice_retry_after_ms_{0};
+    std::atomic<bool> ice_candidate_seen_{false};
     std::atomic<bool> ice_late_pending_{false};
     std::atomic<bool> recovery_wake_pending_{false};
     std::atomic<uint64_t> delivered_resolution_{0};  // width << 32 | height, 0 = unknown
