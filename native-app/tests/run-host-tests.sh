@@ -18,6 +18,7 @@ compile model -I . -I core \
     tests/test_xbox_protocol.cpp \
     core/application/catalog_use_case.cpp \
     adapters/protocol/xbox/artwork_client.cpp \
+    adapters/protocol/xbox/social_client.cpp \
     adapters/protocol/xbox/xbox_protocol.cpp \
     adapters/protocol/xbox/xbox_session_wire.cpp \
     adapters/protocol/xbox/xbox_input_codec.cpp \

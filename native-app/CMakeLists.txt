@@ -123,6 +123,7 @@ add_library(xc_shared STATIC
     adapters/protocol/xbox/auth.cpp
     adapters/protocol/xbox/catalog.cpp
     ${XC_HTTP_SOURCE}
+    adapters/protocol/xbox/social_client.cpp
     adapters/protocol/xbox/xbox_protocol.cpp
     adapters/protocol/xbox/xbox_session_wire.cpp
     adapters/protocol/xbox/xbox_input_codec.cpp

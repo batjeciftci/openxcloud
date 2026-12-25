@@ -5,7 +5,9 @@
 #include <string>
 #include <vector>
 
+#include "adapters/fake/fake_ports.hpp"
 #include "adapters/protocol/xbox/artwork_client.hpp"
+#include "adapters/protocol/xbox/social_client.hpp"
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "webos/adapters/evdev/gamepad_discovery.hpp"
 #include "core/application/catalog_use_case.hpp"
@@ -607,6 +609,10 @@ static void test_iso8601_and_mru_timestamps() {
     CHECK_EQ(parse_iso8601_utc_epoch("2024-02-29T12:30:45.9876543Z"), int64_t{1709209845});
     CHECK_EQ(parse_iso8601_utc_epoch("2024-02-29T14:30:45+02:00"), int64_t{1709209845});
     CHECK_EQ(parse_iso8601_utc_epoch("2024-02-29T07:00:45-05:30"), int64_t{1709209845});
+    CHECK_EQ(parse_iso8601_utc_epoch("2024-02-29T14:30:45+0200"), int64_t{1709209845});
+    CHECK_EQ(parse_iso8601_utc_epoch("2024-02-29T12:30:45+00"), int64_t{1709209845});
+    CHECK_EQ(parse_iso8601_utc_epoch("2024-02-29T14:30:45+02"), int64_t{1709209845});
+    CHECK_EQ(parse_iso8601_utc_epoch("2024-02-29T07:30:45-05"), int64_t{1709209845});
     CHECK_EQ(parse_iso8601_utc_epoch("2024-02-29T12:30:45"), int64_t{1709209845});
 
     // Invalid dates, non-leap Feb 29, truncated/garbage strings, bad TZ offsets -> 0.
@@ -618,6 +624,10 @@ static void test_iso8601_and_mru_timestamps() {
     CHECK_EQ(parse_iso8601_utc_epoch("2024-01-01T25:00:00Z"), int64_t{0});
     CHECK_EQ(parse_iso8601_utc_epoch("2024-01-01T00:00:00.Z"), int64_t{0});
     CHECK_EQ(parse_iso8601_utc_epoch("2024-01-01T00:00:00+25:00"), int64_t{0});
+    CHECK_EQ(parse_iso8601_utc_epoch("2024-01-01T00:00:00+25"), int64_t{0});
+    CHECK_EQ(parse_iso8601_utc_epoch("2024-01-01T00:00:00+02:"), int64_t{0});
+    CHECK_EQ(parse_iso8601_utc_epoch("2024-01-01T00:00:00+2"), int64_t{0});
+    CHECK_EQ(parse_iso8601_utc_epoch("2024-01-01T00:00:00+02x"), int64_t{0});
     CHECK_EQ(parse_iso8601_utc_epoch("2024-01-01T00:00:00Ztrailing"), int64_t{0});
     CHECK_EQ(parse_iso8601_utc_epoch("1969-12-31T23:59:59Z"), int64_t{0});
 
@@ -1190,6 +1200,252 @@ static void test_xbox_auth_failure_classification() {
     CHECK(!is_cloud_offering_denied(0, "SSL connect error"));
 }
 
+static void test_display_catalog_non_string_fields() {
+    fake::HttpPort http;
+    http.response.status = 200;
+    http.response.body =
+        json{{"Products",
+              json::array({
+                  json{{"ProductId", 12345},
+                       {"LocalizedProperties",
+                        json::array({json{{"ProductTitle", 999},
+                                          {"Images", json::array({json{{"ImagePurpose", "BoxArt"},
+                                                                       {"Uri", "//img.example/skip.jpg"}}})}}})}},
+                  json{{"ProductId", "P_BAD_TYPES"},
+                       {"LocalizedProperties",
+                        json::array({json{{"ProductTitle", nullptr},
+                                          {"ShortTitle", 42},
+                                          {"Images",
+                                           json::array({json{{"ImagePurpose", 7}, {"Uri", "//img.example/n.jpg"}},
+                                                        json{{"ImagePurpose", nullptr}, {"Uri", nullptr}},
+                                                        json{{"ImagePurpose", "BoxArt"}, {"Uri", 123}},
+                                                        json{{"ImagePurpose", "BoxArt"},
+                                                             {"Uri", "//img.example/ok.jpg"}}})}}})}},
+              })}}
+            .dump();
+    XboxArtworkClient client(http);
+    auto result = client.fetch_meta({"P_BAD_TYPES"});
+    CHECK(result.ok());
+    if (!result.ok()) return;
+    CHECK_EQ(result->size(), 1u);
+    CHECK_EQ((*result)[0].id, std::string("P_BAD_TYPES"));
+    CHECK((*result)[0].name.empty());
+    CHECK_EQ((*result)[0].tile_url, std::string("https://img.example/ok.jpg?w=360&h=540&format=jpg&q=85"));
+}
+
+static void test_social_achievements_parser() {
+    json body = {
+        {"titles",
+         json::array({
+             json{{"titleId", "1001"},
+                  {"name", "Halo Infinite"},
+                  {"achievement",
+                   {{"currentAchievements", 40},
+                    {"totalAchievements", 100},
+                    {"currentGamerscore", 450},
+                    {"totalGamerscore", 1000},
+                    {"progressPercentage", 45}}},
+                  {"titleHistory", {{"lastTimePlayed", "2024-02-29T12:30:45Z"}}}},
+             json{{"titleId", "1002"},
+                  {"name", "Computed Ratio"},
+                  {"achievement",
+                   {{"currentAchievements", 3},
+                    {"totalAchievements", 10},
+                    {"currentGamerscore", 120},
+                    {"totalGamerscore", 1000}}}},
+             json{{"titleId", "1003"},
+                  {"achievement",
+                   {{"currentAchievements", 0},
+                    {"totalAchievements", 0},
+                    {"currentGamerscore", 0},
+                    {"totalGamerscore", 0}}}},
+             json{{"titleId", "1004"},
+                  {"name", "Clamped Bad Types"},
+                  {"achievement",
+                   {{"currentAchievements", 120},
+                    {"totalAchievements", 50},
+                    {"currentGamerscore", -15},
+                    {"totalGamerscore", "not-a-number"},
+                    {"progressPercentage", 180}}},
+                  {"titleHistory", {{"lastTimePlayed", 12345}}}},
+             json{{"titleId", "1005"},
+                  {"name", "Negative Pct"},
+                  {"achievement",
+                   {{"currentAchievements", -2},
+                    {"totalAchievements", 10},
+                    {"progressPercentage", -10}}}},
+             json{{"name", "Missing titleId"}},
+             42,
+             json{{"titleId", "1006"}, {"name", "Beyond Cap"}},
+         })}};
+
+    auto items = parse_achievements_response(body, 5);
+    CHECK_EQ(items.size(), 5u);
+    CHECK_EQ(items[0].title_id, std::string("1001"));
+    CHECK_EQ(items[0].title_name, std::string("Halo Infinite"));
+    CHECK_EQ(items[0].unlocked, 40);
+    CHECK_EQ(items[0].total, 100);
+    CHECK_EQ(items[0].current_score, 450);
+    CHECK_EQ(items[0].max_score, 1000);
+    CHECK_EQ(items[0].progress_pct, 45);
+    CHECK_EQ(items[0].last_played_epoch, int64_t{1709209845});
+
+    CHECK_EQ(items[1].title_id, std::string("1002"));
+    CHECK_EQ(items[1].progress_pct, 30);
+    CHECK_EQ(items[1].last_played_epoch, int64_t{0});
+
+    CHECK_EQ(items[2].title_id, std::string("1003"));
+    CHECK_EQ(items[2].title_name, std::string("1003"));
+    CHECK_EQ(items[2].progress_pct, 0);
+
+    CHECK_EQ(items[3].title_id, std::string("1004"));
+    CHECK_EQ(items[3].unlocked, 50);
+    CHECK_EQ(items[3].total, 50);
+    CHECK_EQ(items[3].current_score, 0);
+    CHECK_EQ(items[3].max_score, 0);
+    CHECK_EQ(items[3].progress_pct, 100);
+    CHECK_EQ(items[3].last_played_epoch, int64_t{0});
+
+    CHECK_EQ(items[4].title_id, std::string("1005"));
+    CHECK_EQ(items[4].unlocked, 0);
+    CHECK_EQ(items[4].progress_pct, 0);
+
+    CHECK(parse_achievements_response(body, 0).empty());
+    CHECK(parse_achievements_response(body, -1).empty());
+    CHECK(parse_achievements_response(json::object(), 10).empty());
+    CHECK(parse_achievements_response(nullptr, 10).empty());
+}
+
+static void test_social_friends_parser() {
+    json body = {
+        {"people",
+         json::array({
+             json{{"xuid", "1"},
+                  {"gamertag", "OfflineGuy"},
+                  {"displayName", "Off Line"},
+                  {"presenceState", "Offline"},
+                  {"presenceText", "Last seen 2h ago"}},
+             json{{"xuid", "2"},
+                  {"modernGamertag", "OnlineNoGame"},
+                  {"modernGamertagSuffix", "777"},
+                  {"displayPicRaw", "https://img.example/2.png"},
+                  {"presenceState", "Online"},
+                  {"presenceText", "Home"}},
+             json{{"xuid", "3"},
+                  {"gamertag", "OldFallback"},
+                  {"modernGamertag", ""},
+                  {"presenceState", "Online"},
+                  {"presenceDetails",
+                   json::array({json{{"IsGame", true},
+                                     {"IsPrimary", false},
+                                     {"State", "Offline"},
+                                     {"TitleName", "Ignored Offline Game"}},
+                                json{{"isGame", true},
+                                     {"isPrimary", true},
+                                     {"state", "Active"},
+                                     {"titleName", "Forza Horizon 5"},
+                                     {"richPresenceText", "Free Roam"}}})}},
+             json{{"xuid", "4"},
+                  {"gamertag", "SecondInGame"},
+                  {"presenceState", "Online"},
+                  {"presenceText", "Campaign"},
+                  {"presenceDetails",
+                   json::array({json{{"IsGame", true}, {"TitleName", "Halo Infinite"}}})}},
+             json{{"gamertag", "NoXuid"}},
+             "malformed",
+             json{{"xuid", "5"}, {"gamertag", "SecondOnline"}, {"presenceState", "Online"}},
+         })}};
+
+    auto friends = parse_friends_response(body, 4);
+    CHECK_EQ(friends.size(), 4u);
+    // Online + in-game first (preserving relative order).
+    CHECK_EQ(friends[0].id, std::string("3"));
+    CHECK(friends[0].online);
+    CHECK(friends[0].in_game);
+    CHECK_EQ(friends[0].gamertag, std::string("OldFallback"));
+    CHECK_EQ(friends[0].display_name, std::string("OldFallback"));
+    CHECK_EQ(friends[0].current_title, std::string("Forza Horizon 5"));
+    CHECK_EQ(friends[0].presence_text, std::string("Free Roam"));
+
+    CHECK_EQ(friends[1].id, std::string("4"));
+    CHECK(friends[1].online);
+    CHECK(friends[1].in_game);
+    CHECK_EQ(friends[1].current_title, std::string("Halo Infinite"));
+    CHECK_EQ(friends[1].presence_text, std::string("Campaign"));
+
+    // Online (not in-game) next.
+    CHECK_EQ(friends[2].id, std::string("2"));
+    CHECK(friends[2].online);
+    CHECK(!friends[2].in_game);
+    CHECK_EQ(friends[2].gamertag, std::string("OnlineNoGame#777"));
+    CHECK_EQ(friends[2].display_name, std::string("OnlineNoGame#777"));
+    CHECK_EQ(friends[2].avatar_url, std::string("https://img.example/2.png"));
+
+    CHECK_EQ(friends[3].id, std::string("5"));
+    CHECK(friends[3].online);
+    CHECK(!friends[3].in_game);
+
+    // Offline only appears when cap allows.
+    auto all = parse_friends_response(body, 10);
+    CHECK_EQ(all.size(), 5u);
+    CHECK_EQ(all[4].id, std::string("1"));
+    CHECK(!all[4].online);
+    CHECK(!all[4].in_game);
+
+    CHECK(parse_friends_response(body, 0).empty());
+    CHECK(parse_friends_response(json::object(), 10).empty());
+}
+
+static void test_social_client_and_fake() {
+    fake::HttpPort http;
+    fake::AuthPort auth;
+
+    // Unauthenticated fails softly without touching HTTP.
+    XboxSocialClient no_auth(http, auth, []() -> Result<XblCredential> {
+        return XblCredential{"2535", "uhs-1", "tok-1"};
+    });
+    CHECK(!no_auth.fetch_recent_achievements().ok());
+    CHECK(!no_auth.fetch_friends().ok());
+    CHECK(http.requests.empty());
+
+    // Missing credential provider fails softly without touching HTTP.
+    auth.signed_in = true;
+    XboxSocialClient no_provider(http, auth);
+    CHECK(!no_provider.fetch_recent_achievements().ok());
+    CHECK(!no_provider.fetch_friends().ok());
+    CHECK(http.requests.empty());
+
+    // Valid credential sends XBL3.0 header and parses response.
+    XboxSocialClient client(http, auth, []() -> Result<XblCredential> {
+        return XblCredential{"2535", "uhs-1", "tok-1"};
+    });
+    http.response = {200,
+                     json{{"titles", json::array({json{{"titleId", "T1"}, {"name", "Game One"}}})}}.dump(),
+                     ""};
+    auto ach = client.fetch_recent_achievements(10);
+    CHECK(ach.ok());
+    CHECK_EQ(ach->size(), 1u);
+    CHECK_EQ(http.requests.size(), 1u);
+    CHECK(http.requests[0].url.find("titlehub.xboxlive.com/users/xuid(2535)/") != std::string::npos);
+    CHECK_EQ(http.requests[0].headers.at("Authorization"), std::string("XBL3.0 x=uhs-1;tok-1"));
+
+    // Invalid JSON or HTTP error fails softly.
+    http.response = {500, "boom", ""};
+    CHECK(!client.fetch_friends(10).ok());
+    http.response = {200, "{not-json", ""};
+    CHECK(!client.fetch_friends(10).ok());
+
+    // FakeSocialPort caps and error injection.
+    fake::FakeSocialPort fake_social;
+    fake_social.achievements.push_back({"A1", "Title A"});
+    fake_social.achievements.push_back({"A2", "Title B"});
+    auto capped = fake_social.fetch_recent_achievements(1);
+    CHECK(capped.ok());
+    CHECK_EQ(capped->size(), 1u);
+    fake_social.friends_error = DomainError{"offline", "social.offline"};
+    CHECK(!fake_social.fetch_friends().ok());
+}
+
 int main() {
     test_parse_titles();
     test_badges_filter_search();
@@ -1203,7 +1459,11 @@ int main() {
     test_restart_console_protocol();
     test_artwork_url_selection();
     test_display_catalog_rich_metadata_and_merge();
+    test_display_catalog_non_string_fields();
     test_iso8601_and_mru_timestamps();
+    test_social_achievements_parser();
+    test_social_friends_parser();
+    test_social_client_and_fake();
     test_input_rumble_decoding();
     test_sdp_bitrate_patch();
     test_rtx_ssrc_sdp_patch();

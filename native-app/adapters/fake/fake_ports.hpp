@@ -16,6 +16,7 @@
 #include "core/domain/player_profile.hpp"
 #include "core/domain/recently_played.hpp"
 #include "core/domain/session.hpp"
+#include "core/domain/social.hpp"
 #include "core/ports/artwork_port.hpp"
 #include "core/ports/auth_port.hpp"
 #include "core/ports/catalog_port.hpp"
@@ -26,6 +27,7 @@
 #include "core/ports/media_ports.hpp"
 #include "core/ports/session_port.hpp"
 #include "core/ports/signaling_port.hpp"
+#include "core/ports/social_port.hpp"
 #include "core/ports/storage_port.hpp"
 #include "core/ports/transport_port.hpp"
 #include "core/ports/window_port.hpp"
@@ -232,6 +234,37 @@ public:
     }
     Result<ImageBytes> fetch_image(const std::string &, const std::string &) override {
         return ImageBytes{"fake-image", true};
+    }
+};
+
+class FakeSocialPort : public xs::ports::SocialPort {
+public:
+    std::vector<AchievementSummary> achievements;
+    std::vector<FriendPresence> friends;
+    std::optional<DomainError> achievements_error;
+    std::optional<DomainError> friends_error;
+
+    Result<std::vector<AchievementSummary>> fetch_recent_achievements(int max_items = 25) override {
+        if (achievements_error) return Result<std::vector<AchievementSummary>>::failure(*achievements_error);
+        std::vector<AchievementSummary> out;
+        if (max_items <= 0) return out;
+        const size_t limit = static_cast<size_t>(max_items);
+        for (const auto &item : achievements) {
+            if (out.size() >= limit) break;
+            out.push_back(item);
+        }
+        return out;
+    }
+    Result<std::vector<FriendPresence>> fetch_friends(int max_items = 40) override {
+        if (friends_error) return Result<std::vector<FriendPresence>>::failure(*friends_error);
+        std::vector<FriendPresence> out;
+        if (max_items <= 0) return out;
+        const size_t limit = static_cast<size_t>(max_items);
+        for (const auto &item : friends) {
+            if (out.size() >= limit) break;
+            out.push_back(item);
+        }
+        return out;
     }
 };
 

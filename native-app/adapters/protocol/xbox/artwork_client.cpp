@@ -7,20 +7,22 @@
 #include <nlohmann/json.hpp>
 
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
+#include "adapters/protocol/xbox/xbox_wire_internal.hpp"
 #include "core/ports/log_port.hpp"
 
 namespace xs {
 namespace {
 
 using nlohmann::json;
+using xbox_detail::string_field;
 
 std::string pick_image(const json &images, std::initializer_list<const char *> purposes, int width, int height) {
     if (!images.is_array()) return "";
     for (const char *want : purposes) {
         for (const auto &image : images) {
             if (!image.is_object()) continue;
-            if (image.value("ImagePurpose", "") != want) continue;
-            std::string uri = image.value("Uri", "");
+            if (string_field(image, "ImagePurpose") != want) continue;
+            std::string uri = string_field(image, "Uri");
             if (uri.empty()) continue;
             if (uri.rfind("//", 0) == 0) uri = "https:" + uri;
             uri += "?w=" + std::to_string(width) + "&h=" + std::to_string(height) + "&format=jpg&q=85";
@@ -56,13 +58,13 @@ Result<std::vector<ports::ArtworkMeta>> XboxArtworkClient::fetch_meta(const std:
     for (const auto &product : body["Products"]) {
         if (!product.is_object()) continue;
         ports::ArtworkMeta meta;
-        meta.id = product.value("ProductId", "");
+        meta.id = string_field(product, "ProductId");
         if (meta.id.empty()) continue;
         if (product.contains("LocalizedProperties") && product["LocalizedProperties"].is_array() &&
             !product["LocalizedProperties"].empty() && product["LocalizedProperties"][0].is_object()) {
             const json &localized = product["LocalizedProperties"][0];
-            meta.name = localized.value("ProductTitle", "");
-            if (meta.name.empty()) meta.name = localized.value("ShortTitle", "");
+            meta.name = string_field(localized, "ProductTitle");
+            if (meta.name.empty()) meta.name = string_field(localized, "ShortTitle");
             if (localized.contains("Images")) {
                 meta.tile_url = pick_image(localized["Images"],
                                            {"BoxArt", "Poster", "FeaturePromotionalSquareArt"}, 360, 540);
