@@ -7,17 +7,10 @@
 </head>
 <body>
   <h1>OpenXCloud</h1>
-  <h2>What is new in 0.4.1</h2>
-  <h3>Changed</h3>
-  <ul>
-    <li>Controller input pacing rewrite: even-span DualSense stick axes are centered and trigger rest/flat mapping corrected, healthy evdev rediscovery no longer rescans continuously, analog reports coalesce while discrete edges stay ordered, and unacknowledged reports retry with a bounded count so idle controllers do not flood the input channel.</li>
-    <li>Low-latency media pipeline: RTP recovery uses fixed sequence-indexed rings with shorter adaptive NACK waits, tighter video/audio queue caps, a faster H.264 access-unit scan and an NDL audio fast path, and the webOS build compiles the app and ARMv7 third-party libraries (<code>libopus</code>, <code>libdatachannel</code>) at <code>-O2</code> instead of <code>-O1</code>/<code>MinSizeRel</code>.</li>
-    <li>Main-loop and UI performance: SDL wake events coalesce, idle shell screens no longer wake on a fixed controller timer, text measurement cache growth is bounded, Luna calls avoid shell interpolation, browser launch runs off the UI thread, auth device-code polling releases its lock during waits, and the Session log overlay skips translation lookup on raw lines.</li>
-  </ul>
+  <h2>What is new in 0.4.2</h2>
   <h3>Fixed</h3>
   <ul>
-    <li>Network setup no longer races the first ICE candidate wakeup against the SDP offer wait (which could stall negotiation for 6 seconds), and the input loop only clears backpressure retry scheduling when the active input channel is actually drained.</li>
-    <li>Bluetooth2 controller pairing reads multiple Luna subscription responses so <code>endPairing</code> is received, and child <code>luna-send</code> processes close their redirected descriptors cleanly.</li>
+    <li>Xbox sign-in no longer gets stuck on &quot;Couldn&#x27;t load your profile&quot;: accounts outside supported Xbox Cloud Gaming regions now sign in with Remote Play only, failed sign-in no longer saves a broken token file, startup errors explain the actual account or connection problem instead of a generic message, and the error screen offers Sign out to recover a saved session.</li>
   </ul>
   <h2>About OpenXCloud</h2>
   <p>OpenXCloud is an open-source, non-commercial native cloud gaming and Remote Play client for LG webOS TVs, written in C++17 with no Chromium or browser runtime. It uses hardware video and audio, raw gamepad input, configurable bitrate caps and a floating picture-in-picture window.</p>

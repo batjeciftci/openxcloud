@@ -8,6 +8,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-25
+
 ### Fixed
 
 - Xbox sign-in no longer gets stuck on "Couldn't load your profile": accounts outside supported
@@ -757,7 +759,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/batjeciftci/openxcloud/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/batjeciftci/openxcloud/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/batjeciftci/openxcloud/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/batjeciftci/openxcloud/compare/v0.3.0...v0.3.1
