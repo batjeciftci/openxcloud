@@ -18,15 +18,18 @@ No TV, network or toolchain is needed for host tests.
 
 ## Branches and pull requests
 
-We use Git Flow-lite:
+We use trunk-based development on `main`:
 
-- `preview` is the integration and tester branch. Open feature and issue-fix PRs against
-  `preview`; merges publish the Preview channel.
-- `main` is stable. Promote tested `preview` changes through a PR to `main`; merges run CI
-  only and do not publish Preview or a release.
-- Maintainers update `VERSION`, `appinfo.json`, changelog release headings and tags.
-  Feature and fix PRs do not bump versions; add user-visible changes to
-  [`CHANGELOG.md`](CHANGELOG.md) under `[Unreleased]`.
+- Open feature and issue-fix PRs against `main`. Merging app changes to `main` runs CI and
+  publishes the rolling OpenXCloud Preview channel (tag `preview`) for testers.
+- Docs-only changes (`*.md`, `docs/**`, `LICENSE`, `.github/pull_request_template.md`) skip
+  ARMv7 builds and preview publishing.
+- Releases are immutable `vX.Y.Z` tags on `main`, prepared by maintainers with
+  `native-app/tools/prepare-release.sh <X.Y.Z>`. Feature and fix PRs do not bump versions;
+  add user-visible changes to [`CHANGELOG.md`](CHANGELOG.md) under `[Unreleased]`.
+- Both Homebrew channel URLs stay fixed: Stable
+  `https://github.com/batjeciftci/openxcloud/releases/latest/download/apps.json` and Preview
+  `https://github.com/batjeciftci/openxcloud/releases/download/preview/apps.json`.
 - Keep PRs focused on one topic. Fill in the PR/MR template, link the issue where possible,
   and include before/after screenshots or video for UI changes.
 - State what you tested and on which TV model and webOS version. If it was not

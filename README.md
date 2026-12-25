@@ -17,12 +17,12 @@ Most TV streaming clients ship a browser engine to a television with a 1 GHz ARM
 call it an app. OpenXCloud skips the browser. It is a pure C++17 webOS native client built on
 SDL2 that speaks WebRTC directly through libdatachannel, decodes H.264 on the TV's hardware
 decoder through NDL/SS4S, plays Opus audio, and reads raw Linux evdev controllers. The entire
-0.4.1 IPK is **~4.5 MB** (under the 5 MB target), with no Chromium, Electron or
+IPK is **~4.5 MB** (under the 5 MB target), with no Chromium, Electron or
 JavaScript runtime anywhere in the binary. One native codebase targets legacy webOS 3.5-4.x
 ARMv7 sets (container-verified on 3.9.3; real-TV verification pending) alongside modern webOS
 5+ and 11.x OLEDs.
 
-> **Status:** 0.4.1 public preview. Verified on LG OLED65G45LW (webOS 11.2.0). Legacy webOS
+> **Status:** public preview. Verified on LG OLED65G45LW (webOS 11.2.0). Legacy webOS
 > 3.9.3 is container-verified in Beanjar (ndl-webos4, 720p30 target, diagnostics and live cloud
 > stream); real-TV verification for webOS 3.5-4.10.2 and the remaining 1.0.0 exit criteria are
 > still pending.
@@ -51,7 +51,7 @@ Captured on LG OLED65G45LW (webOS 11.2.0) with real catalog data and preview pla
 | **Remote Play**: cinematic close-up at the gas station | **Remote Play**: walking past the pumps |
 
 Captured on the Beanjar LG webOS 4.10.2 TV VM (55SM9000PUA) from a local clean
-release-branded OpenXCloud 0.4.3 capture build with live catalog and Remote Play data, preview
+release-branded OpenXCloud capture build with live catalog and Remote Play data, preview
 placeholder identity (`Alex Example`, `Player#1234`, `Living Room`) and a non-personal
 cartoon burger avatar. All six captures were audited for PII and show no preview watermark,
 ribbon, tokens, account data, private IPs, device addresses or session IDs. Grand Theft
@@ -102,7 +102,7 @@ OpenXCloud is an independent, non-commercial project.
 | Audio | Opus, software decoded off the UI and receive threads |
 | Transport | libdatachannel WebRTC for Xbox Cloud Gaming and Remote Play over xHome |
 | Input | Raw Linux evdev pads (DualSense, DS4, Xbox, Switch, third-party), TV and Magic Remote |
-| Package size | ~4.5 MB (0.4.1 IPK, under the 5 MB target) |
+| Package size | ~4.5 MB (under the 5 MB target) |
 | Telemetry | 0%: no backend, no analytics, no crash reporting |
 | Storage | App-private `conf/` for tokens, settings and the bounded Home startup snapshot |
 | Targets | LG webOS 5+/11.x verified, webOS 3.5-4.x legacy target (3.9.3 Beanjar-verified, real-TV pending); Samsung Tizen and Android TV planned on shared core |
@@ -118,7 +118,7 @@ Sign-in uses the device code shown on the TV at `microsoft.com/link`.
 | Channel | Installs | Custom Homebrew repo URL |
 |---|---|---|
 | Stable (`main`, `v*` releases) | OpenXCloud | `https://github.com/batjeciftci/openxcloud/releases/latest/download/apps.json` |
-| Preview (`preview` branch) | OpenXCloud Preview | `https://github.com/batjeciftci/openxcloud/releases/download/preview/apps.json` |
+| Preview (`main` app changes) | OpenXCloud Preview | `https://github.com/batjeciftci/openxcloud/releases/download/preview/apps.json` |
 
 1. Install webOS Homebrew Channel on the TV (Developer Mode, or a rooted legacy webOS TV).
    The IPK does not require root.
@@ -128,9 +128,10 @@ Sign-in uses the device code shown on the TV at `microsoft.com/link`.
 
 Both channels can be installed side by side. `OpenXCloud Preview` uses its own app id
 (`io.github.batjeciftci.openxcloud.preview`), ribbon assets, watermark and isolated
-settings/data. It updates when the `preview` branch publishes and never changes release
-version files or manifests. Use only the URLs above; the tracked `homebrew/apps.json` files
-are release build inputs, not a live preview manifest. See [docs/SEMVER.md](docs/SEMVER.md).
+settings/data. It updates when app changes merge to `main` (or a manual Preview publish is
+dispatched) and never changes release version files or manifests. Both Stable and Preview
+Homebrew URLs stay fixed. Use only the URLs above; the tracked `homebrew/apps.json` is a
+release build input, not a live preview manifest. See [docs/SEMVER.md](docs/SEMVER.md).
 
 ### Manual IPK
 
@@ -179,8 +180,10 @@ cmake -S . -B build/host -G Ninja && cmake --build build/host --target xcloud-na
 ./tools/dev-preview.sh --watch
 ```
 
-The project uses Git Flow-lite: feature and fix PRs target `preview`, tested changes promote
-to `main`, and `vX.Y.Z` tags on `main` trigger releases. See
+The project uses trunk-based development on `main`: feature and fix PRs target `main`,
+merging app changes runs CI and publishes the rolling Preview channel, docs-only changes skip
+ARMv7 builds and preview publishing, and `vX.Y.Z` tags on `main` trigger releases prepared
+with `native-app/tools/prepare-release.sh <X.Y.Z>`. See
 [native-app/README.md](native-app/README.md), [CONTRIBUTING.md](CONTRIBUTING.md),
 [docs/SEMVER.md](docs/SEMVER.md) and [docs/HEXAGONAL.md](docs/HEXAGONAL.md).
 

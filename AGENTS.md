@@ -1,4 +1,4 @@
-# AGENTS.md — OpenXCloud
+# AGENTS.md - OpenXCloud
 
 Instructions for AI coding agents and contributors working in this repository. If a
 tool-specific instruction file exists, this file is the source of truth.
@@ -179,14 +179,21 @@ device test unless you actually ran it.
 
 ## Versioning, releases and Homebrew
 
-- Branch model is Git Flow-lite: feature/fix PRs target `preview` (pushes publish the
-  Preview channel); tested changes are promoted `preview` -> `main`; `main` pushes run CI
-  only; releases are `vX.Y.Z` tags on `main`; merge `main` back into `preview` after
-  release bumps or hotfixes.
+- Branch model is trunk-based on `main`: feature and fix PRs target `main`. Merging app
+  changes to `main` runs CI and publishes the rolling OpenXCloud Preview channel (tag
+  `preview`); docs-only changes skip ARMv7 builds and preview publishing. Releases are
+  immutable `vX.Y.Z` tags on `main`, prepared with
+  `native-app/tools/prepare-release.sh <X.Y.Z>`.
 - `VERSION`, `native-app/webos/app/appinfo.json` version, git tags (`vX.Y.Z`), IPK filename
   and Homebrew manifest `version` must agree (see `docs/SEMVER.md`). Maintainers manage
   version bumps, tags and releases; feature PRs do not bump versions.
 - Update `CHANGELOG.md` under `[Unreleased]` for user-visible changes.
+- Homebrew assets live only in the repo-root `homebrew/` directory (`apps.json`, the single
+  release manifest, `full_description.html` and `preview_full_description.html`).
+  `native-app/dist/` is gitignored build output.
+- Both channels keep fixed Homebrew URLs: Stable
+  `https://github.com/batjeciftci/openxcloud/releases/latest/download/apps.json` and Preview
+  `https://github.com/batjeciftci/openxcloud/releases/download/preview/apps.json`.
 - `homebrew/apps.json` uses the webosbrew `HomebrewRepository` schema
   (`{"packages":[...]}` with inline `manifest`); `ipkUrl`, `ipkHash.sha256`, `ipkSize` and
   `installedSize` must match the exact published IPK bytes. Never publish a manifest that
@@ -195,9 +202,9 @@ device test unless you actually ran it.
   release without a major-version migration note. Settings/tokens live in `conf/`
   (`root:jailer`, mode `1770`, shipped in the IPK); never create that directory manually
   on a TV with `mkdir`.
-- `release.yml` creates a draft release; publish it before relying on its asset URL.
-  CI-built IPKs can have a different hash than a local IPK; regenerate the manifest from
-  the published IPK.
+- `release.yml` creates a draft release with notes extracted from `CHANGELOG.md`; publish it
+  before relying on its asset URL. CI-built IPKs can have a different hash than a local IPK;
+  regenerate the manifest from the published IPK.
 
 ## Known footguns
 

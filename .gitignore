@@ -24,6 +24,7 @@ desktop.ini
 /.ccache/
 
 # Build output and compiler caches
+/native-app/dist/
 /native-app/build/
 /cmake-build-*/
 CMakeFiles/

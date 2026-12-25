@@ -258,22 +258,23 @@ def stage_release_and_check(root, env, td):
 
 
 def check_full_description_assets():
-    html_path = NATIVE_APP / "homebrew" / "full_description.html"
+    assert not (NATIVE_APP / "homebrew").exists()
+    homebrew = NATIVE_APP.parent / "homebrew"
+    html_path = homebrew / "full_description.html"
     assert html_path.is_file()
     html = html_path.read_text(encoding="utf-8").strip()
     assert html
     assert "<html" in html.lower()
     assert "not affiliated with, endorsed by or sponsored by" in html.lower()
     assert "\u2014" not in html
-    root_copy = NATIVE_APP.parent / "homebrew" / "full_description.html"
-    assert root_copy.is_file()
-    assert root_copy.read_text(encoding="utf-8").strip() == html
-    preview_path = NATIVE_APP / "homebrew" / "preview_full_description.html"
+    preview_path = homebrew / "preview_full_description.html"
     assert preview_path.is_file()
     preview = preview_path.read_text(encoding="utf-8").strip()
     assert "<html" in preview.lower()
     assert "<title>OpenXCloud Preview</title>" in preview
     assert "Automated test channel" in preview
+    assert "preview branch" not in preview
+    assert "main" in preview
     assert "PREVIEW ribbon" in preview
     assert "native-app/tools/preview/icon_large.png" in preview
     assert "not affiliated with, endorsed by or sponsored by" in preview.lower()
@@ -324,6 +325,45 @@ def check_build_webos_preview(root, env, td):
     return preview_ipk
 
 
+def check_build_webos_release(root, env, td):
+    repo_homebrew = root.parent / "homebrew"
+    sentinel = repo_homebrew / "apps.json"
+    sentinel_before = sentinel.read_text(encoding="utf-8")
+    build_env = env.copy()
+    build_env["FAKE_CMAKE_LOG"] = str(Path(td) / "cmake-release.log")
+    result = subprocess.run(
+        [str(root / "tools" / "build-webos.sh"), VERSION],
+        env=build_env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
+    dist = root / "dist"
+    assert (dist / "apps.json").is_file()
+    assert (dist / f"{RELEASE_ID}.manifest.json").is_file()
+    assert (dist / "full_description.html").read_text(encoding="utf-8") == (
+        repo_homebrew / "full_description.html"
+    ).read_text(encoding="utf-8")
+    release_ipk = dist / f"{RELEASE_ID}_{VERSION}_arm.ipk"
+    assert release_ipk.is_file(), list(dist.iterdir())
+    apps = json.loads((dist / "apps.json").read_text(encoding="utf-8"))
+    manifest = json.loads((dist / f"{RELEASE_ID}.manifest.json").read_text(encoding="utf-8"))
+    package = apps["packages"][0]
+    inline = package["manifest"]
+    assert package["id"] == RELEASE_ID
+    assert inline["version"] == VERSION
+    assert inline["ipkUrl"] == (
+        f"https://github.com/batjeciftci/openxcloud/releases/download/v{VERSION}/{release_ipk.name}"
+    )
+    assert inline["ipkHash"]["sha256"] == hashlib.sha256(release_ipk.read_bytes()).hexdigest()
+    assert inline["ipkSize"] == release_ipk.stat().st_size
+    assert manifest["id"] == RELEASE_ID
+    assert manifest["version"] == VERSION
+    assert manifest["ipkUrl"] == release_ipk.name
+    assert sentinel.read_text(encoding="utf-8") == sentinel_before
+    return release_ipk
+
+
 def check_tv_install_id(root, env, td, ipk_path, expected_id):
     bin_dir = Path(td) / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -367,9 +407,10 @@ def main():
         shutil.copytree(NATIVE_APP / "webos", root / "webos")
         (td / "VERSION").write_text(VERSION + "\n", encoding="utf-8")
         html_path, preview_html_path = check_full_description_assets()
-        (root / "homebrew").mkdir()
-        shutil.copy2(html_path, root / "homebrew" / "full_description.html")
-        shutil.copy2(preview_html_path, root / "homebrew" / "preview_full_description.html")
+        (td / "homebrew").mkdir()
+        shutil.copy2(html_path, td / "homebrew" / "full_description.html")
+        shutil.copy2(preview_html_path, td / "homebrew" / "preview_full_description.html")
+        shutil.copy2(NATIVE_APP.parent / "homebrew" / "apps.json", td / "homebrew" / "apps.json")
         for name in ("icon.png", "icon_large.png", "logo.png", "splash.png"):
             shutil.copy2(TOOLS / "preview" / name, root / "tools" / "preview" / name)
         (root / "licenses").mkdir()
@@ -438,6 +479,7 @@ def main():
         preview_ipk = stage_preview_and_check(root, env, td)
         release_ipk = stage_release_and_check(root, env, td)
         preview_build_ipk = check_build_webos_preview(root, env, td)
+        check_build_webos_release(root, env, td)
         check_tv_install_id(root, env, td, preview_ipk, PREVIEW_ID)
         check_tv_install_id(root, env, td, release_ipk, RELEASE_ID)
         check_tv_install_id(root, env, td, preview_build_ipk, PREVIEW_ID)

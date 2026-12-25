@@ -1,6 +1,6 @@
-# Release workflow: tag vX.Y.Z on stable main -> cross-build IPK -> draft GitHub release.
-# Maintainer publishes the draft after verifying the IPK and ipkHash/ipkSize/ipkUrl in
-# homebrew/apps.json (see docs/SEMVER.md).
+# Release workflow: tag vX.Y.Z on main -> host tests -> cached cross-build -> draft GitHub
+# release with CHANGELOG release notes and verified Homebrew assets. Maintainer publishes the
+# draft after checking the IPK and manifest (see docs/SEMVER.md).
 name: Release
 
 on:
@@ -17,7 +17,24 @@ env:
   TOOLCHAIN_SHA256: 32816626e99fb34922a49d0c639f7c8a30356fffb222372d4823027f1382f640
 
 jobs:
+  host-tests:
+    name: Host tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: native-app
+    steps:
+      - uses: actions/checkout@v4
+      - name: Toolchain (host)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang cmake ninja-build
+      - name: Fetch third-party sources (host header deps)
+        run: tools/fetch-deps.sh
+      - name: Run host tests
+        run: CXX=clang++ tests/run-host-tests.sh
+
   ipk:
+    needs: host-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -25,32 +42,117 @@ jobs:
       - name: Version
         id: version
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then v="${GITHUB_REF#refs/tags/v}"; else v=0.0.0-dev; fi
-          file_version=$(cat VERSION 2>/dev/null || true)
-          if [[ "$GITHUB_REF" == refs/tags/v* && "$file_version" != "$v" ]]; then
-            echo "::error::VERSION ($file_version) does not match tag (v$v)"; exit 1
+          set -euo pipefail
+          file_version=$(cat VERSION)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            v="${GITHUB_REF#refs/tags/v}"
+            if [[ "$file_version" != "$v" ]]; then
+              echo "::error::VERSION ($file_version) does not match tag (v$v)"
+              exit 1
+            fi
+          else
+            v="$file_version"
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: Tools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build cmake python3
-      - name: webOS toolchain
+      - name: Cache webOS SDK
+        id: cache-sdk
+        uses: actions/cache@v4
+        with:
+          path: /tmp/webos-sdk
+          key: webos-sdk-${{ env.TOOLCHAIN_SHA256 }}
+      - name: Install webOS SDK
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
         run: |
-          mkdir -p "$RUNNER_TEMP/toolchain" && cd "$RUNNER_TEMP/toolchain"
+          set -euo pipefail
+          rm -rf /tmp/webos-sdk
+          mkdir -p /tmp/webos-sdk
+          cd /tmp/webos-sdk
           curl -sSLf -o sdk.tar.gz "$TOOLCHAIN_URL"
           echo "$TOOLCHAIN_SHA256  sdk.tar.gz" | sha256sum -c -
           tar xzf sdk.tar.gz && rm sdk.tar.gz
           arm-webos-linux-gnueabi_sdk-buildroot/relocate-sdk.sh
-          echo "WEBOS_TOOLCHAIN=$PWD/arm-webos-linux-gnueabi_sdk-buildroot" >> "$GITHUB_ENV"
-      - name: Dependencies
+          test -f arm-webos-linux-gnueabi_sdk-buildroot/arm-webos-linux-gnueabi/sysroot/usr/share/pkgconfig/NDL_directmedia.pc
+      - name: Expose webOS toolchain
+        run: echo "WEBOS_TOOLCHAIN=/tmp/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot" >> "$GITHUB_ENV"
+      - name: Cache webOS dependencies
+        id: cache-deps
+        uses: actions/cache@v4
+        with:
+          path: native-app/third_party
+          key: webos-deps-${{ env.TOOLCHAIN_SHA256 }}-${{ hashFiles('native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh') }}
+      - name: Dependencies (fetch + build for webOS)
         working-directory: native-app
         run: |
-          tools/fetch-deps.sh
-          tools/build-deps.sh webos
-      - name: Build IPK + manifest
+          set -euo pipefail
+          need_build=0
+          if [[ "${{ steps.cache-deps.outputs.cache-hit }}" != "true" ]]; then need_build=1; fi
+          if [[ ! -f third_party/install-webos/lib/libdatachannel.a || ! -f third_party/install-webos/lib/libopus.a ]]; then need_build=1; fi
+          if [[ "$(cat third_party/install-webos/.xc-deps-flags 2>/dev/null || true)" != "-O2 -DNDEBUG" ]]; then need_build=1; fi
+          if [[ $need_build == 1 ]]; then
+            tools/fetch-deps.sh
+            tools/build-deps.sh webos
+          else
+            echo "Using cached webOS dependencies"
+          fi
+      - name: Build IPK + manifests
         working-directory: native-app
         run: |
+          set -euo pipefail
           v="${{ steps.version.outputs.version }}"
           tools/build-webos.sh "$v"
+      - name: Render release Homebrew description
+        run: |
+          set -euo pipefail
+          v="${{ steps.version.outputs.version }}"
+          python3 native-app/tools/render-homebrew-description.py \
+            --release "$v" --changelog CHANGELOG.md \
+            --out native-app/dist/full_description.html
+      - name: Verify release IPK and manifest
+        working-directory: native-app
+        run: |
+          set -euo pipefail
+          v="${{ steps.version.outputs.version }}"
+          ipk="dist/io.github.batjeciftci.openxcloud_${v}_arm.ipk"
+          for path in "$ipk" dist/apps.json dist/io.github.batjeciftci.openxcloud.manifest.json dist/full_description.html; do
+            if [[ ! -f $path ]]; then
+              echo "Missing release artifact $path" >&2
+              exit 1
+            fi
+          done
+          python3 - "$ipk" <<'PY'
+          import hashlib
+          import json
+          import sys
+
+          ipk = sys.argv[1]
+          data = open(ipk, "rb").read()
+          if len(data) >= 5000000:
+              sys.exit(f"{ipk} is {len(data)} bytes, over the 5000000 byte limit")
+          sha256 = hashlib.sha256(data).hexdigest()
+          apps = json.load(open("dist/apps.json", encoding="utf-8"))
+          package = apps["packages"][0]
+          inline = package["manifest"]
+          if inline["id"] != "io.github.batjeciftci.openxcloud":
+              sys.exit(f"unexpected manifest id {inline['id']!r}")
+          if inline["ipkHash"]["sha256"] != sha256:
+              sys.exit("apps.json SHA-256 does not match the built IPK")
+          if inline["ipkSize"] != len(data):
+              sys.exit("apps.json ipkSize does not match the built IPK")
+          single = json.load(open("dist/io.github.batjeciftci.openxcloud.manifest.json", encoding="utf-8"))
+          if single["ipkHash"]["sha256"] != sha256 or single["ipkSize"] != len(data):
+              sys.exit("single manifest hash/size does not match the built IPK")
+          print(f"Verified {ipk}: {len(data)} bytes sha256={sha256}")
+          PY
+      - name: Extract release notes
+        run: |
+          set -euo pipefail
+          v="${{ steps.version.outputs.version }}"
+          python3 native-app/tools/extract-release-notes.py \
+            "$v" CHANGELOG.md \
+            "native-app/dist/io.github.batjeciftci.openxcloud_${v}_arm.ipk" \
+            native-app/dist/apps.json > "$RUNNER_TEMP/release-notes.md"
       - uses: actions/upload-artifact@v4
         with:
           name: ipk
@@ -59,19 +161,22 @@ jobs:
             native-app/dist/apps.json
             native-app/dist/*.manifest.json
             native-app/dist/full_description.html
-            native-app/homebrew/apps.json
-            native-app/homebrew/*.manifest.json
       - name: Draft release
         if: startsWith(github.ref, 'refs/tags/v')
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            echo "Release $GITHUB_REF_NAME already exists; skipping draft creation."
+          set -euo pipefail
+          v="${{ steps.version.outputs.version }}"
+          tag="$GITHUB_REF_NAME"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists; skipping draft creation."
             exit 0
           fi
-          gh release create "$GITHUB_REF_NAME" \
-            native-app/dist/*.ipk native-app/dist/apps.json native-app/dist/*.manifest.json \
+          gh release create "$tag" \
+            "native-app/dist/io.github.batjeciftci.openxcloud_${v}_arm.ipk" \
+            native-app/dist/apps.json \
+            native-app/dist/io.github.batjeciftci.openxcloud.manifest.json \
             native-app/dist/full_description.html \
-            --draft --title "OpenXCloud $GITHUB_REF_NAME" \
-            --notes "Draft release. Verify IPK hash/size and Homebrew manifest before publishing. Release notes to follow."
+            --draft --title "OpenXCloud $v" \
+            --notes-file "$RUNNER_TEMP/release-notes.md"

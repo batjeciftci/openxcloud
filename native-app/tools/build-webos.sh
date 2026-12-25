@@ -1,12 +1,13 @@
 #!/bin/bash
 # Build Xbox Cloud Native for webOS 3.5+ (ARMv7 EABI5 soft-float), package the IPK, write the
-# Homebrew repo manifest (homebrew/apps.json) and copy key deliverables to dist/.
+# generated Homebrew manifests into dist/ (leaving tracked repo-root homebrew/ untouched) and
+# copy the release description there.
 # Usage: tools/build-webos.sh [--preview] [version]   (default: repository VERSION)
 #   --preview (or PREVIEW_BUILD=1) stages the preview app identity
 #   (io.github.batjeciftci.openxcloud.preview, title "OpenXCloud Preview", diagonal PREVIEW
 #   ribbon icons/logo/splash), compiles the app with placeholder profile/console identity for PII-free preview
 #   screenshots, and builds a local preview IPK. Without an explicit version, previews target
-#   the next patch after repository VERSION (for example 0.3.1 -> 0.3.2). appinfo/package
+#   the next patch after repository VERSION (for example 0.1.11 -> 0.1.12). appinfo/package
 #   versions stay numeric because webOS requires numeric versions; the preview IPK filename
 #   and watermark append -preview-YYYYMMDD-HHMMSS (UTC, or PREVIEW_SUFFIX) for uniqueness.
 #   Preview builds install side by side with the release app, have their own $HOME/conf data
@@ -39,8 +40,8 @@ Usage: tools/build-webos.sh [--preview] [version]
 
 Examples:
   tools/build-webos.sh --preview
-  tools/build-webos.sh --preview 0.4.0
-  PREVIEW_BUILD=1 tools/build-webos.sh 0.4.0
+  tools/build-webos.sh --preview 0.1.11
+  PREVIEW_BUILD=1 tools/build-webos.sh 0.1.11
 EOF
 }
 
@@ -172,14 +173,13 @@ if [[ $preview == 1 ]]; then
     echo "== Preview build: skipping Homebrew release manifests"
 else
     echo "== Homebrew manifest"
-    tools/make-homebrew.sh "$ipk" homebrew/apps.json
-    cp homebrew/apps.json dist/apps.json
-    cp homebrew/*.manifest.json dist/
-    if [[ ! -f homebrew/full_description.html ]]; then
-        echo "Missing Homebrew full description asset homebrew/full_description.html" >&2
+    description="$here/../homebrew/full_description.html"
+    if [[ ! -f $description ]]; then
+        echo "Missing Homebrew full description asset $description" >&2
         exit 1
     fi
-    cp homebrew/full_description.html dist/full_description.html
+    tools/make-homebrew.sh "$ipk" dist/apps.json
+    cp "$description" dist/full_description.html
 fi
 
 echo "== Done"
