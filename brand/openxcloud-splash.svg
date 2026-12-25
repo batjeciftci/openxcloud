@@ -7,8 +7,11 @@
     </radialGradient>
   </defs>
   <rect width="1920" height="1080" fill="url(#bg)"/>
-  <g transform="translate(722 268) scale(1.86)">
-    <g fill="#7CF25A"><path d="M 183.30 176.09 A 86 86 0 1 1 183.30 79.91 L 157.60 97.24 A 55 55 0 1 0 157.60 158.76 Z" fill-rule="evenodd"/><path d="M 156 101 L 156 155 L 228 128 Z"/></g>
+  <g transform="translate(652.5 182) scale(2.4)" fill="#7CF25A">
+    <path d="M 75.43 79.60 A 58.00 58.00 0 0 1 176.70 79.83 Q 151.57 95.03 128.18 112.88 Q 102.72 94.53 75.43 79.60 Z"/>
+    <path d="M 43.51 192.63 A 48.00 48.00 0 0 1 85.11 107.83 Q 98.08 116.94 110.45 127.00 Q 74.85 156.56 43.51 192.63 Z"/>
+    <path d="M 177.19 102.23 A 50.00 50.00 0 0 1 214.17 190.28 Q 182.19 154.90 146.40 126.64 Q 161.32 113.80 177.19 102.23 Z"/>
+    <path d="M 184.31 202.00 L 75.22 202.00 Q 100.05 169.80 128.69 142.64 Q 158.32 169.39 184.31 202.00 Z"/>
   </g>
   <text x="960" y="862" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, sans-serif"
         font-size="92" font-weight="700" letter-spacing="14" fill="#F4F7FB">OPEN<tspan fill="#7CF25A">X</tspan>CLOUD</text>

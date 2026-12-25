@@ -24,6 +24,12 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   Added `<access origin="*" subdomains="true"/>` to `tizen/app/config.xml` and enabled
   `-s DISABLE_EXCEPTION_CATCHING=0` on `XC_TARGET_TIZEN`.
 
+### Changed
+
+- Replaced the brand mark with the Arched Cloud X mark across brand masters (including new
+  white mark master), webOS and Tizen release icons/logos, splash screen, and preview-ribbon
+  assets.
+
 ## [0.4.2] - 2026-12-25
 
 ### Fixed
