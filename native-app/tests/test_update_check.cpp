@@ -533,6 +533,8 @@ static void test_update_translations() {
         "Connecting stream",
         "Controller rumble",
         "Pair a new controller",
+        "No controllers connected",
+        "Select your controller and press OK / A to pair.",
         "Quick play",
         "Press any button to test",
         "Not available on Xbox Cloud Gaming",

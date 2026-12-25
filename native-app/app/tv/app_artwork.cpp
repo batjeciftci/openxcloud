@@ -127,9 +127,9 @@ std::vector<App::ArtNeed> App::collect_art_needs_locked() const {
         add(detail_.tile.product_id, true);
         add(detail_.tile.product_id, false);
     }
-    if (screen_ == Screen::Busy && !busy_hero_pid_.empty()) {
-        add(busy_hero_pid_, true);
-        add(busy_hero_pid_, false);
+    if (screen_ == Screen::Busy && !busy_meta_.hero_product_id.empty()) {
+        add(busy_meta_.hero_product_id, true);
+        add(busy_meta_.hero_product_id, false);
     }
     if (screen_ == Screen::Library && !library_.titles.empty()) {
         const int n = static_cast<int>(library_.titles.size());

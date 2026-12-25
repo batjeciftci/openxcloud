@@ -340,16 +340,17 @@ void App::refresh_stream_wait(application::FrameWaitInputs &in) {
     in.controller_present = physical_pads_mask_.load(std::memory_order_acquire) != 0;
     in.pending_input = shell_input_.has_ui_actions() ||
                        (virtual_input_ && virtual_input_->pending() != 0);
+    const bool pad_lost = stream_pad_lost_overlay_.load(std::memory_order_acquire);
     const bool needs_transparent_clear = application::stream_shell_needs_transparent_clear(
-        menu_open_, stream_idle_kick_ > 0, drew_transparent_);
+        menu_open_ || pad_lost, stream_idle_kick_ > 0, drew_transparent_);
     in.dirty = in.shell_active && (stream_dirty_.load(std::memory_order_acquire) ||
                                    pending_ui_screenshot_ != nullptr ||
                                    shell_events_.load(std::memory_order_acquire) != 0 ||
                                    rejected_.load() || (after_cancel_.load() && job_finished_.load()) ||
-                                   needs_transparent_clear);
+                                   (pad_lost != drawn_pad_lost_) || needs_transparent_clear);
     in.release_remaining_ms =
         remote_pad_.pending() ? remote_pad_.release_remaining_ms(steady_now_us()) : -1;
-    if (!menu_open_ && in.shell_active) {
+    if (!menu_open_ && !pad_lost && in.shell_active) {
         const auto now = std::chrono::steady_clock::now();
         if (stream_idle_kick_ == 0) {
             if (settings_.hud != 0) {
@@ -396,7 +397,7 @@ bool App::stream_shell_active() const {
     state.toasts = !stream_toast_lines_.empty() || !drawn_toast_lines_.empty();
     state.pending_screenshot = pending_ui_screenshot_ != nullptr;
     state.dirty = stream_dirty_.load(std::memory_order_acquire) ||
-                  stream_pad_lost_overlay_.load(std::memory_order_acquire) || drawn_pad_lost_;
+                  (stream_pad_lost_overlay_.load(std::memory_order_acquire) != drawn_pad_lost_);
     state.drew_transparent = drew_transparent_;
     return application::stream_shell_active(state);
 }
@@ -438,21 +439,21 @@ bool App::process_streaming_frame(double t) {
         return true;
     }
     const auto now = std::chrono::steady_clock::now();
+    const bool pad_lost = stream_pad_lost_overlay_.load(std::memory_order_acquire);
     const bool needs_transparent_clear = application::stream_shell_needs_transparent_clear(
-        menu_open_, stream_idle_kick_ > 0, drew_transparent_);
+        menu_open_ || pad_lost, stream_idle_kick_ > 0, drew_transparent_);
     bool due = stream_dirty_.exchange(false, std::memory_order_acq_rel) || pending_ui_screenshot_ ||
                needs_transparent_clear || stream_toast_lines_ != drawn_toast_lines_ ||
-               stream_idle_kick_ != drew_idle_ ||
-               stream_pad_lost_overlay_.load(std::memory_order_acquire) != drawn_pad_lost_;
-    if (!due) {
+               stream_idle_kick_ != drew_idle_ || (pad_lost != drawn_pad_lost_);
+    if (!due && !pad_lost) {
         const bool active_hint =
             stream_started_.time_since_epoch().count() != 0 && now - stream_started_ < kStreamStartHint;
         if (drew_stream_hint_ != active_hint) due = true;
     }
-    if (!due && stream_idle_kick_ == 0 && settings_.hud != 0) {
+    if (!due && !pad_lost && stream_idle_kick_ == 0 && settings_.hud != 0) {
         if (last_hud_.time_since_epoch().count() == 0 || now - last_hud_ >= kHudRefresh) due = true;
     }
-    if (!due && stream_idle_kick_ == 0 && settings_.logs != 0) {
+    if (!due && !pad_lost && stream_idle_kick_ == 0 && settings_.logs != 0) {
         if (!drew_log_ || last_logs_.time_since_epoch().count() == 0 || now - last_logs_ >= kLogRefresh)
             due = true;
     }
@@ -989,12 +990,16 @@ bool App::handle_sdl_event(const SDL_Event &e) {
         return true;
     }
     if (e.type == SDL_MOUSEMOTION) {
-        if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_) return true;
+        if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_ &&
+            !stream_pad_lost_overlay_.load(std::memory_order_acquire))
+            return true;
         set_pointer_from_window(e.motion.x, e.motion.y, e.motion.windowID);
         return true;
     }
     if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
-        if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_) return true;
+        if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_ &&
+            !stream_pad_lost_overlay_.load(std::memory_order_acquire))
+            return true;
         set_pointer_from_window(e.button.x, e.button.y, e.button.windowID);
         int hit = ui_.hit_at(pointer_x_, pointer_y_);
         if (hit) dispatch_pointer(hit);
@@ -1010,6 +1015,7 @@ bool App::handle_sdl_event(const SDL_Event &e) {
                 std::lock_guard<std::mutex> lock(m_);
                 if (stream_pad_watch_.dismiss()) {
                     stream_pad_lost_overlay_.store(false, std::memory_order_release);
+                    if (!menu_open_) clear_pointer_hover();
                     mark_stream_dirty();
                 }
             }
@@ -1050,7 +1056,8 @@ void App::set_screen(App::Screen s) {
 
 // Starts `job` on the worker thread (after the previous one), showing a busy screen titled
 // `busy_title` unless it is empty.
-void App::run(std::function<void()> job, const std::string &busy_title, bool stop_session, bool show_log) {
+void App::run(std::function<void()> job, const std::string &busy_title, bool stop_session,
+              bool show_log, const ui::BusyLaunchMeta *launch_meta) {
     application::cancel_background_and_join(
         [this] { begin_background_join(); },
         [this] { finish_worker(); },
@@ -1060,6 +1067,8 @@ void App::run(std::function<void()> job, const std::string &busy_title, bool sto
         std::lock_guard<std::mutex> lock(m_);
         cancel_ = false;
         busy_show_log_ = show_log;
+        busy_meta_.apply_for_run(launch_meta);
+        if (launch_meta && !launch_meta->hero_product_id.empty()) art_hash_valid_ = false;
         if (!busy_title.empty()) {
             busy_title_ = busy_title;
             busy_detail_.clear();

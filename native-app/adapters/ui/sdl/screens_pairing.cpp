@@ -32,7 +32,7 @@ void draw_controller_status_card(Ui &ui, const PairState &s, int x, int y, int w
     const std::string active_name =
         s.pad_present && !s.pad_name.empty()
             ? s.pad_name
-            : (!s.connected.empty() ? s.connected.front() : std::string(T("No controller connected")));
+            : (!s.connected.empty() ? s.connected.front() : std::string(T("No controllers connected")));
     const bool ps = s.pad_playstation || is_playstation_name(active_name);
 
     // Leading controller icon badge.
@@ -303,7 +303,7 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
     const int avail_bottom = body_y + list_h - scaled(24) - (s.info.empty() ? 0 : scaled(38));
     const int lh = ui.line_height(status_fs, Weight::Regular) + scaled(5);
     const int max_lines = std::clamp((avail_bottom - status_y) / std::max(1, lh), 1, 6);
-    const std::string status = s.status.empty() ? std::string(T("Select a controller and press OK / A to pair.")) : std::string(T(s.status.c_str()));
+    const std::string status = s.status.empty() ? std::string(T("Select your controller and press OK / A to pair.")) : std::string(T(s.status.c_str()));
     draw_wrapped(ui, status, deck_x + deck_pad, status_y, status_fs, deck_w - 2 * deck_pad, scaled(5),
                  kTextMuted, Weight::Regular, Align::Left, max_lines);
     if (!s.info.empty()) {

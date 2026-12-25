@@ -146,7 +146,7 @@ private:
     Screen current();
     void set_screen(Screen s);
     void run(std::function<void()> job, const std::string &busy_title, bool stop_session = true,
-             bool show_log = false);
+             bool show_log = false, const ui::BusyLaunchMeta *launch_meta = nullptr);
     void on_key(UiAction k);
     void stream_key(const SDL_KeyboardEvent &k, bool down);
     void flush_releases();
@@ -467,9 +467,8 @@ private:
     ui::StreamPadWatchState stream_pad_watch_;
     std::atomic<bool> stream_pad_lost_overlay_{false};
     bool drawn_pad_lost_ = false;
-    std::string busy_hero_pid_;
-    std::string busy_display_name_;
-    std::string busy_queue_detail_;
+    uint32_t drawn_pad_lost_pointer_revision_ = 0;
+    ui::BusyLaunchMeta busy_meta_;
     std::atomic<int> rumble_atomic_{1};
     std::atomic<uint16_t> last_pad_buttons_{0};
     std::atomic<uint16_t> last_pad_pressed_buttons_{0};

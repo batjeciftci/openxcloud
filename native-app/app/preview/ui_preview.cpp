@@ -229,7 +229,7 @@ int main(int argc, char *argv[]) {
         base_pair.last_button = "A";
         base_pair.last_button_age_s = 0.4;
         base_pair.focus = 2;
-        base_pair.status = "Select a controller and press OK / A to pair.";
+        base_pair.status = "Select your controller and press OK / A to pair.";
         base_pair.info = "Bluetooth is on.";
 
         const std::vector<std::string> logs = {

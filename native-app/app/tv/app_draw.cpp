@@ -90,25 +90,32 @@ void App::draw(App::Screen screen, double t) {
         }
         drew_idle_ = 0;
         const bool pad_lost = stream_pad_lost_overlay_.load(std::memory_order_acquire);
+        const bool pad_pointer_changed = drawn_pad_lost_pointer_revision_ != pointer_revision_;
+        const ui::StreamPadLostDrawDecision pad_draw = ui::evaluate_pad_lost_draw(
+            pad_lost, drawn_pad_lost_, drew_stream_hint_, pending_ui_screenshot_ != nullptr,
+            toast_changed, pad_pointer_changed);
         if (pad_lost) {
-            if (!drawn_pad_lost_ || pending_ui_screenshot_ || toast_changed) {
+            if (pad_draw.draw_overlay) {
                 ui_.begin_frame();
                 screens::controller_disconnected_overlay(ui_, last_input_pad_.load() && last_input_ps_.load());
                 if (have_toasts) screens::toast_overlay(ui_, toast_messages, false);
                 screens::preview_watermark(ui_);
                 capture_pending_ui_screenshot(screen);
                 SDL_RenderPresent(ui_.renderer());
-                drawn_pad_lost_ = true;
-                drew_transparent_ = false;
+                drawn_pad_lost_ = pad_draw.next_drew_pad_lost;
+                drawn_pad_lost_pointer_revision_ = pointer_revision_;
+                drew_transparent_ = pad_draw.next_drew_transparent;
+                drew_stream_hint_ = pad_draw.next_drew_stream_hint;
                 drew_hud_ = false;
                 drew_log_ = false;
                 drawn_toast_lines_ = toast_messages;
             }
             return;
         }
-        if (drawn_pad_lost_) {
-            drawn_pad_lost_ = false;
-            drew_transparent_ = false;
+        const bool clearing_pad_lost = pad_draw.clearing;
+        if (clearing_pad_lost) {
+            drawn_pad_lost_ = pad_draw.next_drew_pad_lost;
+            drew_stream_hint_ = pad_draw.next_drew_stream_hint;
         }
         bool want_hud = settings_.hud != 0;
         bool want_logs = settings_.logs != 0;
@@ -117,7 +124,8 @@ void App::draw(App::Screen screen, double t) {
             bool active_hint = stream_started_.time_since_epoch().count() != 0 &&
                                now - stream_started_ < std::chrono::seconds(6);
             if (active_hint) {
-                if (!drew_stream_hint_ || pending_ui_screenshot_ || !drawn_toast_lines_.empty()) {
+                if (!drew_stream_hint_ || clearing_pad_lost || pending_ui_screenshot_ ||
+                    !drawn_toast_lines_.empty()) {
                     ui_.begin_frame();
                     ui_.clear({0, 0, 0, 0});
                     screens::stream_hint(ui_, "EXIT / hold Guide: menu");
@@ -130,7 +138,7 @@ void App::draw(App::Screen screen, double t) {
                 }
                 return;
             }
-            if (drew_stream_hint_) {
+            if (drew_stream_hint_ || clearing_pad_lost) {
                 ui_.begin_frame();
                 ui_.clear({0, 0, 0, 0});
                 screens::preview_watermark(ui_);
@@ -196,7 +204,8 @@ void App::draw(App::Screen screen, double t) {
         }
         bool hud_changed = want_hud && hud_lines_ != drawn_hud_lines_;
         bool logs_changed = want_logs && logs_refreshed && fresh_logs != drawn_log_lines_;
-        bool clearing = drew_stream_hint_ || (drew_hud_ && !want_hud) || (drew_log_ && !want_logs);
+        bool clearing = clearing_pad_lost || drew_stream_hint_ || (drew_hud_ && !want_hud) ||
+                        (drew_log_ && !want_logs);
         bool first_overlay = !drew_transparent_ || ((want_hud || want_logs) && !drew_hud_ && !drew_log_);
         if (hud_changed || logs_changed || toast_changed || clearing || first_overlay || pending_ui_screenshot_) {
             ui_.begin_frame();
@@ -312,12 +321,12 @@ void App::draw(App::Screen screen, double t) {
             std::string title = busy_title_, detail = busy_detail_;
             bool show_log = busy_show_log_;
             screens::BusyContext ctx;
-            if (!busy_hero_pid_.empty()) {
-                ctx.hero_art = art_texture(busy_hero_pid_, true);
-                if (!ctx.hero_art) ctx.hero_art = art_texture(busy_hero_pid_, false);
+            if (!busy_meta_.hero_product_id.empty()) {
+                ctx.hero_art = art_texture(busy_meta_.hero_product_id, true);
+                if (!ctx.hero_art) ctx.hero_art = art_texture(busy_meta_.hero_product_id, false);
             }
-            ctx.display_name = busy_display_name_;
-            ctx.queue_detail = busy_queue_detail_;
+            ctx.display_name = busy_meta_.display_name;
+            ctx.queue_detail = busy_meta_.queue_detail;
             const bool has_ctx = ctx.hero_art || !ctx.display_name.empty() || !ctx.queue_detail.empty();
             lock.unlock();
             screens::busy(ui_, title, detail, t,

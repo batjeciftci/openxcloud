@@ -15,6 +15,7 @@
 #include "adapters/ui/sdl/motion.hpp"
 #include "adapters/ui/sdl/rounded_rect_mask.hpp"
 #include "adapters/ui/sdl/wrap_cache.hpp"
+#include "core/application/frame_policy.hpp"
 
 static int g_fail = 0, g_checks = 0;
 
@@ -498,6 +499,71 @@ static void test_detail_and_launch_guards() {
     CHECK(!watch.update(true));   // reconnecting clears dismissed state
     CHECK(watch.update(false));   // next disconnect opens overlay again
     CHECK(watch.overlay_open);
+
+    // Regression: BusyLaunchMeta survives stop_stream() when carried into run(), and clears on
+    // non-launch run() calls or explicit clear().
+    {
+        BusyLaunchMeta meta;
+        const BusyLaunchMeta cloud_launch{"PROD123", "Sea of Thieves", ""};
+        meta.clear();  // simulates stop_stream() inside run()
+        meta.apply_for_run(&cloud_launch);
+        CHECK_EQ(meta.hero_product_id, std::string("PROD123"));
+        CHECK_EQ(meta.display_name, std::string("Sea of Thieves"));
+        CHECK(!meta.empty());
+
+        meta.queue_detail = "Estimated wait: ~2 minutes";
+        meta.clear();  // cancel / error / Home return
+        CHECK(meta.empty());
+
+        meta.apply_for_run(&cloud_launch);
+        meta.apply_for_run(nullptr);  // non-launch run() must never retain stale hero art
+        CHECK(meta.empty());
+    }
+
+    // Regression: pad-lost overlay never leaves drew_transparent_ false (no 0ms polling spin),
+    // and reconnecting within the first 6s stream_hint window always forces a clearing frame.
+    {
+        // First frame after disconnect: draw overlay, keep drew_transparent_ true.
+        const auto d1 = evaluate_pad_lost_draw(true, false, true, false, false, false);
+        CHECK(d1.draw_overlay);
+        CHECK(!d1.clearing);
+        CHECK(d1.next_drew_pad_lost);
+        CHECK(d1.next_drew_transparent);
+        CHECK(!d1.next_drew_stream_hint);
+
+        // Steady state while overlay is visible: no redraw, no transparent-clear spin, dormant wait.
+        const auto d2 = evaluate_pad_lost_draw(true, d1.next_drew_pad_lost, d1.next_drew_stream_hint,
+                                               false, false, false);
+        CHECK(!d2.draw_overlay);
+        CHECK(!d2.clearing);
+        CHECK(d2.next_drew_pad_lost);
+        CHECK(d2.next_drew_transparent);
+        CHECK(!xs::application::stream_shell_needs_transparent_clear(false, false, d2.next_drew_transparent));
+        xs::application::FrameWaitInputs wait;
+        wait.streaming = true;
+        wait.shell_active = false;
+        wait.dirty = false;
+        CHECK_EQ(xs::application::frame_wait_ms(wait), xs::application::kFrameWaitDormantMs);
+
+        // Pointer hover change while pad-lost overlay is up triggers redraw for Continue anyway.
+        const auto d_hov = evaluate_pad_lost_draw(true, true, false, false, false, true);
+        CHECK(d_hov.draw_overlay);
+        CHECK(d_hov.next_drew_transparent);
+
+        // Reconnect inside the 6s hint window: forces clearing frame and resets drew_pad_lost_.
+        const auto d3 = evaluate_pad_lost_draw(false, true, false, false, false, false);
+        CHECK(!d3.draw_overlay);
+        CHECK(d3.clearing);
+        CHECK(!d3.next_drew_pad_lost);
+        CHECK(d3.next_drew_transparent);
+        CHECK(!d3.next_drew_stream_hint);
+
+        // Even if drew_stream_hint was still true, reconnect forces clearing=true.
+        const auto d4 = evaluate_pad_lost_draw(false, true, true, false, false, false);
+        CHECK(d4.clearing);
+        CHECK(!d4.next_drew_pad_lost);
+        CHECK(!d4.next_drew_stream_hint);
+    }
 
     // Wave 1 review regression: clear_hero_fade() resets both, while preserving last_hero_key
     // when only prev_hero_key is cleared keeps next crossfade intact.

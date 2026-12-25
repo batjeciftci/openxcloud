@@ -154,16 +154,10 @@ void App::connect_cloud(const Game &t, bool bypass_preflight) {
     }
     if (session_use_case_.active())
         LOGI("main", "Stopping active session before starting requested cloud session");
-    {
-        std::lock_guard<std::mutex> lock(m_);
-        busy_hero_pid_ = t.product_id;
-        busy_display_name_ = game_label(t);
-        busy_queue_detail_.clear();
-        art_hash_valid_ = false;
-    }
+    ui::BusyLaunchMeta meta{t.product_id, game_label(t), {}};
     set_failure_title("Couldn\xE2\x80\x99t start cloud session");
     quiesce_shell_background_for_session();
-    run([this, t] { job_connect_cloud(t); }, "Finding a cloud console");
+    run([this, t] { job_connect_cloud(t); }, "Finding a cloud console", true, false, &meta);
     on_error_ok_ = [this, t] { connect_cloud(t); };
     on_error_back_ = [this] { set_screen(Screen::Home); };
 }
@@ -182,16 +176,10 @@ void App::connect_console(const Console &c, bool bypass_preflight) {
     }
     if (session_use_case_.active())
         LOGI("main", "Stopping active session before starting requested Remote Play session");
-    {
-        std::lock_guard<std::mutex> lock(m_);
-        busy_hero_pid_.clear();
-        busy_display_name_ = console_label(c);
-        busy_queue_detail_.clear();
-        art_hash_valid_ = false;
-    }
+    ui::BusyLaunchMeta meta{{}, console_label(c), {}};
     set_failure_title("Couldn\xE2\x80\x99t start Remote Play");
     quiesce_shell_background_for_session();
-    run([this, c] { job_connect_console(c); }, "Waking console", true, true);
+    run([this, c] { job_connect_console(c); }, "Waking console", true, true, &meta);
     on_error_ok_ = [this, c] { connect_console(c); };
     on_error_back_ = [this] { set_screen(Screen::Home); };
 }
@@ -805,7 +793,7 @@ StreamOptions App::make_stream_options(bool console) {
         std::lock_guard<std::mutex> lock(m_);
         busy_title_ = "Connecting stream";
         busy_detail_ = text;
-        busy_queue_detail_.clear();
+        busy_meta_.queue_detail.clear();
     };
     opts.on_wake = [this] { on_session_wake(); };
     return opts;
@@ -1113,9 +1101,8 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
             stream_pad_watch_.reset(physical_pads_mask_.load(std::memory_order_acquire) != 0);
             stream_pad_lost_overlay_.store(false, std::memory_order_release);
             drawn_pad_lost_ = false;
-            busy_hero_pid_.clear();
-            busy_display_name_.clear();
-            busy_queue_detail_.clear();
+            drawn_pad_lost_pointer_revision_ = 0;
+            busy_meta_.clear();
             screen_ = Screen::Streaming;
             streaming_screen_.store(true, std::memory_order_release);
             prev_hero_tex_ = nullptr;
@@ -1165,7 +1152,7 @@ void App::job_connect_cloud(const Game &t) {
         std::lock_guard<std::mutex> lock(m_);
         busy_title_ = "Finding a cloud console";
         busy_detail_.clear();
-        busy_queue_detail_.clear();
+        busy_meta_.queue_detail.clear();
         if (cancel_) throw Stream::Cancelled();
     }
     auto wait = catalog_.wait_text(t.id);
@@ -1173,12 +1160,12 @@ void App::job_connect_cloud(const Game &t) {
     if (wait && !wait->empty()) {
         std::lock_guard<std::mutex> lock(m_);
         busy_title_ = "Waiting in queue\xE2\x80\xA6";
-        busy_queue_detail_ = *wait;
+        busy_meta_.queue_detail = *wait;
         busy_detail_ = *wait;
     }
     {
         std::lock_guard<std::mutex> lock(m_);
-        if (busy_queue_detail_.empty()) busy_title_ = "Connecting stream";
+        if (busy_meta_.queue_detail.empty()) busy_title_ = "Connecting stream";
     }
     stream_adapter_.set_options(opts);
     stream_adapter_.set_rumble_callback([this](int index, const RumbleState &rumble) {
@@ -1223,7 +1210,7 @@ void App::job_connect_console(const Console &c) {
         std::lock_guard<std::mutex> lock(m_);
         busy_title_ = "Waking console";
         busy_detail_.clear();
-        busy_queue_detail_.clear();
+        busy_meta_.queue_detail.clear();
         if (cancel_) throw Stream::Cancelled();
     }
     stream_adapter_.set_options(opts);
@@ -1419,8 +1406,9 @@ void App::service_stream_pad_watch() {
         open = stream_pad_watch_.overlay_open;
     }
     stream_pad_lost_overlay_.store(open, std::memory_order_release);
-    if (changed && streaming_screen_.load(std::memory_order_acquire)) {
-        mark_stream_dirty();
+    if (changed) {
+        if (!open && !menu_open_) clear_pointer_hover();
+        if (streaming_screen_.load(std::memory_order_acquire)) mark_stream_dirty();
     }
 }
 
@@ -1436,9 +1424,8 @@ void App::stop_stream() {
         stream_pad_watch_.reset(false);
         stream_pad_lost_overlay_.store(false, std::memory_order_release);
         drawn_pad_lost_ = false;
-        busy_hero_pid_.clear();
-        busy_display_name_.clear();
-        busy_queue_detail_.clear();
+        drawn_pad_lost_pointer_revision_ = 0;
+        busy_meta_.clear();
         active_coop_notice_ = application::InputCoopNotice::None;
         toasts_.dismiss("coop_share");
         toasts_.dismiss("coop_forced_v2");

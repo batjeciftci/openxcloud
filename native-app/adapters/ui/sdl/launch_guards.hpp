@@ -2,7 +2,66 @@
 // Zero SDL or OS headers; host-testable.
 #pragma once
 
+#include <cstdint>
+#include <string>
+
 namespace xs::ui {
+
+// Launch-screen backdrop metadata carried into run() so stop_stream() cannot wipe it.
+struct BusyLaunchMeta {
+    std::string hero_product_id;
+    std::string display_name;
+    std::string queue_detail;
+
+    void clear() {
+        hero_product_id.clear();
+        display_name.clear();
+        queue_detail.clear();
+    }
+
+    // Simulates run(): always clears stale metadata before applying the new launch metadata.
+    void apply_for_run(const BusyLaunchMeta *next) {
+        clear();
+        if (next) *this = *next;
+    }
+
+    bool empty() const {
+        return hero_product_id.empty() && display_name.empty() && queue_detail.empty();
+    }
+};
+
+// Pure transition helper for the mid-stream controller-disconnected overlay draw state.
+struct StreamPadLostDrawDecision {
+    bool draw_overlay = false;
+    bool clearing = false;
+    bool next_drew_pad_lost = false;
+    bool next_drew_transparent = true;
+    bool next_drew_stream_hint = false;
+};
+
+inline StreamPadLostDrawDecision evaluate_pad_lost_draw(bool pad_lost, bool drew_pad_lost,
+                                                        bool drew_stream_hint,
+                                                        bool pending_screenshot,
+                                                        bool toast_changed, bool pointer_changed) {
+    StreamPadLostDrawDecision out;
+    out.next_drew_pad_lost = drew_pad_lost;
+    out.next_drew_transparent = true;
+    out.next_drew_stream_hint = drew_stream_hint;
+    if (pad_lost) {
+        out.draw_overlay = !drew_pad_lost || pending_screenshot || toast_changed || pointer_changed;
+        out.next_drew_pad_lost = true;
+        out.next_drew_transparent = true;  // overlay stays static; never spin the transparent-clear loop
+        out.next_drew_stream_hint = false;
+        return out;
+    }
+    if (drew_pad_lost) {
+        out.clearing = true;
+        out.next_drew_pad_lost = false;
+        out.next_drew_transparent = true;
+        out.next_drew_stream_hint = false;
+    }
+    return out;
+}
 
 // Pre-flight modal shown before cloud/console launch when no physical controller is connected.
 struct ControllerPreflightState {
