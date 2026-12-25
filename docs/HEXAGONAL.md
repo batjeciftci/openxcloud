@@ -1,8 +1,8 @@
 # Architecture: hexagonal ports and adapters
 
 OpenXCloud uses a platform-agnostic C++17 core with inward-only dependencies. Shared
-platform-agnostic TV shell code lives in `app/tv/`; each platform group (`webos/`, planned
-`tizen/`) supplies adapters, a composition root, toolchain files and assets. Adapters implement
+platform-agnostic TV shell code lives in `app/tv/`; each platform group (`webos/`, `tizen/`)
+supplies adapters, a composition root, toolchain files and assets. Adapters implement
 ports; composition roots select adapters and platform behavior. The explicit adapter-to-adapter
 edges are `adapters/transport/webrtc -> adapters/protocol/xbox` for wire helpers and
 `adapters/transport/webrtc` / `webos/adapters` / `tizen/adapters -> adapters/media/timing` for
@@ -27,10 +27,11 @@ the shared lock-free debug timing header.
 4. **One platform per binary:** platform selection and capability gates stay behind
    `ports::PlatformPort` (`PlatformCapabilities`) and `ports::GamepadBackendPort`, injected by
    the composition root (`webos/main_webos.cpp`; webOS 3.5-4 NDL v1 vs webOS 5+ NDL v2,
-   Bluetooth2 vs TV pairing, `cloudgame_active` only on webOS >= 8.3). Unused adapters are not
-   linked.
+   Bluetooth2 vs TV pairing, `cloudgame_active` only on webOS >= 8.3; `tizen/main_tizen.cpp`;
+   Tizen 5.5+ modern decoder, 6.5+ exclusive gamepad hint and EMSS media sink). Unused adapters
+   are not linked.
 5. **Sibling adapter edges:** `transport/webrtc` includes and links `protocol/xbox` for session
-   HTTP/wire helpers; `transport/webrtc`, `webos/adapters` and planned `tizen/adapters` include
+   HTTP/wire helpers; `transport/webrtc`, `webos/adapters` and `tizen/adapters` include
    the shared lock-free timing header under `adapters/media/timing`. All other adapters link
    only `xc_core` plus their own dependencies; shared adapters never include a platform group.
 6. **UI presenters stay testable:** screens render view models; input adapters emit semantic
@@ -48,7 +49,8 @@ webos/{main_webos.cpp,CMakeLists.txt,toolchain.cmake,app/}
         |                               screenshot, webOS PlatformPort, evdev/remote mapping
         +-- webos/adapters/evdev        raw evdev gamepads (GamepadBackendPort)
         +-- webos/adapters/remote       webOS remote/keyboard scancode mapping
-        +-- tizen/                      planned platform group against the same ports and app/tv
+        +-- tizen/                      main_tizen.cpp, EMSS sink, Tizen window/gamepad/platform,
+        |                               SDL2/SDL 2.0.9 compat, patches and WGT assets
         +-- adapters/protocol/xbox      auth, catalog, artwork, HTTP, wire parsers
         +-- adapters/protocol/update    Homebrew manifest parser and update client
         +-- adapters/transport/webrtc   Stream, RTP recovery, Opus, session adapter
@@ -107,9 +109,11 @@ Known partial boundaries:
 ## CMake target boundaries
 
 Platform target selection defaults to `webos` when cross-compiling and `host` otherwise
-(`-DXC_TARGET_PLATFORM=host|webos`). Shared targets are flattened; webOS target code and
-packaging live under `native-app/webos/` and are added via `add_subdirectory(webos)` only for
-webOS builds. `native-app/webos/app/` keeps the public release manifest/asset path.
+(`-DXC_TARGET_PLATFORM=host|webos|tizen`). Shared targets are flattened; webOS and Tizen target
+code and packaging live under `native-app/webos/` and `native-app/tizen/`, added via
+`add_subdirectory(webos)` / `add_subdirectory(tizen)` only for those targets.
+`native-app/webos/app/` keeps the public release manifest/asset path; `native-app/tizen/app/`
+holds the Tizen WGT manifest, HTML shell, platform bridge and icon/logo assets.
 
 | Target | Depends on | Notes |
 |---|---|---|
@@ -120,6 +124,8 @@ webOS builds. `native-app/webos/app/` keeps the public release manifest/asset pa
 | `xc_platform_webos` | `xc_core`, SS4S, SDL2, Threads, dl | webOS sink/window/probes/Luna/Bluetooth/screenshot, `PlatformPort`/`GamepadBackendPort`, evdev and remote mapping |
 | `xcloud-native-host` | `xc_shared`, `xc_core`, Threads | desktop protocol client |
 | `xcloud-native` | `xc_tv_shell`, `xc_ui_sdl`, `xc_platform_webos`, SS4S, SDL2 | webOS composition root `webos/main_webos.cpp`; ships IPK; static libstdc++/libgcc; RPATH `$ORIGIN/../lib`; preview/debug defines |
+| `xc_platform_tizen` | `xc_core`, libdatachannel, OpenSSL/curl/SDL2 ports, Opus | Tizen EMSS sink, SDL window, gamepad/platform ports, pure policy/input/version helpers |
+| `xcloud-tizen` | `xc_tv_shell`, `xc_ui_sdl`, `xc_platform_tizen`, `xc_shared`, `xc_core` | Tizen composition root `tizen/main_tizen.cpp`; ships signed `.wgt` with preloaded font, logo and CA bundle |
 
 UI preview (`app/preview/`) builds on the host with `tools/render-ui-preview.sh` and is not
 linked into shipped binaries.

@@ -244,6 +244,8 @@ void App::panic() {
 
 // One pass of the main loop: input, event-driven game/session servicing, shell drawing.
 // False when the app should exit.
+void App::set_nonblocking_wait(bool enabled) { nonblocking_wait_ = enabled; }
+
 bool App::tick(double t) {
     if (quit_) return false;
     gamepads_.poll();
@@ -278,7 +280,7 @@ bool App::tick(double t) {
             if (!art_decode_out_.empty()) wait_inputs.animating = true;
         }
     }
-    const int wait_ms = application::frame_wait_ms(wait_inputs);
+    const int wait_ms = nonblocking_wait_ ? 0 : application::frame_wait_ms(wait_inputs);
     const bool toast_due = wait_inputs.toast_remaining_ms >= 0 && wait_inputs.toast_remaining_ms <= 1;
     SDL_Event e;
     const int wait_result = SDL_WaitEventTimeout(&e, wait_ms);

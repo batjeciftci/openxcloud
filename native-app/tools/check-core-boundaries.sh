@@ -99,4 +99,19 @@ while IFS= read -r -d '' file; do
     done < <(grep -oE '#include[[:space:]]*"(adapters|webos|tizen)/[^"]+"' "$file" | sed -E 's/.*"([^"]+)"/\1/' || true)
 done < <(find "${adapter_roots[@]}" \( -name '*.hpp' -o -name '*.cpp' \) -print0)
 
+# Composition roots and every file under a platform group must stay inside that platform:
+# webos/ can never include tizen/ and tizen/ can never include webos/.
+for platform in webos tizen; do
+    platform_dir="$root/$platform"
+    [ -d "$platform_dir" ] || continue
+    if [ "$platform" = webos ]; then other=tizen; else other=webos; fi
+    while IFS= read -r -d '' file; do
+        rel=${file#"$root"/}
+        if grep -nE "#include[[:space:]]*[<\"].*${other}/" "$file" >/dev/null; then
+            echo "ERROR: $rel includes other-platform header ${other}/" >&2
+            fail=1
+        fi
+    done < <(find "$platform_dir" \( -name '*.hpp' -o -name '*.cpp' \) -print0)
+done
+
 exit $fail

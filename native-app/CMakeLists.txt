@@ -19,9 +19,11 @@ set(XC_PREVIEW_LABEL "" CACHE STRING "Preview build label shown in the preview w
 set(TP ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 
 # Target platform: cross builds default to webOS; native builds are host tools/test client.
-set(XC_TARGET_PLATFORM "" CACHE STRING "Target platform: host or webos (empty = webos when cross-compiling)")
+set(XC_TARGET_PLATFORM "" CACHE STRING "Target platform: host, webos or tizen (empty = webos when cross-compiling)")
 if (NOT XC_TARGET_PLATFORM)
-    if (CMAKE_CROSSCOMPILING)
+    if (EMSCRIPTEN)
+        set(XC_TARGET_PLATFORM tizen)
+    elseif (CMAKE_CROSSCOMPILING)
         set(XC_TARGET_PLATFORM webos)
     else ()
         set(XC_TARGET_PLATFORM host)
@@ -29,36 +31,62 @@ if (NOT XC_TARGET_PLATFORM)
 endif ()
 string(TOLOWER "${XC_TARGET_PLATFORM}" XC_TARGET_PLATFORM)
 set(XC_TARGET_WEBOS OFF)
+set(XC_TARGET_TIZEN OFF)
 if (XC_TARGET_PLATFORM STREQUAL "webos")
     set(XC_TARGET_WEBOS ON)
+elseif (XC_TARGET_PLATFORM STREQUAL "tizen")
+    set(XC_TARGET_TIZEN ON)
 elseif (NOT XC_TARGET_PLATFORM STREQUAL "host")
-    message(FATAL_ERROR "Unsupported XC_TARGET_PLATFORM='${XC_TARGET_PLATFORM}' (expected host or webos)")
+    message(FATAL_ERROR "Unsupported XC_TARGET_PLATFORM='${XC_TARGET_PLATFORM}' (expected host, webos or tizen)")
 endif ()
 
 if (XC_TARGET_WEBOS)
     set(LDC_PREFIX ${TP}/install-webos)
+elseif (XC_TARGET_TIZEN)
+    set(LDC_PREFIX ${TP}/install-tizen)
 else ()
     set(LDC_PREFIX ${TP}/install-host)
 endif ()
 
-# libdatachannel (static, built by tools/build-deps.sh into third_party/install-*)
-list(APPEND CMAKE_PREFIX_PATH ${LDC_PREFIX})
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
-find_package(OpenSSL REQUIRED)
-set(LibDataChannel_DIR ${LDC_PREFIX}/lib/cmake/LibDataChannel)
-find_package(LibDataChannel REQUIRED)
-find_package(CURL REQUIRED)
 
-# Opus decoder: static build in install-webos for the TV, system libopus-dev on the desktop.
-find_package(PkgConfig REQUIRED)
-if (XC_TARGET_WEBOS)
-    set(Opus_DIR ${LDC_PREFIX}/lib/cmake/Opus)
-    find_package(Opus REQUIRED)
+if (XC_TARGET_TIZEN)
+    # Emscripten ports supply SDL2, OpenSSL and curl through -s flags; only libdatachannel
+    # and Opus are built for wasm by tools/build-deps.sh tizen.
+    set(XC_TIZEN_EMCC_FLAGS "-D_GNU_SOURCE -pthread -s USE_SDL=2 -s USE_CURL=1 -s USE_CRYPTO=1 -s USE_SSL=1 -s USE_PTHREADS=1 -s ENVIRONMENT_MAY_BE_TIZEN=1 -s ALLOW_MEMORY_GROWTH=1 -s WASM_MEM_MAX=1073741824 -s TOTAL_MEMORY=134217728 -s FORCE_FILESYSTEM=1")
+    string(APPEND CMAKE_C_FLAGS " ${XC_TIZEN_EMCC_FLAGS}")
+    string(APPEND CMAKE_CXX_FLAGS " ${XC_TIZEN_EMCC_FLAGS}")
+    string(APPEND CMAKE_EXE_LINKER_FLAGS " -lidbfs.js")
+    add_library(CURL::libcurl INTERFACE IMPORTED)
+    add_library(LibDataChannel::LibDataChannel STATIC IMPORTED)
+    set_target_properties(LibDataChannel::LibDataChannel PROPERTIES
+        IMPORTED_LOCATION "${TP}/install-tizen/lib/libdatachannel.a"
+        INTERFACE_INCLUDE_DIRECTORIES "${TP}/libdatachannel/include;${TP}/libdatachannel/deps/json/include;${TP}/install-tizen/include"
+        INTERFACE_LINK_LIBRARIES "${TP}/install-tizen/lib/libjuice.a;${TP}/install-tizen/lib/libsrtp2.a;${TP}/install-tizen/lib/libusrsctp.a")
+    add_library(Opus::opus STATIC IMPORTED)
+    set_target_properties(Opus::opus PROPERTIES
+        IMPORTED_LOCATION "${TP}/install-tizen/lib/libopus.a"
+        INTERFACE_INCLUDE_DIRECTORIES "${TP}/install-tizen/include")
     set(XC_OPUS Opus::opus)
 else ()
-    pkg_check_modules(OPUS REQUIRED IMPORTED_TARGET opus)
-    set(XC_OPUS PkgConfig::OPUS)
+    # libdatachannel (static, built by tools/build-deps.sh into third_party/install-*)
+    list(APPEND CMAKE_PREFIX_PATH ${LDC_PREFIX})
+    find_package(OpenSSL REQUIRED)
+    set(LibDataChannel_DIR ${LDC_PREFIX}/lib/cmake/LibDataChannel)
+    find_package(LibDataChannel REQUIRED)
+    find_package(CURL REQUIRED)
+
+    # Opus decoder: static build in install-webos for the TV, system libopus-dev on the desktop.
+    find_package(PkgConfig REQUIRED)
+    if (XC_TARGET_WEBOS)
+        set(Opus_DIR ${LDC_PREFIX}/lib/cmake/Opus)
+        find_package(Opus REQUIRED)
+        set(XC_OPUS Opus::opus)
+    else ()
+        pkg_check_modules(OPUS REQUIRED IMPORTED_TARGET opus)
+        set(XC_OPUS PkgConfig::OPUS)
+    endif ()
 endif ()
 
 # ---- core ring: pure C++17, platform-agnostic, no third-party headers -------------------------
@@ -114,7 +142,7 @@ target_link_libraries(xc_shared PUBLIC
     xc_core CURL::libcurl LibDataChannel::LibDataChannel ${XC_OPUS} Threads::Threads)
 target_compile_options(xc_shared PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections)
 
-if (NOT XC_TARGET_WEBOS)
+if (NOT XC_TARGET_WEBOS AND NOT XC_TARGET_TIZEN)
     add_executable(xcloud-native-host app/host/main_host.cpp)
     target_include_directories(xcloud-native-host PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
     target_link_libraries(xcloud-native-host PRIVATE xc_shared xc_core Threads::Threads)
@@ -123,12 +151,17 @@ if (NOT XC_TARGET_WEBOS)
 endif ()
 
 # ---- shared TV shell (SDL2 UI + platform-agnostic app/tv) -------------------------------------
-# SDL2 with the webOS Wayland driver (webosbrew/SDL-webOS release, fetched into third_party/).
-set(SDL2_WEBOS_DIR ${TP}/sdl2-webos)
-add_library(SDL2 SHARED IMPORTED)
-set_target_properties(SDL2 PROPERTIES
-        IMPORTED_LOCATION ${SDL2_WEBOS_DIR}/lib/libSDL2-2.0.so.0
-        INTERFACE_INCLUDE_DIRECTORIES ${SDL2_WEBOS_DIR}/include)
+if (XC_TARGET_TIZEN)
+    # SDL2 comes from the Emscripten port selected by -s USE_SDL=2.
+    add_library(SDL2 INTERFACE IMPORTED)
+else ()
+    # SDL2 with the webOS Wayland driver (webosbrew/SDL-webOS release, fetched into third_party/).
+    set(SDL2_WEBOS_DIR ${TP}/sdl2-webos)
+    add_library(SDL2 SHARED IMPORTED)
+    set_target_properties(SDL2 PROPERTIES
+            IMPORTED_LOCATION ${SDL2_WEBOS_DIR}/lib/libSDL2-2.0.so.0
+            INTERFACE_INCLUDE_DIRECTORIES ${SDL2_WEBOS_DIR}/include)
+endif ()
 
 add_library(xc_ui_sdl STATIC
     adapters/ui/sdl/artwork.cpp
@@ -194,4 +227,12 @@ if (XC_PREVIEW_BUILD)
 endif()
 target_compile_options(xc_tv_shell PRIVATE -Wall -Wextra -ffunction-sections -fdata-sections)
 
-add_subdirectory(webos)
+if (XC_TARGET_TIZEN)
+    # Samsung Emscripten 1.39.4.7's SDL2 2.0.9 port predates SDL_FRect and float render calls.
+    set(XC_TIZEN_SDL2_COMPAT "${CMAKE_CURRENT_SOURCE_DIR}/tizen/compat/sdl2_compat.h")
+    target_compile_options(xc_ui_sdl PRIVATE -include "${XC_TIZEN_SDL2_COMPAT}")
+    target_compile_options(xc_tv_shell PRIVATE -include "${XC_TIZEN_SDL2_COMPAT}")
+    add_subdirectory(tizen)
+elseif (XC_TARGET_WEBOS)
+    add_subdirectory(webos)
+endif ()
