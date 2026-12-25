@@ -49,10 +49,29 @@ void Stream::on_input_channel(const uint8_t *data, size_t size, const char *chan
         memcpy(&w, data + flag_bytes + 4, 4);
         record_delivered_resolution(w, h, "ServerMetadata");
     }
+    if (flags & 0x80u) {
+        DecodedRumble rumble;
+        if (parse_input_rumble(data, size, input_config_.version, rumble)) {
+            std::function<void(int, const RumbleState &)> cb;
+            {
+                std::lock_guard<std::mutex> lock(rumble_mutex_);
+                cb = rumble_cb_;
+            }
+            if (cb) cb(static_cast<int>(rumble.gamepad_index), rumble.state);
+        } else if (!logged_bad_feedback_.exchange(true, std::memory_order_relaxed)) {
+            LOGW("input", "Malformed rumble report on %s (%zu bytes, flags=0x%04x)",
+                 channel ? channel : "?", size, flags);
+        }
+    }
     if (input_config_.modern && !recognized &&
         !logged_unrecognized_feedback_.exchange(true, std::memory_order_relaxed))
         LOGW("input", "Unrecognized modern input feedback on %s (%zu bytes, flags=0x%04x)",
              channel ? channel : "?", size, type);
+}
+
+void Stream::set_rumble_callback(std::function<void(int gamepad_index, const RumbleState &)> cb) {
+    std::lock_guard<std::mutex> lock(rumble_mutex_);
+    rumble_cb_ = std::move(cb);
 }
 
 // Single coalescing input entry point: the router gates paused/menu/PiP states to neutral and

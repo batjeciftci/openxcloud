@@ -17,6 +17,7 @@ public:
     void start(EventCallback cb) override;
     void stop() override;
     void set_deadzone(int percent) override;
+    void set_rumble(int index, const RumbleState &rumble) override;
     void poll() override;
 
     // Debug/E2E injection: overrides a slot until cancelled with present=false/inactive.

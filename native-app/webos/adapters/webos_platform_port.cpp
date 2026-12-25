@@ -22,7 +22,9 @@ WebosPlatformPort::WebosPlatformPort(std::string release) {
     if (release.empty()) release = webos_release();
     release_ = std::move(release);
     const std::vector<int> ver = version_parts(release_);
-    caps_.modern_decoder = !ver.empty() && ver[0] >= 5;
+    caps_.modern_decoder = webos_fluid_motion_supported(ver);
+    caps_.supports_fluid_motion = caps_.modern_decoder;
+    caps_.supports_rumble = true;
     caps_.in_app_bluetooth_pairing = webos_bluetooth2_pairing_supported(ver);
     caps_.list_paired_bluetooth = !ver.empty() && ver[0] >= 4;
     caps_.exclusive_gamepad_hint =

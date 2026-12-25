@@ -7,6 +7,7 @@
 #include <cstring>
 #include <utility>
 
+#include <emscripten.h>
 #include <emscripten/html5.h>
 
 #include "tizen/adapters/tizen_input_map.hpp"
@@ -32,6 +33,36 @@ void TizenGamepadPort::stop() {
 }
 
 void TizenGamepadPort::set_deadzone(int percent) { deadzone_.store(std::clamp(percent, 0, 100)); }
+
+void TizenGamepadPort::set_rumble(int index, const RumbleState &rumble) {
+    if (index < 0 || index >= 4) return;
+    const double strong = static_cast<double>(std::min<uint8_t>(rumble.left_motor, 100)) / 100.0;
+    const double weak = static_cast<double>(std::min<uint8_t>(rumble.right_motor, 100)) / 100.0;
+    const int duration = static_cast<int>(rumble.duration_ms);
+    const int delay = static_cast<int>(rumble.delay_ms);
+    EM_ASM({
+        try {
+            var pads = navigator.getGamepads ? navigator.getGamepads() : null;
+            var pad = pads ? pads[$0] : null;
+            if (!pad || !pad.vibrationActuator) return;
+            if ($1 <= 0 && $2 <= 0) {
+                if (typeof pad.vibrationActuator.reset === 'function') {
+                    var r = pad.vibrationActuator.reset();
+                    if (r && typeof r.catch === 'function') r.catch(function() {});
+                }
+                return;
+            }
+            if (typeof pad.vibrationActuator.playEffect !== 'function') return;
+            var p = pad.vibrationActuator.playEffect('dual-rumble', {
+                startDelay: $4,
+                duration: $3,
+                weakMagnitude: $2,
+                strongMagnitude: $1
+            });
+            if (p && typeof p.catch === 'function') p.catch(function() {});
+        } catch (e) {}
+    }, index, strong, weak, duration, delay);
+}
 
 void TizenGamepadPort::emit_pending(const std::array<Slot, 4> &previous,
                                     const std::array<Slot, 4> &current, EventCallback cb) {

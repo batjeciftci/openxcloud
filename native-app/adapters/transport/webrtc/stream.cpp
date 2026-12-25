@@ -31,7 +31,7 @@ constexpr int64_t kKeyframeMinIntervalMs = 250;
 }  // namespace
 
 Stream::Stream(ports::SessionAuthPort &auth, MediaSink &sink, StreamOptions options)
-    : auth_(auth), sink_(sink), options_(std::move(options)) {
+    : auth_(auth), sink_(sink), options_(std::move(options)), rumble_cb_(options_.on_rumble) {
     auth_.begin_session();
     auth_pinned_ = true;
     capable_1080p60_ = options_.width >= 1920 && options_.height >= 1080 && options_.max_fps >= 60;

@@ -250,8 +250,14 @@ public:
             for (const auto &id : ids) requested.push_back(id);
         }
         std::vector<ports::ArtworkMeta> out;
-        for (const auto &id : ids)
-            out.push_back({id, "Name " + id, "https://tile.example/" + id, "https://hero.example/" + id});
+        for (const auto &id : ids) {
+            ports::ArtworkMeta meta;
+            meta.id = id;
+            meta.name = "Name " + id;
+            meta.tile_url = "https://tile.example/" + id;
+            meta.hero_url = "https://hero.example/" + id;
+            out.push_back(std::move(meta));
+        }
         return out;
     }
 
@@ -306,8 +312,14 @@ public:
             cv.notify_all();
         }
         std::vector<ports::ArtworkMeta> out;
-        for (const auto &id : ids)
-            out.push_back({id, "Name " + id, "https://tile.example/" + id, "https://hero.example/" + id});
+        for (const auto &id : ids) {
+            ports::ArtworkMeta meta;
+            meta.id = id;
+            meta.name = "Name " + id;
+            meta.tile_url = "https://tile.example/" + id;
+            meta.hero_url = "https://hero.example/" + id;
+            out.push_back(std::move(meta));
+        }
         return out;
     }
 

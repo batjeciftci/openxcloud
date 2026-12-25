@@ -483,6 +483,236 @@ static void test_artwork_url_selection() {
     CHECK_EQ(p3.hero_url, std::string("https://img.example/key3.jpg?w=1280&h=720&format=jpg&q=85"));
 }
 
+static void test_display_catalog_rich_metadata_and_merge() {
+    struct FakeHttp : ports::HttpPort {
+        ports::HttpResponse response;
+        Result<ports::HttpResponse> send(const ports::HttpRequest &) override { return response; }
+    };
+    FakeHttp http;
+    http.response.status = 200;
+    http.response.body =
+        json{{"Products",
+              json::array({
+                  json{{"ProductId", "P_RICH"},
+                       {"LocalizedProperties",
+                        json::array({json{{"ProductTitle", "Starfield"},
+                                          {"PublisherName", "  Bethesda Softworks  "},
+                                          {"ShortDescription", "  Explore\r\n  the   settled\tsystems.  "},
+                                          {"Description", "Fallback long description"},
+                                          {"Languages", json::array({"en-US", "fr-FR", "de-DE", "es-ES"})},
+                                          {"Images", json::array({json{{"ImagePurpose", "BoxArt"},
+                                                                       {"Uri", "//img.example/sf.jpg"}}})}}})},
+                       {"Properties",
+                        {{"Category", "  Role playing  "},
+                         {"Attributes",
+                          json::array({json{{"Name", "ConsoleGen9Optimized"}},
+                                       json{{"Name", "CapabilitySmartDelivery"}},
+                                       json{{"Name", "CapabilityXboxLiveAchievements"}},
+                                       json{{"Name", "CapabilityXboxLiveCloudSaves"}},
+                                       json{{"Name", "CapabilityKeyboardAndMouse"}},
+                                       json{{"Name", "TouchControls"}}})}}},
+                       {"MarketProperties",
+                        json::array({json{{"ContentRatings",
+                                           json::array({json{{"RatingSystem", "ESRB"}, {"RatingId", "ESRB:M"}},
+                                                        json{{"RatingSystem", "PEGI"}, {"RatingId", "PEGI:18"}}})}}})}},
+                  json{{"ProductId", "P_FALLBACK"},
+                       {"LocalizedProperties",
+                        json::array({json{{"ProductTitle", "Indie Quest"},
+                                          {"PublisherName", "Small Studio"},
+                                          {"Description", "A cozy adventure."},
+                                          {"Images", json::array({json{{"ImagePurpose", "Poster"},
+                                                                       {"Uri", "//img.example/iq.jpg"}}})}}})},
+                       {"Properties",
+                        {{"Category", "Adventure"},
+                         {"Languages", json::array({"en-US", "ja-JP"})},
+                         {"Capabilities", {{"KeyboardAndMouse", true}, {"CloudSaves", false}}}}},
+                       {"MarketProperties",
+                        json::array({json{{"ContentRatings",
+                                           json::array({json{{"RatingSystem", "ESRB"}, {"RatingId", "ESRB:T"}}})}}})}},
+              })}}
+            .dump();
+    XboxArtworkClient client(http);
+    auto result = client.fetch_meta({"P_RICH", "P_FALLBACK"});
+    CHECK(result.ok());
+    if (!result.ok()) return;
+    CHECK_EQ(result->size(), 2u);
+
+    const auto &rich = (*result)[0];
+    CHECK_EQ(rich.publisher, std::string("Bethesda Softworks"));
+    CHECK_EQ(rich.description, std::string("Explore the settled systems."));
+    CHECK_EQ(rich.genre, std::string("Role playing"));
+    CHECK_EQ(rich.age_rating, std::string("PEGI 18"));
+    CHECK_EQ(rich.supported_language_count, 4);
+    CHECK(rich.capabilities.optimized_nextgen);
+    CHECK(rich.capabilities.smart_delivery);
+    CHECK(rich.capabilities.achievements);
+    CHECK(rich.capabilities.cloud_saves);
+    CHECK(rich.capabilities.mouse_keyboard);
+    CHECK(rich.capabilities.touch_controls);
+
+    const auto &fb = (*result)[1];
+    CHECK_EQ(fb.publisher, std::string("Small Studio"));
+    CHECK_EQ(fb.description, std::string("A cozy adventure."));
+    CHECK_EQ(fb.genre, std::string("Adventure"));
+    CHECK_EQ(fb.age_rating, std::string("ESRB T"));
+    CHECK_EQ(fb.supported_language_count, 2);
+    CHECK(fb.capabilities.mouse_keyboard);
+    CHECK(!fb.capabilities.cloud_saves);
+    CHECK(!fb.capabilities.touch_controls);
+
+    // merge_game_record keeps non-empty strings, max language count, newest timestamp, OR capabilities.
+    Game into;
+    into.id = "G1";
+    into.publisher = "Orig Pub";
+    into.supported_language_count = 3;
+    into.last_played_epoch = 1700000000;
+    into.capabilities.achievements = true;
+
+    Game from;
+    from.id = "G1";
+    from.publisher = "Other Pub";
+    from.description = "Merged description";
+    from.genre = "Action";
+    from.age_rating = "PEGI 12";
+    from.supported_language_count = 7;
+    from.last_played_epoch = 1700000500;
+    from.capabilities.cloud_saves = true;
+    from.capabilities.touch_controls = true;
+
+    merge_game_record(into, from);
+    CHECK_EQ(into.publisher, std::string("Orig Pub"));
+    CHECK_EQ(into.description, std::string("Merged description"));
+    CHECK_EQ(into.genre, std::string("Action"));
+    CHECK_EQ(into.age_rating, std::string("PEGI 12"));
+    CHECK_EQ(into.supported_language_count, 7);
+    CHECK_EQ(into.last_played_epoch, int64_t{1700000500});
+    CHECK(into.capabilities.achievements);
+    CHECK(into.capabilities.cloud_saves);
+    CHECK(into.capabilities.touch_controls);
+    CHECK(!into.capabilities.smart_delivery);
+
+    // Older incoming timestamp/smaller language count must not overwrite newer/larger values.
+    Game older;
+    older.id = "G1";
+    older.supported_language_count = 2;
+    older.last_played_epoch = 1600000000;
+    merge_game_record(into, older);
+    CHECK_EQ(into.supported_language_count, 7);
+    CHECK_EQ(into.last_played_epoch, int64_t{1700000500});
+}
+
+static void test_iso8601_and_mru_timestamps() {
+    CHECK_EQ(parse_iso8601_utc_epoch("1970-01-01T00:00:01Z"), int64_t{1});
+    CHECK_EQ(parse_iso8601_utc_epoch("2024-02-29T12:30:45Z"), int64_t{1709209845});
+    CHECK_EQ(parse_iso8601_utc_epoch("2024-02-29T12:30:45.9876543Z"), int64_t{1709209845});
+    CHECK_EQ(parse_iso8601_utc_epoch("2024-02-29T14:30:45+02:00"), int64_t{1709209845});
+    CHECK_EQ(parse_iso8601_utc_epoch("2024-02-29T07:00:45-05:30"), int64_t{1709209845});
+    CHECK_EQ(parse_iso8601_utc_epoch("2024-02-29T12:30:45"), int64_t{1709209845});
+
+    // Invalid dates, non-leap Feb 29, truncated/garbage strings, bad TZ offsets -> 0.
+    CHECK_EQ(parse_iso8601_utc_epoch(""), int64_t{0});
+    CHECK_EQ(parse_iso8601_utc_epoch("not-a-date"), int64_t{0});
+    CHECK_EQ(parse_iso8601_utc_epoch("2023-02-29T00:00:00Z"), int64_t{0});
+    CHECK_EQ(parse_iso8601_utc_epoch("2024-13-01T00:00:00Z"), int64_t{0});
+    CHECK_EQ(parse_iso8601_utc_epoch("2024-01-32T00:00:00Z"), int64_t{0});
+    CHECK_EQ(parse_iso8601_utc_epoch("2024-01-01T25:00:00Z"), int64_t{0});
+    CHECK_EQ(parse_iso8601_utc_epoch("2024-01-01T00:00:00.Z"), int64_t{0});
+    CHECK_EQ(parse_iso8601_utc_epoch("2024-01-01T00:00:00+25:00"), int64_t{0});
+    CHECK_EQ(parse_iso8601_utc_epoch("2024-01-01T00:00:00Ztrailing"), int64_t{0});
+    CHECK_EQ(parse_iso8601_utc_epoch("1969-12-31T23:59:59Z"), int64_t{0});
+
+    json mru = {
+        {"results",
+         json::array({
+             json{{"titleId", "T1"}, {"lastPlayed", "2024-02-29T12:30:45.123Z"}},
+             json{{"details", {{"titleId", "T2"}, {"lastPlayedDateTime", "2024-03-01T00:00:00Z"}}}},
+             json{{"titleId", "T3"}, {"lastPlayed", "invalid"}},
+         })}};
+    auto recent = parse_recently_played(mru);
+    CHECK_EQ(recent.entries.size(), 3u);
+    CHECK_EQ(recent.entries[0].game_id, std::string("T1"));
+    CHECK_EQ(recent.entries[0].rank, 0);
+    CHECK_EQ(recent.entries[0].last_played_epoch, int64_t{1709209845});
+    CHECK_EQ(recent.entries[1].game_id, std::string("T2"));
+    CHECK_EQ(recent.entries[1].rank, 1);
+    CHECK_EQ(recent.entries[1].last_played_epoch, int64_t{1709251200});
+    CHECK_EQ(recent.entries[2].game_id, std::string("T3"));
+    CHECK_EQ(recent.entries[2].last_played_epoch, int64_t{0});
+
+    Game g1, g2;
+    g1.id = "T1";
+    g2.id = "T2";
+    std::vector<Game> games = {g1, g2};
+    mark_recent_entries(games, recent.entries);
+    CHECK(games[0].recent);
+    CHECK_EQ(games[0].recent_rank, 0);
+    CHECK_EQ(games[0].last_played_epoch, int64_t{1709209845});
+    CHECK(games[1].recent);
+    CHECK_EQ(games[1].recent_rank, 1);
+    CHECK_EQ(games[1].last_played_epoch, int64_t{1709251200});
+}
+
+static void test_input_rumble_decoding() {
+    DecodedRumble out;
+    // Valid v8+ (2-byte flags = 0x0080) payload with clamped intensities.
+    const uint8_t v9_pkt[] = {
+        0x80, 0x00,        // flags = rumble
+        0x00,              // rumble_type
+        0x02,              // gamepad_index = 2
+        80, 150, 25, 255,  // left_motor, right_motor (clamped), left_trigger, right_trigger (clamped)
+        0xF4, 0x01,        // duration_ms = 500
+        0x64, 0x00,        // delay_ms = 100
+        0x03               // repeat = 3
+    };
+    CHECK(parse_input_rumble(v9_pkt, sizeof v9_pkt, 9, out));
+    CHECK_EQ(out.rumble_type, uint8_t{0});
+    CHECK_EQ(out.gamepad_index, uint8_t{2});
+    CHECK_EQ(out.state.left_motor, uint8_t{80});
+    CHECK_EQ(out.state.right_motor, uint8_t{100});
+    CHECK_EQ(out.state.left_trigger, uint8_t{25});
+    CHECK_EQ(out.state.right_trigger, uint8_t{100});
+    CHECK_EQ(out.state.duration_ms, uint16_t{500});
+    CHECK_EQ(out.state.delay_ms, uint16_t{100});
+    CHECK_EQ(out.state.repeat, uint8_t{3});
+
+    // Valid legacy v7 (1-byte flags = 0x80).
+    const uint8_t v7_pkt[] = {0x80, 0x00, 0x00, 40, 20, 10, 5, 0x20, 0x03, 0x0A, 0x00, 0x01};
+    CHECK(parse_input_rumble(v7_pkt, sizeof v7_pkt, 7, out));
+    CHECK_EQ(out.gamepad_index, uint8_t{0});
+    CHECK_EQ(out.state.left_motor, uint8_t{40});
+    CHECK_EQ(out.state.right_motor, uint8_t{20});
+    CHECK_EQ(out.state.duration_ms, uint16_t{800});
+    CHECK_EQ(out.state.delay_ms, uint16_t{10});
+    CHECK_EQ(out.state.repeat, uint8_t{1});
+
+    // Combined ServerMetadata (0x10) + rumble (0x80) frame.
+    const uint8_t combined_pkt[] = {
+        0x90, 0x00,                         // flags = ServerMetadata | Rumble
+        0x38, 0x04, 0x00, 0x00,             // height = 1080
+        0x80, 0x07, 0x00, 0x00,             // width = 1920
+        0x00, 0x01, 50, 60, 0, 0,           // type, index 1, motors
+        0xFA, 0x00, 0x00, 0x00, 0x00        // duration 250, delay 0, repeat 0
+    };
+    CHECK(parse_input_rumble(combined_pkt, sizeof combined_pkt, 9, out));
+    CHECK_EQ(out.gamepad_index, uint8_t{1});
+    CHECK_EQ(out.state.left_motor, uint8_t{50});
+    CHECK_EQ(out.state.right_motor, uint8_t{60});
+    CHECK_EQ(out.state.duration_ms, uint16_t{250});
+
+    // Reject null, empty, wrong flag, truncated, combined truncated, and out-of-range gamepad_index.
+    CHECK(!parse_input_rumble(nullptr, 0, 9, out));
+    CHECK(!parse_input_rumble(v9_pkt, 0, 9, out));
+    CHECK(!parse_input_rumble(v9_pkt, 1, 9, out));
+    CHECK(!parse_input_rumble(v9_pkt, sizeof v9_pkt - 1, 9, out));
+    CHECK(!parse_input_rumble(combined_pkt, sizeof combined_pkt - 1, 9, out));
+    const uint8_t wrong_flag[] = {0x10, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    CHECK(!parse_input_rumble(wrong_flag, sizeof wrong_flag, 9, out));
+    uint8_t bad_index[sizeof v9_pkt];
+    memcpy(bad_index, v9_pkt, sizeof v9_pkt);
+    bad_index[3] = 4;
+    CHECK(!parse_input_rumble(bad_index, sizeof bad_index, 9, out));
+}
+
 static void test_sdp_bitrate_patch() {
     const std::string sdp = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\nc=IN IP4 0.0.0.0\r\n"
                             "m=video 9 UDP/TLS/RTP/SAVPF 99 101\r\nc=IN IP4 0.0.0.0\r\na=mid:1\r\n";
@@ -972,6 +1202,9 @@ int main() {
     test_session_urls();
     test_restart_console_protocol();
     test_artwork_url_selection();
+    test_display_catalog_rich_metadata_and_merge();
+    test_iso8601_and_mru_timestamps();
+    test_input_rumble_decoding();
     test_sdp_bitrate_patch();
     test_rtx_ssrc_sdp_patch();
     test_modern_input_protocol();

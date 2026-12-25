@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <nlohmann/json.hpp>
@@ -13,6 +14,7 @@
 #include "core/domain/console.hpp"
 #include "core/domain/game.hpp"
 #include "core/domain/input.hpp"
+#include "core/domain/recently_played.hpp"
 #include "adapters/protocol/xbox/http.hpp"
 #include "core/domain/session.hpp"
 
@@ -22,6 +24,12 @@ using json = nlohmann::json;
 
 // Catalog parsing: GET {base}/v2/titles -> Game entries.
 std::vector<Game> parse_titles(const nlohmann::json &body);
+// Deterministic UTC ISO-8601 timestamp parser -> Unix seconds (0 if invalid).
+int64_t parse_iso8601_utc_epoch(std::string_view text);
+// Recently-played parsing: GET {base}/v2/titles/mru -> ordered entries with timestamps.
+RecentlyPlayed parse_recently_played(const nlohmann::json &body);
+// DisplayCatalog rich metadata parser (no extra network requests).
+void apply_display_catalog_metadata(const nlohmann::json &product, Game &game);
 
 // Wait/queue/failure wire detail -> user-facing text.
 std::string format_wait_time(const nlohmann::json &body);
@@ -183,6 +191,14 @@ std::vector<uint8_t> make_modern_input_client_metadata(int version, uint32_t inp
 std::vector<uint8_t> make_modern_input_report(int version, uint32_t input_token, double timestamp_ms,
                                               const ModernInputFrame &frame);
 bool parse_modern_input_ack(const uint8_t *data, size_t size, uint32_t &frame_id);
+
+struct DecodedRumble {
+    uint8_t rumble_type = 0;
+    uint8_t gamepad_index = 0;
+    RumbleState state;
+};
+// Decodes an incoming input-channel rumble report (flag 0x80) into normalized RumbleState.
+bool parse_input_rumble(const uint8_t *data, size_t size, int version, DecodedRumble &out);
 
 // Negotiated input transport: V2 when both 9..10 channels are offered, otherwise legacy `input`.
 struct InputModeSelection {

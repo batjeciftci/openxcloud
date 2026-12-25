@@ -77,18 +77,7 @@ Result<RecentlyPlayed> XboxCatalogClient::recently_played(int max) {
             return Result<RecentlyPlayed>::failure({"catalog.recent", "catalog.recent_failed"});
         }
         json body = json::parse(r->body, nullptr, false);
-        const json *list = nullptr;
-        if (body.is_array()) list = &body;
-        else if (body.is_object() && body.contains("results") && body["results"].is_array()) list = &body["results"];
-        if (!list) return out;
-        int rank = 0;
-        for (const auto &item : *list) {
-            if (!item.is_object()) continue;
-            std::string id = item.value("titleId", "");
-            if (id.empty() && item.contains("details") && item["details"].is_object())
-                id = item["details"].value("titleId", "");
-            if (!id.empty()) out.entries.push_back({id, rank++});
-        }
+        out = parse_recently_played(body);
         LOGI("catalog", "Recently played: %zu titles", out.entries.size());
     } catch (const std::exception &e) {
         LOGW("catalog", "MRU failed: %s", e.what());

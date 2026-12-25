@@ -220,7 +220,14 @@ class ArtworkPort : public xs::ports::ArtworkPort {
 public:
     Result<std::vector<ArtworkMeta>> fetch_meta(const std::vector<ProductId> &ids) override {
         std::vector<ArtworkMeta> out;
-        for (const auto &id : ids) out.push_back({id, "Name " + id, "tile-" + id, "hero-" + id});
+        for (const auto &id : ids) {
+            ArtworkMeta meta;
+            meta.id = id;
+            meta.name = "Name " + id;
+            meta.tile_url = "tile-" + id;
+            meta.hero_url = "hero-" + id;
+            out.push_back(std::move(meta));
+        }
         return out;
     }
     Result<ImageBytes> fetch_image(const std::string &, const std::string &) override {

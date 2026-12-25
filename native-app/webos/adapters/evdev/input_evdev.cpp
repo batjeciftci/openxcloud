@@ -85,6 +85,9 @@ namespace {
 struct Slot {
     int index = 0;
     int fd = -1;
+    bool writable = false;
+    bool ff_rumble = false;
+    int ff_effect_id = -1;
     std::string path, name;
     evdev::ButtonLayout buttons = evdev::ButtonLayout::Standard;
     evdev::AxisSpec axes[ABS_MAX + 1];
@@ -99,10 +102,27 @@ struct Slot {
 
     Slot() = default;
     ~Slot() {
-        if (fd >= 0) close(fd);
+        if (fd >= 0) {
+            if (ff_effect_id >= 0) {
+                input_event stop{};
+                stop.type = EV_FF;
+                stop.code = static_cast<uint16_t>(ff_effect_id);
+                stop.value = 0;
+                const ssize_t ignored = write(fd, &stop, sizeof stop);
+                (void)ignored;
+                ioctl(fd, EVIOCRMFF, ff_effect_id);
+                ff_effect_id = -1;
+            }
+            close(fd);
+        }
     }
     Slot(const Slot &) = delete;
     Slot &operator=(const Slot &) = delete;
+};
+
+struct PendingRumble {
+    bool pending = false;
+    RumbleState state;
 };
 
 struct DiscoveryUpdate {
@@ -231,6 +251,54 @@ GamepadProbe probe_gamepad_caps(int fd, const std::string &name, evdev::ButtonLa
         *layout = evdev::classify_button_layout(btn_c, playstation, tl2_tr2, signed_sticks);
     }
     return gamepad ? GamepadProbe::Gamepad : GamepadProbe::NotGamepad;
+}
+
+bool probe_ff_rumble(int fd) {
+    uint8_t ev_bits[(EV_MAX / 8) + 1] = {};
+    if (ioctl_retry(fd, EVIOCGBIT(0, sizeof ev_bits), ev_bits) < 0) return false;
+    if (!((ev_bits[EV_FF / 8] >> (EV_FF % 8)) & 1)) return false;
+    uint8_t ff_bits[(FF_MAX / 8) + 1] = {};
+    if (ioctl_retry(fd, EVIOCGBIT(EV_FF, sizeof ff_bits), ff_bits) < 0) return false;
+    return ((ff_bits[FF_RUMBLE / 8] >> (FF_RUMBLE % 8)) & 1) != 0;
+}
+
+void clear_ff_effect(Slot &s) {
+    if (s.fd < 0 || s.ff_effect_id < 0) return;
+    input_event stop{};
+    stop.type = EV_FF;
+    stop.code = static_cast<uint16_t>(s.ff_effect_id);
+    stop.value = 0;
+    const ssize_t ignored = write(s.fd, &stop, sizeof stop);
+    (void)ignored;
+    ioctl(s.fd, EVIOCRMFF, s.ff_effect_id);
+    s.ff_effect_id = -1;
+}
+
+void apply_rumble(Slot &s, const RumbleState &rumble) {
+    if (s.fd < 0 || !s.writable || !s.ff_rumble) return;
+    const uint16_t strong =
+        static_cast<uint16_t>((static_cast<uint32_t>(std::min<uint8_t>(rumble.left_motor, 100)) * 65535u) / 100u);
+    const uint16_t weak =
+        static_cast<uint16_t>((static_cast<uint32_t>(std::min<uint8_t>(rumble.right_motor, 100)) * 65535u) / 100u);
+    if (strong == 0 && weak == 0) {
+        clear_ff_effect(s);
+        return;
+    }
+    ff_effect effect{};
+    effect.type = FF_RUMBLE;
+    effect.id = static_cast<int16_t>(s.ff_effect_id);
+    effect.replay.length = rumble.duration_ms;
+    effect.replay.delay = rumble.delay_ms;
+    effect.u.rumble.strong_magnitude = strong;
+    effect.u.rumble.weak_magnitude = weak;
+    if (ioctl_retry(s.fd, EVIOCSFF, &effect) < 0) return;
+    s.ff_effect_id = effect.id;
+    input_event play{};
+    play.type = EV_FF;
+    play.code = static_cast<uint16_t>(effect.id);
+    play.value = std::min<int32_t>(static_cast<int32_t>(rumble.repeat) + 1, 255);
+    const ssize_t ignored = write(s.fd, &play, sizeof play);
+    (void)ignored;
 }
 
 bool known_gamepad_axis(int code) {
@@ -423,10 +491,12 @@ struct EvdevGamepad::Impl {
     std::mutex updates_mutex;
     std::deque<DiscoveryUpdate> updates;
     std::vector<std::string> released_paths;
+    std::array<PendingRumble, evdev::DeviceSlotTable::kMaxSlots> pending_rumbles{};
     std::thread discovery_thread;
     std::thread input_thread;
 
     void queue_update(DiscoveryUpdate update);
+    void queue_rumble(int index, const RumbleState &rumble);
     void note_released(const std::string &path);
     void shutdown_threads();
     void discovery_loop();
@@ -437,6 +507,16 @@ void EvdevGamepad::Impl::queue_update(DiscoveryUpdate update) {
     {
         std::lock_guard<std::mutex> lock(updates_mutex);
         updates.push_back(std::move(update));
+    }
+    input_wake.signal();
+}
+
+void EvdevGamepad::Impl::queue_rumble(int index, const RumbleState &rumble) {
+    if (index < 0 || index >= evdev::DeviceSlotTable::kMaxSlots) return;
+    if (!running.load()) return;
+    {
+        std::lock_guard<std::mutex> lock(updates_mutex);
+        pending_rumbles[static_cast<size_t>(index)] = {true, rumble};
     }
     input_wake.signal();
 }
@@ -466,6 +546,7 @@ void EvdevGamepad::Impl::shutdown_threads() {
             std::lock_guard<std::mutex> lock(updates_mutex);
             leftover.swap(updates);
             releases.swap(released_paths);
+            for (auto &pr : pending_rumbles) pr = {};
         }
     }
     input_wake.close();
@@ -576,7 +657,12 @@ void EvdevGamepad::Impl::discovery_loop() {
             const auto identity = node_identity(path);
             if (evdev::rejected_node_matches(rejected, path, identity, now_ms)) continue;
             if (retries.should_skip(path, identity, now_ms)) continue;
-            const int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+            bool writable = true;
+            int fd = open(path.c_str(), O_RDWR | O_NONBLOCK | O_CLOEXEC);
+            if (fd < 0 && errno != ENOENT && errno != ENODEV) {
+                writable = false;
+                fd = open(path.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+            }
             if (fd < 0) {
                 retries.note_failure(path, identity, now_ms);
                 continue;
@@ -608,6 +694,8 @@ void EvdevGamepad::Impl::discovery_loop() {
             }
             auto slot = std::make_unique<Slot>();
             slot->fd = fd;
+            slot->writable = writable;
+            slot->ff_rumble = writable && probe_ff_rumble(fd);
             slot->path = path;
             slot->name = device_name;
             slot->buttons = buttons;
@@ -836,9 +924,12 @@ void EvdevGamepad::Impl::input_loop() {
 
     auto drain_updates = [&]() {
         std::deque<DiscoveryUpdate> batch;
+        std::array<PendingRumble, evdev::DeviceSlotTable::kMaxSlots> rumbles{};
         {
             std::lock_guard<std::mutex> lock(updates_mutex);
             batch.swap(updates);
+            rumbles = pending_rumbles;
+            for (auto &pr : pending_rumbles) pr = {};
         }
         for (auto &update : batch) {
             if (!running.load()) {
@@ -850,6 +941,12 @@ void EvdevGamepad::Impl::input_loop() {
                 if (idx >= 0) disconnect_slot(idx, false);
             } else {
                 add_prepared(std::move(update.slot));
+            }
+        }
+        if (running.load()) {
+            for (int i = 0; i < evdev::DeviceSlotTable::kMaxSlots; i++) {
+                if (!rumbles[static_cast<size_t>(i)].pending || !slots[static_cast<size_t>(i)]) continue;
+                apply_rumble(*slots[static_cast<size_t>(i)], rumbles[static_cast<size_t>(i)].state);
             }
         }
     };
@@ -1054,6 +1151,8 @@ void EvdevGamepad::start(Callback cb) {
         LOGW("input", "Gamepad thread start failed");
     }
 }
+
+void EvdevGamepad::set_rumble(int index, const RumbleState &rumble) { impl_->queue_rumble(index, rumble); }
 
 void EvdevGamepad::stop() { impl_->shutdown_threads(); }
 

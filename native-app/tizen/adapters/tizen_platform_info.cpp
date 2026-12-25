@@ -46,6 +46,8 @@ ports::PlatformCapabilities tizen_capabilities(const TizenVersion &version) {
     ports::PlatformCapabilities caps;
     const bool supported = tizen_version_supported(version);
     caps.modern_decoder = supported;
+    caps.supports_fluid_motion = supported;
+    caps.supports_rumble = supported;
     caps.exclusive_gamepad_hint = tizen_version_at_least(version, 6, 5);
     caps.in_app_bluetooth_pairing = false;
     caps.list_paired_bluetooth = false;

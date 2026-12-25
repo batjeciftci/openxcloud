@@ -70,6 +70,25 @@ void mark_recent(std::vector<Game> &games, const std::vector<GameId> &ids) {
     }
 }
 
+void mark_recent_entries(std::vector<Game> &games, const std::vector<RecentlyPlayedEntry> &entries) {
+    for (auto &g : games) {
+        g.recent = false;
+        g.recent_rank = 0;
+    }
+    int rank = 0;
+    for (const auto &entry : entries) {
+        for (auto &g : games) {
+            if (g.id == entry.game_id && !g.recent) {
+                g.recent = true;
+                g.recent_rank = rank++;
+                if (entry.last_played_epoch > g.last_played_epoch)
+                    g.last_played_epoch = entry.last_played_epoch;
+                break;
+            }
+        }
+    }
+}
+
 std::vector<Game> merge_games(std::vector<std::vector<Game>> scopes) {
     std::vector<Game> merged;
     for (auto &scope : scopes)
@@ -104,12 +123,7 @@ Result<std::vector<Game>> CatalogUseCase::load_with_recent(CatalogOffering offer
     auto loaded = load(offering);
     if (!loaded) return loaded;
     auto recent = catalog_.recently_played(recent_limit);
-    if (recent) {
-        std::vector<GameId> ids;
-        ids.reserve(recent->entries.size());
-        for (const auto &entry : recent->entries) ids.push_back(entry.game_id);
-        mark_recent(*loaded, ids);
-    }
+    if (recent) mark_recent_entries(*loaded, recent->entries);
     return loaded;
 }
 
@@ -120,10 +134,7 @@ Result<std::vector<Game>> CatalogUseCase::load_home(int recent_limit) {
     scopes.push_back(std::move(data.game_pass));
     if (data.owned_and_free_ok) scopes.push_back(std::move(data.owned_and_free));
     auto loaded = merge_games(std::move(scopes));
-    std::vector<GameId> ids;
-    ids.reserve(data.recent.size());
-    for (const auto &entry : data.recent) ids.push_back(entry.game_id);
-    mark_recent(loaded, ids);
+    mark_recent_entries(loaded, data.recent);
     return loaded;
 }
 

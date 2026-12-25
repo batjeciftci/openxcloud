@@ -28,6 +28,8 @@ CatalogFacetCounts filter_facet_counts(const std::vector<Game> &games, const std
 bool matches_query(const Game &game, const std::string &display_name, const std::string &query);
 // Marks games from an ordered recent list; clears previous marks.
 void mark_recent(std::vector<Game> &games, const std::vector<GameId> &ids);
+// Marks games from recently-played entries, preserving MRU timestamps when present.
+void mark_recent_entries(std::vector<Game> &games, const std::vector<RecentlyPlayedEntry> &entries);
 // Merges duplicate GameIds without losing access facts and sorts case-insensitively by name then id.
 std::vector<Game> merge_games(std::vector<std::vector<Game>> scopes);
 // Applies AND-combined facets and the query; recent sorting uses recent_rank.

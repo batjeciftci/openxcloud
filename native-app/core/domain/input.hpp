@@ -89,6 +89,17 @@ inline bool gamepad_equal(const GamepadState &a, const GamepadState &b) {
            a.lt == b.lt && a.rt == b.rt;
 }
 
+// Normalized haptic output report (motor/trigger intensities scaled 0..100).
+struct RumbleState {
+    uint8_t left_motor = 0;     // 0..100 heavy/low-frequency grip motor
+    uint8_t right_motor = 0;    // 0..100 light/high-frequency grip motor
+    uint8_t left_trigger = 0;   // 0..100 left impulse trigger motor
+    uint8_t right_trigger = 0;  // 0..100 right impulse trigger motor
+    uint16_t duration_ms = 0;
+    uint16_t delay_ms = 0;
+    uint8_t repeat = 0;
+};
+
 enum class UiAction { None, Confirm, Back, Exit, Up, Down, Left, Right, PageUp, PageDown, Menu };
 
 }  // namespace xs

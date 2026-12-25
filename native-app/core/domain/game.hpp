@@ -1,6 +1,7 @@
 // Pure game identity, entitlement badges and catalog entry.
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -23,12 +24,28 @@ struct Entitlement {
     bool early_access = false;
 };
 
+struct GameCapabilities {
+    bool optimized_nextgen = false;
+    bool smart_delivery = false;
+    bool achievements = false;
+    bool cloud_saves = false;
+    bool mouse_keyboard = false;
+    bool touch_controls = false;
+};
+
 // A playable catalog entry. Accessors are value-based; IDs stay opaque.
 struct Game {
     GameId id;
     ProductId product_id;
     std::string name;              // display name (id until metadata loads)
     std::string artwork;           // cover/hero reference, resolved by the artwork adapter
+    std::string publisher;
+    std::string description;
+    std::string genre;
+    std::string age_rating;
+    int supported_language_count = 0;
+    int64_t last_played_epoch = 0;  // Unix seconds, 0 if unknown
+    GameCapabilities capabilities;
     Entitlement entitlement;
     // True only when the cloud catalog confirms stream playability for this account.
     bool cloud_playable = false;
@@ -61,6 +78,26 @@ inline void merge_game_record(Game &into, const Game &from) {
     if (!game_has_display_name(into) && game_has_display_name(from)) into.name = from.name;
     else if (into.name.empty() && !from.name.empty()) into.name = from.name;
     if (into.artwork.empty()) into.artwork = from.artwork;
+    if (into.publisher.empty()) into.publisher = from.publisher;
+    if (into.description.empty()) into.description = from.description;
+    if (into.genre.empty()) into.genre = from.genre;
+    if (into.age_rating.empty()) into.age_rating = from.age_rating;
+    if (from.supported_language_count > into.supported_language_count)
+        into.supported_language_count = from.supported_language_count;
+    if (from.last_played_epoch > into.last_played_epoch)
+        into.last_played_epoch = from.last_played_epoch;
+    into.capabilities.optimized_nextgen =
+        into.capabilities.optimized_nextgen || from.capabilities.optimized_nextgen;
+    into.capabilities.smart_delivery =
+        into.capabilities.smart_delivery || from.capabilities.smart_delivery;
+    into.capabilities.achievements =
+        into.capabilities.achievements || from.capabilities.achievements;
+    into.capabilities.cloud_saves =
+        into.capabilities.cloud_saves || from.capabilities.cloud_saves;
+    into.capabilities.mouse_keyboard =
+        into.capabilities.mouse_keyboard || from.capabilities.mouse_keyboard;
+    into.capabilities.touch_controls =
+        into.capabilities.touch_controls || from.capabilities.touch_controls;
     into.entitlement.owned = into.entitlement.owned || from.entitlement.owned;
     into.entitlement.game_pass = into.entitlement.game_pass || from.entitlement.game_pass;
     into.entitlement.free_to_play = into.entitlement.free_to_play || from.entitlement.free_to_play;
