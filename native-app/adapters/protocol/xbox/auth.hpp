@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "adapters/protocol/xbox/http.hpp"
+#include "adapters/protocol/xbox/xbl_credential.hpp"
 #include "core/domain/console.hpp"
 #include "core/domain/player_profile.hpp"
 #include "core/ports/auth_port.hpp"
@@ -86,6 +87,9 @@ public:
     // Signed-in account's details (Microsoft account + Xbox profile). Also refreshes cloud tokens.
     PlayerProfile profile();
 
+    // Cached XBL3.0 credential for http://xboxlive.com services; refreshes via XSTS when expired.
+    Result<XblCredential> xbl_credential();
+
     // Long Play Token (Passport console-transfer token) for POST {session}/connect. Throws on failure.
     std::string transfer_token();
 
@@ -134,6 +138,10 @@ private:
     double xbl_user_token_expires_ = 0;
     std::string gssv_xsts_;
     double gssv_xsts_expires_ = 0;
+    std::string xbl_xuid_;
+    std::string xbl_uhs_;
+    std::string xbl_xsts_;
+    double xbl_xsts_expires_ = 0;
     std::vector<CloudToken> cloud_;
     XhomeToken xhome_;
     std::vector<std::string> regions_;  // xCloud region names discovered from offering login
@@ -165,6 +173,7 @@ public:
     std::vector<ports::CloudCredential> cloud_credentials() override;
     ports::CloudCredential cloud_credential() override;
     ports::XhomeCredential xhome_credential() override;
+    Result<XblCredential> xbl_credential();
     std::string transfer_token() override { return auth_.transfer_token(); }
     void begin_session() override { auth_.begin_session(); }
     void end_session() override { auth_.end_session(); }

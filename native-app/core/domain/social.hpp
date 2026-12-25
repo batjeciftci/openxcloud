@@ -17,6 +17,11 @@ struct AchievementSummary {
     int64_t last_played_epoch = 0;
 };
 
+struct PlaytimeSummary {
+    std::string title_id;
+    int minutes_played = 0;
+};
+
 struct FriendPresence {
     std::string id;
     std::string gamertag;

@@ -183,6 +183,10 @@ void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
             xbl_user_token_expires_ = 0;
             gssv_xsts_.clear();
             gssv_xsts_expires_ = 0;
+            xbl_xuid_.clear();
+            xbl_uhs_.clear();
+            xbl_xsts_.clear();
+            xbl_xsts_expires_ = 0;
             cloud_.clear();
             xhome_ = {};
             cloud_unavailable_ = false;
@@ -199,6 +203,10 @@ void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
                 xbl_user_token_expires_ = 0;
                 gssv_xsts_.clear();
                 gssv_xsts_expires_ = 0;
+                xbl_xuid_.clear();
+                xbl_uhs_.clear();
+                xbl_xsts_.clear();
+                xbl_xsts_expires_ = 0;
                 id_claims_ = json();
                 cloud_.clear();
                 xhome_ = {};
@@ -227,6 +235,10 @@ void Auth::sign_out() {
     xbl_user_token_expires_ = 0;
     gssv_xsts_.clear();
     gssv_xsts_expires_ = 0;
+    xbl_xuid_.clear();
+    xbl_uhs_.clear();
+    xbl_xsts_.clear();
+    xbl_xsts_expires_ = 0;
     id_claims_ = json();
     cloud_.clear();
     regions_.clear();
@@ -308,10 +320,19 @@ PlayerProfile Auth::profile() {
     json xui = xj["DisplayClaims"]["xui"][0];
     std::string uhs = xui.value("uhs", ""), xid = xui.value("xid", "");
     p.gamertag = xui.value("gtg", "");
+    const std::string xbl_token = json_string(xj, "Token");
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
+        const double exp = jwt_expiry(xbl_token);
+        xbl_xuid_ = xid;
+        xbl_uhs_ = uhs;
+        xbl_xsts_ = xbl_token;
+        xbl_xsts_expires_ = !xbl_token.empty() ? (exp > 0 ? exp : now() + 3600) : 0;
+    }
 
     auto r = http::get("https://profile.xboxlive.com/users/xuid(" + xid + ")/profile/settings?settings="
                        "GameDisplayName,Gamertag,ModernGamertag,ModernGamertagSuffix,GameDisplayPicRaw",
-                       {{"Authorization", "XBL3.0 x=" + uhs + ";" + xj.value("Token", "")},
+                       {{"Authorization", "XBL3.0 x=" + uhs + ";" + xbl_token},
                         {"x-xbl-contract-version", "3"},
                         {"Accept", "application/json"}});
     if (!r.ok()) {
@@ -327,6 +348,59 @@ PlayerProfile Auth::profile() {
     p.display_name = settings["GameDisplayName"].empty() ? p.gamertag : settings["GameDisplayName"];
     p.picture_url = settings["GameDisplayPicRaw"];
     return p;
+}
+
+Result<XblCredential> Auth::xbl_credential() {
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
+        if (refresh_token_.empty())
+            return Result<XblCredential>::failure({"unauthenticated", "auth.required"});
+        if (!xbl_uhs_.empty() && !xbl_xsts_.empty() && xbl_xsts_expires_ > now() + 60)
+            return XblCredential{xbl_xuid_, xbl_uhs_, xbl_xsts_};
+    }
+    Response x;
+    try {
+        const std::string user = xbl_user_token(refresh_msa());
+        x = http::post_json("https://xsts.auth.xboxlive.com/xsts/authorize",
+                            {{"Properties", {{"SandboxId", "RETAIL"}, {"UserTokens", {user}}}},
+                             {"RelyingParty", "http://xboxlive.com"},
+                             {"TokenType", "JWT"}},
+                            kXblHeaders);
+    } catch (const std::exception &) {
+        LOGW("auth", "Xbox Live authorization refresh failed");
+        return Result<XblCredential>::failure({"xbox_auth", "auth.failed"});
+    }
+    if (!x.ok()) {
+        LOGW("auth", "XSTS (xboxlive) refresh failed (%ld)", x.status);
+        return Result<XblCredential>::failure({"xbox_auth", "auth.failed"});
+    }
+    json xj = x.json_body();
+    const std::string token = json_string(xj, "Token");
+    std::string uhs, xid;
+    if (xj.is_object()) {
+        auto dc = xj.find("DisplayClaims");
+        if (dc != xj.end() && dc->is_object()) {
+            auto xui = dc->find("xui");
+            if (xui != dc->end() && xui->is_array() && !xui->empty()) {
+                uhs = json_string((*xui)[0], "uhs");
+                xid = json_string((*xui)[0], "xid");
+            }
+        }
+    }
+    if (token.empty() || uhs.empty()) {
+        LOGW("auth", "XSTS (xboxlive) refresh response incomplete");
+        return Result<XblCredential>::failure({"xbox_auth", "auth.failed"});
+    }
+    double exp = jwt_expiry(token);
+    if (exp <= 0) exp = now() + 3600;
+    {
+        std::lock_guard<std::recursive_mutex> lock(mutex_);
+        xbl_xuid_ = xid;
+        xbl_uhs_ = uhs;
+        xbl_xsts_ = token;
+        xbl_xsts_expires_ = exp;
+    }
+    return XblCredential{xid, uhs, token};
 }
 
 void Auth::fetch_cloud(const std::string &msa_access_token) {
@@ -746,6 +820,10 @@ ports::CloudCredential XboxAuthClient::cloud_credential() {
 ports::XhomeCredential XboxAuthClient::xhome_credential() {
     const XhomeToken &token = auth_.xhome();
     return {token.gs_token, token.base_uri, token.region, token.expires};
+}
+
+Result<XblCredential> XboxAuthClient::xbl_credential() {
+    return auth_.xbl_credential();
 }
 
 Result<AuthSession> XboxAuthClient::sign_in(const CodeCallback &on_code, const CancelCheck &cancelled) {

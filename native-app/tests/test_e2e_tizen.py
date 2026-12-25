@@ -402,6 +402,9 @@ esac
             "https://user.auth.xboxlive.com/user/authenticate",
             "https://xsts.auth.xboxlive.com/xsts/authorize",
             "https://profile.xboxlive.com/users/me/profile/settings",
+            "https://titlehub.xboxlive.com/users/xuid(2535)/titles/titlehistory/decoration/achievement",
+            "https://peoplehub.xboxlive.com/users/xuid(2535)/people/social/decoration/presenceDetail",
+            "https://userstats.xboxlive.com/batch",
             "https://www.xbox.com/",
             "https://displaycatalog.mp.microsoft.com/v7.0/products",
             "https://uks.core.gssv-play-prod.xboxlive.com/v2/sessions/cloud/play",
@@ -418,6 +421,8 @@ esac
         for url in allowed_urls:
             parsed, host, port, addrs = e2e_tizen.validate_proxy_url(url, resolve_fn=fake_public_dns)
             check(port == 443 and addrs == ["20.33.128.1"], f"expected allowed URL {url}: {host} {port} {addrs}")
+        for host in ("titlehub.xboxlive.com", "peoplehub.xboxlive.com", "userstats.xboxlive.com"):
+            check(e2e_tizen.is_allowed_proxy_host(host), f"expected allowed proxy host {host}")
 
         blocked_cases = [
             ("http://login.microsoftonline.com/", fake_public_dns),

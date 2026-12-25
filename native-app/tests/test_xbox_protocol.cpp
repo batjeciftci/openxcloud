@@ -1414,6 +1414,64 @@ static void test_social_friends_parser() {
     CHECK(parse_friends_response(json::object(), 10).empty());
 }
 
+static void test_playtimes_parser() {
+    // Happy path: string and numeric values, string and integer title ids, dedup keeps max.
+    const json body = json::parse(R"json({
+        "groups": [{
+            "statlistscollection": [{
+                "stats": [
+                    {"titleid": "100", "value": "35"},
+                    {"titleid": 200, "value": 90},
+                    {"titleid": "100", "value": "120"},
+                    {"titleid": "300", "value": 0},
+                    {"titleid": "300", "value": -5},
+                    {"titleid": "300", "value": "-5"},
+                    {"titleid": "300", "value": "NaN"},
+                    {"titleid": "300", "value": "garbage"},
+                    {"titleid": "300", "value": null},
+                    {"titleid": "", "value": 10},
+                    {"titleid": "400", "value": true},
+                    {"titleid": "401", "value": [1]}
+                ]
+            }]
+        }]
+    })json");
+    auto parsed = parse_playtimes_response(body);
+    CHECK_EQ(parsed.size(), 2u);
+    CHECK_EQ(parsed[0].title_id, std::string("100"));
+    CHECK_EQ(parsed[0].minutes_played, 120);
+    CHECK_EQ(parsed[1].title_id, std::string("200"));
+    CHECK_EQ(parsed[1].minutes_played, 90);
+
+    // Top-level statlistscollection is parsed too; huge values clamp safely.
+    const json top = json::parse(R"json({
+        "statlistscollection": [{"stats": [
+            {"titleid": "500", "value": 10},
+            {"titleid": "501", "value": 1e12},
+            {"titleid": "502", "value": 1e300},
+            {"titleid": "503", "value": "1e300"},
+            {"titleid": "504", "value": "Infinity"},
+            {"titleid": "505", "value": 2.6}
+        ]}],
+        "groups": [{"statlistscollection": [{"stats": [{"titleid": "500", "value": 25}]}]}]
+    })json");
+    auto clamped = parse_playtimes_response(top);
+    CHECK_EQ(clamped.size(), 5u);
+    CHECK_EQ(clamped[0].title_id, std::string("500"));
+    CHECK_EQ(clamped[0].minutes_played, 25);
+    CHECK_EQ(clamped[1].minutes_played, 2147483647);
+    CHECK_EQ(clamped[2].minutes_played, 2147483647);
+    CHECK_EQ(clamped[3].minutes_played, 2147483647);
+    CHECK_EQ(clamped[4].minutes_played, 3);
+
+    // Empty and malformed shapes never throw.
+    CHECK(parse_playtimes_response(json()).empty());
+    CHECK(parse_playtimes_response(json::object()).empty());
+    CHECK(parse_playtimes_response(json{{"groups", "nope"}}).empty());
+    CHECK(parse_playtimes_response(json{{"groups", json::array({nullptr, 5, json{{"statlistscollection", 7}}})}}).empty());
+    CHECK(parse_playtimes_response(json{{"statlistscollection", json::array({json{{"stats", nullptr}}})}}).empty());
+}
+
 static void test_social_client_and_fake() {
     fake::HttpPort http;
     fake::AuthPort auth;
@@ -1479,6 +1537,83 @@ static void test_social_client_and_fake() {
     http.response = {200, "{not-json", ""};
     CHECK(!client.fetch_friends(10).ok());
 
+    // fetch_playtimes short-circuits with no title ids and makes zero HTTP calls.
+    fake::HttpPort pt_http;
+    fake::AuthPort pt_auth;
+    pt_auth.signed_in = true;
+    XboxSocialClient pt_client(pt_http, pt_auth, []() -> Result<XblCredential> {
+        return XblCredential{"2535", "uhs-1", "tok-1"};
+    });
+    auto empty_pt = pt_client.fetch_playtimes({});
+    CHECK(empty_pt.ok());
+    CHECK(empty_pt->empty());
+    CHECK(pt_http.requests.empty());
+    auto empty_pt2 = pt_client.fetch_playtimes({"", ""});
+    CHECK(empty_pt2.ok());
+    CHECK(pt_http.requests.empty());
+
+    // Missing xuid fails softly because userstats batch requires a concrete XUID.
+    XboxSocialClient pt_no_xuid(pt_http, pt_auth, []() -> Result<XblCredential> {
+        return XblCredential{"", "uhs-1", "tok-1"};
+    });
+    CHECK(!pt_no_xuid.fetch_playtimes({"100"}).ok());
+    CHECK(pt_http.requests.empty());
+
+    // Unauthenticated fails softly without HTTP.
+    fake::AuthPort pt_signed_out;
+    XboxSocialClient pt_no_auth(pt_http, pt_signed_out, []() -> Result<XblCredential> {
+        return XblCredential{"2535", "uhs-1", "tok-1"};
+    });
+    CHECK(!pt_no_auth.fetch_playtimes({"100"}).ok());
+    CHECK(pt_http.requests.empty());
+
+    // Valid request: dedup/filter title ids, cap at 32, exact batch shape and headers.
+    std::vector<std::string> many_titles = {"100", "100", "", "200"};
+    for (int i = 0; i < 40; i++) many_titles.push_back("T" + std::to_string(i));
+    pt_http.response = {200, R"json({"groups":[{"statlistscollection":[
+        {"stats":[{"titleid":"100","value":"42"},{"titleid":200,"value":7}]}]}]})json", ""};
+    auto pts = pt_client.fetch_playtimes(many_titles);
+    CHECK(pts.ok());
+    CHECK_EQ(pts->size(), 2u);
+    CHECK_EQ((*pts)[0].title_id, std::string("100"));
+    CHECK_EQ((*pts)[0].minutes_played, 42);
+    CHECK_EQ((*pts)[1].title_id, std::string("200"));
+    CHECK_EQ((*pts)[1].minutes_played, 7);
+    CHECK_EQ(pt_http.requests.size(), 1u);
+    const auto &pt_req = pt_http.requests[0];
+    CHECK_EQ(pt_req.method, std::string("POST"));
+    CHECK_EQ(pt_req.url, std::string("https://userstats.xboxlive.com/batch"));
+    CHECK_EQ(pt_req.headers.at("Authorization"), std::string("XBL3.0 x=uhs-1;tok-1"));
+    CHECK_EQ(pt_req.headers.at("x-xbl-contract-version"), std::string("2"));
+    CHECK_EQ(pt_req.headers.at("Content-Type"), std::string("application/json"));
+    json pt_body = json::parse(pt_req.body, nullptr, false);
+    CHECK(pt_body.is_object());
+    CHECK_EQ(pt_body.value("arrangebyfield", ""), std::string("xuid"));
+    CHECK(pt_body.contains("xuids") && pt_body["xuids"].is_array());
+    CHECK_EQ(pt_body["xuids"].size(), 1u);
+    CHECK_EQ(pt_body["xuids"][0].get<std::string>(), std::string("2535"));
+    CHECK(pt_body.contains("stats") && pt_body["stats"].is_array());
+    CHECK_EQ(pt_body["stats"].size(), 32u);
+    CHECK_EQ(pt_body["stats"][0].value("name", ""), std::string("MinutesPlayed"));
+    CHECK_EQ(pt_body["stats"][0].value("titleid", ""), std::string("100"));
+    CHECK_EQ(pt_body["stats"][1].value("titleid", ""), std::string("200"));
+
+    // HTTP error and invalid JSON fail softly.
+    pt_http.response = {500, "boom", ""};
+    CHECK(!pt_client.fetch_playtimes({"100"}).ok());
+    pt_http.response = {200, "{not-json", ""};
+    CHECK(!pt_client.fetch_playtimes({"100"}).ok());
+
+    // FakeSocialPort playtimes + error injection.
+    fake::FakeSocialPort fake_playtime;
+    fake_playtime.playtimes.push_back({"700", 55});
+    auto fake_pts = fake_playtime.fetch_playtimes({"700"});
+    CHECK(fake_pts.ok());
+    CHECK_EQ(fake_pts->size(), 1u);
+    CHECK_EQ((*fake_pts)[0].minutes_played, 55);
+    fake_playtime.playtimes_error = DomainError{"offline", "social.offline"};
+    CHECK(!fake_playtime.fetch_playtimes({"700"}).ok());
+
     // FakeSocialPort caps and error injection.
     fake::FakeSocialPort fake_social;
     fake_social.achievements.push_back({"A1", "Title A"});
@@ -1507,6 +1642,7 @@ int main() {
     test_iso8601_and_mru_timestamps();
     test_social_achievements_parser();
     test_social_friends_parser();
+    test_playtimes_parser();
     test_social_client_and_fake();
     test_input_rumble_decoding();
     test_sdp_bitrate_patch();
