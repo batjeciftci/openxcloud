@@ -229,7 +229,7 @@ static void test_wrap_cache() {
 }
 
 static void test_art_visibility() {
-    using namespace xs::webos::art;
+    using namespace xs::tv::art;
     ViewState base;
     base.screen = 2;
     base.home_focus = 3;

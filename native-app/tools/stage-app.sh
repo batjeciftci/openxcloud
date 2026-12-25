@@ -88,7 +88,7 @@ cp "$build/$program" "$stage/bin/"
 "$tc/bin/arm-webos-linux-gnueabi-strip" "$stage/bin/$program"
 
 # SS4S video/audio output modules; the app picks them by webOS version (os_version in the ini).
-# Keep in step with XC_SS4S_MODULES in CMakeLists.txt.
+# Keep in step with XC_SS4S_MODULES in webos/CMakeLists.txt.
 # Only modules we ship may be listed, or SS4S can pick one that isn't there.
 # webOS 3.5+ only (ndl-esplayer targets webOS 2.2-3.5).
 modules=(ndl-webos4 ndl-webos5)

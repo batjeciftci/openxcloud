@@ -15,7 +15,7 @@ Compatibility references (Xbox Cloud Gaming, Remote Play, webOS) are nominative 
 - Planned targets: Samsung Tizen, Android TV/Android; share core/domain logic and brand
   masters, adapt platform/media/input layers per target.
 - Source tree: `native-app/` (`core/domain`, `core/ports`, `core/application`, `adapters/`,
-  `app/`, `webos/`, `tools/`, `tests/`, `licenses/`).
+  `app/tv/`, `app/{host,preview}/`, `webos/`, `tools/`, `tests/`, `licenses/`).
 - Brand masters: `brand/`; platform-specific app assets: `native-app/webos/app/`.
 - Private/local material: `.local/` (gitignored; never commit it).
 
@@ -73,8 +73,9 @@ device test unless you actually ran it.
 
 ## Slices and parallel work
 
-- One owner at a time for shared files: `native-app/app/webos/main_webos.cpp`,
-  `native-app/adapters/ui/sdl/screens.cpp`, `native-app/adapters/ui/sdl/tokens.hpp`,
+- One owner at a time for shared files: `native-app/webos/main_webos.cpp`,
+  `native-app/app/tv/tv_app.hpp`, `native-app/adapters/ui/sdl/screens.cpp`,
+  `native-app/adapters/ui/sdl/tokens.hpp`,
   `native-app/adapters/ui/sdl/i18n.cpp` and preview identity. Never run parallel workers in
   one checkout.
 - Parallelize only in separate worktrees and disjoint paths. Protocol/core parser, filter or
@@ -82,7 +83,8 @@ device test unless you actually ran it.
   constants, labels, scenario schema) are fixed.
 - Keep contract-coupled pieces together: layout geometry with draw/hit/diagnostics, parser
   playability with launch guard and UI badge, preview identity with preview fixtures. Split
-  `screens.cpp` and `main_webos.cpp` by screen/feature before parallel UI work.
+  `screens.cpp`, `app/tv` shell files and `main_webos.cpp` by screen/feature before parallel UI
+  work.
 - Keep unrelated review fixes separate from a new feature unless they share files and contract
   ownership; shared-file slices stay sequential.
 
@@ -93,11 +95,13 @@ device test unless you actually ran it.
   POSIX/OS headers; it must compile on a host. Run `tools/check-core-boundaries.sh`
   (CMake `check-core-boundaries`) before finishing core changes.
 - Put platform behavior behind adapters: `adapters/protocol/xbox/` (all Xbox wire
-  vocabulary, endpoints, parsers), `adapters/transport/webrtc/`, `adapters/platform/webos/`
-  (SS4S/NDL sink, capability probe, `cloudgame_active`, Luna/Bluetooth),
-  `adapters/input/{evdev,remote}/`, `adapters/ui/sdl/`, `adapters/storage/file/`.
-  `app/webos/main_webos.cpp` is the webOS composition root; `app/host/` and `app/preview/`
-  are non-shipping host tools.
+  vocabulary, endpoints, parsers), `adapters/transport/webrtc/`, `webos/adapters/`
+  (SS4S/NDL sink, capability probe, `cloudgame_active`, Luna/Bluetooth, screenshot,
+  `PlatformPort`), `webos/adapters/{evdev,remote}/`, `adapters/ui/sdl/`,
+  `adapters/storage/file/`. `app/tv/` is the platform-agnostic TV shell;
+  `webos/main_webos.cpp` is the webOS composition root; `app/host/` and `app/preview/`
+  are non-shipping host tools. Keep platform groups (`webos/`, future `tizen/`) behind
+  `core/ports/platform_port.hpp`.
 - Follow `docs/HEXAGONAL.md` for implemented boundaries and vocabulary; do not invent a
   second parallel convention. Do not add wire names (`titleId`, `serverId`, `sessionPath`,
   `xgpuweb`, `transferUri`, etc.) to `core/` or UI view models.

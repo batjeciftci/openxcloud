@@ -138,7 +138,8 @@ else
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" \
         -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG" \
-        -DCMAKE_TOOLCHAIN_FILE="$here/cmake/webos-toolchain.cmake" \
+        -DCMAKE_TOOLCHAIN_FILE="$here/webos/toolchain.cmake" \
+        -DXC_TARGET_PLATFORM=webos \
         -DWEBOS_TOOLCHAIN="$tc" \
         -DXC_APP_VERSION="$version" \
         -DXC_PREVIEW_BUILD="$preview" \

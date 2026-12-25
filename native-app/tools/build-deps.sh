@@ -11,8 +11,8 @@ tp=$(pwd)
 tc_root=${WEBOS_TOOLCHAIN:-$HOME/toolchains/arm-webos-linux-gnueabi_sdk-buildroot}
 # Prefer the repo's corrected toolchain file (explicit --sysroot; the Buildroot wrapper is broken on
 # macOS arm64). GCC 12 targeting ARM hangs in plihandler.cpp with -O3, so use -O2.
-if [[ -f "$repo/cmake/webos-toolchain.cmake" ]]; then
-    toolchain="$repo/cmake/webos-toolchain.cmake"
+if [[ -f "$repo/webos/toolchain.cmake" ]]; then
+    toolchain="$repo/webos/toolchain.cmake"
 else
     toolchain="$tc_root/share/buildroot/toolchainfile.cmake"
 fi

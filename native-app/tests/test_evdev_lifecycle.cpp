@@ -8,7 +8,7 @@
 #include <string>
 #include <thread>
 
-#include "adapters/input/evdev/input_evdev.hpp"
+#include "webos/adapters/evdev/input_evdev.hpp"
 #include "core/ports/log_port.hpp"
 
 using namespace xs;

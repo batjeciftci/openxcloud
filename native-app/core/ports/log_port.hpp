@@ -8,6 +8,7 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace xs::ports {
 
@@ -17,6 +18,11 @@ class LogPort {
 public:
     virtual ~LogPort() = default;
     virtual void log(LogLevel level, const char *tag, const std::string &message) = 0;
+    // Optional snapshot of recent on-screen lines; sinks without a ring return an empty list.
+    virtual std::vector<std::string> tail(size_t n) const {
+        (void)n;
+        return {};
+    }
 };
 
 namespace detail {
@@ -35,6 +41,12 @@ inline void set_log_port(LogPort *port) {
 }
 
 inline LogPort *log_port() { return __atomic_load_n(&detail::log_port_storage(), __ATOMIC_ACQUIRE); }
+
+// Last n log lines (for on-screen diagnostics while connecting a session).
+inline std::vector<std::string> log_tail(size_t n) {
+    LogPort *port = log_port();
+    return port ? port->tail(n) : std::vector<std::string>{};
+}
 
 inline bool &log_debug_slot() {
     static bool debug = false;

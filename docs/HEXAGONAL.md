@@ -1,10 +1,12 @@
 # Architecture: hexagonal ports and adapters
 
-OpenXCloud uses a platform-agnostic C++17 core with inward-only dependencies. Adapters
-implement ports; composition roots select adapters and platform behavior. The explicit
-adapter-to-adapter edges are `adapters/transport/webrtc -> adapters/protocol/xbox` for wire
-helpers and `adapters/transport/webrtc` / `adapters/platform/webos -> adapters/media/timing`
-for the shared lock-free debug timing header.
+OpenXCloud uses a platform-agnostic C++17 core with inward-only dependencies. Shared
+platform-agnostic TV shell code lives in `app/tv/`; each platform group (`webos/`, planned
+`tizen/`) supplies adapters, a composition root, toolchain files and assets. Adapters implement
+ports; composition roots select adapters and platform behavior. The explicit adapter-to-adapter
+edges are `adapters/transport/webrtc -> adapters/protocol/xbox` for wire helpers and
+`adapters/transport/webrtc` / `webos/adapters` / `tizen/adapters -> adapters/media/timing` for
+the shared lock-free debug timing header.
 
 ## Dependency rules
 
@@ -19,44 +21,57 @@ for the shared lock-free debug timing header.
 3. **Adapters implement ports:** `HttpPort`, `LogPort`, `StoragePort`, `ClockPort`,
    `WindowPort`, `ArtworkPort`, `SessionAuthPort`, `AuthPort`, `ConsoleControlPort`,
    `CatalogPort`, `SessionPort`, `SignalingPort`, `TransportPort`, `InputSourcePort`,
-   `MediaSinkPort`, `AudioDecoderPort`, `DiagnosticsPort` and `UpdatePort`.
-   `core/ports/log_port.hpp` owns logging contracts; adapters do not include the POSIX logger.
-4. **One platform per binary:** platform selection and capability gates stay in the
-   composition root (webOS 3.5-4 NDL v1 vs webOS 5+ NDL v2, Bluetooth2 vs TV pairing,
-   `cloudgame_active` only on webOS >= 8.3). Unused adapters are not linked.
+   `PlatformPort`, `GamepadBackendPort`, `MediaSinkPort`, `AudioDecoderPort`,
+   `DiagnosticsPort` and `UpdatePort`. `core/ports/log_port.hpp` owns logging contracts;
+   adapters do not include the POSIX logger.
+4. **One platform per binary:** platform selection and capability gates stay behind
+   `ports::PlatformPort` (`PlatformCapabilities`) and `ports::GamepadBackendPort`, injected by
+   the composition root (`webos/main_webos.cpp`; webOS 3.5-4 NDL v1 vs webOS 5+ NDL v2,
+   Bluetooth2 vs TV pairing, `cloudgame_active` only on webOS >= 8.3). Unused adapters are not
+   linked.
 5. **Sibling adapter edges:** `transport/webrtc` includes and links `protocol/xbox` for session
-   HTTP/wire helpers; `transport/webrtc` and `platform/webos` include the shared lock-free
-   timing header under `adapters/media/timing`. All other adapters link only `xc_core` plus
-   their own dependencies.
+   HTTP/wire helpers; `transport/webrtc`, `webos/adapters` and planned `tizen/adapters` include
+   the shared lock-free timing header under `adapters/media/timing`. All other adapters link
+   only `xc_core` plus their own dependencies; shared adapters never include a platform group.
 6. **UI presenters stay testable:** screens render view models; input adapters emit semantic
    `UiAction`; pure navigation and policy live in `core/application/`.
+7. **Shared TV shell is platform-neutral:** `app/tv/` (`xc_tv_shell`) contains the app loop,
+   screens and flow state and includes no `webos/`, `tizen/`, SS4S, evdev, remote or platform
+   adapter headers. Platform services arrive through injected `PlatformPort` and
+   `GamepadBackendPort` references.
 
 ```text
-app/{webos,host,preview}           composition roots and loops
+app/{tv,host,preview}              shared platform-agnostic TV shell, host tools
+webos/{main_webos.cpp,CMakeLists.txt,toolchain.cmake,app/}
         |
-        +-- adapters/protocol/xbox       auth, catalog, artwork, HTTP, wire parsers
-        +-- adapters/protocol/update     Homebrew manifest parser and update client
-        +-- adapters/transport/webrtc    Stream, RTP recovery, Opus, session adapter
-        +-- adapters/media/timing        shared lock-free debug timing counter
-        +-- adapters/platform/webos      SS4S/NDL sink, SDL window, probes, Luna/Bluetooth
-        +-- adapters/platform/posix      clock and log ring
-        +-- adapters/input/*             evdev gamepads, remote mapping, virtual input
-        +-- adapters/diagnostics/local   local Unix-socket bridge
-        +-- adapters/ui/sdl              renderer, theme, screens, artwork cache, i18n
-        +-- adapters/storage/file        atomic 0600 settings/token storage
-        +-- adapters/fake                deterministic host-test fakes
+        +-- webos/adapters              SS4S/NDL sink, SDL window, probes, Luna/Bluetooth,
+        |                               screenshot, webOS PlatformPort, evdev/remote mapping
+        +-- webos/adapters/evdev        raw evdev gamepads (GamepadBackendPort)
+        +-- webos/adapters/remote       webOS remote/keyboard scancode mapping
+        +-- tizen/                      planned platform group against the same ports and app/tv
+        +-- adapters/protocol/xbox      auth, catalog, artwork, HTTP, wire parsers
+        +-- adapters/protocol/update    Homebrew manifest parser and update client
+        +-- adapters/transport/webrtc   Stream, RTP recovery, Opus, session adapter
+        +-- adapters/media/timing       shared lock-free debug timing counter
+        +-- adapters/platform/posix     clock and log ring
+        +-- adapters/input/*            controller routing, virtual diagnostics input
+        +-- adapters/diagnostics/local  local Unix-socket bridge
+        +-- adapters/ui/sdl             renderer, theme, screens, artwork cache, i18n
+        +-- adapters/storage/file       atomic 0600 settings/token storage
+        +-- adapters/fake               deterministic host-test fakes
                          |
                 core/ports -> core/domain + core/application
 ```
 
 ## Production wiring
 
-`native-app/app/webos/main_webos.cpp` is the webOS composition root. It wires `PosixLog`,
+`native-app/webos/main_webos.cpp` is the webOS composition root. It wires `PosixLog`,
 `FileStorage` over `$HOME/conf`, `Auth`/`XboxAuthClient`, `CurlHttpClient`,
 `XboxCatalogClient`, `XboxArtworkClient`, `SignInUseCase`, `CatalogUseCase`,
 `StreamSessionAdapter`, `SessionUseCase`, `PosixClock`, `SdlWindow`, `AudioDecoder`,
-`Ss4sSink`, the update client and the UI loop. Only with debug opt-in it also creates
-`DebugLogSink`, `VirtualInputSource` and `LocalDiagnostics`.
+`Ss4sSink`, `WebosPlatformPort`, `EvdevGamepadPort`, the update client and the shared
+`app/tv/` `App` loop. Only with debug opt-in it also creates `DebugLogSink`,
+`VirtualInputSource` and `LocalDiagnostics`.
 
 | Path | Wiring |
 |---|---|
@@ -67,17 +82,19 @@ app/{webos,host,preview}           composition roots and loops
 | Background/PiP | `SessionUseCase` and `TransportPort` flags gate media, RTCP, recovery, adaptive bitrate evaluation and REMB cap sends; `Ss4sSink` gates decode/feed; live PiP moves the NDL plane via `set_display_area` |
 | Settings | `FileStorage : StoragePort` and `settings_store` |
 | Warm start snapshot | `StartupCacheStore : StoragePort` (`cache/startup.json`, `cache/startup-avatar.bin`); pure validation/decisions in `core/application/startup_cache.*`; loaded/saved off the main thread |
-| Window/gamepad hint | `SdlWindow : WindowPort`; `cloudgame_active` only on webOS >= 8.3 while streaming |
-| Media | `Ss4sSink : MediaSinkPort` with `AudioDecoder : AudioDecoderPort`; H.264 to SS4S/NDL, Opus to PCM |
+| Platform | `WebosPlatformPort : PlatformPort` wraps `PlatformCapabilities` (webOS release gates), Bluetooth2 list/scan/pair/connect, browser open, screenshot, locale/timezone/link hint/receive buffer, and remote key mapping |
+| Window/gamepad hint | `SdlWindow : WindowPort`; `cloudgame_active` only on webOS >= 8.3 while streaming via `PlatformCapabilities::exclusive_gamepad_hint` |
+| Media | `webos/adapters/ss4s_media_sink` `Ss4sSink : MediaSinkPort` with `AudioDecoder : AudioDecoderPort`; H.264 to SS4S/NDL, Opus to PCM |
 | Artwork | `ArtService` over `XboxArtworkClient : ArtworkPort` and `CurlHttpClient` |
-| Updates | `HomebrewUpdateClient : UpdatePort` over the fixed manifest for the installed channel; pure decision in `core/application/update_check.*`; channel page URL only from validated fixed policy |
-| Diagnostics | `LocalDiagnostics : DiagnosticsPort` on `$HOME/conf/diagnostics.sock`, debug-only virtual input and capture hooks |
-| Input | `adapters/input/remote` and `EvdevGamepad` callbacks owned by the app loop |
+| Updates | `HomebrewUpdateClient : UpdatePort` over the fixed manifest for the installed channel; pure decision in `core/application/update_check.*`; channel page URL only from validated fixed policy; browser launch via `PlatformPort::open_url` |
+| Diagnostics | `LocalDiagnostics : DiagnosticsPort` on `$HOME/conf/diagnostics.sock`, debug-only virtual input and capture hooks; full capture via `PlatformPort::capture_full_screen` |
+| Input | `EvdevGamepadPort : GamepadBackendPort` (webOS 4.10/5+ raw evdev) and `webos/adapters/remote` through `PlatformPort::map_key` / `map_stream_pad_key` / `is_stream_menu_key`; shell and gamepad routing owned by `app/tv/` |
 
 Known partial boundaries:
 
-- `InputSourcePort` has no production adapter. `EvdevGamepad` callbacks feed the app loop
-  directly; only the debug `VirtualInputSource` implements the port.
+- `InputSourcePort` has no production adapter. The shared TV shell consumes
+  `GamepadBackendPort` (`EvdevGamepadPort` on webOS) and remote keys through `PlatformPort`;
+  only the debug `VirtualInputSource` implements `InputSourcePort`.
 - `StreamSessionAdapter` is a partial port bridge. `SessionPort` start/stop,
   `TransportPort` background/PiP flags, `request_keyframe` and `stats_snapshot` are wired;
   signaling/keepalive/connect stubs return success/empty/failure because `Stream` handles
@@ -89,20 +106,20 @@ Known partial boundaries:
 
 ## CMake target boundaries
 
+Platform target selection defaults to `webos` when cross-compiling and `host` otherwise
+(`-DXC_TARGET_PLATFORM=host|webos`). Shared targets are flattened; webOS target code and
+packaging live under `native-app/webos/` and are added via `add_subdirectory(webos)` only for
+webOS builds. `native-app/webos/app/` keeps the public release manifest/asset path.
+
 | Target | Depends on | Notes |
 |---|---|---|
 | `xc_core` | stdlib | pure domain/application; include path only `core/`; runs boundary check |
-| `xc_storage_file` | `xc_core` | atomic file storage, settings JSON, versioned startup snapshot cache; JSON include internal |
-| `xc_protocol_xbox` | `xc_core`, curl, Threads | wire parsers/clients; owns JSON include path |
-| `xc_update` | `xc_core`, curl | fixed channel manifest fetch/parser; no account data |
-| `xc_transport_webrtc` | `xc_core`, `xc_protocol_xbox`, libdatachannel, Opus | allowed wire-helper edge; peer, RTP, audio, session bridge |
-| `xc_diagnostics_local` | `xc_core`, Threads | Unix socket, ring, protocol; no SDL/network |
-| `xc_input_evdev` / `xc_input_virtual` | `xc_core` | raw input and debug virtual queue |
-| `xc_input_remote` | `xc_core`, SDL2 | webOS remote scancodes |
-| `xc_ui_sdl` | `xc_core`, SDL2 | renderer, screens, artwork, i18n |
-| `xc_platform_webos` | `xc_core`, SS4S, SDL2, dl | sink/window/probes/Luna/Bluetooth/screenshot |
-| `xcloud-native-host` | transport, protocol, core, storage, Threads | desktop protocol client |
-| `xcloud-native` | all adapters, SS4S, SDL2 | ships IPK; static libstdc++/libgcc; RPATH `$ORIGIN/../lib`; preview/debug defines |
+| `xc_shared` | `xc_core`, curl, libdatachannel, Opus, Threads | protocol/xbox + protocol/update + transport/webrtc + storage/file + diagnostics/local + input/controller + input/virtual |
+| `xc_ui_sdl` | `xc_core`, SDL2 | renderer, screens, artwork, i18n (UI targets) |
+| `xc_tv_shell` | `xc_ui_sdl`, `xc_shared`, `xc_core` | platform-agnostic TV shell `app/tv/`; zero platform headers |
+| `xc_platform_webos` | `xc_core`, SS4S, SDL2, Threads, dl | webOS sink/window/probes/Luna/Bluetooth/screenshot, `PlatformPort`/`GamepadBackendPort`, evdev and remote mapping |
+| `xcloud-native-host` | `xc_shared`, `xc_core`, Threads | desktop protocol client |
+| `xcloud-native` | `xc_tv_shell`, `xc_ui_sdl`, `xc_platform_webos`, SS4S, SDL2 | webOS composition root `webos/main_webos.cpp`; ships IPK; static libstdc++/libgcc; RPATH `$ORIGIN/../lib`; preview/debug defines |
 
 UI preview (`app/preview/`) builds on the host with `tools/render-ui-preview.sh` and is not
 linked into shipped binaries.
@@ -122,9 +139,9 @@ linked into shipped binaries.
 | SDP/ICE/connect/keepalive | internal `Stream` methods | `stream.*` via protocol helpers; adapter stubs are documented partial bridge |
 | Device code, `user_code`, `verification_uri` | `SignInRequest` | `auth.*` and `XboxAuthClient : AuthPort` |
 | MSA/XBL/XSTS/LPT tokens | opaque `AuthToken`/`AuthSession` | private wire fields in `auth.*` |
-| `cloudgame_active` | `WindowPort::set_gamepad_exclusive(bool)` | `SdlWindow`, webOS >= 8.3 only |
-| NDL/SS4S modules | `MediaSinkPort`, `AudioDecoderPort` | `platform/webos/ss4s_media_sink` |
-| evdev `eventN`, remote scancodes | `GamepadState`, `UiAction` | `input/evdev`, `input/remote` |
+| `cloudgame_active` | `WindowPort::set_gamepad_exclusive(bool)` | `PlatformCapabilities::exclusive_gamepad_hint` -> `webos/adapters/sdl_window`, webOS >= 8.3 only |
+| NDL/SS4S modules | `MediaSinkPort`, `AudioDecoderPort` | `webos/adapters/ss4s_media_sink` |
+| evdev `eventN`, remote scancodes | `GamepadState`, `UiAction` | `webos/adapters/evdev` via `GamepadBackendPort`; `webos/adapters/remote` via `PlatformPort` |
 | `Nexus`, `View`, `Menu` | guide/view/menu buttons | `core/domain/input.hpp` |
 
 ## Core invariants
@@ -156,8 +173,9 @@ cd native-app && ./tests/run-host-tests.sh
 
 Host tests cover pure domain/application, protocol parsing, network/media/update policy,
 diagnostics redaction/socket/CLI and packaging identity. `check-core-boundaries.sh` rejects
-forbidden core includes and disallowed adapter edges. CMake host and webOS cross-builds verify
-target boundaries. Device behavior (NDL/SS4S, evdev, Bluetooth2, SDL lifecycle) requires TV or
+forbidden core includes, platform headers/globals in `app/tv/`, shared-adapter-to-platform
+includes and disallowed adapter edges. CMake host and webOS cross-builds verify target
+boundaries. Device behavior (NDL/SS4S, evdev, Bluetooth2, SDL lifecycle) requires TV or
 Beanjar verification and must be reported as not device-tested otherwise. webOS 3.9.3 is
 container-verified in Beanjar (install, diagnostics, deterministic scenarios and NDL v1 video
 and audio during a live cloud stream); real-TV verification remains pending.

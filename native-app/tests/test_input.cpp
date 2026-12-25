@@ -12,11 +12,11 @@
 #include <vector>
 
 #include "adapters/input/controller/controller_input_router.hpp"
-#include "adapters/input/evdev/evdev_frame_policy.hpp"
-#include "adapters/input/evdev/evdev_mapping.hpp"
-#include "adapters/input/evdev/evdev_probe_retry.hpp"
-#include "adapters/input/evdev/evdev_scan_cache.hpp"
-#include "adapters/input/evdev/evdev_slot_table.hpp"
+#include "webos/adapters/evdev/evdev_frame_policy.hpp"
+#include "webos/adapters/evdev/evdev_mapping.hpp"
+#include "webos/adapters/evdev/evdev_probe_retry.hpp"
+#include "webos/adapters/evdev/evdev_scan_cache.hpp"
+#include "webos/adapters/evdev/evdev_slot_table.hpp"
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "adapters/transport/webrtc/input_handoff.hpp"
 #include "adapters/transport/webrtc/input_transport.hpp"

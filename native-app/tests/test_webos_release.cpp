@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-#include "adapters/platform/webos/webos_release.hpp"
+#include "webos/adapters/webos_release.hpp"
 
 using namespace xs;
 

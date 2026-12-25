@@ -5,7 +5,7 @@
 #include <set>
 #include <string>
 
-namespace xs::webos::art {
+namespace xs::tv::art {
 
 constexpr uint64_t kLibraryDirtyFlag = 1ull << 63;
 
@@ -85,4 +85,4 @@ inline bool should_refilter_library(bool library_active, bool filter_dirty) {
     return library_active && filter_dirty;
 }
 
-}  // namespace xs::webos::art
+}  // namespace xs::tv::art
