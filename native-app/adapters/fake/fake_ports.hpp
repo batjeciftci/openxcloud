@@ -241,8 +241,10 @@ class FakeSocialPort : public xs::ports::SocialPort {
 public:
     std::vector<AchievementSummary> achievements;
     std::vector<FriendPresence> friends;
+    std::vector<PlaytimeSummary> playtimes;
     std::optional<DomainError> achievements_error;
     std::optional<DomainError> friends_error;
+    std::optional<DomainError> playtimes_error;
 
     Result<std::vector<AchievementSummary>> fetch_recent_achievements(int max_items = 25) override {
         if (achievements_error) return Result<std::vector<AchievementSummary>>::failure(*achievements_error);
@@ -265,6 +267,10 @@ public:
             out.push_back(item);
         }
         return out;
+    }
+    Result<std::vector<PlaytimeSummary>> fetch_playtimes(const std::vector<std::string> &) override {
+        if (playtimes_error) return Result<std::vector<PlaytimeSummary>>::failure(*playtimes_error);
+        return playtimes;
     }
 };
 

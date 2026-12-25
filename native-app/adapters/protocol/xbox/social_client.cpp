@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <initializer_list>
 #include <limits>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -103,6 +104,64 @@ std::string id_field(const json &obj, const char *key) {
         if (v >= 0) return std::to_string(v);
     }
     return "";
+}
+
+std::string trim_ascii(std::string s) {
+    size_t b = 0, e = s.size();
+    while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
+    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
+    return s.substr(b, e - b);
+}
+
+bool parse_playtime_minutes(const json &stat, int &out) {
+    auto it = stat.find("value");
+    if (it == stat.end()) return false;
+    if (it->is_string()) {
+        const std::string s = trim_ascii(it->get<std::string>());
+        if (s.empty()) return false;
+        for (char c : s) {
+            if (!(std::isdigit(static_cast<unsigned char>(c)) || c == '.' || c == '+' || c == '-' ||
+                  c == 'e' || c == 'E'))
+                return false;
+        }
+    }
+    double v = 0.0;
+    if (!parse_double_field(stat, "value", v) || !(v > 0.0)) return false;
+    const double clamped = std::clamp(v, 0.0, static_cast<double>(std::numeric_limits<int>::max()));
+    const int minutes = static_cast<int>(std::lround(clamped));
+    if (minutes <= 0) return false;
+    out = minutes;
+    return true;
+}
+
+void collect_playtime_stats(const json &stats, std::vector<PlaytimeSummary> &out,
+                            std::map<std::string, size_t> &seen) {
+    if (!stats.is_array()) return;
+    for (const auto &stat : stats) {
+        if (!stat.is_object()) continue;
+        const std::string title_id = trim_ascii(id_field(stat, "titleid"));
+        if (title_id.empty()) continue;
+        int minutes = 0;
+        if (!parse_playtime_minutes(stat, minutes)) continue;
+        auto it = seen.find(title_id);
+        if (it != seen.end()) {
+            PlaytimeSummary &existing = out[it->second];
+            existing.minutes_played = std::max(existing.minutes_played, minutes);
+        } else {
+            seen.emplace(title_id, out.size());
+            out.push_back({title_id, minutes});
+        }
+    }
+}
+
+void collect_playtime_collection(const json &collection, std::vector<PlaytimeSummary> &out,
+                                 std::map<std::string, size_t> &seen) {
+    if (!collection.is_array()) return;
+    for (const auto &entry : collection) {
+        if (!entry.is_object()) continue;
+        auto stats = entry.find("stats");
+        if (stats != entry.end()) collect_playtime_stats(*stats, out, seen);
+    }
 }
 
 int presence_rank(const FriendPresence &f) {
@@ -255,6 +314,23 @@ std::vector<FriendPresence> parse_friends_response(const json &body, int max_ite
     return out;
 }
 
+std::vector<PlaytimeSummary> parse_playtimes_response(const json &body) {
+    std::vector<PlaytimeSummary> out;
+    if (!body.is_object()) return out;
+    std::map<std::string, size_t> seen;
+    auto top = body.find("statlistscollection");
+    if (top != body.end()) collect_playtime_collection(*top, out, seen);
+    auto groups = body.find("groups");
+    if (groups != body.end() && groups->is_array()) {
+        for (const auto &group : *groups) {
+            if (!group.is_object()) continue;
+            auto collection = group.find("statlistscollection");
+            if (collection != group.end()) collect_playtime_collection(*collection, out, seen);
+        }
+    }
+    return out;
+}
+
 XboxSocialClient::XboxSocialClient(ports::HttpPort &http, ports::AuthPort &auth,
                                    CredentialProvider credential_provider)
     : http_(http), auth_(auth), credential_provider_(std::move(credential_provider)) {}
@@ -323,6 +399,56 @@ Result<std::vector<FriendPresence>> XboxSocialClient::fetch_friends(int max_item
             {"social.friends", "social.friends_parse_failed"});
     }
     return parse_friends_response(body, max_items);
+}
+
+Result<std::vector<PlaytimeSummary>> XboxSocialClient::fetch_playtimes(
+    const std::vector<std::string> &title_ids) {
+    constexpr size_t kMaxBatchTitles = 32;
+    std::vector<std::string> ids;
+    ids.reserve(std::min(title_ids.size(), kMaxBatchTitles));
+    for (const auto &title_id : title_ids) {
+        if (ids.size() >= kMaxBatchTitles) break;
+        if (title_id.empty()) continue;
+        if (std::find(ids.begin(), ids.end(), title_id) != ids.end()) continue;
+        ids.push_back(title_id);
+    }
+    if (ids.empty()) return std::vector<PlaytimeSummary>{};
+
+    auto cred = resolve_credential();
+    if (!cred) return Result<std::vector<PlaytimeSummary>>::failure(cred.error());
+    if (cred->xuid.empty()) {
+        return Result<std::vector<PlaytimeSummary>>::failure(
+            {"social.unavailable", "social.token_unavailable"});
+    }
+
+    json stats = json::array();
+    for (const auto &title_id : ids) {
+        stats.push_back({{"name", "MinutesPlayed"}, {"titleid", title_id}});
+    }
+    json payload = {{"arrangebyfield", "xuid"},
+                    {"xuids", json::array({cred->xuid})},
+                    {"stats", std::move(stats)}};
+
+    ports::HttpRequest request;
+    request.method = "POST";
+    request.url = "https://userstats.xboxlive.com/batch";
+    request.headers = xbl_headers(*cred, "2");
+    request.headers["Content-Type"] = "application/json";
+    request.body = payload.dump();
+
+    auto r = http_.send(request);
+    if (!r || !r->ok()) {
+        LOGW("social", "Playtimes request failed (%ld)", r ? r->status : 0);
+        return Result<std::vector<PlaytimeSummary>>::failure(
+            {"social.playtime", "social.playtime_failed"});
+    }
+    json body = json::parse(r->body, nullptr, false);
+    if (body.is_discarded()) {
+        LOGW("social", "Playtimes response JSON invalid");
+        return Result<std::vector<PlaytimeSummary>>::failure(
+            {"social.playtime", "social.playtime_parse_failed"});
+    }
+    return parse_playtimes_response(body);
 }
 
 }  // namespace xs
