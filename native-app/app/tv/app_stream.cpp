@@ -60,6 +60,10 @@ void App::resume_session() {
             set_ndl_fullscreen();
             screen_ = Screen::Streaming;
             streaming_screen_.store(true, std::memory_order_release);
+            prev_hero_tex_ = nullptr;
+            home_.prev_hero_art = nullptr;
+            home_.hero_blend = 1.0f;
+            motion_.reset_for_streaming();
             menu_open_ = false;
             stream_confirm_ = 0;
             session_overlay_ = false;
@@ -203,6 +207,11 @@ void App::sign_out() {
     {
         std::lock_guard<std::mutex> lock(m_);
         clear_account_state_locked();
+        prev_hero_tex_ = nullptr;
+        cur_hero_tex_ = nullptr;
+        home_.prev_hero_art = nullptr;
+        home_.hero_blend = 1.0f;
+        motion_.reset_for_streaming();
         for (auto &[k, t] : art_tex_) SDL_DestroyTexture(t);
         art_tex_.clear();
         art_order_.clear();
@@ -1070,6 +1079,10 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
             game_input_.set_stream_aggregate_pads(stream_modern_input_);
             screen_ = Screen::Streaming;
             streaming_screen_.store(true, std::memory_order_release);
+            prev_hero_tex_ = nullptr;
+            home_.prev_hero_art = nullptr;
+            home_.hero_blend = 1.0f;
+            motion_.reset_for_streaming();
             refresh_input_live_locked();
             const uint8_t pad_mask = physical_pads_mask_.load(std::memory_order_acquire);
             const bool effective_coop = application::effective_local_coop(stream_modern_input_);

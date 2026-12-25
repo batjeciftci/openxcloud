@@ -1,5 +1,6 @@
 // screens_library
 #include "adapters/ui/sdl/screens_internal.hpp"
+#include "adapters/ui/sdl/design_system.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -61,8 +62,7 @@ void draw_keyboard_panel(Ui &ui, int key_focus, int x, int y, int w, int h) {
         if (key == "DEL") return std::string(T("Del"));
         return key;
     };
-    soft_shadow(ui, x, y, w, h, 160);
-    ui.rounded(x, y, w, h, kRadiusSheet, kSurface);
+    ds::sheet_panel(ui, x, y, w, h, kRadiusSheet, kSurface, 160);
     const int pad = kKeyboardPad, gap = kKeyboardGap;
     const int kh = std::max(scaled(40), (h - 2 * pad - (static_cast<int>(rows.size()) - 1) * gap) /
                                              static_cast<int>(rows.size()));
@@ -108,7 +108,8 @@ void draw_keyboard_panel(Ui &ui, int key_focus, int x, int y, int w, int h) {
     }
 }
 
-void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_hints) {
+void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_hints,
+                      MotionState *motion, double t) {
     const int W = ui.width(), H = ui.height();
     const int M = kHomeMargin;
     const int right = W - M;
@@ -218,7 +219,7 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
             }
             const bool hov = cards_interactive && ui.hover(hit::kTitleBase + i, x, y, kLibraryCardW, kLibraryCardH);
             home_jump_card(ui, l.titles[static_cast<size_t>(i)], x, y, kLibraryCardW, kLibraryCardH, false, hov,
-                           kBase);
+                           kBase, motion, t);
         }
         if (focus_local >= 0) {
             const int row = focus_local / kLibraryColumns;
@@ -227,7 +228,7 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
             const int y = kLibraryGridY + (row - scroll_row) * kLibraryRowPitch;
             ui.hover(hit::kTitleBase + focus_local, x, y, kLibraryCardW, kLibraryCardH);
             home_jump_card(ui, l.titles[static_cast<size_t>(focus_local)], x, y, kLibraryCardW, kLibraryCardH, true,
-                           false, kBase);
+                           false, kBase, motion, t);
         }
     }
 
@@ -309,12 +310,12 @@ uint64_t library_backdrop_key(Ui &ui, const LibraryState &l, const Shell &sh) {
     return k;
 }
 
-void library(Ui &ui, const LibraryState &l, const Shell &sh, bool pip) {
+void library(Ui &ui, const LibraryState &l, const Shell &sh, bool pip, MotionState *motion, double t) {
     (void)pip;
     const bool modal = sh.overlay != Overlay::None || sh.confirm != kConfirmNone;
     if (!modal) {
         ui.release_cached_layer();
-        library_contents(ui, l, sh, true);
+        library_contents(ui, l, sh, true, motion, t);
         return;
     }
     ui.set_hover_enabled(false);
@@ -322,14 +323,15 @@ void library(Ui &ui, const LibraryState &l, const Shell &sh, bool pip) {
     bool drawn = ui.draw_cached_layer(key);
     if (!drawn) {
         if (ui.begin_cached_layer(key)) {
-            library_contents(ui, l, sh, false);
+            library_contents(ui, l, sh, false, nullptr, 0.0);
             ui.end_cached_layer();
             drawn = ui.draw_cached_layer(key);
         }
-        if (!drawn) library_contents(ui, l, sh, false);
+        if (!drawn) library_contents(ui, l, sh, false, nullptr, 0.0);
     }
     ui.set_hover_enabled(true);
-    draw_shell_overlay(ui, sh, 0);
+    const float op = (motion && sh.confirm == kConfirmNone) ? motion->overlay_progress(t) : 1.0f;
+    draw_shell_overlay(ui, sh, t, op);
 }
 
 // ---------------------------------------------------------------------------------------------

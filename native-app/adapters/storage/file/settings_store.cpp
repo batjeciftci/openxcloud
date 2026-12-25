@@ -40,6 +40,10 @@ void load_settings_text(const std::string &text, SettingsState &state) {
     state.codec_profile = 0;
     for (int i = 0; i < 3; i++)
         if (codec == SettingsState::kCodecCodes[i]) state.codec_profile = i;
+    std::string anim = j.value("ui_animations", "auto");
+    state.ui_animations = 0;
+    for (int i = 0; i < SettingsState::kUiAnimationCount; i++)
+        if (anim == SettingsState::kUiAnimationCodes[i]) state.ui_animations = i;
     state.prefer_ipv6 = j.value("prefer_ipv6", false) ? 1 : 0;
     state.local_coop = j.value("local_coop", false) ? 1 : 0;
     state.region = j.value("cloud_region", "");
@@ -56,6 +60,7 @@ std::string save_settings_text(const SettingsState &state) {
                 {"controller_deadzone", state.deadzone},
                 {"logs", state.logs != 0},
                 {"video_codec", SettingsState::kCodecCodes[std::clamp(state.codec_profile, 0, 2)]},
+                {"ui_animations", SettingsState::kUiAnimationCodes[std::clamp(state.ui_animations, 0, SettingsState::kUiAnimationCount - 1)]},
                 {"prefer_ipv6", state.prefer_ipv6 != 0},
                 {"local_coop", state.local_coop != 0},
                 {"cloud_region", state.region}}

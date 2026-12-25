@@ -1,5 +1,6 @@
 // screens_home
 #include "adapters/ui/sdl/screens_internal.hpp"
+#include "adapters/ui/sdl/design_system.hpp"
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -41,14 +42,14 @@ void home_status_icon(Ui &ui, int right_x, int bottom_y, bool cloud_playable) {
 }
 
 void home_jump_card(Ui &ui, const TitleTile &t, int x, int y, int w, int h, bool focused, bool hovered,
-                    Color base_bg) {
-    const int lift = focused ? scaled(8) : (hovered ? scaled(4) : 0);
-    const int grow = focused ? scaled(6) : (hovered ? scaled(3) : 0);
-    const int cx = x - grow, cy = y - lift, cw = w + grow * 2, ch = h + grow * 2;
-    const int r = kHomeCardRadius + (focused ? 2 : 0);
-    if (focused)
-        ui.glow(cx + cw / 2, cy + ch / 2 + scaled(6), cw * 68 / 100, ch * 68 / 100, Color{0, 0, 0, 130});
-    art_rounded(ui, t.art, cx, cy, cw, ch, r, base_bg, Icon::Cloud);
+                    Color base_bg, MotionState *motion, double time_s) {
+    const bool fluid = motion && motion->is_fluid(time_s);
+    const float fp = focused ? (fluid ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
+    const Color ring = t.badges.cloud_playable ? kAccent : kText;
+    const ds::FocusBox fb =
+        ds::focus_frame(ui, x, y, w, h, kHomeCardRadius, fp, ring, fluid, hovered, base_bg);
+    const int cx = fb.x, cy = fb.y, cw = fb.w, ch = fb.h, r = fb.radius;
+    art_rounded(ui, t.art, cx, cy, cw, ch, r, base_bg, Icon::Cloud, motion, time_s);
     const std::string bl = badge_label(t.badges);
     const int pad = scaled(12);
     const int badge_h = scaled(24);
@@ -58,14 +59,13 @@ void home_jump_card(Ui &ui, const TitleTile &t, int x, int y, int w, int h, bool
 }
 
 void console_tile(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool focused, bool hovered,
-                  Color base_bg) {
-    const int lift = focused ? scaled(8) : (hovered ? scaled(4) : 0);
-    const int grow = focused ? scaled(6) : (hovered ? scaled(3) : 0);
-    const int cx = x - grow, cy = y - lift, cw = w + grow * 2, ch = h + grow * 2;
-    const int r = kHomeCardRadius + (focused ? 2 : 0);
+                  Color base_bg, MotionState *motion, double time_s) {
+    const bool fluid = motion && motion->is_fluid(time_s);
+    const float fp = focused ? (fluid ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
+    const ds::FocusBox fb =
+        ds::focus_frame(ui, x, y, w, h, kHomeCardRadius, fp, kAccent, fluid, hovered, base_bg);
+    const int cx = fb.x, cy = fb.y, cw = fb.w, ch = fb.h, r = fb.radius;
     const int art_h = std::max(scaled(40), ch - kLowerFooterH);
-    if (focused)
-        ui.glow(cx + cw / 2, cy + ch / 2 + scaled(6), cw * 64 / 100, ch * 70 / 100, Color{0, 0, 0, 134});
     ui.rounded(cx, cy, cw, ch, r, kSurface);
     ui.gradient(cx, cy, cw, art_h, Color{48, 52, 59, 255}, Color{27, 29, 34, 255}, false);
     const int icon_sz = w > kJumpCardW + scaled(40) ? scaled(148) : scaled(88);
@@ -83,26 +83,32 @@ void console_tile(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool
 }
 
 void featured_tile(Ui &ui, const TitleTile &t, int x, int y, int w, int h, bool focused, bool hovered,
-                   Color base_bg) {
-    const int lift = focused ? scaled(8) : (hovered ? scaled(4) : 0);
-    const int grow = focused ? scaled(6) : (hovered ? scaled(3) : 0);
-    const int cx = x - grow, cy = y - lift, cw = w + grow * 2, ch = h + grow * 2;
-    const int r = kHomeCardRadius + (focused ? 2 : 0);
+                   Color base_bg, MotionState *motion, double time_s) {
+    const bool fluid = motion && motion->is_fluid(time_s);
+    const float fp = focused ? (fluid ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
+    const Color ring = t.badges.cloud_playable ? kAccent : kText;
+    const ds::FocusBox fb =
+        ds::focus_frame(ui, x, y, w, h, kHomeCardRadius, fp, ring, fluid, hovered, base_bg);
+    const int cx = fb.x, cy = fb.y, cw = fb.w, ch = fb.h, r = fb.radius;
     const int art_h = std::max(scaled(40), ch - kLowerFooterH);
-    if (focused)
-        ui.glow(cx + cw / 2, cy + ch / 2 + scaled(6), cw * 62 / 100, ch * 70 / 100, Color{0, 0, 0, 134});
     ui.rounded(cx, cy, cw, ch, r, kSurface);
     if (t.hero_art) {
-        ui.image_cover(t.hero_art, cx, cy, cw, art_h);
+        const float ha =
+            fluid ? motion->art_fades.sample(reinterpret_cast<uintptr_t>(t.hero_art), time_s, motion->tier)
+                  : 1.0f;
+        const uint8_t alpha_u8 = static_cast<uint8_t>(std::lround(motion::clamp01(ha) * 255.0f));
+        if (alpha_u8 < 255) ds::shimmer_tile(ui, cx, cy, cw, art_h, 0, time_s, fluid, base_bg);
+        ui.image_cover_alpha(t.hero_art, cx, cy, cw, art_h, alpha_u8);
     } else {
-        ui.gradient(cx, cy, cw, art_h, Color{50, 54, 62, 255}, Color{24, 26, 31, 255}, false);
+        ds::shimmer_tile(ui, cx, cy, cw, art_h, 0, time_s, fluid, base_bg);
         if (t.art) {
             const int th = std::max(scaled(40), art_h - scaled(28));
             const int tw = std::min(th * 2 / 3, cw - scaled(40));
             const int ax = cx + (cw - tw) / 2, ay = cy + (art_h - th) / 2;
-            const int fp = scaled(6);
-            ui.rounded(ax - fp, ay - fp, tw + 2 * fp, th + 2 * fp, kRadiusSm, kSurfaceRaised);
-            art_rounded(ui, t.art, ax, ay, tw, th, kRadiusXs, kSurfaceRaised, Icon::Cloud);
+            const int fp_pad = scaled(6);
+            ui.rounded(ax - fp_pad, ay - fp_pad, tw + 2 * fp_pad, th + 2 * fp_pad, kRadiusSm,
+                       kSurfaceRaised);
+            art_rounded(ui, t.art, ax, ay, tw, th, kRadiusXs, kSurfaceRaised, Icon::Cloud, motion, time_s);
         } else {
             ui.icon(Icon::Cloud, cx + cw / 2, cy + art_h / 2, std::min(cw, art_h) * 26 / 100, kTextMuted);
         }
@@ -123,7 +129,7 @@ void featured_tile(Ui &ui, const TitleTile &t, int x, int y, int w, int h, bool 
 
 void empty_panel(Ui &ui, Icon icon, const char *title, const char *line, int x, int y, int w, int h) {
     if (w <= 0 || h <= 0) return;
-    ui.rounded(x, y, w, h, kRadiusPanel, alpha(kSurface, 210));
+    ds::sheet_panel(ui, x, y, w, h, kRadiusPanel, alpha(kSurface, 210), 0);
     const int cy = y + h / 2;
     ui.icon(icon, x + w / 2, cy - scaled(56), scaled(44), kTextMuted);
     fit_text(ui, T(title), x + w / 2, cy - scaled(14), kTypeSection, scaled(20), w - scaled(100), kText,
@@ -132,18 +138,29 @@ void empty_panel(Ui &ui, Icon icon, const char *title, const char *line, int x, 
                  scaled(4), kTextMuted, Weight::Regular, Align::Center, 2);
 }
 
-void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints) {
+void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
+                   MotionState *motion, double t) {
     (void)draw_hints;  // Reference Home is an uncluttered canvas; overlays keep their own hints.
     const int W = ui.width(), H = ui.height();
     const int M = kHomeMargin;
     const int cw = W - 2 * M;
 
-    // Backdrop: full-bleed 16:9 hero fading to base before the heading row.
+    // Backdrop: full-bleed 16:9 hero with smooth alpha crossfade (full-opacity prev under fading cur).
     const TitleTile *hero = hero_tile(h);
     SDL_Texture *bg_art = hero ? hero->hero_art : nullptr;
     const int hero_fade_y = kJumpHeadingY + scaled(22);
+    const float hb = motion::clamp01(h.hero_blend);
+    const bool allow_crossfade = motion != nullptr && motion->is_fluid(t);
+    const bool crossfading =
+        allow_crossfade && h.prev_hero_art && bg_art && h.prev_hero_art != bg_art && hb < 0.999f;
     if (bg_art) {
-        ui.image_cover(bg_art, 0, 0, W, H);
+        if (crossfading) {
+            ui.image_cover(h.prev_hero_art, 0, 0, W, H);
+            const uint8_t cur_a = static_cast<uint8_t>(std::lround(hb * 255.0f));
+            if (cur_a > 0) ui.image_cover_alpha(bg_art, 0, 0, W, H, cur_a);
+        } else {
+            ui.image_cover(bg_art, 0, 0, W, H);
+        }
         ui.gradient(0, scaled(140), W, hero_fade_y - scaled(140), alpha(kBase, 0), kBase, false);
         ui.fill(0, hero_fade_y, W, H - hero_fade_y, kBase);
     } else {
@@ -187,14 +204,14 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints) {
             }
             const bool hov = ui.hover(hit::kTitleBase + i, x, card_y, kJumpCardW, kJumpCardH);
             home_jump_card(ui, h.titles[static_cast<size_t>(i)], x, card_y, kJumpCardW, kJumpCardH, false, hov,
-                           kBase);
+                           kBase, motion, t);
         }
         if (focus_local >= 0) {
             const int i = start + focus_local;
             const int x = M + focus_local * (kJumpCardW + kJumpGap);
             ui.hover(hit::kTitleBase + i, x, card_y, kJumpCardW, kJumpCardH);
             home_jump_card(ui, h.titles[static_cast<size_t>(i)], x, card_y, kJumpCardW, kJumpCardH, true, false,
-                           kBase);
+                           kBase, motion, t);
         }
     }
 
@@ -220,9 +237,11 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints) {
         }
         const bool hov = ui.hover(hit::kConsoleCardBase + i, x, tile_y, w, kLowerTileH);
         if (has_consoles)
-            console_tile(ui, h.consoles[static_cast<size_t>(i)], x, tile_y, w, kLowerTileH, false, hov, kBase);
+            console_tile(ui, h.consoles[static_cast<size_t>(i)], x, tile_y, w, kLowerTileH, false, hov, kBase,
+                         motion, t);
         else
-            featured_tile(ui, h.featured[static_cast<size_t>(i)], x, tile_y, w, kLowerTileH, false, hov, kBase);
+            featured_tile(ui, h.featured[static_cast<size_t>(i)], x, tile_y, w, kLowerTileH, false, hov, kBase,
+                          motion, t);
     }
     if (focus_local >= 0) {
         const int i = lstart + focus_local;
@@ -231,9 +250,11 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints) {
         const int x = M + col * (kJumpCardW + kJumpGap);
         ui.hover(hit::kConsoleCardBase + i, x, tile_y, w, kLowerTileH);
         if (has_consoles)
-            console_tile(ui, h.consoles[static_cast<size_t>(i)], x, tile_y, w, kLowerTileH, true, false, kBase);
+            console_tile(ui, h.consoles[static_cast<size_t>(i)], x, tile_y, w, kLowerTileH, true, false, kBase,
+                         motion, t);
         else
-            featured_tile(ui, h.featured[static_cast<size_t>(i)], x, tile_y, w, kLowerTileH, true, false, kBase);
+            featured_tile(ui, h.featured[static_cast<size_t>(i)], x, tile_y, w, kLowerTileH, true, false, kBase,
+                          motion, t);
     }
 }
 
@@ -273,27 +294,29 @@ uint64_t home_backdrop_key(Ui &ui, const Home &h, const Shell &sh) {
     return k;
 }
 
-void home(Ui &ui, const Home &h, const Shell &sh, bool pip) {
+void home(Ui &ui, const Home &h, const Shell &sh, bool pip, MotionState *motion, double t) {
     (void)pip;
     const bool modal = sh.overlay != Overlay::None || sh.confirm != kConfirmNone;
     if (!modal) {
         ui.release_cached_layer();
-        home_contents(ui, h, sh, true);
+        home_contents(ui, h, sh, true, motion, t);
         return;
     }
     ui.set_hover_enabled(false);
     const uint64_t key = home_backdrop_key(ui, h, sh);
-    bool drawn = ui.draw_cached_layer(key);
+    const bool hero_crossfading = h.prev_hero_art && h.hero_blend < 0.999f;
+    bool drawn = !hero_crossfading && ui.draw_cached_layer(key);
     if (!drawn) {
-        if (ui.begin_cached_layer(key)) {
-            home_contents(ui, h, sh, false);
+        if (!hero_crossfading && ui.begin_cached_layer(key)) {
+            home_contents(ui, h, sh, false, nullptr, 0.0);
             ui.end_cached_layer();
             drawn = ui.draw_cached_layer(key);
         }
-        if (!drawn) home_contents(ui, h, sh, false);
+        if (!drawn) home_contents(ui, h, sh, false, nullptr, 0.0);
     }
     ui.set_hover_enabled(true);
-    draw_shell_overlay(ui, sh, 0);
+    const float op = (motion && sh.confirm == kConfirmNone) ? motion->overlay_progress(t) : 1.0f;
+    draw_shell_overlay(ui, sh, t, op);
 }
 
 }  // namespace xs::screens

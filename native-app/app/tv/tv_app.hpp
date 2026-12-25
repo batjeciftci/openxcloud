@@ -30,6 +30,7 @@
 #include "adapters/input/virtual/virtual_input.hpp"
 #include "adapters/ui/sdl/artwork.hpp"
 #include "adapters/ui/sdl/i18n.hpp"
+#include "adapters/ui/sdl/motion.hpp"
 #include "adapters/ui/sdl/screens.hpp"
 #include "adapters/ui/sdl/ui.hpp"
 #include "adapters/transport/webrtc/audio_decoder.hpp"
@@ -197,7 +198,8 @@ private:
     void activate_header_locked(int cursor, std::unique_lock<std::mutex> &lock);
     void activate_guide_locked(int f, std::unique_lock<std::mutex> &lock);
     void activate_profile_locked(int row, std::unique_lock<std::mutex> &lock);
-    bool shell_animating_locked(Screen s) const;
+    bool shell_animating_locked(Screen s, double t) const;
+    void sync_motion_tier_locked();
     int64_t toast_remaining_ms_locked() const;
     void mark_ui_dirty() { ui_dirty_.store(true, std::memory_order_release); }
     void wake_ui();
@@ -454,6 +456,9 @@ private:
     ArtService art_;
     std::unordered_map<std::string, SDL_Texture *> art_tex_;
     std::list<std::string> art_order_;
+    ui::MotionState motion_;
+    SDL_Texture *prev_hero_tex_ = nullptr;
+    SDL_Texture *cur_hero_tex_ = nullptr;
     std::thread art_decode_thread_;
     std::mutex art_decode_mutex_;
     std::condition_variable art_decode_cv_;

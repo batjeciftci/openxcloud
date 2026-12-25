@@ -1,5 +1,6 @@
 // screens_consoles
 #include "adapters/ui/sdl/screens_internal.hpp"
+#include "adapters/ui/sdl/design_system.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <string>
@@ -14,15 +15,15 @@ using namespace ui::tok;
 // Consoles: wide Remote Play cards
 // ---------------------------------------------------------------------------------------------
 void console_card(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool focused, bool hovered,
-                  Color base_bg) {
-    const int lift = focused ? scaled(8) : (hovered ? scaled(4) : 0);
-    const int grow = focused ? scaled(6) : (hovered ? scaled(3) : 0);
-    const int cx = x - grow, cy = y - lift, cw = w + grow * 2, ch = h + grow * 2;
-    if (focused)
-        ui.glow(cx + cw / 2, cy + ch / 2 + scaled(8), cw * 62 / 100, ch * 72 / 100, Color{0, 0, 0, 140});
-    ui.rounded(cx, cy, cw, ch, kRadiusPanel, focused ? kPill : kSurface);
-    ui.gradient(cx, cy, cw, ch, Color{255, 255, 255, 12}, alpha(kShade, 0), false);
-    ui.mask_corners(cx, cy, cw, ch, kRadiusPanel, base_bg);
+                  Color base_bg, MotionState *motion, double time_s) {
+    const bool fluid = motion && motion->is_fluid(time_s);
+    const float fp = focused ? (fluid ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
+    const ds::FocusBox fb =
+        ds::focus_frame(ui, x, y, w, h, kRadiusPanel, fp, kAccent, fluid, hovered, base_bg, false);
+    const int cx = fb.x, cy = fb.y, cw = fb.w, ch = fb.h, r = fb.radius;
+    ui.rounded(cx, cy, cw, ch, r, focused ? kPill : kSurface);
+    ui.gradient(cx, cy, cw, ch, Color{255, 255, 255, 10}, alpha(kShade, 0), false);
+    if (!focused) ui.mask_corners(cx, cy, cw, ch, r, base_bg);
 
     const int art_h = scaled(186);
     const int pad = scaled(20);
@@ -62,7 +63,8 @@ void console_card(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool
             focused ? kAccentInk : kText, focused ? Weight::Bold : Weight::Regular);
 }
 
-void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool draw_hints) {
+void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool draw_hints,
+                       MotionState *motion, double t) {
     const int W = ui.width();
     const int M = kMargin, right = W - M, cw = right - M;
     stage_bg(ui);
@@ -102,13 +104,15 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
                 continue;
             }
             const bool hov = ui.hover(hit::kConsoleCardBase + i, x, top, card_w, card_h);
-            console_card(ui, c.consoles[static_cast<size_t>(i)], x, top, card_w, card_h, false, hov, kBase);
+            console_card(ui, c.consoles[static_cast<size_t>(i)], x, top, card_w, card_h, false, hov, kBase,
+                         motion, t);
         }
         if (focus_local >= 0) {
             const int i = start + focus_local;
             const int x = M + focus_local * (card_w + kConsolesGap);
             ui.hover(hit::kConsoleCardBase + i, x, top, card_w, card_h);
-            console_card(ui, c.consoles[static_cast<size_t>(i)], x, top, card_w, card_h, true, false, kBase);
+            console_card(ui, c.consoles[static_cast<size_t>(i)], x, top, card_w, card_h, true, false, kBase,
+                         motion, t);
         }
     }
 
@@ -152,12 +156,12 @@ uint64_t consoles_backdrop_key(Ui &ui, const ConsolesState &c, const Shell &sh) 
     return k;
 }
 
-void consoles(Ui &ui, const ConsolesState &c, const Shell &sh, bool pip) {
+void consoles(Ui &ui, const ConsolesState &c, const Shell &sh, bool pip, MotionState *motion, double t) {
     (void)pip;
     const bool modal = sh.overlay != Overlay::None || sh.confirm != kConfirmNone;
     if (!modal) {
         ui.release_cached_layer();
-        consoles_contents(ui, c, sh, true);
+        consoles_contents(ui, c, sh, true, motion, t);
         return;
     }
     ui.set_hover_enabled(false);
@@ -165,14 +169,15 @@ void consoles(Ui &ui, const ConsolesState &c, const Shell &sh, bool pip) {
     bool drawn = ui.draw_cached_layer(key);
     if (!drawn) {
         if (ui.begin_cached_layer(key)) {
-            consoles_contents(ui, c, sh, false);
+            consoles_contents(ui, c, sh, false, nullptr, 0.0);
             ui.end_cached_layer();
             drawn = ui.draw_cached_layer(key);
         }
-        if (!drawn) consoles_contents(ui, c, sh, false);
+        if (!drawn) consoles_contents(ui, c, sh, false, nullptr, 0.0);
     }
     ui.set_hover_enabled(true);
-    draw_shell_overlay(ui, sh, 0);
+    const float op = (motion && sh.confirm == kConfirmNone) ? motion->overlay_progress(t) : 1.0f;
+    draw_shell_overlay(ui, sh, t, op);
 }
 
 }  // namespace xs::screens

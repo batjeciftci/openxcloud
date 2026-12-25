@@ -1,6 +1,8 @@
 // screens_settings
 #include "adapters/ui/sdl/screens_internal.hpp"
+#include "adapters/ui/sdl/design_system.hpp"
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 #include "adapters/ui/sdl/i18n.hpp"
@@ -39,7 +41,8 @@ struct SettingRowLayout {
     WrappedLines value_lines;
 };
 
-void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &v, bool interactive) {
+void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &v, bool interactive,
+                     float progress = 1.0f) {
     const int W = ui.width(), H = ui.height();
     const int w = kSettingsW, h = kSettingsH;
     int x = (W - w) / 2;
@@ -57,12 +60,13 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
         const int limit_y = toast_top - kSpace3 - h;
         y = std::max(scaled(12), std::min(y, limit_y));
     }
+    const float p = motion::clamp01(progress);
+    y += static_cast<int>(std::lround((1.0f - p) * static_cast<float>(scaled(28))));
     const int lw = kSettingsLeftW;
     const int pad = kSettingsPad;
-    soft_shadow(ui, x, y, w, h, 170);
+    ds::sheet_panel(ui, x, y, w, h, kRadiusPanel, kOverlay, 170);
 
-    // Outer + left sidebar with a straight split.
-    ui.rounded(x, y, w, h, kRadiusPanel, kOverlay);
+    // Left sidebar clipped neatly inside the outer 1px hairline.
     ui.rounded(x, y, lw, h, kRadiusPanel, kSidebar);
     ui.fill(x + lw - kRadiusPanel, y, kRadiusPanel, h, kSidebar);
 
@@ -272,8 +276,7 @@ ModalDialogSpec update_dialog_spec(const SettingsState &v) {
 }
 
 void settings(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &v, const Home *backdrop,
-              const Shell *backdrop_shell, double t) {
-    const int W = ui.width(), H = ui.height();
+              const Shell *backdrop_shell, double t, MotionState *motion) {
     const bool confirm = v.confirm_action != 0;
     const bool update_modal = v.update_dialog != update_dialog::kNone;
     const bool modal = confirm || update_modal;
@@ -286,22 +289,24 @@ void settings(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &
         plain.confirm = kConfirmNone;
         plain.header_focused = false;
         const uint64_t key = home_backdrop_key(ui, *backdrop, plain);
-        bool drawn = ui.draw_cached_layer(key);
+        const bool hero_crossfading = backdrop->prev_hero_art && backdrop->hero_blend < 0.999f;
+        bool drawn = !hero_crossfading && ui.draw_cached_layer(key);
         if (!drawn) {
-            if (ui.begin_cached_layer(key)) {
-                home_contents(ui, *backdrop, plain, false);
+            if (!hero_crossfading && ui.begin_cached_layer(key)) {
+                home_contents(ui, *backdrop, plain, false, nullptr, 0.0);
                 ui.end_cached_layer();
                 drawn = ui.draw_cached_layer(key);
             }
-            if (!drawn) home_contents(ui, *backdrop, plain, false);
+            if (!drawn) home_contents(ui, *backdrop, plain, false, nullptr, 0.0);
         }
     } else {
         stage_bg(ui);
     }
-    ui.fill(0, 0, W, H, alpha(kStage, 150));
+    const float op = (motion && !modal) ? motion->overlay_progress(t) : 1.0f;
+    ds::sheet_scrim(ui, op, 150);
 
     ui.set_hover_enabled(!modal);
-    settings_window(ui, rows, v, !modal);
+    settings_window(ui, rows, v, !modal, op);
 
     if (confirm) {
         ui.set_hover_enabled(true);

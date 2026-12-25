@@ -10,6 +10,7 @@
 #include "adapters/ui/sdl/art_visibility.hpp"
 #include "adapters/ui/sdl/bounded_lru.hpp"
 #include "adapters/ui/sdl/layer_cache_state.hpp"
+#include "adapters/ui/sdl/motion.hpp"
 #include "adapters/ui/sdl/rounded_rect_mask.hpp"
 #include "adapters/ui/sdl/wrap_cache.hpp"
 
@@ -286,12 +287,159 @@ static void test_art_visibility() {
     CHECK(!should_refilter_library(true, false));
 }
 
+static void test_motion_engine() {
+    using namespace xs::ui;
+    using namespace xs::ui::motion;
+
+    // Minimal tier settles immediately with zero active animation frames.
+    {
+        Tween<float> tw;
+        tw.restart(0.0f, 1.0f, kDurSnappy, 10.0, MotionTier::Minimal);
+        CHECK(!tw.active(10.0, MotionTier::Minimal));
+        CHECK_EQ(tw.value(10.0, MotionTier::Minimal), 1.0f);
+
+        MotionState ms;
+        ms.set_tier(MotionTier::Minimal);
+        ms.note_screen(1);
+        ms.note_screen(2);
+        ms.note_focus(1, 2.0);
+        ms.note_focus(2, 2.1);
+        ms.note_hero(100, 2.1);
+        ms.note_hero(200, 2.2);
+        ms.note_overlay(1, 2.3);
+        CHECK(!ms.active(2.3));
+        CHECK_EQ(ms.focus_progress(2.3), 1.0f);
+        CHECK_EQ(ms.overlay_progress(2.3), 1.0f);
+        CHECK_EQ(ms.hero_progress(2.3), 1.0f);
+        CHECK_EQ(ms.prev_hero_key, uintptr_t(0));
+        CHECK_EQ(ms.art_fades.sample(42, 2.3, MotionTier::Minimal), 1.0f);
+        CHECK_EQ(ms.art_fades.size(), size_t(0));
+    }
+
+    // Fluid tier eases monotonically from start -> target and settles at start + duration.
+    {
+        Tween<float> tw;
+        tw.restart(0.0f, 1.0f, kDurSnappy, 5.0, MotionTier::Fluid, Curve::OutCubic);
+        CHECK(tw.active(5.0, MotionTier::Fluid));
+        float prev = -1.0f;
+        for (int i = 0; i <= 10; ++i) {
+            const double t = 5.0 + kDurSnappy * (static_cast<double>(i) / 10.0);
+            const float v = tw.value(t, MotionTier::Fluid);
+            CHECK(v >= prev);
+            prev = v;
+        }
+        CHECK(!tw.active(5.0 + kDurSnappy, MotionTier::Fluid));
+        CHECK_EQ(tw.value(5.0 + kDurSnappy, MotionTier::Fluid), 1.0f);
+        CHECK_EQ(tw.value(0.0, MotionTier::Fluid), 1.0f);  // deterministic settled snapshot
+    }
+
+    // Critically damped spring converges cleanly toward target.
+    {
+        SpringState sp{0.0f, 0.0f};
+        for (int i = 0; i < 60; ++i) sp = spring_step(sp, 1.0f, 22.0f, 1.0f / 60.0f);
+        CHECK(sp.value > 0.99f && sp.value <= 1.001f);
+    }
+
+    // MotionState tracks only rendered tweens; screen switches alone never spin 60fps redraws,
+    // and clear_hero_fade() resets last_hero_key on eviction.
+    {
+        MotionState ms;
+        ms.set_tier(MotionTier::Fluid);
+        ms.note_screen(1);
+        ms.note_screen(2);
+        CHECK(!ms.active(1.0));  // no dead page_enter tween waking the loop
+
+        ms.note_focus(1, 1.0);
+        CHECK(!ms.active(1.0));  // initial focus settles immediately
+        ms.note_focus(2, 1.1);
+        CHECK(ms.active(1.15));
+        CHECK(!ms.active(1.1 + kDurSnappy));
+
+        ms.note_hero(111, 1.0);
+        ms.note_hero(222, 1.5);
+        CHECK_EQ(ms.prev_hero_key, uintptr_t(111));
+        CHECK_EQ(ms.last_hero_key, uintptr_t(222));
+        CHECK(ms.active(1.6));
+        CHECK(!ms.consume_settled_edge(1.6));
+        CHECK(!ms.active(1.5 + kDurHero));
+        CHECK(ms.consume_settled_edge(1.5 + kDurHero));
+        CHECK_EQ(ms.prev_hero_key, uintptr_t(0));
+        CHECK(!ms.consume_settled_edge(1.5 + kDurHero + 0.1));
+
+        // Evicting the active hero clears last_hero_key so re-loading it does not skip cleanly.
+        ms.clear_hero_fade();
+        CHECK_EQ(ms.last_hero_key, uintptr_t(0));
+        CHECK_EQ(ms.prev_hero_key, uintptr_t(0));
+        ms.note_hero(222, 2.0);
+        CHECK_EQ(ms.last_hero_key, uintptr_t(222));
+        CHECK(!ms.active(2.0));  // first hero after eviction snaps without stale prev
+        ms.note_hero(333, 2.2);
+        CHECK_EQ(ms.prev_hero_key, uintptr_t(222));
+        CHECK(ms.active(2.25));
+
+        ms.note_overlay(1, 3.0);
+        CHECK(ms.active(3.05));
+        CHECK(ms.overlay_progress(3.05) > 0.0f && ms.overlay_progress(3.05) < 1.0f);
+        ms.reset_for_streaming();
+        CHECK(!ms.active(3.05));
+        CHECK_EQ(ms.overlay_progress(3.05), 1.0f);
+        CHECK_EQ(ms.art_fades.size(), size_t(0));
+    }
+
+    // Shimmer geometry stays strictly clipped within [x, x + w] across timestamps and uses
+    // constant gradient endpoints (no per-frame color/cache-key churn).
+    {
+        const int x = 100, w = 320;
+        bool saw_visible = false;
+        for (int i = 0; i <= 40; ++i) {
+            const double t = 0.05 + static_cast<double>(i) * 0.05;
+            const ShimmerHalves s = shimmer_halves(x, w, t);
+            if (s.left.w > 0) {
+                saw_visible = true;
+                CHECK(s.left.x >= x);
+                CHECK(s.left.x + s.left.w <= x + w);
+            }
+            if (s.right.w > 0) {
+                saw_visible = true;
+                CHECK(s.right.x >= x);
+                CHECK(s.right.x + s.right.w <= x + w);
+            }
+            if (s.left.w > 0 && s.right.w > 0) CHECK_EQ(s.left.x + s.left.w, s.right.x);
+        }
+        CHECK(saw_visible);
+        CHECK_EQ(shimmer_halves(x, w, 0.0).left.w, 0);
+        CHECK_EQ(shimmer_halves(x, w, 0.0).right.w, 0);
+        CHECK(kShimmerAlphaPeak > 0);
+    }
+
+    // ArtFadeRing stays strictly bounded at kCapacity (64) and fades cleanly over kDurCoverFade.
+    {
+        ArtFadeRing ring;
+        for (uintptr_t i = 1; i <= ArtFadeRing::kCapacity + 20; ++i) {
+            const float a = ring.sample(i, 10.0 + static_cast<double>(i) * 0.001, MotionTier::Fluid);
+            CHECK_EQ(a, 0.0f);
+            CHECK(ring.size() <= ArtFadeRing::kCapacity);
+        }
+        CHECK_EQ(ring.size(), ArtFadeRing::kCapacity);
+        const uintptr_t newest = ArtFadeRing::kCapacity + 20;
+        const double start_t = 10.0 + static_cast<double>(newest) * 0.001;
+        CHECK(ring.active(start_t + kDurCoverFade * 0.5, MotionTier::Fluid));
+        const float mid = ring.sample(newest, start_t + kDurCoverFade * 0.5, MotionTier::Fluid);
+        CHECK(mid > 0.5f && mid < 1.0f);
+        CHECK_EQ(ring.sample(newest, start_t + kDurCoverFade, MotionTier::Fluid), 1.0f);
+        CHECK(!ring.active(start_t + kDurCoverFade + 0.001, MotionTier::Fluid));
+        // Deterministic preview timestamp t == 0 always resolves to 1.0.
+        CHECK_EQ(ring.sample(newest, 0.0, MotionTier::Fluid), 1.0f);
+    }
+}
+
 int main() {
     test_bounded_lru();
     test_rounded_mask_cache_rules();
     test_layer_cache_state();
     test_wrap_cache();
     test_art_visibility();
+    test_motion_engine();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "adapters/ui/sdl/design_system.hpp"
 #include "adapters/ui/sdl/i18n.hpp"
 #include "adapters/ui/sdl/wrap_cache.hpp"
 #include "core/application/text_wrap.hpp"
@@ -397,17 +398,13 @@ int play_chip(Ui &ui, int x, int y, int h) {
     return w;
 }
 
-void art_rounded(Ui &ui, SDL_Texture *tex, int x, int y, int w, int h, int r, Color mask_bg, Icon fallback) {
+void art_rounded(Ui &ui, SDL_Texture *tex, int x, int y, int w, int h, int r, Color mask_bg, Icon fallback,
+                 MotionState *motion, double t) {
     if (w <= 0 || h <= 0) return;
-    ui.rounded(x, y, w, h, r, kSurfaceRaised);
-    if (tex) {
-        ui.image_cover(tex, x, y, w, h);
-        ui.mask_corners(x, y, w, h, r, mask_bg);
-        return;
-    }
-    ui.gradient(x, y, w, h, Color{58, 64, 74, 255}, Color{25, 28, 34, 255}, false);
-    ui.mask_corners(x, y, w, h, r, mask_bg);
-    ui.icon(fallback, x + w / 2, y + h / 2, std::min(w, h) * 26 / 100, Color{190, 196, 206, 200});
+    const bool fluid = motion && motion->is_fluid(t);
+    const float alpha_01 =
+        (tex && fluid) ? motion->art_fades.sample(reinterpret_cast<uintptr_t>(tex), t, motion->tier) : 1.0f;
+    ds::cover_image(ui, tex, x, y, w, h, r, alpha_01, t, fluid, mask_bg, fallback);
 }
 
 // ---------------------------------------------------------------------------------------------

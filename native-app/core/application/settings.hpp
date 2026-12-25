@@ -21,9 +21,11 @@ struct SettingsState {
     static constexpr int kDeadzonePct[] = {0, 4, 8, 15};
     static constexpr const char *kCodecLabels[] = {"Auto", "Compatibility", "Higher quality"};
     static constexpr const char *kCodecCodes[] = {"auto", "compat", "high"};
+    static constexpr const char *kUiAnimationCodes[] = {"auto", "smooth", "reduced"};
     static constexpr int kResolutionCount = 5;
     static constexpr int kBitrateCount = 9;
     static constexpr int kAudioCount = 5;
+    static constexpr int kUiAnimationCount = 3;
 
     int bitrate = 0;     // index into kBitrates
     int audio = 1;       // index into kAudio
@@ -35,11 +37,18 @@ struct SettingsState {
     int deadzone = 0;    // index into kDeadzones (Off matches official raw axes)
     int logs = 0;        // on-stream session log overlay
     int codec_profile = 0;  // 0 Auto, 1 Compatibility (baseline), 2 Higher quality (Main profile first)
+    int ui_animations = 0;  // 0 Auto (Fluid on modern decoder), 1 Smooth, 2 Reduced
     int prefer_ipv6 = 0;    // 0 off, 1 prefer IPv6 server candidates
     int local_coop = 0;     // 0 off: V2 aggregates all pads on slot 0; 1 on: legacy per-controller slots
     std::string region;     // preferred xCloud region name, empty = Auto
 
     void defaults() { *this = SettingsState{}; }
+
+    bool resolve_motion_fluid(bool modern_decoder) const {
+        if (ui_animations == 1) return true;
+        if (ui_animations == 2) return false;
+        return modern_decoder;
+    }
 
     int effective_fps(bool modern) const {
         if (!modern) return 30;

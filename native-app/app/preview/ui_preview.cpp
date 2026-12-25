@@ -172,10 +172,10 @@ int main(int argc, char *argv[]) {
 
         std::vector<screens::SettingRow> settings_rows = {
             {"Video quality", "Auto (1080p)",
-             "Auto picks 1080p on newer TVs and 720p on webOS 3.5-4. 1080p HQ requests the Tizen profile; 1440p uses the modern web profile on webOS 5+. Some titles may deliver lower.",
+             "Auto picks 1080p on modern TVs and 720p on legacy TVs. 1080p HQ requests the high-quality 1080p profile; 1440p uses the modern web profile on modern TVs. Some titles may deliver lower.",
              false, ui::Icon::Display, screens::kGroupAudioVideo, 0, 5},
             {"Frame rate", "Auto (60 fps)",
-             "Auto uses this TV's maximum decoder rate: 60 fps on webOS 5+, 30 fps on webOS 3.5-4.", false,
+             "Auto uses this TV's maximum decoder rate: 60 fps on modern TVs, 30 fps on legacy TVs.", false,
              ui::Icon::Gauge, screens::kGroupAudioVideo, 0, 3},
             {"Maximum bitrate", "Auto",
              "Auto uses the Xbox profile ceilings: up to 21 Mbit/s for 1080p60 (Wi-Fi starts at 12), 30 Mbit/s for 1440p (Wi-Fi starts at 15), and 15 Mbit/s Ethernet / 12 Mbit/s Wi-Fi on legacy 720p30. It gently lowers on sustained loss or delivery gaps and slowly recovers after three clean windows. Manual caps are a hard maximum: feedback may lower below them but never above, and low manual caps are never raised by the floor. Ethernet is recommended if Wi-Fi stutters.",
@@ -195,6 +195,9 @@ int main(int argc, char *argv[]) {
             {"Performance HUD", "On",
              "Shows live fps, bitrate, cap, ping, codec, backend, region, delivery gap, jitter and loss while streaming.",
              false, ui::Icon::PictureInPicture, screens::kGroupStreaming, -1, 0, true},
+            {"UI animations", "Auto (Smooth)",
+             "Auto uses smooth transitions on modern TVs and reduced motion on legacy TVs.", false,
+             ui::Icon::Display, screens::kGroupStreaming, 0, 3},
             {"Controllers", "Manage",
              "View connected controllers; pair new ones in the TV's Bluetooth settings.", true,
              ui::Icon::Controller, screens::kGroupInput, -1, 0},

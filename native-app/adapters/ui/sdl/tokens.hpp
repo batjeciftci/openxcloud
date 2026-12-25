@@ -18,6 +18,10 @@ constexpr Color kSidebar{12, 13, 15};
 constexpr Color kCard{18, 20, 23};
 constexpr Color kOverlay{22, 24, 28};
 constexpr Color kOverlayBar{14, 16, 19};
+constexpr Color kHairline{42, 49, 57};        // #2A3139 crisp 1px OLED border hairline
+constexpr Color kShimmerBase{16, 19, 23};     // #101317 OLED skeleton tile base
+constexpr Color kShimmerBand{26, 31, 38};     // #1A1F26 OLED skeleton shimmer sweep
+constexpr Color kShimmerStatic{18, 21, 25};   // #121519 OLED static skeleton placeholder
 constexpr Color kField{14, 15, 18};
 constexpr Color kPill{50, 53, 59};
 constexpr Color kPillHover{40, 43, 49};
@@ -126,7 +130,7 @@ constexpr int kJumpCardW = (1920 - 2 * kMargin - (kHomeColumns - 1) * kGridGap) 
 constexpr int kJumpCardH = kJumpCardW;
 constexpr int kHomeCardRadius = scaled(8);
 constexpr int kJumpHeadingY = scaled(212);
-constexpr int kJumpCardsY = kJumpHeadingY + scaled(48);
+constexpr int kJumpCardsY = kJumpHeadingY + scaled(52);
 constexpr int kLowerHeadingY = kJumpCardsY + kJumpCardH + scaled(32);
 constexpr int kLowerTilesY = kLowerHeadingY + scaled(48);
 constexpr int kLowerTileH = scaled(277);

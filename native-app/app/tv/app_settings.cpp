@@ -53,7 +53,11 @@ void App::cycle_setting(int dir) {
         LOGI("main", "Cloud region preference: %s", settings_.region.empty() ? "Auto" : settings_.region.c_str());
     } else if (label == "Prefer IPv6") settings_.prefer_ipv6 = (settings_.prefer_ipv6 + dir + 2) % 2;
     else if (label == "Performance HUD") settings_.hud = (settings_.hud + dir + 2) % 2;
-    else if (label == "Local co-op") settings_.local_coop = (settings_.local_coop + dir + 2) % 2;
+    else if (label == "UI animations") {
+        settings_.ui_animations =
+            (settings_.ui_animations + dir + Settings::kUiAnimationCount) % Settings::kUiAnimationCount;
+        sync_motion_tier_locked();
+    } else if (label == "Local co-op") settings_.local_coop = (settings_.local_coop + dir + 2) % 2;
 }
 
 void App::cycle_controller_setting(int dir) {
@@ -135,6 +139,7 @@ void App::restore_defaults() {
     request_refresh();
     settings_.save(storage_);
     sync_controller_settings();
+    sync_motion_tier_locked();
     apply_language();
     settings_category_ = screens::kGroupAudioVideo;
     settings_focus_ = 0;

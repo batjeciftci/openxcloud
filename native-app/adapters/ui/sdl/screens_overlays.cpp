@@ -1,5 +1,6 @@
 // screens_overlays
 #include "adapters/ui/sdl/screens_internal.hpp"
+#include "adapters/ui/sdl/design_system.hpp"
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -18,8 +19,7 @@ void idle_warning(Ui &ui, int seconds) {
     const int W = ui.width();
     ui.clear({0, 0, 0, 0});
     const int w = kIdleW, h = kIdleH, x = (W - w) / 2, y = scaled(44);
-    soft_shadow(ui, x, y, w, h, 120);
-    ui.rounded(x, y, w, h, kRadiusPanel, kSurface);
+    ds::sheet_panel(ui, x, y, w, h, kRadiusPanel, kSurface, 120);
     ui.icon(Icon::Warning, x + scaled(52), y + scaled(46), scaled(34), kWarning);
     fit_text(ui, T("Still playing?"), x + scaled(92), y + scaled(20), scaled(29), scaled(21), w - scaled(92) - scaled(150),
              kText, Weight::Bold, Align::Left);
@@ -49,8 +49,7 @@ void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_o
 
     const int px = kGuideX, py = kGuideY, pw = kGuideW, ph = kGuideH;
     const int pad = kGuidePad;
-    soft_shadow(ui, px, py, pw, ph, 160);
-    ui.rounded(px, py, pw, ph, kRadiusSheet, kOverlay);
+    ds::sheet_panel(ui, px, py, pw, ph, kRadiusSheet, kOverlay, 160);
 
     const int mark_sz = scaled(32);
     const int mark_x = px + scaled(24), mark_y = py + scaled(22);
@@ -164,7 +163,7 @@ void hud(Ui &ui, const std::vector<std::string> &lines) {
     const int h = n == 1 ? scaled(44) : scaled(46) + (n - 1) * lh + scaled(12);
     const int x = scaled(24), y = scaled(22);
     const int pad_x = scaled(20);
-    ui.rounded(x, y, w, h, kRadiusTile, alpha(kOverlay, 238));
+    ds::sheet_panel(ui, x, y, w, h, kRadiusTile, alpha(kOverlay, 238), 0);
     fit_text_raw(ui, lines[0], x + pad_x, y + scaled(10), fs, scaled(14), w - 2 * pad_x, kText, Weight::Bold,
                  Align::Left);
     int ly = y + scaled(44);
@@ -184,7 +183,7 @@ void log_overlay(Ui &ui, const std::vector<std::string> &lines) {
     const int h = scaled(44) + n * lh + scaled(12);
     const int y = H - scaled(24) - h;
     const int pad_x = scaled(20);
-    ui.rounded(x, y, w, h, kRadiusTile, alpha(kOverlay, 238));
+    ds::sheet_panel(ui, x, y, w, h, kRadiusTile, alpha(kOverlay, 238), 0);
     ui.text(T("Session log"), x + pad_x, y + scaled(8), fs, kTextMuted, Weight::Bold);
     int ly = y + scaled(42);
     for (int i = static_cast<int>(lines.size()) - n; i < static_cast<int>(lines.size()); i++) {
@@ -223,8 +222,7 @@ void pip_overlay(Ui &ui, const std::string &title, bool live, bool paused) {
     const bool is_live = live && !paused;
     const int strip = r.y - d.py;
     ui.hover(hit::kPip, d.px, d.py, d.pw, d.ph);
-    soft_shadow(ui, d.px, d.py, d.pw, d.ph, 130);
-    ui.rounded(d.px, d.py, d.pw, d.ph, kRadiusTile, kSurface);
+    ds::sheet_panel(ui, d.px, d.py, d.pw, d.ph, kRadiusTile, kSurface, 130);
 
     const int dot = scaled(8);
     ui.rounded(r.x, d.py + (strip - dot) / 2, dot, dot, dot / 2, is_live ? kAccent : kWarning);
@@ -322,8 +320,7 @@ int toast_overlay_height(Ui &ui, const std::vector<std::string> &messages, bool 
 void toast_overlay(Ui &ui, const std::vector<std::string> &messages, bool pip) {
     const auto boxes = layout_toasts(ui, messages, pip);
     for (const auto &box : boxes) {
-        soft_shadow(ui, box.x, box.y, box.w, box.h, 170);
-        ui.rounded(box.x, box.y, box.w, box.h, kRadiusTile, kSurfaceHigh);
+        ds::sheet_panel(ui, box.x, box.y, box.w, box.h, kRadiusTile, kSurfaceHigh, 170);
         ui.icon(Icon::Info, box.x + kToastPadX + kToastIcon / 2, box.y + box.h / 2, kToastIcon, kAccent);
         const int text_h = wrap_height(ui, box.lines, kTypeBody, kToastLineGap, Weight::Regular);
         draw_text_lines(ui, box.lines, box.x + kToastPadX + kToastIcon + kToastGap,

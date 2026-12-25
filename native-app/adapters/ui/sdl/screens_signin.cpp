@@ -1,5 +1,6 @@
 // screens_signin
 #include "adapters/ui/sdl/screens_internal.hpp"
+#include "adapters/ui/sdl/design_system.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -110,8 +111,7 @@ void sign_in(Ui &ui, const SignIn &s, double t) {
     }
 
     // QR card.
-    soft_shadow(ui, qx, qy, qw, qh, 120);
-    ui.rounded(qx, qy, qw, qh, kRadiusSheet, kSurface);
+    ds::sheet_panel(ui, qx, qy, qw, qh, kRadiusSheet, kSurface, 120);
     ui.text(T("Scan with your phone"), qx + qw / 2, qy + scaled(28), scaled(21), kTextSoft, Weight::Bold,
             Align::Center);
     const int qr_size = scaled(392);

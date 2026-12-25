@@ -474,6 +474,22 @@ static void test_settings_backward_compat() {
     storage::load_settings_text(high_saved, high_loaded);
     CHECK_EQ(high_loaded.resolution, 4);
     CHECK_EQ(high_loaded.local_coop, 1);
+
+    // UI animations round-trip (Auto / Smooth / Reduced) and Auto capability resolution.
+    CHECK(defaults.resolve_motion_fluid(true));
+    CHECK(!defaults.resolve_motion_fluid(false));
+    SettingsState anim;
+    anim.ui_animations = 1;
+    CHECK(anim.resolve_motion_fluid(false));
+    const std::string smooth_json = storage::save_settings_text(anim);
+    CHECK(smooth_json.find("\"ui_animations\": \"smooth\"") != std::string::npos);
+    SettingsState anim_loaded;
+    storage::load_settings_text(smooth_json, anim_loaded);
+    CHECK_EQ(anim_loaded.ui_animations, 1);
+    anim.ui_animations = 2;
+    CHECK(!anim.resolve_motion_fluid(true));
+    storage::load_settings_text(storage::save_settings_text(anim), anim_loaded);
+    CHECK_EQ(anim_loaded.ui_animations, 2);
 }
 
 static void test_update_translations() {

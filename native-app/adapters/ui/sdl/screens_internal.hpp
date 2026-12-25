@@ -65,7 +65,8 @@ int badge_chip(Ui &ui, const std::string &label, int x, int y, int h = scaled(24
 int fit_optional(Ui &ui, const std::string &primary, const char *fallback, int x, int y, int size, int min_size,
                  int max_w, Color c, Weight w, Align a = Align::Left);
 int play_chip(Ui &ui, int x, int y, int h = scaled(34));
-void art_rounded(Ui &ui, SDL_Texture *tex, int x, int y, int w, int h, int r, Color mask_bg, Icon fallback);
+void art_rounded(Ui &ui, SDL_Texture *tex, int x, int y, int w, int h, int r, Color mask_bg, Icon fallback,
+                 MotionState *motion = nullptr, double t = 0.0);
 void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t);
 void draw_confirm_modal(Ui &ui, const char *title, const std::string &body, const char *action, int focus,
                         Icon icon, bool danger);
@@ -74,11 +75,12 @@ Icon console_type_icon(const std::string &type);
 PowerInfo pretty_power(ConsoleStatus status);
 void status_dot(Ui &ui, Color c, int cx, int cy, int r = scaled(4));
 void draw_header(Ui &ui, const Shell &sh, int active_nav);
-void draw_shell_overlay(Ui &ui, const Shell &sh, double t);
+void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progress = 1.0f);
 void empty_panel(Ui &ui, Icon icon, const char *title, const char *line, int x, int y, int w, int h);
 void home_jump_card(Ui &ui, const TitleTile &t, int x, int y, int w, int h, bool focused, bool hovered,
-                    Color base_bg);
-void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints);
+                    Color base_bg, MotionState *motion = nullptr, double time_s = 0.0);
+void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
+                   MotionState *motion = nullptr, double t = 0.0);
 void hash_mix(uint64_t &h, uint64_t v);
 void hash_text(uint64_t &h, const std::string &s);
 void hash_title_tile(uint64_t &h, const TitleTile &t);

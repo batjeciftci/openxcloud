@@ -114,6 +114,7 @@ public:
     // Draws at the given rect preserving aspect ratio: cover crops to fill; fit letterboxes.
     void image(SDL_Texture *tex, int x, int y, int w, int h);
     void image_cover(SDL_Texture *tex, int x, int y, int w, int h);
+    void image_cover_alpha(SDL_Texture *tex, int x, int y, int w, int h, uint8_t alpha);
     void image_fit(SDL_Texture *tex, int x, int y, int w, int h);
     // Draws `tex` fitted in (x,y,w,h) tinted with `base_tint`, then overlays the bottom
     // `fill_fraction` (clamped 0..1) tinted with `fill_tint` using matching sub-rects.

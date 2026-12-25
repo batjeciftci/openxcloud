@@ -260,7 +260,16 @@ void App::evict_art_locked() {
             art_order_.remove(key);
             auto tx = art_tex_.find(key);
             if (tx != art_tex_.end()) {
-                SDL_DestroyTexture(tx->second);
+                SDL_Texture *victim = tx->second;
+                if (prev_hero_tex_ == victim || cur_hero_tex_ == victim) {
+                    if (prev_hero_tex_ == victim) prev_hero_tex_ = nullptr;
+                    if (cur_hero_tex_ == victim) cur_hero_tex_ = nullptr;
+                    home_.prev_hero_art = nullptr;
+                    home_.hero_blend = 1.0f;
+                    motion_.clear_hero_fade();
+                }
+                motion_.art_fades.erase(reinterpret_cast<uintptr_t>(victim));
+                SDL_DestroyTexture(victim);
                 art_tex_.erase(tx);
             }
             art_.release_image(key);
