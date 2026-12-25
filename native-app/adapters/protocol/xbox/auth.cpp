@@ -175,6 +175,7 @@ void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
         json tok = t.json_body();
         if (t.ok()) {
             std::lock_guard<std::recursive_mutex> lock(mutex_);
+            ++session_epoch_;
             refresh_token_ = tok.value("refresh_token", "");
             msa_access_ = tok.value("access_token", "");
             msa_access_expires_ = msa_access_.empty() ? 0 : now() + tok.value("expires_in", 3600);
@@ -196,6 +197,7 @@ void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
                 ensure_session();
             } catch (...) {
                 // A failed initial sign-in must not leave a token file that traps every launch.
+                ++session_epoch_;
                 refresh_token_.clear();
                 msa_access_.clear();
                 msa_access_expires_ = 0;
@@ -228,6 +230,7 @@ void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
 
 void Auth::sign_out() {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
+    ++session_epoch_;
     refresh_token_.clear();
     msa_access_.clear();
     msa_access_expires_ = 0;
@@ -306,6 +309,7 @@ PlayerProfile Auth::profile() {
     if (id_claims_.is_object()) {
         p.real_name = id_claims_.value("name", "");
     }
+    const uint64_t epoch = session_epoch_;
     // Token provisioning is complete; profile HTTP can run alongside catalog/consoles reads.
     lock.unlock();
 
@@ -323,11 +327,13 @@ PlayerProfile Auth::profile() {
     const std::string xbl_token = json_string(xj, "Token");
     {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
-        const double exp = jwt_expiry(xbl_token);
-        xbl_xuid_ = xid;
-        xbl_uhs_ = uhs;
-        xbl_xsts_ = xbl_token;
-        xbl_xsts_expires_ = !xbl_token.empty() ? (exp > 0 ? exp : now() + 3600) : 0;
+        if (session_epoch_ == epoch && !refresh_token_.empty() && !uhs.empty() && !xbl_token.empty()) {
+            const double exp = jwt_expiry(xbl_token);
+            xbl_xuid_ = xid;
+            xbl_uhs_ = uhs;
+            xbl_xsts_ = xbl_token;
+            xbl_xsts_expires_ = exp > 0 ? exp : now() + 3600;
+        }
     }
 
     auto r = http::get("https://profile.xboxlive.com/users/xuid(" + xid + ")/profile/settings?settings="
@@ -351,12 +357,14 @@ PlayerProfile Auth::profile() {
 }
 
 Result<XblCredential> Auth::xbl_credential() {
+    uint64_t epoch = 0;
     {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
         if (refresh_token_.empty())
             return Result<XblCredential>::failure({"unauthenticated", "auth.required"});
         if (!xbl_uhs_.empty() && !xbl_xsts_.empty() && xbl_xsts_expires_ > now() + 60)
             return XblCredential{xbl_xuid_, xbl_uhs_, xbl_xsts_};
+        epoch = session_epoch_;
     }
     Response x;
     try {
@@ -395,6 +403,8 @@ Result<XblCredential> Auth::xbl_credential() {
     if (exp <= 0) exp = now() + 3600;
     {
         std::lock_guard<std::recursive_mutex> lock(mutex_);
+        if (session_epoch_ != epoch || refresh_token_.empty())
+            return Result<XblCredential>::failure({"unauthenticated", "auth.required"});
         xbl_xuid_ = xid;
         xbl_uhs_ = uhs;
         xbl_xsts_ = token;

@@ -6,6 +6,7 @@
 // (Forked from xbStreamTV's xHome auth; see PROTOCOL.md §1.3-1.4.)
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <mutex>
 #include <stdexcept>
@@ -132,6 +133,7 @@ private:
     ports::StoragePort &storage_;
     std::string token_key_;
     std::string refresh_token_;
+    uint64_t session_epoch_ = 0;               // bumped whenever sign-out/login replaces session state
     std::string msa_access_;
     double msa_access_expires_ = 0;
     std::string xbl_user_token_;
