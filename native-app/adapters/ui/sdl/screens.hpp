@@ -299,6 +299,8 @@ constexpr int kSearchClear = 371;
 constexpr int kProfileDismiss = 380;      // full-screen outside-click close target
 constexpr int kProfilePanel = 381;        // blank panel area: swallows clicks
 constexpr int kProfileClose = 382;        // profile close pill
+constexpr int kErrorOk = 390;             // error screen primary button
+constexpr int kErrorAlt = 391;            // error screen secondary button
 
 static_assert(kProfileDismiss < kProfileRowBase ||
                   kProfileDismiss >= kProfileRowBase + profile_focus::kCount,
@@ -337,6 +339,7 @@ static_assert(kProfileDismiss > kSearchClear && kProfileClose < kTitleBase,
 void busy(ui::Ui &ui, const std::string &title, const std::string &detail, double t,
           const std::vector<std::string> &log_lines = {});
 void error(ui::Ui &ui, const std::string &title, const std::string &message,
-           const std::vector<std::string> &log_lines = {}, const char *ok_label = "Try again");
+           const std::vector<std::string> &log_lines = {}, const char *ok_label = "Try again",
+           const char *alt_label = nullptr, int focus = 0);
 
 }  // namespace xs::screens

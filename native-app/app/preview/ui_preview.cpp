@@ -795,6 +795,11 @@ int main(int argc, char *argv[]) {
             screens::error(ui, "Couldn\xE2\x80\x99t connect",
                            "Check that your console is on and connected to the internet, then try again.", logs);
         }});
+        shots.push_back({"error-signout", [&] {
+            screens::error(ui, "Couldn\xE2\x80\x99t load your profile",
+                           "Xbox Live isn't available in this account's region.", {}, "Try again", "Sign out",
+                           1);
+        }});
         shots.push_back({"idle", [&] { screens::idle_warning(ui, 117); }});
         shots.push_back({"stream-menu", [&] {
             screens::stream_menu(ui, 1, true, false, false, false, "Sea of Thieves", true);

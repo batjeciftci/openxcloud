@@ -8,11 +8,34 @@
 
 namespace xs::application {
 
+// DomainError.message_key is either an internal i18n key (e.g. "auth.failed", "profile.failed")
+// or a ready-to-show user message. Internal keys keep the caller's generic fallback text.
+inline bool is_internal_error_key(const std::string &message_key) {
+    if (message_key.empty()) return true;
+    for (unsigned char c : message_key) {
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') return false;
+        const bool ident = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-';
+        if (!ident) return false;
+    }
+    return true;
+}
+
+inline std::string user_facing_error_message(const DomainError &error, const std::string &fallback) {
+    return is_internal_error_key(error.message_key) ? fallback : error.message_key;
+}
+
+// Remote Play-only Home: Cloud Gaming is unavailable for the account/region and there are no
+// cloud titles, while linked consoles still make the Home screen usable.
+inline bool remote_play_only_mode(bool cloud_available, bool has_titles) {
+    return !cloud_available && !has_titles;
+}
+
 class SignInUseCase {
 public:
     explicit SignInUseCase(ports::AuthPort &auth) : auth_(auth) {}
 
     bool has_session() const { return auth_.has_session(); }
+    bool cloud_available() const { return auth_.cloud_available(); }
 
     Result<PlayerProfile> sign_in(const ports::AuthPort::CodeCallback &on_code,
                                   const ports::AuthPort::CancelCheck &cancelled = {}) {

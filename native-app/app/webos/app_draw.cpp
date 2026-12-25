@@ -299,11 +299,12 @@ void App::draw(App::Screen screen, double t) {
             break;
         }
         case Screen::Error: {
-            std::string title = err_title_, msg = err_msg_, ok_label = err_ok_label_;
+            std::string title = err_title_, msg = err_msg_, ok_label = err_ok_label_, alt_label = err_alt_label_;
+            const int focus = err_focus_;
             bool show_log = err_show_log_;
             lock.unlock();
             screens::error(ui_, title, msg, show_log ? log_tail(8) : std::vector<std::string>{},
-                           ok_label.c_str());
+                           ok_label.c_str(), alt_label.empty() ? nullptr : alt_label.c_str(), focus);
             break;
         }
         case Screen::Streaming:

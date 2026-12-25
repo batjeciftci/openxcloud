@@ -296,7 +296,7 @@ private:
     bool save_startup_avatar(const std::string &pic, uint32_t background_epoch, bool require_active_gate);
     bool clear_startup_cache(uint32_t background_epoch, bool require_active_gate);
     void handle_startup_refresh_failure(application::StartupRefreshOutcome outcome, bool cached_home_visible,
-                                        uint32_t background_epoch);
+                                        uint32_t background_epoch, const std::string &detail = {});
     void apply_pending_home_refresh();
     application::SessionActivity session_activity_locked() const;
     bool shell_background_visible_locked() const;
@@ -321,7 +321,8 @@ private:
     void mask_pixel_rect(std::vector<uint8_t> &pixels, int w, int h, int lx, int ly, int lw, int lh);
     void capture_pending_ui_screenshot(Screen screen);
     void draw(Screen screen, double t);
-    void show_error(const std::string &title, const std::string &msg, const char *ok_label = "Try again");
+    void show_error(const std::string &title, const std::string &msg, const char *ok_label = "Try again",
+                    const char *alt_label = nullptr);
     void set_failure_title(const std::string &title);
     void set_busy(const std::string &title, const std::string &detail);
     void finish_worker();
@@ -444,10 +445,11 @@ private:
     bool avatar_dirty_ = false;
     SDL_Texture *avatar_ = nullptr;
     std::chrono::steady_clock::time_point code_deadline_{};
-    std::string busy_title_, busy_detail_, err_title_, err_msg_, err_ok_label_;
+    std::string busy_title_, busy_detail_, err_title_, err_msg_, err_ok_label_, err_alt_label_;
+    int err_focus_ = 0;
     bool busy_show_log_ = false, err_show_log_ = false;
     std::string failure_title_ = "Something went wrong";
-    std::function<void()> on_error_ok_, on_error_back_;
+    std::function<void()> on_error_ok_, on_error_alt_, on_error_back_;
     Stream *stream_ = nullptr;
     bool stream_modern_input_ = false;
     bool stream_local_coop_ = false;

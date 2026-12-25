@@ -29,6 +29,18 @@ std::string queue_detail(const nlohmann::json &state);
 std::string describe_session_failure(const nlohmann::json &state, const std::string &raw);
 std::string describe_console_disconnect(const std::string &raw);
 
+// Xbox auth (XSTS) failure classification. Wire XErr values and HTTP/transport errors map to
+// stable domain-like codes and user-safe messages; no tokens or PII are inspected.
+struct XboxAuthFailure {
+    std::string code;
+    std::string message;
+};
+uint64_t parse_xsts_xerr(const nlohmann::json &body);
+XboxAuthFailure classify_xsts_failure(long http_status, const nlohmann::json &body,
+                                      const std::string &transport_error);
+// True when xCloud offering login failed because of region or entitlement denial.
+bool is_cloud_offering_denied(long http_status, const std::string &body);
+
 // X-MS-Device-Info and /play request body. modern_web selects the validated modern
 // Microsoft web identity (CloudNow xbox-web-www-29.19.17-sdk-10.6.57) for 1440p; default
 // arguments keep the existing web profile byte-for-byte unchanged.

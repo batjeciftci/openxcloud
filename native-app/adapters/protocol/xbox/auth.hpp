@@ -10,6 +10,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "adapters/protocol/xbox/http.hpp"
@@ -53,6 +54,14 @@ public:
     struct Expired : std::runtime_error {
         Expired() : std::runtime_error("Sign-in code expired") {}
     };
+    // Classified Xbox auth failure: stable code plus a user-safe message (never tokens/PII).
+    struct AuthError : std::runtime_error {
+        AuthError(std::string error_code, std::string error_message)
+            : std::runtime_error(error_message), code(std::move(error_code)),
+              user_message(std::move(error_message)) {}
+        std::string code;
+        std::string user_message;
+    };
 
     explicit Auth(ports::StoragePort &storage, std::string token_key = "tokens.json");
 
@@ -60,6 +69,10 @@ public:
 
     // Interactive sign-in; blocks until the user enters the code. Throws Expired, Cancelled or on failure.
     void login(const CodeCallback &on_code, const CancelCheck &cancelled = {});
+
+    // Validate the saved sign-in and refresh cloud/xHome tokens. Succeeds when cloud or Remote Play
+    // (xHome) works; Remote Play-only accounts report cloud_available() == false.
+    void ensure_session();
 
     // Forget the account: deletes the token file.
     void sign_out();
@@ -88,6 +101,7 @@ public:
     std::vector<std::string> cloud_regions() const;
     std::string selected_cloud_region() const;
     std::string console_region() const { return xhome_.region; }
+    bool cloud_available() const;
     // Keep cached cloud tokens pinned while a live session still uses them; a region change
     // requested during the session is applied when the last session ends.
     void begin_session();
@@ -105,8 +119,9 @@ private:
     void fetch_xhome(const std::string &msa_access_token);
     void fetch_xhome_with_user_token(const std::string &xbl_user_token);
     void fetch_xhome_with_xsts(const std::string &xsts_token);
+    bool xhome_valid() const;
     bool login_offering(const std::string &offering, const std::string &xsts_token, CloudToken &out,
-                        std::string &err);
+                        std::string &err, bool &denied);
 
     json id_claims_;                           // claims of the last ID token (name, email)
     ports::StoragePort &storage_;
@@ -123,6 +138,9 @@ private:
     std::vector<std::string> regions_;  // xCloud region names discovered from offering login
     std::string preferred_region_;      // empty = Auto (offering default)
     std::string applied_region_;        // region cached cloud_ credentials belong to
+    bool cloud_unavailable_ = false;    // all cloud offerings denied; Remote Play-only session
+    bool last_cloud_denied_ = false;
+    std::string last_cloud_error_;
     int active_sessions_ = 0;           // live streams pinning cloud_
     mutable std::recursive_mutex mutex_;
 };
@@ -140,6 +158,7 @@ public:
     std::string selected_cloud_region() const override { return auth_.selected_cloud_region(); }
     std::string selected_console_region() const override { return auth_.console_region(); }
     void set_preferred_region(const std::string &region) override { auth_.set_preferred_region(region); }
+    bool cloud_available() const override { return auth_.cloud_available(); }
 
     std::vector<ports::CloudCredential> cloud_credentials() override;
     ports::CloudCredential cloud_credential() override;

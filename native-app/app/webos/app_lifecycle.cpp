@@ -198,6 +198,17 @@ int64_t App::toast_remaining_ms_locked() const {
 
 // Sign in if needed, then load the profile and consoles and show the start screen.
 void App::load_home() {
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        err_focus_ = 0;
+        if (sign_in_.has_session()) {
+            err_alt_label_ = "Sign out";
+            on_error_alt_ = [this] { sign_out(); };
+        } else {
+            err_alt_label_.clear();
+            on_error_alt_ = nullptr;
+        }
+    }
     run([this] { job_home(); }, sign_in_.has_session() ? "Loading your profile" : "");
     on_error_ok_ = [this] { load_home(); };
     on_error_back_ = [this] { quit_ = true; };
@@ -928,18 +939,27 @@ void App::run(std::function<void()> job, const std::string &busy_title, bool sto
     wake_ui();
     worker_ = std::thread([this, job = std::move(job)] {
         http::CancelScope cancel_scope([this] { return cancel_.load(std::memory_order_acquire); });
+        bool failed = false;
         try {
             job();
         } catch (const Stream::Cancelled &) {
             LOGI("main", "Connection cancelled");
         } catch (const std::exception &e) {
+            failed = true;
             LOGE("main", "%s", e.what());
-            std::string title;
+            std::string title, alt_label;
             {
                 std::lock_guard<std::mutex> lock(m_);
                 title = failure_title_;
+                alt_label = err_alt_label_;
             }
-            show_error(title, e.what());
+            show_error(title, e.what(), "Try again", alt_label.empty() ? nullptr : alt_label.c_str());
+        }
+        if (!failed) {
+            std::lock_guard<std::mutex> lock(m_);
+            err_focus_ = 0;
+            err_alt_label_.clear();
+            on_error_alt_ = nullptr;
         }
         job_finished_ = true;
         wake_ui();
@@ -1056,10 +1076,24 @@ void App::on_key(UiAction k) {
             }
             break;
         }
-        case Screen::Error:
-            if (k == UiAction::Confirm && on_error_ok_) on_error_ok_();
-            else if ((k == UiAction::Back || k == UiAction::Exit) && on_error_back_) on_error_back_();
+        case Screen::Error: {
+            std::unique_lock<std::mutex> lock(m_);
+            const bool has_alt = !err_alt_label_.empty();
+            if ((k == UiAction::Left || k == UiAction::Right) && has_alt) {
+                err_focus_ = err_focus_ == 0 ? 1 : 0;
+                break;
+            }
+            if (k == UiAction::Confirm) {
+                auto action = has_alt && err_focus_ == 1 ? on_error_alt_ : on_error_ok_;
+                lock.unlock();
+                if (action) action();
+            } else if (k == UiAction::Back || k == UiAction::Exit) {
+                auto action = on_error_back_;
+                lock.unlock();
+                if (action) action();
+            }
             break;
+        }
     }
 }
 
@@ -1188,12 +1222,16 @@ void App::maybe_refresh() {
     });
 }
 
-void App::show_error(const std::string &title, const std::string &msg, const char *ok_label) {
+void App::show_error(const std::string &title, const std::string &msg, const char *ok_label,
+                     const char *alt_label) {
     {
         std::lock_guard<std::mutex> lock(m_);
         err_title_ = title;
         err_msg_ = msg;
         err_ok_label_ = ok_label ? ok_label : "Try again";
+        err_alt_label_ = alt_label ? alt_label : "";
+        err_focus_ = 0;
+        if (err_alt_label_.empty()) on_error_alt_ = nullptr;
         err_show_log_ = busy_show_log_;
         screen_ = Screen::Error;
         streaming_screen_.store(false, std::memory_order_release);
