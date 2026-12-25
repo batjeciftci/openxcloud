@@ -8,6 +8,7 @@
   <description>OpenXCloud</description>
   <feature name="http://tizen.org/feature/screen.size.all"/>
   <tizen:profile name="tizen"/>
+  <access origin="*" subdomains="true"/>
   <tizen:setting screen-orientation="landscape" context-menu="disable" background-support="disable"
                  encryption="disable" install-location="auto" hwkey-event="enable"/>
   <tizen:metadata key="http://samsung.com/tv/metadata/use.game.mode" value="true"/>

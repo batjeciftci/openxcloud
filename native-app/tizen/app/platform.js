@@ -122,6 +122,172 @@
         }
     };
 
+    var MAX_HTTP_RESPONSE_BYTES = 4 * 1024 * 1024;
+    var activeFetches = Object.create(null);
+
+    function uint8ToBase64(bytes) {
+        if (!bytes || !bytes.byteLength) return '';
+        var view = (bytes instanceof Uint8Array) ? bytes : new Uint8Array(bytes);
+        var chunks = [];
+        var step = 0x8000;
+        for (var i = 0; i < view.length; i += step) {
+            var sub = view.subarray(i, Math.min(i + step, view.length));
+            chunks.push(String.fromCharCode.apply(null, sub));
+        }
+        return btoa(chunks.join(''));
+    }
+
+    function readBoundedBody(resp, maxBytes, controller) {
+        var lenHeader = (resp.headers && typeof resp.headers.get === 'function')
+            ? resp.headers.get('content-length')
+            : null;
+        if (lenHeader) {
+            var declared = parseInt(lenHeader, 10);
+            if (!isNaN(declared) && declared > maxBytes) {
+                if (controller) {
+                    try { controller.abort(); } catch (e) {}
+                }
+                return Promise.reject(new Error('HTTP response body exceeds 4 MiB limit'));
+            }
+        }
+        if (resp.body && typeof resp.body.getReader === 'function') {
+            var reader = resp.body.getReader();
+            var chunks = [];
+            var total = 0;
+            function pump() {
+                return reader.read().then(function (result) {
+                    if (result.done) {
+                        var merged = new Uint8Array(total);
+                        var offset = 0;
+                        for (var i = 0; i < chunks.length; i++) {
+                            merged.set(chunks[i], offset);
+                            offset += chunks[i].byteLength;
+                        }
+                        return merged;
+                    }
+                    var chunk = result.value;
+                    if (chunk && chunk.byteLength > 0) {
+                        total += chunk.byteLength;
+                        if (total > maxBytes) {
+                            try { reader.cancel(); } catch (e) {}
+                            throw new Error('HTTP response body exceeds 4 MiB limit');
+                        }
+                        chunks.push(chunk);
+                    }
+                    return pump();
+                });
+            }
+            return pump();
+        }
+        return resp.arrayBuffer().then(function (buf) {
+            if (buf.byteLength > maxBytes) {
+                throw new Error('HTTP response body exceeds 4 MiB limit');
+            }
+            return new Uint8Array(buf);
+        });
+    }
+
+    window.xcFetchAbort = function (requestId) {
+        var key = String(requestId >>> 0);
+        var entry = activeFetches[key];
+        if (!entry) return;
+        delete activeFetches[key];
+        if (entry.timer) clearTimeout(entry.timer);
+        if (entry.controller) {
+            try { entry.controller.abort(); } catch (e) {}
+        }
+    };
+
+    window.xcFetchBridge = function (requestId, method, url, headersJson, bodyBytes, timeoutMs, complete) {
+        var key = String(requestId >>> 0);
+        var done = false;
+        var controller = (typeof AbortController === 'function') ? new AbortController() : null;
+        var timer = null;
+        var entry = { controller: controller, timer: null };
+        activeFetches[key] = entry;
+
+        function finish(status, bytes, errText) {
+            if (done) return;
+            done = true;
+            if (activeFetches[key] === entry) delete activeFetches[key];
+            if (timer) {
+                clearTimeout(timer);
+                timer = null;
+                entry.timer = null;
+            }
+            complete(status, bytes, errText);
+        }
+
+        // Debug E2E proxy only: real Samsung TVs use native libcurl over tizentvwasm sockets.
+        var proxyUrl = (window.__xcDebugRequested === true && typeof window.__xcHttpProxy === 'string' && window.__xcHttpProxy)
+            ? window.__xcHttpProxy
+            : '';
+        if (!proxyUrl) {
+            finish(0, null, 'debug proxy disabled');
+            return;
+        }
+
+        if (typeof fetch !== 'function') {
+            finish(0, null, 'fetch unavailable');
+            return;
+        }
+
+        var rawHeaders = {};
+        try {
+            if (headersJson) rawHeaders = JSON.parse(headersJson) || {};
+        } catch (e) {
+            finish(0, null, 'invalid headers JSON');
+            return;
+        }
+
+        var upperMethod = String(method || 'GET').toUpperCase();
+        var waitMs = (typeof timeoutMs === 'number' && timeoutMs > 0) ? timeoutMs : 30000;
+        timer = setTimeout(function () {
+            if (controller) {
+                try { controller.abort(); } catch (e) {}
+            }
+            finish(0, null, 'timeout');
+        }, waitMs);
+        entry.timer = timer;
+
+        var payload = JSON.stringify({
+            method: upperMethod,
+            url: String(url || ''),
+            headers: rawHeaders,
+            body_b64: uint8ToBase64(bodyBytes)
+        });
+        var proxyInit = {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: payload
+        };
+        if (controller) proxyInit.signal = controller.signal;
+        fetch(proxyUrl, proxyInit).then(function (resp) {
+            var statusHeader = (resp.headers && typeof resp.headers.get === 'function')
+                ? resp.headers.get('X-XC-Status')
+                : null;
+            if (statusHeader !== null && statusHeader !== '') {
+                var upstreamStatus = parseInt(statusHeader, 10);
+                return readBoundedBody(resp, MAX_HTTP_RESPONSE_BYTES, controller).then(function (bytes) {
+                    finish(isNaN(upstreamStatus) ? 0 : upstreamStatus, bytes, '');
+                });
+            }
+            return resp.text().then(function (text) {
+                var errMsg = 'proxy error';
+                try {
+                    var parsed = JSON.parse(text);
+                    if (parsed && parsed.error) errMsg = String(parsed.error);
+                } catch (e) {}
+                finish(0, null, errMsg);
+            });
+        }).catch(function (err) {
+            var msg = (err && err.name === 'AbortError')
+                ? 'cancelled'
+                : (err && err.message ? err.message : String(err));
+            finish(0, null, msg);
+        });
+    };
+
     // SDL2's Emscripten key table does not map Tizen TV specific keys; forward them as
     // synthetic SDL keyboard events through the exported C helper.
     var tizenSpecialKeyCodes = {

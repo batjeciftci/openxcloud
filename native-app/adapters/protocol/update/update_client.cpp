@@ -2,7 +2,11 @@
 
 #include <string>
 
+#if defined(__EMSCRIPTEN__)
+#include "adapters/protocol/xbox/http.hpp"
+#else
 #include <curl/curl.h>
+#endif
 
 #include "adapters/protocol/update/homebrew_manifest.hpp"
 
@@ -11,6 +15,7 @@ namespace {
 
 constexpr size_t kMaxManifestBytes = 512u * 1024u;
 
+#if !defined(__EMSCRIPTEN__)
 struct BodyBuffer {
     std::string bytes;
     bool overflow = false;
@@ -26,20 +31,41 @@ size_t write_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
     buffer->bytes.append(ptr, count);
     return count;
 }
+#endif
 
 Result<ports::LatestRelease> failure(const char *code) {
     return Result<ports::LatestRelease>::failure({code, code});
 }
 
+#if !defined(__EMSCRIPTEN__)
 int progress_cb(void *clientp, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
     auto *cancel = static_cast<std::atomic<bool> *>(clientp);
     return cancel && cancel->load() ? 1 : 0;
 }
+#endif
 
 }  // namespace
 
 Result<ports::LatestRelease> HomebrewUpdateClient::fetch_latest_release() {
     if (cancel_.load()) return failure("update.cancelled");
+#if defined(__EMSCRIPTEN__)
+    http::RequestOptions options;
+    options.timeout_ms = 8000;
+    options.connect_timeout_ms = 5000;
+    options.cancelled = [this] { return cancel_.load(); };
+    Headers headers = {
+        {"Accept", "application/json"},
+        {"User-Agent", "OpenXCloud-Updater"},
+    };
+    const std::string url =
+        channel_ == ports::UpdateChannel::Preview ? kPreviewAppsUrl : kHomebrewAppsUrl;
+    const Response r = http::get(url, headers, options);
+    if (cancel_.load() || r.error == "cancelled") return failure("update.cancelled");
+    if (r.status == 0 || !r.error.empty()) return failure("update.network");
+    if (r.body.size() > kMaxManifestBytes) return failure("update.network");
+    if (r.status < 200 || r.status >= 300) return failure("update.http");
+    return parse_homebrew_apps_json(r.body, channel_);
+#else
     CURL *curl = curl_easy_init();
     if (!curl) return failure("update.network");
     curl_slist *headers = nullptr;
@@ -76,6 +102,7 @@ Result<ports::LatestRelease> HomebrewUpdateClient::fetch_latest_release() {
     if (rc != CURLE_OK || body.overflow) return failure("update.network");
     if (status < 200 || status >= 300) return failure("update.http");
     return parse_homebrew_apps_json(body.bytes, channel_);
+#endif
 }
 
 }  // namespace xs::update

@@ -43,6 +43,10 @@
 #define XC_APP_VERSION "dev"
 #endif
 
+namespace xs::tizen {
+void set_http_debug_proxy_allowed(bool allowed);
+}  // namespace xs::tizen
+
 using namespace xs;
 using namespace xs::tizen;
 using namespace xs::tv::app_detail;
@@ -149,6 +153,7 @@ std::string build_diag_json(App &app, TizenPlatformPort &platform) {
     add_json_bool(out, "signin_code_ready", st.signin_code_ready, first);
     add_json_bool(out, "modern_tv", st.modern_tv, first);
     add_json_bool(out, "cloudgame_capable", st.cloudgame_capable, first);
+    add_json_num(out, "search_results", st.search_results, first);
     add_json_str(out, "tizen_release", platform.release(), first);
 
     if (!first) out << ',';
@@ -276,6 +281,67 @@ bool debug_mode_requested() {
     return access("/conf/debug", F_OK) == 0;
 }
 
+int seed_debug_conf_from_js() {
+    return EM_ASM_INT({
+        if (window.__xcDebugRequested !== true) return 0;
+        var entries = window.__xcSeedFiles;
+        if (!Array.isArray(entries)) return 0;
+        // Exact allowlist matching e2e_tizen.py SEED_ALLOWED_FILES with per-file and total caps.
+        var allowed = Object.create(null);
+        allowed["tokens.json"] = 65536;
+        allowed["settings.json"] = 65536;
+        allowed["cache/startup.json"] = 2 * 1024 * 1024;
+        allowed["cache/startup-avatar.bin"] = 512 * 1024;
+        var maxTotalBytes = 3 * 1024 * 1024;
+        var totalBytes = 0;
+        var seen = Object.create(null);
+        var written = 0;
+        try {
+            if (entries.length > 4) return -1;
+            for (var i = 0; i < entries.length; i++) {
+                var item = entries[i];
+                if (!item || typeof item.path !== "string" || typeof item.b64 !== "string") continue;
+                var rel = item.path;
+                if (!Object.prototype.hasOwnProperty.call(allowed, rel) || seen[rel]) continue;
+                seen[rel] = true;
+                var maxFileBytes = allowed[rel];
+                var bin = atob(item.b64);
+                if (bin.length > maxFileBytes || totalBytes + bin.length > maxTotalBytes) {
+                    return -1;
+                }
+                var bytes = new Uint8Array(bin.length);
+                for (var k = 0; k < bin.length; k++) {
+                    bytes[k] = bin.charCodeAt(k) & 0xFF;
+                }
+                var cur = "/conf";
+                if (rel.indexOf("cache/") === 0) {
+                    cur = "/conf/cache";
+                    if (FS.analyzePath(cur).exists) {
+                        var dst = FS.lstat(cur);
+                        if (FS.isLink(dst.mode) || !FS.isDir(dst.mode)) return -1;
+                    } else {
+                        FS.mkdir(cur, 448);
+                    }
+                }
+                var target = "/conf/" + rel;
+                if (FS.analyzePath(target).exists) {
+                    var tst = FS.lstat(target);
+                    if (FS.isLink(tst.mode) || !FS.isFile(tst.mode)) return -1;
+                }
+                FS.writeFile(target, bytes);
+                try { FS.chmod(target, 384); } catch (chmodErr) {}
+                totalBytes += bin.length;
+                written++;
+            }
+        } catch (e) {
+            return -1;
+        } finally {
+            try { delete window.__xcSeedFiles; } catch (delErr) { window.__xcSeedFiles = undefined; }
+        }
+        return written;
+    });
+}
+
 void destroy_runtime(Runtime *rt) {
     if (!rt) return;
     if (rt->app) {
@@ -313,6 +379,22 @@ void destroy_runtime(Runtime *rt) {
 void initialize_runtime(Runtime *rt) {
     rt->diag_enabled = debug_mode_requested();
     ports::set_log_debug(rt->diag_enabled);
+
+    bool proxy_allowed = false;
+    if (rt->diag_enabled) {
+        const int seeded = seed_debug_conf_from_js();
+        if (seeded > 0) {
+            LOGI("main", "Seeded %d debug conf file(s)", seeded);
+        } else if (seeded < 0) {
+            LOGW("main", "Debug conf seeding failed");
+        }
+        proxy_allowed = EM_ASM_INT({
+            return (window.__xcDebugRequested === true &&
+                    typeof window.__xcHttpProxy === "string" &&
+                    window.__xcHttpProxy.length > 0) ? 1 : 0;
+        }) != 0;
+    }
+    set_http_debug_proxy_allowed(proxy_allowed);
 
     http::global_init();
     if (access(kCaBundlePath, R_OK) == 0) {

@@ -75,6 +75,11 @@ def check_config():
     profile = root.find(f"{{{TIZEN_NS}}}profile")
     assert profile is not None and profile.attrib.get("name") == "tizen"
 
+    access = root.find(f"{{{WIDGET_NS}}}access")
+    assert access is not None and access.attrib.get("origin") == "*" and access.attrib.get("subdomains") == "true", (
+        "config.xml must declare <access origin=\"*\" subdomains=\"true\"/>"
+    )
+
     name = root.find(f"{{{WIDGET_NS}}}name")
     assert name is not None and name.text == "OpenXCloud"
     description = root.find(f"{{{WIDGET_NS}}}description")
