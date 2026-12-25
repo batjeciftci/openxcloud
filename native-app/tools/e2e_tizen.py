@@ -834,7 +834,8 @@ def wait_for_cdp_ws_url(profile_dir, proc, timeout=20.0):
         if proc.poll() is not None:
             raise RuntimeError(f"Chromium exited early with code {proc.returncode}")
         try:
-            with urllib.request.urlopen(list_url, timeout=2.0) as resp:
+            req_timeout = min(2.0, max(0.1, deadline - time.monotonic()))
+            with urllib.request.urlopen(list_url, timeout=req_timeout) as resp:
                 targets = json.loads(resp.read().decode("utf-8"))
             for target in targets:
                 if target.get("type") == "page" and target.get("webSocketDebuggerUrl"):

@@ -178,10 +178,12 @@ cd native-app && ./tests/run-host-tests.sh
 ```
 
 Host tests cover pure domain/application, protocol parsing, network/media/update policy,
-diagnostics redaction/socket/CLI and packaging identity. `check-core-boundaries.sh` rejects
+diagnostics redaction/socket/CLI and packaging identity. `tools/check-core-boundaries.sh` rejects
 forbidden core includes, platform headers/globals in `app/tv/`, shared-adapter-to-platform
-includes and disallowed adapter edges. CMake host and webOS cross-builds verify target
-boundaries. Device behavior (NDL/SS4S, evdev, Bluetooth2, SDL lifecycle) requires TV or
-Beanjar verification and must be reported as not device-tested otherwise. webOS 3.9.3 is
-container-verified in Beanjar (install, diagnostics, deterministic scenarios and NDL v1 video
-and audio during a live cloud stream); real-TV verification remains pending.
+includes and disallowed adapter edges. CMake host, webOS and Tizen cross-builds verify target
+boundaries. Device behavior (webOS NDL/SS4S, evdev, Bluetooth2, SDL lifecycle; Tizen EMSS,
+remote/Gamepad API, Game Mode) requires TV or container verification and must be reported as
+not device-tested otherwise. webOS 3.9.3 is container-verified in Beanjar (install,
+diagnostics, deterministic scenarios and NDL v1 video and audio during a live cloud stream);
+Tizen 5.5 and 6.5 `.wgt` builds are container-verified with headless Chromium WASM E2E
+(`tools/e2e-tizen.sh`); real-TV verification for legacy webOS and Samsung Tizen remains pending.

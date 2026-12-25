@@ -12,11 +12,14 @@ Microsoft/Xbox, LG/webOS or Samsung/Tizen.
 Compatibility references (Xbox Cloud Gaming, Remote Play, webOS) are nominative only.
 
 - First target: LG webOS (C++17 native client, no Chromium).
-- Planned targets: Samsung Tizen, Android TV/Android; share core/domain logic and brand
-  masters, adapt platform/media/input layers per target.
+- Additional target: Samsung Tizen 5.5+ (WASM `.wgt` via Samsung Emscripten 1.39.4.7, EMSS
+  media sink; container-built and headless Chromium E2E-verified, real Samsung TV pending).
+- Planned target: Android TV/Android; share core/domain logic and brand masters, adapt
+  platform/media/input layers per target.
 - Source tree: `native-app/` (`core/domain`, `core/ports`, `core/application`, `adapters/`,
-  `app/tv/`, `app/{host,preview}/`, `webos/`, `tools/`, `tests/`, `licenses/`).
-- Brand masters: `brand/`; platform-specific app assets: `native-app/webos/app/`.
+  `app/tv/`, `app/{host,preview}/`, `webos/`, `tizen/`, `tools/`, `tests/`, `licenses/`).
+- Brand masters: `brand/`; platform-specific app assets: `native-app/webos/app/` and
+  `native-app/tizen/app/`.
 - Private/local material: `.local/` (gitignored; never commit it).
 
 ## Commands
@@ -32,6 +35,9 @@ Run from `native-app/` unless noted.
 | Cross-build IPK + Homebrew manifest | `tools/build-webos.sh "$(cat ../VERSION)"` |
 | Preview IPK with placeholder identity | `tools/build-webos.sh --preview` |
 | Install IPK over SSH (dev TV) | `tools/tv-install.sh dist/<app-id>_<version>_arm.ipk` |
+| Build signed Tizen 5.5+ WASM `.wgt` (container) | `tools/build-tizen.sh "$(cat ../VERSION)"` |
+| Run containerized Tizen WASM E2E (5.5 & 6.5) | `tools/e2e-tizen.sh --all-versions --assert-only` |
+| Unified Podman workbench (host, webos/tv, tizen-build, tizen-e2e, tizen-install) | `tools/containers.sh <service> <action>` |
 
 Cross-build requires the webOS buildroot toolchain (`arm-webos-linux-gnueabi_sdk-buildroot`,
 `WEBOS_TOOLCHAIN` override) and populated `third_party/`. Do not claim a cross-build or
@@ -99,9 +105,10 @@ device test unless you actually ran it.
   (SS4S/NDL sink, capability probe, `cloudgame_active`, Luna/Bluetooth, screenshot,
   `PlatformPort`), `webos/adapters/{evdev,remote}/`, `adapters/ui/sdl/`,
   `adapters/storage/file/`. `app/tv/` is the platform-agnostic TV shell;
-  `webos/main_webos.cpp` is the webOS composition root; `app/host/` and `app/preview/`
-  are non-shipping host tools. Keep platform groups (`webos/`, future `tizen/`) behind
-  `core/ports/platform_port.hpp`.
+  `webos/main_webos.cpp` is the webOS composition root; `tizen/` is the Samsung Tizen 5.5+
+  platform group (`main_tizen.cpp`, EMSS sink, window/gamepad/platform ports, patches and
+  `tizen/app/` WGT assets); `app/host/` and `app/preview/` are non-shipping host tools. Keep
+  platform groups (`webos/`, `tizen/`) behind `core/ports/platform_port.hpp`.
 - Follow `docs/HEXAGONAL.md` for implemented boundaries and vocabulary; do not invent a
   second parallel convention. Do not add wire names (`titleId`, `serverId`, `sessionPath`,
   `xgpuweb`, `transferUri`, etc.) to `core/` or UI view models.
@@ -188,9 +195,11 @@ device test unless you actually ran it.
   `preview`); docs-only changes skip ARMv7 builds and preview publishing. Releases are
   immutable `vX.Y.Z` tags on `main`, prepared with
   `native-app/tools/prepare-release.sh <X.Y.Z>`.
-- `VERSION`, `native-app/webos/app/appinfo.json` version, git tags (`vX.Y.Z`), IPK filename
-  and Homebrew manifest `version` must agree (see `docs/SEMVER.md`). Maintainers manage
-  version bumps, tags and releases; feature PRs do not bump versions.
+- `VERSION`, `native-app/webos/app/appinfo.json` version, `native-app/tizen/app/config.xml`
+  version, git tags (`vX.Y.Z`), webOS IPK filename, Tizen `.wgt` filename and Homebrew
+  manifest `version` must agree (see `docs/SEMVER.md`). `release.yml` attaches one package
+  per platform (webOS `.ipk` + Homebrew assets and signed Tizen `.wgt`) to draft releases.
+  Maintainers manage version bumps, tags and releases; feature PRs do not bump versions.
 - Update `CHANGELOG.md` under `[Unreleased]` for user-visible changes.
 - Homebrew assets live only in the repo-root `homebrew/` directory (`apps.json`, the single
   release manifest, `full_description.html` and `preview_full_description.html`).

@@ -10,12 +10,13 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Added
 
-- Samsung Tizen 5.5+ WebAssembly target (`native-app/tizen/`): EMSS low-latency H.264 and PCM
-  S16 stereo audio sink, Tizen remote/gamepad input mapping, `webapis.productinfo` capability
-  probe, IDBFS `/conf` storage, debug/E2E hooks, a reproducible `xc-tizen-build` Podman
-  container (Tizen Studio Web CLI 5.6 + Samsung Emscripten 1.39.4.7), signed `.wgt` packaging
-  through `tools/build-tizen.sh`, and host tests for the Tizen policies and WGT packaging.
-  The signed `.wgt` is container-built; real Tizen TV runtime testing remains pending.
+- Samsung Tizen 5.5+ WebAssembly (`.wgt`) support on the shared C++17 core, UI and WebRTC
+  stack: EMSS hardware media sink, Tizen remote and Gamepad API input, Tizen 6.5+ Game Mode
+  metadata, IDBFS `/conf` storage, unified containerized build/E2E/install helpers
+  (`tools/build-tizen.sh`, `tools/e2e-tizen.sh`, `tools/containers.sh`), cached GitHub Actions
+  CI and Release `.wgt` artifacts, and `prepare-release.sh` syncing `tizen/app/config.xml`.
+  Verified via containerized build and headless Chromium WASM E2E for Tizen 5.5 and 6.5;
+  physical Samsung TV hardware validation remains pending.
 
 ## [0.4.2] - 2026-12-25
 

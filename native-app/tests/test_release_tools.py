@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -15,9 +16,10 @@ RELEASE_ID = "io.github.batjeciftci.openxcloud"
 BASE_URL = "https://github.com/batjeciftci/openxcloud"
 
 
-def write_repo(root, version="0.4.1", changelog=None):
+def write_repo(root, version="0.4.1", changelog=None, config_xml=None):
     (root / "native-app" / "tools").mkdir(parents=True)
     (root / "native-app" / "webos" / "app").mkdir(parents=True)
+    (root / "native-app" / "tizen" / "app").mkdir(parents=True)
     for name in ("prepare-release.sh", "render-homebrew-description.py"):
         shutil.copy2(TOOLS / name, root / "native-app" / "tools" / name)
     (root / "VERSION").write_text(version + "\n", encoding="utf-8")
@@ -31,6 +33,19 @@ def write_repo(root, version="0.4.1", changelog=None):
     }
     (root / "native-app" / "webos" / "app" / "appinfo.json").write_text(
         json.dumps(appinfo, indent=4) + "\n", encoding="utf-8"
+    )
+    if config_xml is None:
+        config_xml = (
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets"\n'
+            f'        id="http://github.com/batjeciftci/openxcloud" version="{version}" viewmodes="maximized">\n'
+            '  <tizen:application id="OpenXCloud.OpenXCloud" package="OpenXCloud" required_version="5.5"/>\n'
+            '  <content src="index.html"/>\n'
+            '  <name>OpenXCloud</name>\n'
+            "</widget>\n"
+        )
+    (root / "native-app" / "tizen" / "app" / "config.xml").write_text(
+        config_xml, encoding="utf-8"
     )
     if changelog is None:
         changelog = (
@@ -69,6 +84,10 @@ def check_prepare_happy_path(td):
         (root / "native-app" / "webos" / "app" / "appinfo.json").read_text(encoding="utf-8")
     )
     assert appinfo["version"] == "0.5.0"
+    config_xml = ET.fromstring(
+        (root / "native-app" / "tizen" / "app" / "config.xml").read_text(encoding="utf-8")
+    )
+    assert config_xml.attrib.get("version") == "0.5.0"
     changelog = (root / "CHANGELOG.md").read_text(encoding="utf-8")
     assert (
         "## [Unreleased]\n\n"
@@ -115,6 +134,7 @@ def check_prepare_rejections(td):
             duplicate / "VERSION",
             duplicate / "CHANGELOG.md",
             duplicate / "native-app" / "webos" / "app" / "appinfo.json",
+            duplicate / "native-app" / "tizen" / "app" / "config.xml",
         )
     }
     result = run_prepare(duplicate, "0.5.0", "--date", "2026-12-26")
@@ -139,6 +159,7 @@ def check_prepare_rejections(td):
             empty / "VERSION",
             empty / "CHANGELOG.md",
             empty / "native-app" / "webos" / "app" / "appinfo.json",
+            empty / "native-app" / "tizen" / "app" / "config.xml",
         )
     }
     result = run_prepare(empty, "0.5.0", "--date", "2026-12-26")
@@ -154,6 +175,30 @@ def check_prepare_rejections(td):
         assert result.returncode != 0, bad_version
         assert "invalid version" in result.stderr.lower(), (bad_version, result.stderr)
         assert (invalid / "VERSION").read_bytes() == version_before
+
+    bad_config = write_repo(
+        td / "bad-config-xml",
+        config_xml=(
+            '<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<widget xmlns="http://www.w3.org/ns/widgets">\n'
+            '  <name>OpenXCloud</name>\n'
+            "</widget>\n"
+        ),
+    )
+    bad_config_before = {
+        path: path.read_bytes()
+        for path in (
+            bad_config / "VERSION",
+            bad_config / "CHANGELOG.md",
+            bad_config / "native-app" / "webos" / "app" / "appinfo.json",
+            bad_config / "native-app" / "tizen" / "app" / "config.xml",
+        )
+    }
+    result = run_prepare(bad_config, "0.5.0", "--date", "2026-12-26")
+    assert result.returncode != 0
+    assert "config.xml" in result.stderr.lower(), result.stderr
+    for path, data in bad_config_before.items():
+        assert path.read_bytes() == data, path
 
 
 def check_prepare_renderer_failures(td):
@@ -176,6 +221,7 @@ def check_prepare_renderer_failures(td):
                 root / "VERSION",
                 root / "CHANGELOG.md",
                 root / "native-app" / "webos" / "app" / "appinfo.json",
+                root / "native-app" / "tizen" / "app" / "config.xml",
             )
         }
         tmp_root = td / f"{name}-tmp"

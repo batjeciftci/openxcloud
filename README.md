@@ -105,7 +105,7 @@ OpenXCloud is an independent, non-commercial project.
 | Package size | ~4.5 MB (under the 5 MB target) |
 | Telemetry | 0%: no backend, no analytics, no crash reporting |
 | Storage | App-private `conf/` for tokens, settings and the bounded Home startup snapshot |
-| Targets | LG webOS 5+/11.x verified, webOS 3.5-4.x legacy target (3.9.3 Beanjar-verified, real-TV pending); Samsung Tizen 5.5+ WASM signed WGT container-built (real-TV pending); Android TV planned on shared core |
+| Targets | LG webOS 5+/11.x verified, webOS 3.5-4.x legacy target (3.9.3 Beanjar-verified, real-TV pending); Samsung Tizen 5.5+ WASM `.wgt` (container-built & E2E-verified, real-TV pending); Android TV planned on shared core |
 | Distribution | Stable and Preview Homebrew channels, installable side by side |
 
 ## Install in Two Minutes
@@ -138,13 +138,28 @@ release build input, not a live preview manifest. See [docs/SEMVER.md](docs/SEMV
 Download `io.github.batjeciftci.openxcloud_<version>_arm.ipk` from a GitHub Release and install
 it through Homebrew Channel, webOS Dev Manager or `luna-send`.
 
+### Samsung Tizen 5.5+ (WASM .wgt)
+
+Download `OpenXCloud_<version>_tizen.wgt` from a GitHub Release. On a 2020+ Samsung TV
+(Tizen 5.5+):
+
+1. Open **Apps**, press `12345` on the remote to enable **Developer Mode**, enter your PC's
+   IP address as the host PC IP, and reboot the TV.
+2. Install the signed widget over `sdb`:
+   - Directly: `sdb connect <TV_IP>:26101 && tizen install -n OpenXCloud_<version>_tizen.wgt -s <TV_IP>:26101 -- <dir>`
+   - Or using the repository container helper from `native-app/`:
+     `./tools/containers.sh tizen-install <TV_IP> dist/OpenXCloud_<version>_tizen.wgt`
+
+Tizen 3.0-5.0 is not supported (no WASM Player/Sockets). Real Samsung TV hardware
+verification is still pending.
+
 ## From 2017 ARMv7 to Modern OLED
 
 | Platform | Status | Notes |
 |---|---|---|
 | LG webOS 3.5-4.x (ARMv7) | Legacy target (720p30, NDL v1) | Container-verified on webOS 3.9.3 (`ndl-webos4` video/audio and live cloud stream in Beanjar); real-TV verification pending, webOS 3.5 hardware untested. In-app Bluetooth2 pairing on webOS 4.x only; 2017 `m16p` SoC direct NDL audio is disabled by SS4S (use `m16plite` or later) |
 | LG webOS 5+ / 11.x | Verified on LG OLED65G45LW (webOS 11.2.0) | `ndl-webos5`, up to 1080p60, cloud game active hint on webOS 8.3+ |
-| Samsung Tizen 5.5+ | WASM target (container-built WGT) | `xc-tizen-build:latest` builds a signed `.wgt` with the EMSS low-latency media sink, IDBFS storage and Tizen input mapping; host-tested policies, real Tizen TV verification pending |
+| Samsung Tizen 5.5+ (2020+) | Preview (WASM .wgt, EMSS hardware decode) | Container-verified .wgt build and headless Chromium WASM E2E for Tizen 5.5 and 6.5 (Game Mode metadata on 6.5+); real Samsung TV verification pending. Tizen 3.0-5.0 is not supported (no WASM Player/Sockets). |
 | Android TV / Android | Planned | Shared core; platform media/input adapters needed |
 
 ## Zero Telemetry, Zero Middlemen
@@ -176,6 +191,8 @@ Run commands from `native-app/`:
 ./tools/build-deps.sh webos
 cmake -S . -B build/host -G Ninja && cmake --build build/host --target xcloud-native-host
 ./tools/build-webos.sh "$(cat ../VERSION)"
+./tools/build-tizen.sh "$(cat ../VERSION)"
+./tools/e2e-tizen.sh --all-versions --assert-only
 ./tools/dev-preview.sh
 ./tools/dev-preview.sh --watch
 ```
