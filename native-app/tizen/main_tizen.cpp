@@ -9,7 +9,6 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -17,7 +16,6 @@
 #include <memory>
 #include <sstream>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include "adapters/platform/posix/clock.hpp"
@@ -80,11 +78,8 @@ struct Runtime {
     SDL_Texture *logo = nullptr;
     std::unique_ptr<TizenGamepadPort> gamepads;
     std::unique_ptr<App> app;
-    std::thread boot_chime_thread;
-    std::atomic<bool> boot_chime_ready{false};
-    std::atomic<bool> boot_chime_cancel{false};
-    bool boot_chime_started = false;
-    std::vector<int16_t> boot_chime_pcm;
+    bool boot_chime_prepared = false;
+    int boot_chime_wait_frames = 0;
     std::string ca_bundle;
     bool diag_enabled = false;
     bool ready = false;
@@ -353,12 +348,8 @@ int seed_debug_conf_from_js() {
 
 void stop_tizen_boot_chime(Runtime *rt) {
     if (!rt) return;
-    rt->boot_chime_cancel.store(true, std::memory_order_release);
-    if (rt->boot_chime_thread.joinable()) rt->boot_chime_thread.join();
-    rt->boot_chime_started = false;
-    rt->boot_chime_ready.store(false, std::memory_order_release);
-    rt->boot_chime_pcm.clear();
-    rt->boot_chime_pcm.shrink_to_fit();
+    rt->boot_chime_prepared = false;
+    rt->boot_chime_wait_frames = 0;
     EM_ASM({
         if (typeof window.__xcStopBootChime === "function") {
             window.__xcStopBootChime();
@@ -488,41 +479,26 @@ void initialize_runtime(Runtime *rt) {
         destroy_runtime(rt);
         return;
     }
+    // Defer WASM PCM synthesis by one frame so Frame 0 paints and hides #xc-boot without
+    // spawning a pthread that can deadlock the Emscripten main thread during join().
     rt->app->set_boot_chime_hooks(
         [rt] {
-            if (rt->boot_chime_started) return;
-            rt->boot_chime_cancel.store(false, std::memory_order_release);
-            rt->boot_chime_ready.store(false, std::memory_order_release);
-            rt->boot_chime_started = true;
-            rt->boot_chime_thread = std::thread([rt] {
-                std::vector<int16_t> generated = application::synthesize_boot_chime_pcm();
-                if (!rt->boot_chime_cancel.load(std::memory_order_acquire)) {
-                    rt->boot_chime_pcm = std::move(generated);
-                }
-                rt->boot_chime_ready.store(true, std::memory_order_release);
-            });
+            if (rt->boot_chime_prepared) return;
+            rt->boot_chime_prepared = true;
+            rt->boot_chime_wait_frames = 1;
         },
         [rt] {
-            if (!rt->boot_chime_started) {
-                rt->boot_chime_cancel.store(false, std::memory_order_release);
-                rt->boot_chime_ready.store(false, std::memory_order_release);
-                rt->boot_chime_started = true;
-                rt->boot_chime_thread = std::thread([rt] {
-                    std::vector<int16_t> generated = application::synthesize_boot_chime_pcm();
-                    if (!rt->boot_chime_cancel.load(std::memory_order_acquire)) {
-                        rt->boot_chime_pcm = std::move(generated);
-                    }
-                    rt->boot_chime_ready.store(true, std::memory_order_release);
-                });
+            if (!rt->boot_chime_prepared) {
+                rt->boot_chime_prepared = true;
+                rt->boot_chime_wait_frames = 1;
                 return false;
             }
-            if (!rt->boot_chime_ready.load(std::memory_order_acquire)) return false;
-            if (rt->boot_chime_thread.joinable()) rt->boot_chime_thread.join();
-            rt->boot_chime_started = false;
-            rt->boot_chime_ready.store(false, std::memory_order_release);
-            std::vector<int16_t> pcm = std::move(rt->boot_chime_pcm);
-            rt->boot_chime_pcm.clear();
-            rt->boot_chime_pcm.shrink_to_fit();
+            if (rt->boot_chime_wait_frames > 0) {
+                --rt->boot_chime_wait_frames;
+                return false;
+            }
+            rt->boot_chime_prepared = false;
+            const std::vector<int16_t> pcm = application::synthesize_boot_chime_pcm();
             if (pcm.empty()) return true;
             const int frames = static_cast<int>(pcm.size() / application::kBootChimeChannels);
             EM_ASM({
