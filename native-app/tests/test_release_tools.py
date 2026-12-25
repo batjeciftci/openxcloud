@@ -17,7 +17,8 @@ BASE_URL = "https://github.com/batjeciftci/openxcloud"
 def write_repo(root, version="0.4.1", changelog=None):
     (root / "native-app" / "tools").mkdir(parents=True)
     (root / "native-app" / "webos" / "app").mkdir(parents=True)
-    shutil.copy2(TOOLS / "prepare-release.sh", root / "native-app" / "tools" / "prepare-release.sh")
+    for name in ("prepare-release.sh", "render-homebrew-description.py"):
+        shutil.copy2(TOOLS / name, root / "native-app" / "tools" / name)
     (root / "VERSION").write_text(version + "\n", encoding="utf-8")
     appinfo = {
         "id": RELEASE_ID,
@@ -87,6 +88,21 @@ def check_prepare_happy_path(td):
     assert "git push" in result.stdout
     assert "\u2014" not in changelog
     assert "\u2014" not in result.stdout
+    full_description = (root / "homebrew" / "full_description.html").read_text(encoding="utf-8")
+    preview_description = (root / "homebrew" / "preview_full_description.html").read_text(
+        encoding="utf-8"
+    )
+    assert "<h2>What is new in 0.5.0</h2>" in full_description
+    assert "New capability." in full_description
+    assert "Important fix." in full_description
+    assert "What is new since" not in preview_description
+    assert "<h2>What is new in 0.5.0</h2>" in preview_description
+    assert "New capability." in preview_description
+    assert "Automated test channel" in preview_description
+    assert "PREVIEW ribbon" in preview_description
+    assert "native-app/tools/preview/icon_large.png" in preview_description
+    assert "\u2014" not in full_description
+    assert "\u2014" not in preview_description
 
 
 def check_prepare_rejections(td):
@@ -245,12 +261,170 @@ def check_extract_release_notes(td):
     assert inline["version"] == "0.5.0"
 
 
+def run_render(*args):
+    return subprocess.run(
+        [str(TOOLS / "render-homebrew-description.py"), *args],
+        capture_output=True,
+        text=True,
+    )
+
+
+def check_render_release_html(td):
+    root = td / "render-release"
+    root.mkdir()
+    changelog = root / "CHANGELOG.md"
+    changelog.write_text(
+        "# Changelog\n\n"
+        "## [0.5.0] - 2026-12-26\n\n"
+        "### Added\n\n"
+        "- New <tag> & \"quotes\" with `code<&>` and it's ready.\n\n"
+        "### Fixed\n\n"
+        "- Fixed a bug.\n\n"
+        "## [0.4.1] - 2026-12-25\n\n"
+        "### Fixed\n\n"
+        "- PRIOR VERSION BULLET.\n",
+        encoding="utf-8",
+    )
+    out = root / "full_description.html"
+    result = run_render(
+        "--release", "0.5.0", "--changelog", str(changelog), "--out", str(out)
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    html_text = out.read_text(encoding="utf-8")
+    assert "<h1>OpenXCloud</h1>" in html_text
+    assert (
+        "New &lt;tag&gt; &amp; &quot;quotes&quot; with <code>code&lt;&amp;&gt;</code> "
+        "and it&#x27;s ready."
+    ) in html_text
+    assert "Fixed a bug." in html_text
+    assert "PRIOR VERSION BULLET" not in html_text
+    assert "What is new in 0.4.1" not in html_text
+    assert "Native C++17 client with NDL/SS4S hardware decoding and Opus audio" in html_text
+    disclaimer = (
+        "OpenXCloud is an independent hobby and community project. It is not affiliated with, "
+        "endorsed by or sponsored by Microsoft, Xbox, LG, webOS, Samsung or Tizen. All "
+        "trademarks belong to their respective owners."
+    )
+    assert disclaimer in html_text
+    h1_index = html_text.index("<h1>OpenXCloud</h1>")
+    new_index = html_text.index("<h2>What is new in 0.5.0</h2>")
+    about_index = html_text.index("<h2>About OpenXCloud</h2>")
+    disclaimer_index = html_text.index(disclaimer)
+    assert h1_index < new_index < about_index < disclaimer_index
+    assert "\u2014" not in html_text
+
+    missing = run_render(
+        "--release", "9.9.9", "--changelog", str(changelog), "--out", str(root / "missing.html")
+    )
+    assert missing.returncode != 0
+    assert "9.9.9" in missing.stderr
+
+    empty_changelog = root / "EMPTY.md"
+    empty_changelog.write_text(
+        "# Changelog\n\n## [0.6.0]\n\n## [0.5.0] - 2026-12-26\n\n- Item.\n",
+        encoding="utf-8",
+    )
+    empty = run_render(
+        "--release", "0.6.0", "--changelog", str(empty_changelog), "--out", str(root / "empty.html")
+    )
+    assert empty.returncode != 0
+    assert "empty" in empty.stderr.lower()
+
+
+def check_render_preview_html(td):
+    root = td / "render-preview"
+    root.mkdir()
+    changelog = root / "CHANGELOG.md"
+    changelog.write_text(
+        "# Changelog\n\n"
+        "## [Unreleased]\n\n"
+        "### Fixed\n\n"
+        "- Unreleased only item.\n\n"
+        "## [0.5.0] - 2026-12-26\n\n"
+        "### Added\n\n"
+        "- Stable release item.\n",
+        encoding="utf-8",
+    )
+    out = root / "preview_full_description.html"
+    result = run_render(
+        "--preview",
+        "--base-version",
+        "0.4.1",
+        "--changelog",
+        str(changelog),
+        "--out",
+        str(out),
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    html_text = out.read_text(encoding="utf-8")
+    icon = (
+        '<p><img src="https://raw.githubusercontent.com/batjeciftci/openxcloud/main/'
+        'native-app/tools/preview/icon_large.png" alt="OpenXCloud Preview" width="65" '
+        'height="65"></p>'
+    )
+    assert icon in html_text
+    assert "<h1>OpenXCloud Preview</h1>" in html_text
+    assert "Automated test channel" in html_text
+    assert "PREVIEW ribbon" in html_text
+    assert "main" in html_text
+    assert "preview branch" not in html_text
+    assert "<h2>What is new since 0.4.1</h2>" in html_text
+    assert "Unreleased only item." in html_text
+    assert "Stable release item." not in html_text
+    assert "\u2014" not in html_text
+    assert (
+        html_text.index(icon)
+        < html_text.index("<h1>OpenXCloud Preview</h1>")
+        < html_text.index("Automated test channel")
+        < html_text.index("<h2>What is new since 0.4.1</h2>")
+        < html_text.index("<h2>About OpenXCloud</h2>")
+        < html_text.index("not affiliated with, endorsed by or sponsored by")
+    )
+
+    fallback_root = td / "render-preview-fallback"
+    fallback_root.mkdir()
+    fallback_changelog = fallback_root / "CHANGELOG.md"
+    fallback_changelog.write_text(
+        "# Changelog\n\n"
+        "## [Unreleased]\n\n"
+        "## [0.5.0] - 2026-12-26\n\n"
+        "### Added\n\n"
+        "- Fallback release item.\n",
+        encoding="utf-8",
+    )
+    fallback_out = fallback_root / "preview_full_description.html"
+    result = run_render(
+        "--preview",
+        "--base-version",
+        "0.5.0",
+        "--changelog",
+        str(fallback_changelog),
+        "--out",
+        str(fallback_out),
+    )
+    assert result.returncode == 0, (result.stdout, result.stderr)
+    fallback_html = fallback_out.read_text(encoding="utf-8")
+    assert icon in fallback_html
+    assert "<h1>OpenXCloud Preview</h1>" in fallback_html
+    assert "Automated test channel" in fallback_html
+    assert "PREVIEW ribbon" in fallback_html
+    assert "<h2>What is new in 0.5.0</h2>" in fallback_html
+    assert "What is new since" not in fallback_html
+    assert "Fallback release item." in fallback_html
+    assert "\u2014" not in fallback_html
+    assert fallback_html.index("<h2>What is new in 0.5.0</h2>") < fallback_html.index(
+        "<h2>About OpenXCloud</h2>"
+    )
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix="xc-release-tools-") as tmp:
         td = Path(tmp)
         check_prepare_happy_path(td)
         check_prepare_rejections(td)
         check_extract_release_notes(td)
+        check_render_release_html(td)
+        check_render_preview_html(td)
 
 
 if __name__ == "__main__":

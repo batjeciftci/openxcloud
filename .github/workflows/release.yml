@@ -102,6 +102,13 @@ jobs:
           set -euo pipefail
           v="${{ steps.version.outputs.version }}"
           tools/build-webos.sh "$v"
+      - name: Render release Homebrew description
+        run: |
+          set -euo pipefail
+          v="${{ steps.version.outputs.version }}"
+          python3 native-app/tools/render-homebrew-description.py \
+            --release "$v" --changelog CHANGELOG.md \
+            --out native-app/dist/full_description.html
       - name: Verify release IPK and manifest
         working-directory: native-app
         run: |

@@ -184,13 +184,23 @@ appinfo_path.write_text(updated_appinfo, encoding="utf-8")
 changelog_path.write_text(updated_changelog, encoding="utf-8")
 PY
 
+render="$here/tools/render-homebrew-description.py"
+if [[ ! -f $render ]]; then
+    echo "Missing Homebrew description renderer: $render" >&2
+    exit 1
+fi
+python3 "$render" --release "$version" --changelog "$repo/CHANGELOG.md" \
+    --out "$repo/homebrew/full_description.html"
+python3 "$render" --preview --changelog "$repo/CHANGELOG.md" --base-version "$version" \
+    --out "$repo/homebrew/preview_full_description.html"
+
 cat <<EOF
 Prepared release v$version ($release_date).
 
 Next steps:
   git diff
   cd native-app && ./tests/run-host-tests.sh
-  git add VERSION native-app/webos/app/appinfo.json CHANGELOG.md
+  git add VERSION native-app/webos/app/appinfo.json CHANGELOG.md homebrew/full_description.html homebrew/preview_full_description.html
   git commit -m "chore(release): v$version"
   git tag v$version
   git push origin main

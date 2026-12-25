@@ -272,12 +272,9 @@ jobs:
           mkdir -p "$channel"
           tools/make-homebrew.sh --preview "$ipk" "$channel/apps.json" \
             "https://github.com/${GITHUB_REPOSITORY}/releases/download/preview"
-          description=../homebrew/preview_full_description.html
-          if [[ ! -f $description ]]; then
-            echo "Missing preview description asset $description" >&2
-            exit 1
-          fi
-          cp "$description" "$channel/preview_full_description.html"
+          python3 tools/render-homebrew-description.py --preview \
+            --changelog ../CHANGELOG.md --base-version "$(cat ../VERSION)" \
+            --out "$channel/preview_full_description.html"
           cp "$ipk" "$channel/"
           echo "Preview version: $preview_version ($ipk)"
       - uses: actions/upload-artifact@v4
