@@ -81,6 +81,7 @@ struct Runtime {
     bool diag_enabled = false;
     bool ready = false;
     bool init_failed = false;
+    bool boot_splash_hidden = false;
     double started_seconds = 0.0;
     unsigned frame_count = 0;
 };
@@ -485,6 +486,9 @@ void main_loop(void *arg) {
         initialize_runtime(rt);
         if (!rt->ready) {
             rt->init_failed = true;
+            EM_ASM({
+                if (window.__xcHideBootSplash) window.__xcHideBootSplash();
+            });
             emscripten_cancel_main_loop();
             return;
         }
@@ -494,6 +498,12 @@ void main_loop(void *arg) {
     const double now = emscripten_get_now() / 1000.0;
     const double t = now - rt->started_seconds;
     const bool keep_running = rt->app->tick(t);
+    if (!rt->boot_splash_hidden) {
+        rt->boot_splash_hidden = true;
+        EM_ASM({
+            if (window.__xcHideBootSplash) window.__xcHideBootSplash();
+        });
+    }
     if (rt->diag_enabled) {
         EM_ASM({
             if (window.xcAfterFrame) window.xcAfterFrame();

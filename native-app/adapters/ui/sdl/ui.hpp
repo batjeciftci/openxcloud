@@ -115,6 +115,10 @@ public:
     void image(SDL_Texture *tex, int x, int y, int w, int h);
     void image_cover(SDL_Texture *tex, int x, int y, int w, int h);
     void image_fit(SDL_Texture *tex, int x, int y, int w, int h);
+    // Draws `tex` fitted in (x,y,w,h) tinted with `base_tint`, then overlays the bottom
+    // `fill_fraction` (clamped 0..1) tinted with `fill_tint` using matching sub-rects.
+    void image_vertical_fill(SDL_Texture *tex, int x, int y, int w, int h, float fill_fraction,
+                             Color base_tint, Color fill_tint);
 
     // Pointer hover/hit-testing for Magic Remote / mouse. begin_frame clears last frame's targets;
     // screens call hover(id, rect) while drawing; hit_at() returns the topmost target at a point.

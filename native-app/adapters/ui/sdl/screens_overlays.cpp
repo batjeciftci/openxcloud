@@ -144,7 +144,7 @@ void stream_hint(Ui &ui, const std::string &text) {
     if (w & 1) --w;
     const int h = scaled_even(50), x = (W - w) / 2, y = H - scaled(96);
     soft_shadow(ui, x, y, w, h, 100);
-    ui.rounded(x, y, w, h, kRadiusPill, alpha(kBase, 238));
+    ui.rounded(x, y, w, h, kRadiusPill, alpha(kOverlay, 238));
     ui.icon(Icon::Controller, x + pad + icon / 2, y + h / 2, icon, kTextMuted);
     fit_text(ui, text, x + pad + icon + gap, vcenter(ui, y, h, fs, Weight::Regular), fs, scaled(15),
              w - 2 * pad - icon - gap, kText, Weight::Regular, Align::Left);
@@ -164,7 +164,7 @@ void hud(Ui &ui, const std::vector<std::string> &lines) {
     const int h = n == 1 ? scaled(44) : scaled(46) + (n - 1) * lh + scaled(12);
     const int x = scaled(24), y = scaled(22);
     const int pad_x = scaled(20);
-    ui.rounded(x, y, w, h, kRadiusTile, alpha(kBase, 238));
+    ui.rounded(x, y, w, h, kRadiusTile, alpha(kOverlay, 238));
     fit_text_raw(ui, lines[0], x + pad_x, y + scaled(10), fs, scaled(14), w - 2 * pad_x, kText, Weight::Bold,
                  Align::Left);
     int ly = y + scaled(44);
@@ -184,7 +184,7 @@ void log_overlay(Ui &ui, const std::vector<std::string> &lines) {
     const int h = scaled(44) + n * lh + scaled(12);
     const int y = H - scaled(24) - h;
     const int pad_x = scaled(20);
-    ui.rounded(x, y, w, h, kRadiusTile, alpha(kBase, 238));
+    ui.rounded(x, y, w, h, kRadiusTile, alpha(kOverlay, 238));
     ui.text(T("Session log"), x + pad_x, y + scaled(8), fs, kTextMuted, Weight::Bold);
     int ly = y + scaled(42);
     for (int i = static_cast<int>(lines.size()) - n; i < static_cast<int>(lines.size()); i++) {
