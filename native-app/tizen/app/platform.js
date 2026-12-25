@@ -25,7 +25,20 @@
     window.xcLinkHint = (typeof window.XC_LINK_HINT === 'number') ? window.XC_LINK_HINT : 0;
 
     window.xcOpenUrl = function (url) {
-        if (!url || typeof window.open !== 'function') return false;
+        if (typeof url !== 'string' || url.indexOf('https://') !== 0 || url.length <= 8) return false;
+        try {
+            if (window.tizen && window.tizen.application &&
+                typeof window.tizen.application.launchAppControl === 'function' &&
+                typeof window.tizen.ApplicationControl === 'function') {
+                var appControl = new window.tizen.ApplicationControl(
+                    'http://tizen.org/appcontrol/operation/view', url);
+                window.tizen.application.launchAppControl(appControl, null,
+                    function () {}, function () {});
+                return true;
+            }
+        } catch (launchError) {
+        }
+        if (typeof window.open !== 'function') return false;
         try {
             var opened = window.open(url, '_blank');
             return !!opened;

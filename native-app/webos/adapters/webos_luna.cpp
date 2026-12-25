@@ -28,15 +28,14 @@ nlohmann::json parse_first_json(const std::string &text) {
     if (a == std::string::npos || b == std::string::npos || b <= a) return nullptr;
     return nlohmann::json::parse(text.substr(a, b - a + 1), nullptr, false);
 }
-}  // namespace
 
-std::string luna_send(const std::string &uri, const std::string &json_body, int timeout_ms,
-                      int max_responses) {
+std::string luna_send_binary(const char *binary, const std::string &uri, const std::string &json_body,
+                             int timeout_ms, int max_responses) {
     int pipefd[2];
     if (pipe(pipefd) != 0) return {};
     const std::string wait = std::to_string(timeout_ms);
     const std::string responses = std::to_string(std::max(1, max_responses));
-    char *const argv[] = {const_cast<char *>("/usr/bin/luna-send"), const_cast<char *>("-n"),
+    char *const argv[] = {const_cast<char *>(binary), const_cast<char *>("-n"),
                           const_cast<char *>(responses.c_str()), const_cast<char *>("-f"), const_cast<char *>("-w"),
                           const_cast<char *>(wait.c_str()), const_cast<char *>(uri.c_str()),
                           const_cast<char *>(json_body.c_str()), nullptr};
@@ -95,6 +94,22 @@ std::string luna_send(const std::string &uri, const std::string &json_body, int 
         while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
     }
     return out;
+}
+}  // namespace
+
+std::string luna_send(const std::string &uri, const std::string &json_body, int timeout_ms,
+                      int max_responses) {
+    return luna_send_binary("/usr/bin/luna-send", uri, json_body, timeout_ms, max_responses);
+}
+
+std::string luna_send_pub(const std::string &uri, const std::string &json_body, int timeout_ms,
+                          int max_responses) {
+    const char *const pub = "/usr/bin/luna-send-pub";
+    if (access(pub, X_OK) == 0) {
+        const std::string raw = luna_send_binary(pub, uri, json_body, timeout_ms, max_responses);
+        if (parse_luna_ok(raw, nullptr)) return raw;
+    }
+    return luna_send(uri, json_body, timeout_ms, max_responses);
 }
 
 bool contains_true(const std::string &text) {
@@ -170,8 +185,20 @@ bool parse_luna_ok(const std::string &raw, std::string *error) {
 
 bool open_browser_url(const std::string &url) {
     if (!application::is_release_page_url(url)) return false;
-    const std::string body = "{\"id\":\"com.webos.app.browser\",\"params\":{\"target\":\"" + url + "\"}}";
-    const std::string raw = luna_send("luna://com.webos.applicationManager/launch", body, 2000);
+    const json open_body = json{{"target", url}};
+    const std::string open_raw =
+        luna_send_pub("luna://com.webos.applicationManager/open", open_body.dump(), 2000);
+    if (parse_luna_ok(open_raw, nullptr)) return true;
+    const json launch_body = json{{"id", "com.webos.app.browser"}, {"params", {{"target", url}}}};
+    const std::string launch_raw =
+        luna_send_pub("luna://com.webos.applicationManager/launch", launch_body.dump(), 2000);
+    return parse_luna_ok(launch_raw, nullptr);
+}
+
+bool open_homebrew_channel() {
+    const json launch_body = json{{"id", "org.webosbrew.hbchannel"}};
+    const std::string raw =
+        luna_send_pub("luna://com.webos.applicationManager/launch", launch_body.dump(), 2000);
     return parse_luna_ok(raw, nullptr);
 }
 

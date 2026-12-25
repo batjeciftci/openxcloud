@@ -22,6 +22,7 @@ REQUIRED_PRIVILEGES = {
     "tv.inputdevice",
     "tv.audio",
     "fullscreen",
+    "application.launch",
     "productinfo",
     "filesystem.read",
     "filesystem.write",

@@ -257,6 +257,111 @@ static void test_user_program_cloud_access() {
     CHECK(!titles[6].cloud_playable);
 }
 
+static void test_owned_non_cloud_user_programs() {
+    json body = json::object();
+    body["results"] = json::array({
+        json{{"titleId", "OWNEDEMPTY"},
+             {"details", {{"name", "Owned Empty"}, {"hasEntitlement", true},
+                          {"userPrograms", json::array()}}}},
+        json{{"titleId", "FREEEMPTY"},
+             {"details", {{"name", "Free Empty"}, {"isFreeInStore", true},
+                          {"userPrograms", json::array()}}}},
+        json{{"titleId", "OWNEDBYOG"},
+             {"details", {{"name", "Owned BYOG"}, {"hasEntitlement", true},
+                          {"userPrograms", {"BYOG"}}}}},
+        json{{"titleId", "OWNEDCALLISTO"},
+             {"details", {{"name", "Owned Callisto"}, {"hasEntitlement", true},
+                          {"userPrograms", {"CALLISTO"}}}}},
+        json{{"titleId", "OWNEDUNKNOWN"},
+             {"details", {{"name", "Owned Unknown"}, {"hasEntitlement", true},
+                          {"userPrograms", {"UNKNOWN"}}}}},
+        json{{"titleId", "TOPLEVELEMPTY"},
+             {"hasEntitlement", true}, {"userPrograms", json::array()},
+             {"details", {{"name", "Top-level userPrograms"}}}},
+        json{{"titleId", "MALFORMEDOWNED"},
+             {"details", {{"name", "Malformed Owned"}, {"hasEntitlement", true},
+                          {"userPrograms", "CALLISTO"}}}},
+        json{{"titleId", "MERGEDPROG"},
+             {"details", {{"name", "Merged Empty"}, {"hasEntitlement", true},
+                          {"userPrograms", json::array()}}}},
+        json{{"titleId", "MERGEDPROG"},
+             {"details", {{"name", "Merged BYOG"}, {"userPrograms", {"BYOG"}}}}},
+    });
+    auto titles = parse_titles(body);
+    CHECK_EQ(titles.size(), 8u);
+    CHECK(titles[0].entitlement.owned);
+    CHECK(!titles[0].cloud_playable);
+    CHECK(titles[1].entitlement.free_to_play);
+    CHECK(!titles[1].cloud_playable);
+    CHECK(titles[2].cloud_playable);
+    CHECK(titles[3].cloud_playable);
+    CHECK(titles[4].entitlement.owned);
+    CHECK(!titles[4].cloud_playable);
+    CHECK(!titles[5].cloud_playable);
+    CHECK(titles[6].cloud_playable);  // malformed non-array userPrograms is not authoritative
+    CHECK(titles[7].entitlement.owned);
+    CHECK(titles[7].cloud_playable);
+}
+
+static void test_subscription_programs() {
+    CHECK(is_ea_play_program("EAPLAY"));
+    CHECK(is_ea_play_program("ea_play"));
+    CHECK(is_ea_play_program("EAACCESS"));
+    CHECK(is_ea_play_program("EA_ACCESS"));
+    CHECK(is_ea_play_program("EAPLAYPRO"));
+    CHECK(!is_ea_play_program("GPULTIMATE"));
+    CHECK(!is_ea_play_program(""));
+    CHECK(is_ubisoft_plus_program("UBISOFT"));
+    CHECK(is_ubisoft_plus_program("UBISOFTPLUS"));
+    CHECK(is_ubisoft_plus_program("UBISOFT+"));
+    CHECK(is_ubisoft_plus_program("UBIPLUS"));
+    CHECK(is_ubisoft_plus_program("ubi_plus"));
+    CHECK(is_ubisoft_plus_program("UPLAY"));
+    CHECK(!is_ubisoft_plus_program("GPULTIMATE"));
+    CHECK(!is_ubisoft_plus_program("CALLISTO"));
+
+    json body = json::object();
+    body["results"] = json::array({
+        json{{"titleId", "EAPLAYGAME"},
+             {"details", {{"name", "EA Play"}, {"programs", {"EAPLAY"}}}}},
+        json{{"titleId", "EAACCESSGAME"},
+             {"details", {{"name", "EA Access"}, {"programs", {"EA_ACCESS"}}}}},
+        json{{"titleId", "UBISOFTGAME"},
+             {"details", {{"name", "Ubisoft+"}, {"programs", {"UBISOFT+"}}}}},
+        json{{"titleId", "UBISOFTPLUSGAME"},
+             {"details", {{"name", "Ubisoft Plus"}, {"programs", {"UBISOFTPLUS"}}}}},
+        json{{"titleId", "UBIPLUSGAME"},
+             {"details", {{"name", "Ubi+"}, {"programs", {"UBI_PLUS"}}}}},
+        json{{"titleId", "UPLAYGAME"},
+             {"details", {{"name", "Uplay"}, {"programs", {"UPLAY"}}}}},
+        json{{"titleId", "PLAIN"},
+             {"details", {{"name", "Plain"}, {"programs", {"GPULTIMATE"}}}}},
+    });
+    auto titles = parse_titles(body);
+    CHECK_EQ(titles.size(), 7u);
+    CHECK(titles[0].entitlement.ea_play);
+    CHECK(!titles[0].entitlement.ubisoft_plus);
+    CHECK(titles[1].entitlement.ea_play);
+    CHECK(titles[2].entitlement.ubisoft_plus);
+    CHECK(titles[3].entitlement.ubisoft_plus);
+    CHECK(titles[4].entitlement.ubisoft_plus);
+    CHECK(titles[5].entitlement.ubisoft_plus);
+    CHECK(titles[6].entitlement.game_pass);
+    CHECK(!titles[6].entitlement.ea_play);
+    CHECK(!titles[6].entitlement.ubisoft_plus);
+
+    Game into;
+    into.id = "MERGED";
+    into.entitlement.ea_play = true;
+    Game from;
+    from.id = "MERGED";
+    from.programs = {"UBI_PLUS", "EA_ACCESS"};
+    merge_game_record(into, from);
+    CHECK(into.entitlement.ea_play);
+    CHECK(into.entitlement.ubisoft_plus);
+    CHECK_EQ(into.programs.size(), 2u);
+}
+
 static void test_wait_time_and_queue() {
     CHECK_EQ(format_wait_time(json{{"estimatedTotalWaitTimeInSeconds", 90}}), std::string("Estimated wait: ~2 min"));
     CHECK_EQ(format_wait_time(json{{"estimatedAllocationTimeInSeconds", 20},
@@ -1630,6 +1735,8 @@ int main() {
     test_badges_filter_search();
     test_cloud_semantics_and_duplicate_rows();
     test_user_program_cloud_access();
+    test_owned_non_cloud_user_programs();
+    test_subscription_programs();
     test_wait_time_and_queue();
     test_failure();
     test_keepalive_expiry();

@@ -19,6 +19,7 @@ public:
     ports::PlatformCapabilities capabilities() const override { return caps_; }
     bool is_wifi() const override;
     bool open_url(const std::string &url) override;
+    bool open_update_store() override;
     bool capture_full_screen(std::vector<uint8_t> &rgba, int &w, int &h, std::string &error) override;
     std::vector<ports::BluetoothDevice> list_paired_bluetooth(
         const std::vector<std::string> &connected_names) override;
