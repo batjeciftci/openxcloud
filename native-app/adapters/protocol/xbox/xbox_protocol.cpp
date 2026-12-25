@@ -339,8 +339,10 @@ int64_t parse_iso8601_utc_epoch(std::string_view text) {
             pos++;
             int tz_h = 0, tz_m = 0;
             if (!parse_fixed_digits(text, pos, 2, tz_h)) return 0;
-            if (pos < text.size() && text[pos] == ':') pos++;
-            if (!parse_fixed_digits(text, pos, 2, tz_m)) return 0;
+            if (pos < text.size()) {
+                if (text[pos] == ':') pos++;
+                if (!parse_fixed_digits(text, pos, 2, tz_m)) return 0;
+            }
             if (tz_h > 23 || tz_m > 59) return 0;
             tz_offset_sec = sign * (static_cast<int64_t>(tz_h) * 3600 + static_cast<int64_t>(tz_m) * 60);
         } else {

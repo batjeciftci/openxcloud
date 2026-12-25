@@ -25,7 +25,7 @@ the shared lock-free debug timing header.
    `WindowPort`, `ArtworkPort`, `SessionAuthPort`, `AuthPort`, `ConsoleControlPort`,
    `CatalogPort`, `SessionPort`, `SignalingPort`, `TransportPort`, `InputSourcePort`,
    `PlatformPort`, `GamepadBackendPort`, `MediaSinkPort`, `AudioDecoderPort`,
-   `DiagnosticsPort` and `UpdatePort`. `core/ports/log_port.hpp` owns logging contracts;
+   `DiagnosticsPort`, `SocialPort` and `UpdatePort`. `core/ports/log_port.hpp` owns logging contracts;
    adapters do not include the POSIX logger.
 4. **One platform per binary:** platform selection and capability gates stay behind
    `ports::PlatformPort` (`PlatformCapabilities`) and `ports::GamepadBackendPort`, injected by
