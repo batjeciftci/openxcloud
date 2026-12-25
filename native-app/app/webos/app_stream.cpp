@@ -271,16 +271,14 @@ void App::apply_pending_home_refresh() {
         consoles = std::move(startup_pending_.consoles);
         startup_pending_ = {};
     }
-    const bool remote_play_only = application::remote_play_only_mode(sign_in_.cloud_available(), titles.empty());
+    const char *notice = application::remote_play_only_notice(
+        sign_in_.cloud_available(), sign_in_.cloud_region_unavailable(), titles.empty());
     {
         std::lock_guard<std::mutex> lock(m_);
         publish_home_locked(p, titles, consoles, false, nullptr);
         startup_refreshing_ = false;
         toasts_.dismiss("home_refresh");
-        if (remote_play_only)
-            toasts_.push("cloud_unavailable",
-                         i18n::tr("Xbox Cloud Gaming isn't available in your region. Remote Play is ready."),
-                         clock_.monotonic_ms(), 10000);
+        if (notice) toasts_.push("cloud_unavailable", i18n::tr(notice), clock_.monotonic_ms(), 10000);
     }
     wake_ui();
     LOGI("main", "Startup: warm refresh published (%zu titles, %zu consoles)", titles.size(), consoles.size());
@@ -608,6 +606,10 @@ void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std
             return startup_background_cancelled(background_epoch);
         });
         if (startup_background_cancelled(background_epoch)) return;
+        if (!sign_in_.cloud_available()) {
+            LOGI("main", "Cloud catalog refresh skipped; Cloud Gaming unavailable for this session");
+            return;
+        }
         try {
             auto loaded = catalog_.load_home(25);
             if (loaded) titles = std::move(*loaded);
@@ -809,8 +811,8 @@ void App::job_home() {
             application::apply_preview_identity(cached_profile);
             application::apply_preview_identity(cached_consoles);
 #endif
-            const bool remote_play_only =
-                application::remote_play_only_mode(sign_in_.cloud_available(), cached_titles.empty());
+            const char *notice = application::remote_play_only_notice(
+                sign_in_.cloud_available(), sign_in_.cloud_region_unavailable(), cached_titles.empty());
             {
                 std::lock_guard<std::mutex> lock(m_);
                 if (job_cancelled()) throw Stream::Cancelled();
@@ -821,10 +823,7 @@ void App::job_home() {
                 startup_refresh_deferred_.store(false, std::memory_order_release);
                 startup_refresh_started_ = startup_started;
                 startup_refresh_cached_picture_url_ = cached_profile.picture_url;
-                if (remote_play_only)
-                    toasts_.push("cloud_unavailable",
-                                 i18n::tr("Xbox Cloud Gaming isn't available in your region. Remote Play is ready."),
-                                 clock_.monotonic_ms(), 10000);
+                if (notice) toasts_.push("cloud_unavailable", i18n::tr(notice), clock_.monotonic_ms(), 10000);
                 toasts_.push("home_refresh", i18n::tr("Refreshing Home..."), clock_.monotonic_ms(), 15000);
             }
             wake_ui();
@@ -932,6 +931,10 @@ void App::job_home() {
     std::thread cat_thread([this, &titles, &catalog_error, job_cancelled] {
         http::CancelScope thread_cancel(job_cancelled);
         if (job_cancelled()) return;
+        if (!sign_in_.cloud_available()) {
+            LOGI("main", "Cloud catalog skipped; Cloud Gaming unavailable for this session");
+            return;
+        }
         try {
             auto loaded = catalog_.load_home(25);
             if (loaded) titles = std::move(*loaded);
@@ -991,7 +994,13 @@ void App::job_home() {
             rejected_ = true;
             return;
         }
-        throw std::runtime_error(catalog_error);
+        if (application::startup_catalog_failure_degradable(!consoles.empty())) {
+            LOGW("main", "Cloud catalog unavailable; continuing with Remote Play consoles: %s",
+                 catalog_error.c_str());
+            titles.clear();
+        } else {
+            throw std::runtime_error(catalog_error);
+        }
     }
     for (size_t i = 0; i < titles.size() && i < 8; i++)
         LOGD("main", "Title: %s (%s)", titles[i].name.c_str(), titles[i].id.c_str());
@@ -1001,15 +1010,13 @@ void App::job_home() {
     if (diagnostics_)
         diagnostics_->add_private_terms({p.gamertag, p.display_name, p.real_name});
 #endif
-    const bool remote_play_only = application::remote_play_only_mode(sign_in_.cloud_available(), titles.empty());
+    const char *notice = application::remote_play_only_notice(
+        sign_in_.cloud_available(), sign_in_.cloud_region_unavailable(), titles.empty());
     {
         std::lock_guard<std::mutex> lock(m_);
         if (job_cancelled()) throw Stream::Cancelled();
         publish_home_locked(p, titles, consoles, true, nullptr);
-        if (remote_play_only)
-            toasts_.push("cloud_unavailable",
-                         i18n::tr("Xbox Cloud Gaming isn't available in your region. Remote Play is ready."),
-                         clock_.monotonic_ms(), 10000);
+        if (notice) toasts_.push("cloud_unavailable", i18n::tr(notice), clock_.monotonic_ms(), 10000);
     }
     wake_ui();
     if (!save_startup_cache(p, titles, consoles, job_epoch, false) && job_cancelled())

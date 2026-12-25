@@ -520,6 +520,11 @@ bool Auth::cloud_available() const {
     return !cloud_unavailable_ && !cloud_.empty();
 }
 
+bool Auth::cloud_region_unavailable() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    return cloud_unavailable_;
+}
+
 const CloudToken &Auth::cloud() {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
     if (cloud_unavailable_ && xhome_valid())

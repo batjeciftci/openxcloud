@@ -1170,15 +1170,20 @@ void App::maybe_refresh() {
             return startup_background_cancelled(epoch);
         });
         std::vector<Console> consoles;
-        std::thread con([this, &consoles, epoch] {
+        bool consoles_ok = false;
+        std::thread con([this, &consoles, &consoles_ok, epoch] {
             http::CancelScope thread_cancel([this, epoch] {
                 return startup_background_cancelled(epoch);
             });
             if (startup_background_cancelled(epoch)) return;
             try {
                 auto result = catalog_.consoles();
-                if (result) consoles = *result;
-                else LOGW("main", "Console list refresh failed: %s", result.error().message_key.c_str());
+                if (result) {
+                    consoles = *result;
+                    consoles_ok = true;
+                } else {
+                    LOGW("main", "Console list refresh failed: %s", result.error().message_key.c_str());
+                }
             } catch (const std::exception &e) {
                 LOGW("main", "Console list refresh failed: %s", e.what());
             }
@@ -1186,26 +1191,33 @@ void App::maybe_refresh() {
         JoinGuard con_join(con);
         std::vector<Game> titles;
         std::string catalog_error;
-        try {
-            auto loaded = catalog_.load_with_recent(CatalogOffering::GamePass, 25);
-            if (loaded) titles = *loaded;
-            else catalog_error = loaded.error().message_key;
-        } catch (const std::exception &e) {
-            catalog_error = e.what();
+        const bool cloud_available = sign_in_.cloud_available();
+        if (cloud_available) {
+            try {
+                auto loaded = catalog_.load_with_recent(CatalogOffering::GamePass, 25);
+                if (loaded) titles = *loaded;
+                else catalog_error = loaded.error().message_key;
+            } catch (const std::exception &e) {
+                catalog_error = e.what();
+            }
+        } else {
+            LOGI("main", "Cloud catalog refresh skipped; Cloud Gaming unavailable for this session");
         }
         con.join();
         const bool cancelled = startup_background_cancelled(epoch);
 #if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
         application::apply_preview_identity(consoles);
 #endif
-        if (!cancelled && catalog_error.empty()) {
+        if (!cancelled && (catalog_error.empty() || consoles_ok)) {
+            if (!catalog_error.empty())
+                LOGW("main", "Cloud catalog refresh failed; keeping Remote Play consoles: %s", catalog_error.c_str());
             std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
             std::lock_guard<std::mutex> lock(m_);
             if (!startup_background_cancelled(epoch) &&
                 !application::session_is_active(session_activity_locked())) {
                 if (screen_ == Screen::Home) {
-                    set_titles(titles);
-                    set_consoles(consoles);
+                    if (cloud_available && catalog_error.empty()) set_titles(titles);
+                    if (consoles_ok) set_consoles(consoles);
                 }
             }
         } else if (!cancelled) {

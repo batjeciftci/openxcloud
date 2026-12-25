@@ -40,11 +40,13 @@ public:
     PlayerProfile user;
     SignInRequest pending;
     bool cloud_available_value = true;
+    bool cloud_region_unavailable_value = false;
     std::optional<DomainError> sign_in_error;
     std::optional<DomainError> restore_error;
     std::optional<DomainError> profile_error;
     bool has_session() const override { return signed_in; }
     bool cloud_available() const override { return cloud_available_value; }
+    bool cloud_region_unavailable() const override { return cloud_region_unavailable_value; }
     Result<AuthSession> sign_in(const CodeCallback &on_code, const CancelCheck &cancelled) override {
         if (cancelled && cancelled()) return Result<AuthSession>::failure({"cancelled", "sign_in.cancelled"});
         if (sign_in_error) return Result<AuthSession>::failure(*sign_in_error);

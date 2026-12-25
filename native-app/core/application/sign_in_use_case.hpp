@@ -24,10 +24,18 @@ inline std::string user_facing_error_message(const DomainError &error, const std
     return is_internal_error_key(error.message_key) ? fallback : error.message_key;
 }
 
-// Remote Play-only Home: Cloud Gaming is unavailable for the account/region and there are no
-// cloud titles, while linked consoles still make the Home screen usable.
-inline bool remote_play_only_mode(bool cloud_available, bool has_titles) {
-    return !cloud_available && !has_titles;
+// Remote Play-only Home notice: accurate toast source when Cloud Gaming is unavailable and
+// there are no cloud titles while linked consoles still make the Home screen usable.
+inline const char *remote_play_only_notice(bool cloud_available, bool cloud_region_unavailable, bool has_titles) {
+    if (cloud_available || has_titles) return nullptr;
+    return cloud_region_unavailable
+               ? "Xbox Cloud Gaming isn't available in your region. Remote Play is ready."
+               : "Xbox Cloud Gaming is temporarily unavailable. Remote Play is ready.";
+}
+
+// A transient cloud catalog failure can degrade to linked consoles instead of failing startup.
+inline bool startup_catalog_failure_degradable(bool has_consoles) {
+    return has_consoles;
 }
 
 class SignInUseCase {
@@ -36,6 +44,7 @@ public:
 
     bool has_session() const { return auth_.has_session(); }
     bool cloud_available() const { return auth_.cloud_available(); }
+    bool cloud_region_unavailable() const { return auth_.cloud_region_unavailable(); }
 
     Result<PlayerProfile> sign_in(const ports::AuthPort::CodeCallback &on_code,
                                   const ports::AuthPort::CancelCheck &cancelled = {}) {

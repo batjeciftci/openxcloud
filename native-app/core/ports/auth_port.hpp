@@ -25,6 +25,8 @@ public:
     virtual void sign_out() = 0;
     // False when the account/region can only use Remote Play (xHome) without Cloud Gaming.
     virtual bool cloud_available() const { return true; }
+    // True only when Cloud Gaming is confirmed unavailable for this account's region.
+    virtual bool cloud_region_unavailable() const { return false; }
     // Cloud region preference used by settings; defaults are no-ops for accounts without regions.
     virtual std::vector<std::string> cloud_regions() const { return {}; }
     virtual std::string selected_cloud_region() const { return {}; }
