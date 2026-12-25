@@ -235,8 +235,7 @@ void App::draw(App::Screen screen, double t) {
     shell_.pad_name = pad_draw_snapshot.pad_name;
     shell_.hint_pad = last_input_pad_.load() && pad_draw_snapshot.pad_present;
     shell_.session_active = session_overlay_;
-    last_tick_t_ = t;
-    motion_.note_screen(static_cast<int>(screen), t);
+    motion_.note_screen(static_cast<int>(screen));
     int overlay_kind = 0;
     if (screen == Screen::Settings) overlay_kind = 3;
     else if (shell_.overlay == screens::Overlay::Guide) overlay_kind = 1;
@@ -259,14 +258,14 @@ void App::draw(App::Screen screen, double t) {
         home_.prev_hero_art = prev_hero_tex_;
         home_.hero_blend = hp;
         const int focus_token = home_.focus == -4 ? (10000 + home_.lower_focus) : home_.focus;
-        motion_.note_focus(focus_token, {}, t);
+        motion_.note_focus(focus_token, t);
     } else if (screen == Screen::Library) {
         const int focus_token = library_.focus == screens::kLibraryFocusFilters
                                     ? (20000 + library_.filter_cursor)
                                     : library_.focus;
-        motion_.note_focus(focus_token, {}, t);
+        motion_.note_focus(focus_token, t);
     } else if (screen == Screen::Consoles) {
-        motion_.note_focus(consoles_view_.focus, {}, t);
+        motion_.note_focus(consoles_view_.focus, t);
     }
     switch (screen) {
         case Screen::SignIn: {

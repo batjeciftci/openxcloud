@@ -12,6 +12,7 @@
 namespace xs::ui::ds {
 
 // Pitch-black OLED skeleton tile (#101317 with subtle #1A1F26 moving shimmer band when fluid).
+// Uses two constant gradient color pairs so the gradient texture cache never churns per frame.
 inline void shimmer_tile(Ui &ui, int x, int y, int w, int h, int radius, double t, bool fluid,
                          Color mask_bg = tok::kBase) {
     if (w <= 0 || h <= 0) return;
@@ -20,21 +21,13 @@ inline void shimmer_tile(Ui &ui, int x, int y, int w, int h, int radius, double 
         return;
     }
     ui.rounded(x, y, w, h, radius, tok::kShimmerBase);
-    constexpr double kShimmerPeriod = 1.6;
-    const double phase = std::fmod(t, kShimmerPeriod) / kShimmerPeriod;
-    const int band_w = std::max(tok::scaled(36), w * 48 / 100);
-    const int start_x = x - band_w;
-    const int bx = start_x + static_cast<int>(std::lround((w + band_w * 2) * phase));
-    const int clip_x0 = std::max(x, bx);
-    const int clip_x1 = std::min(x + w, bx + band_w);
-    if (clip_x1 > clip_x0) {
-        const int mid = bx + band_w / 2;
-        const int half = std::max(1, band_w / 2);
-        const int dist = std::abs((clip_x0 + clip_x1) / 2 - mid);
-        const float strength = 1.0f - std::min(1.0f, static_cast<float>(dist) / static_cast<float>(half));
-        const int a = std::clamp(static_cast<int>(std::lround(140.0f + 115.0f * strength)), 0, 255);
-        ui.gradient(clip_x0, y, clip_x1 - clip_x0, h, tok::alpha(tok::kShimmerBand, a / 2),
-                    tok::alpha(tok::kShimmerBand, a), true);
+    const motion::ShimmerHalves spans = motion::shimmer_halves(x, w, t);
+    if (spans.left.w > 0 || spans.right.w > 0) {
+        constexpr Color kEdge{tok::kShimmerBand.r, tok::kShimmerBand.g, tok::kShimmerBand.b, 0};
+        constexpr Color kPeak{tok::kShimmerBand.r, tok::kShimmerBand.g, tok::kShimmerBand.b,
+                              motion::kShimmerAlphaPeak};
+        if (spans.left.w > 0) ui.gradient(spans.left.x, y, spans.left.w, h, kEdge, kPeak, true);
+        if (spans.right.w > 0) ui.gradient(spans.right.x, y, spans.right.w, h, kPeak, kEdge, true);
         if (radius > 0) ui.mask_corners(x, y, w, h, radius, mask_bg);
     }
 }

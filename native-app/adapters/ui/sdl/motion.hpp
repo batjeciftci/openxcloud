@@ -142,64 +142,38 @@ struct Tween {
     }
 };
 
-struct RectF {
-    float x = 0.0f;
-    float y = 0.0f;
-    float w = 0.0f;
-    float h = 0.0f;
-
-    bool valid() const { return w > 0.0f && h > 0.0f; }
-    bool approx_eq(const RectF &o) const {
-        return std::fabs(x - o.x) < 0.5f && std::fabs(y - o.y) < 0.5f &&
-               std::fabs(w - o.w) < 0.5f && std::fabs(h - o.h) < 0.5f;
-    }
+struct ShimmerSpan {
+    int x = 0;
+    int w = 0;
 };
 
-struct RectTween {
-    RectF start{};
-    RectF target{};
-    double start_t = 0.0;
-    double duration = 0.0;
-
-    void snap(const RectF &r) {
-        start = r;
-        target = r;
-        start_t = 0.0;
-        duration = 0.0;
-    }
-
-    void reset() {
-        start = {};
-        target = {};
-        start_t = 0.0;
-        duration = 0.0;
-    }
-
-    void retarget(const RectF &next, double dur, double t, MotionTier tier) {
-        const double scaled_dur = dur * static_cast<double>(duration_scale(tier));
-        if (!target.valid() || tier == MotionTier::Minimal || scaled_dur <= 0.0 || t <= 0.0) {
-            snap(next);
-            return;
-        }
-        if (target.approx_eq(next)) return;
-        start = value(t, tier);
-        target = next;
-        start_t = t;
-        duration = scaled_dur;
-    }
-
-    bool active(double t, MotionTier tier = MotionTier::Fluid) const {
-        if (tier == MotionTier::Minimal || t <= 0.0 || duration <= 0.0 || !target.valid()) return false;
-        return t < start_t + duration;
-    }
-
-    RectF value(double t, MotionTier tier = MotionTier::Fluid) const {
-        if (!active(t, tier)) return target;
-        const float p = ease_out_cubic(static_cast<float>((t - start_t) / duration));
-        return {lerp(start.x, target.x, p), lerp(start.y, target.y, p),
-                lerp(start.w, target.w, p), lerp(start.h, target.h, p)};
-    }
+struct ShimmerHalves {
+    ShimmerSpan left;
+    ShimmerSpan right;
 };
+
+// Fixed constant shimmer alpha range: callers must pair these constants with ui.gradient() so
+// the gradient texture cache holds at most two entries regardless of animation timestamp.
+constexpr double kShimmerPeriod = 1.6;
+constexpr uint8_t kShimmerAlphaPeak = 180;
+
+inline ShimmerHalves shimmer_halves(int x, int w, double t) {
+    ShimmerHalves out;
+    if (w <= 0 || t <= 0.0) return out;
+    const double wrapped = std::fmod(t, kShimmerPeriod);
+    const double phase = (wrapped < 0.0 ? wrapped + kShimmerPeriod : wrapped) / kShimmerPeriod;
+    const int band_w = std::max(36, w * 48 / 100);
+    const int start_x = x - band_w;
+    const int bx = start_x + static_cast<int>(std::lround((w + band_w * 2) * phase));
+    const int mid = bx + band_w / 2;
+    const int lx0 = std::max(x, bx);
+    const int lx1 = std::min(x + w, mid);
+    if (lx1 > lx0) out.left = {lx0, lx1 - lx0};
+    const int rx0 = std::max(x, mid);
+    const int rx1 = std::min(x + w, bx + band_w);
+    if (rx1 > rx0) out.right = {rx0, rx1 - rx0};
+    return out;
+}
 
 // Bounded fixed-capacity tracker for newly decoded cover-art fade-in timestamps.
 class ArtFadeRing {
@@ -293,14 +267,10 @@ struct MotionState {
 
     // Active focus lift/ring progress (0 -> 1 on focus change).
     motion::Tween<float> focus_scale{1.0f, 1.0f, 0.0, 0.0, motion::Curve::OutCubic};
-    // Smooth bounding-rect glide for the focused card highlight.
-    motion::RectTween focus_rect;
     // Home hero backdrop crossfade (0 -> 1 from prev_hero_key to last_hero_key).
     motion::Tween<float> hero_fade{1.0f, 1.0f, 0.0, 0.0, motion::Curve::OutCubic};
     // Overlay slide/fade progress (0 = hidden, 1 = settled open).
     motion::Tween<float> overlay_slide{1.0f, 1.0f, 0.0, 0.0, motion::Curve::OutQuint};
-    // Page enter fade/lift progress (0 -> 1 on screen change).
-    motion::Tween<float> page_enter{1.0f, 1.0f, 0.0, 0.0, motion::Curve::OutCubic};
 
     int last_screen_id = -1;
     int last_focus_token = -1;
@@ -321,11 +291,9 @@ struct MotionState {
 
     void snap_all() {
         focus_scale.snap(1.0f);
-        focus_rect.reset();
         hero_fade.snap(1.0f);
         prev_hero_key = 0;
         overlay_slide.snap(1.0f);
-        page_enter.snap(1.0f);
         art_fades.clear();
     }
 
@@ -344,35 +312,21 @@ struct MotionState {
         last_hero_key = 0;
     }
 
-    void note_screen(int screen_id, double t) {
+    void note_screen(int screen_id) {
         if (last_screen_id == screen_id) return;
-        const bool first = (last_screen_id < 0);
         last_screen_id = screen_id;
         last_focus_token = -1;
-        focus_rect.reset();
-        if (first || !is_fluid(t)) {
-            page_enter.snap(1.0f);
-            focus_scale.snap(1.0f);
-        } else {
-            page_enter.restart(0.0f, 1.0f, motion::kDurPage, t, tier, motion::Curve::OutCubic);
-            focus_scale.restart(0.0f, 1.0f, motion::kDurSnappy, t, tier, motion::Curve::OutCubic);
-        }
+        focus_scale.snap(1.0f);
     }
 
-    void note_focus(int focus_token, const motion::RectF &rect, double t) {
-        if (last_focus_token != focus_token) {
-            const bool had_prev = (last_focus_token >= 0);
-            last_focus_token = focus_token;
-            if (had_prev && is_fluid(t)) {
-                focus_scale.restart(0.0f, 1.0f, motion::kDurSnappy, t, tier, motion::Curve::OutCubic);
-                if (rect.valid()) focus_rect.retarget(rect, motion::kDurSnappy, t, tier);
-            } else {
-                focus_scale.snap(1.0f);
-                if (rect.valid()) focus_rect.snap(rect);
-                else focus_rect.reset();
-            }
-        } else if (rect.valid() && !focus_rect.target.valid()) {
-            focus_rect.snap(rect);
+    void note_focus(int focus_token, double t) {
+        if (last_focus_token == focus_token) return;
+        const bool had_prev = (last_focus_token >= 0);
+        last_focus_token = focus_token;
+        if (had_prev && is_fluid(t)) {
+            focus_scale.restart(0.0f, 1.0f, motion::kDurSnappy, t, tier, motion::Curve::OutCubic);
+        } else {
+            focus_scale.snap(1.0f);
         }
     }
 
@@ -407,10 +361,6 @@ struct MotionState {
         return is_fluid(t) ? overlay_slide.value(t, tier) : 1.0f;
     }
 
-    float page_progress(double t) const {
-        return is_fluid(t) ? page_enter.value(t, tier) : 1.0f;
-    }
-
     float hero_progress(double t) const {
         return is_fluid(t) ? hero_fade.value(t, tier) : 1.0f;
     }
@@ -418,9 +368,8 @@ struct MotionState {
     // Always false when Minimal or settled snapshot (t <= 0) so app_lifecycle sleeps at 0% CPU.
     bool active(double t) const {
         if (!is_fluid(t)) return false;
-        return focus_scale.active(t, tier) || focus_rect.active(t, tier) ||
-               hero_fade.active(t, tier) || overlay_slide.active(t, tier) ||
-               page_enter.active(t, tier) || art_fades.active(t, tier);
+        return focus_scale.active(t, tier) || hero_fade.active(t, tier) ||
+               overlay_slide.active(t, tier) || art_fades.active(t, tier);
     }
 
     // Returns true once on the frame where the last active tween finishes so the shell draws a

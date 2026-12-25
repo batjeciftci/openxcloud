@@ -289,9 +289,10 @@ void settings(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &
         plain.confirm = kConfirmNone;
         plain.header_focused = false;
         const uint64_t key = home_backdrop_key(ui, *backdrop, plain);
-        bool drawn = ui.draw_cached_layer(key);
+        const bool hero_crossfading = backdrop->prev_hero_art && backdrop->hero_blend < 0.999f;
+        bool drawn = !hero_crossfading && ui.draw_cached_layer(key);
         if (!drawn) {
-            if (ui.begin_cached_layer(key)) {
+            if (!hero_crossfading && ui.begin_cached_layer(key)) {
                 home_contents(ui, *backdrop, plain, false, nullptr, 0.0);
                 ui.end_cached_layer();
                 drawn = ui.draw_cached_layer(key);

@@ -145,18 +145,18 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
     const int M = kHomeMargin;
     const int cw = W - 2 * M;
 
-    // Backdrop: full-bleed 16:9 hero with smooth alpha crossfade, zero extra target textures.
+    // Backdrop: full-bleed 16:9 hero with smooth alpha crossfade (full-opacity prev under fading cur).
     const TitleTile *hero = hero_tile(h);
     SDL_Texture *bg_art = hero ? hero->hero_art : nullptr;
     const int hero_fade_y = kJumpHeadingY + scaled(22);
     const float hb = motion::clamp01(h.hero_blend);
-    const bool crossfading = h.prev_hero_art && bg_art && h.prev_hero_art != bg_art && hb < 0.999f;
+    const bool allow_crossfade = motion != nullptr && motion->is_fluid(t);
+    const bool crossfading =
+        allow_crossfade && h.prev_hero_art && bg_art && h.prev_hero_art != bg_art && hb < 0.999f;
     if (bg_art) {
         if (crossfading) {
-            ui.clear(kBase);
-            const uint8_t prev_a = static_cast<uint8_t>(std::lround((1.0f - hb) * 255.0f));
+            ui.image_cover(h.prev_hero_art, 0, 0, W, H);
             const uint8_t cur_a = static_cast<uint8_t>(std::lround(hb * 255.0f));
-            if (prev_a > 0) ui.image_cover_alpha(h.prev_hero_art, 0, 0, W, H, prev_a);
             if (cur_a > 0) ui.image_cover_alpha(bg_art, 0, 0, W, H, cur_a);
         } else {
             ui.image_cover(bg_art, 0, 0, W, H);
@@ -304,9 +304,10 @@ void home(Ui &ui, const Home &h, const Shell &sh, bool pip, MotionState *motion,
     }
     ui.set_hover_enabled(false);
     const uint64_t key = home_backdrop_key(ui, h, sh);
-    bool drawn = ui.draw_cached_layer(key);
+    const bool hero_crossfading = h.prev_hero_art && h.hero_blend < 0.999f;
+    bool drawn = !hero_crossfading && ui.draw_cached_layer(key);
     if (!drawn) {
-        if (ui.begin_cached_layer(key)) {
+        if (!hero_crossfading && ui.begin_cached_layer(key)) {
             home_contents(ui, h, sh, false, nullptr, 0.0);
             ui.end_cached_layer();
             drawn = ui.draw_cached_layer(key);

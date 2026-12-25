@@ -459,7 +459,6 @@ private:
     ui::MotionState motion_;
     SDL_Texture *prev_hero_tex_ = nullptr;
     SDL_Texture *cur_hero_tex_ = nullptr;
-    double last_tick_t_ = 0.0;
     std::thread art_decode_thread_;
     std::mutex art_decode_mutex_;
     std::condition_variable art_decode_cv_;

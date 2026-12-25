@@ -287,7 +287,6 @@ bool App::tick(double t) {
             remote_pad_.pending() ? remote_pad_.release_remaining_ms(steady_now_us()) : -1;
         {
             std::lock_guard<std::mutex> lock(m_);
-            last_tick_t_ = t;
             wait_inputs.session_overlay = screen_ != Screen::Streaming && session_overlay_ && stream_ != nullptr;
             wait_inputs.animating = shell_animating_locked(screen_, t);
             wait_inputs.toast_remaining_ms = toast_remaining_ms_locked();
@@ -469,7 +468,6 @@ bool App::process_shell_frame(double t, bool toast_due) {
     bool settled_edge = false;
     {
         std::lock_guard<std::mutex> lock(m_);
-        last_tick_t_ = t;
         screen = screen_;
         settled_edge = (screen != Screen::Streaming) && motion_.consume_settled_edge(t);
         if (settled_edge) {
@@ -487,11 +485,13 @@ bool App::process_shell_frame(double t, bool toast_due) {
     }
     if (screen == Screen::Streaming) {
         ui_.release_cached_layer();
-        std::lock_guard<std::mutex> lock(m_);
-        prev_hero_tex_ = nullptr;
-        home_.prev_hero_art = nullptr;
-        home_.hero_blend = 1.0f;
-        motion_.reset_for_streaming();
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            prev_hero_tex_ = nullptr;
+            home_.prev_hero_art = nullptr;
+            home_.hero_blend = 1.0f;
+            motion_.reset_for_streaming();
+        }
         streaming_screen_.store(true, std::memory_order_release);
         return process_streaming_frame(t);
     }

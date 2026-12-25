@@ -300,17 +300,16 @@ static void test_motion_engine() {
 
         MotionState ms;
         ms.set_tier(MotionTier::Minimal);
-        ms.note_screen(1, 1.0);
-        ms.note_screen(2, 2.0);
-        ms.note_focus(1, {0, 0, 100, 100}, 2.0);
-        ms.note_focus(2, {120, 0, 100, 100}, 2.1);
+        ms.note_screen(1);
+        ms.note_screen(2);
+        ms.note_focus(1, 2.0);
+        ms.note_focus(2, 2.1);
         ms.note_hero(100, 2.1);
         ms.note_hero(200, 2.2);
         ms.note_overlay(1, 2.3);
         CHECK(!ms.active(2.3));
         CHECK_EQ(ms.focus_progress(2.3), 1.0f);
         CHECK_EQ(ms.overlay_progress(2.3), 1.0f);
-        CHECK_EQ(ms.page_progress(2.3), 1.0f);
         CHECK_EQ(ms.hero_progress(2.3), 1.0f);
         CHECK_EQ(ms.prev_hero_key, uintptr_t(0));
         CHECK_EQ(ms.art_fades.sample(42, 2.3, MotionTier::Minimal), 1.0f);
@@ -341,11 +340,21 @@ static void test_motion_engine() {
         CHECK(sp.value > 0.99f && sp.value <= 1.001f);
     }
 
-    // MotionState tracks hero crossfade, overlay slide, settled edge, and streaming reset.
+    // MotionState tracks only rendered tweens; screen switches alone never spin 60fps redraws,
+    // and clear_hero_fade() resets last_hero_key on eviction.
     {
         MotionState ms;
         ms.set_tier(MotionTier::Fluid);
-        ms.note_screen(2, 1.0);
+        ms.note_screen(1);
+        ms.note_screen(2);
+        CHECK(!ms.active(1.0));  // no dead page_enter tween waking the loop
+
+        ms.note_focus(1, 1.0);
+        CHECK(!ms.active(1.0));  // initial focus settles immediately
+        ms.note_focus(2, 1.1);
+        CHECK(ms.active(1.15));
+        CHECK(!ms.active(1.1 + kDurSnappy));
+
         ms.note_hero(111, 1.0);
         ms.note_hero(222, 1.5);
         CHECK_EQ(ms.prev_hero_key, uintptr_t(111));
@@ -357,6 +366,17 @@ static void test_motion_engine() {
         CHECK_EQ(ms.prev_hero_key, uintptr_t(0));
         CHECK(!ms.consume_settled_edge(1.5 + kDurHero + 0.1));
 
+        // Evicting the active hero clears last_hero_key so re-loading it does not skip cleanly.
+        ms.clear_hero_fade();
+        CHECK_EQ(ms.last_hero_key, uintptr_t(0));
+        CHECK_EQ(ms.prev_hero_key, uintptr_t(0));
+        ms.note_hero(222, 2.0);
+        CHECK_EQ(ms.last_hero_key, uintptr_t(222));
+        CHECK(!ms.active(2.0));  // first hero after eviction snaps without stale prev
+        ms.note_hero(333, 2.2);
+        CHECK_EQ(ms.prev_hero_key, uintptr_t(222));
+        CHECK(ms.active(2.25));
+
         ms.note_overlay(1, 3.0);
         CHECK(ms.active(3.05));
         CHECK(ms.overlay_progress(3.05) > 0.0f && ms.overlay_progress(3.05) < 1.0f);
@@ -364,6 +384,32 @@ static void test_motion_engine() {
         CHECK(!ms.active(3.05));
         CHECK_EQ(ms.overlay_progress(3.05), 1.0f);
         CHECK_EQ(ms.art_fades.size(), size_t(0));
+    }
+
+    // Shimmer geometry stays strictly clipped within [x, x + w] across timestamps and uses
+    // constant gradient endpoints (no per-frame color/cache-key churn).
+    {
+        const int x = 100, w = 320;
+        bool saw_visible = false;
+        for (int i = 0; i <= 40; ++i) {
+            const double t = 0.05 + static_cast<double>(i) * 0.05;
+            const ShimmerHalves s = shimmer_halves(x, w, t);
+            if (s.left.w > 0) {
+                saw_visible = true;
+                CHECK(s.left.x >= x);
+                CHECK(s.left.x + s.left.w <= x + w);
+            }
+            if (s.right.w > 0) {
+                saw_visible = true;
+                CHECK(s.right.x >= x);
+                CHECK(s.right.x + s.right.w <= x + w);
+            }
+            if (s.left.w > 0 && s.right.w > 0) CHECK_EQ(s.left.x + s.left.w, s.right.x);
+        }
+        CHECK(saw_visible);
+        CHECK_EQ(shimmer_halves(x, w, 0.0).left.w, 0);
+        CHECK_EQ(shimmer_halves(x, w, 0.0).right.w, 0);
+        CHECK(kShimmerAlphaPeak > 0);
     }
 
     // ArtFadeRing stays strictly bounded at kCapacity (64) and fades cleanly over kDurCoverFade.

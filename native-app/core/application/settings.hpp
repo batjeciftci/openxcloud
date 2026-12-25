@@ -21,7 +21,6 @@ struct SettingsState {
     static constexpr int kDeadzonePct[] = {0, 4, 8, 15};
     static constexpr const char *kCodecLabels[] = {"Auto", "Compatibility", "Higher quality"};
     static constexpr const char *kCodecCodes[] = {"auto", "compat", "high"};
-    static constexpr const char *kUiAnimations[] = {"Auto", "Smooth", "Reduced"};
     static constexpr const char *kUiAnimationCodes[] = {"auto", "smooth", "reduced"};
     static constexpr int kResolutionCount = 5;
     static constexpr int kBitrateCount = 9;

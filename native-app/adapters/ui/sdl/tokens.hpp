@@ -22,7 +22,6 @@ constexpr Color kHairline{42, 49, 57};        // #2A3139 crisp 1px OLED border h
 constexpr Color kShimmerBase{16, 19, 23};     // #101317 OLED skeleton tile base
 constexpr Color kShimmerBand{26, 31, 38};     // #1A1F26 OLED skeleton shimmer sweep
 constexpr Color kShimmerStatic{18, 21, 25};   // #121519 OLED static skeleton placeholder
-constexpr Color kFocusShadow{0, 0, 0, 145};
 constexpr Color kField{14, 15, 18};
 constexpr Color kPill{50, 53, 59};
 constexpr Color kPillHover{40, 43, 49};
