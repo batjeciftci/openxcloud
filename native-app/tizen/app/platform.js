@@ -122,6 +122,84 @@
         }
     };
 
+    var bootChimeCtx = null;
+    var bootChimeSrc = null;
+
+    window.__xcStopBootChime = function () {
+        if (bootChimeSrc) {
+            try { bootChimeSrc.onended = null; } catch (e) {}
+            try { bootChimeSrc.stop(); } catch (e) {}
+            try { bootChimeSrc.disconnect(); } catch (e) {}
+            bootChimeSrc = null;
+        }
+        if (bootChimeCtx) {
+            var ctx = bootChimeCtx;
+            bootChimeCtx = null;
+            try {
+                if (typeof ctx.close === 'function') {
+                    var closeRes = ctx.close();
+                    if (closeRes && typeof closeRes.catch === 'function') {
+                        closeRes.catch(function () {});
+                    }
+                }
+            } catch (e) {}
+        }
+    };
+
+    window.__xcPlayBootChime = function (pcmPtr, frames, sampleRate, samples) {
+        window.__xcStopBootChime();
+        try {
+            var Ctor = window.AudioContext || window.webkitAudioContext;
+            if (!Ctor || !(frames > 0) || !(sampleRate > 0)) return false;
+            var needed = frames * 2;
+            var s16 = samples;
+            if (s16) {
+                if (typeof s16.length !== 'number' || s16.length < needed) return false;
+            } else {
+                var heap = window.HEAP16 || (window.Module && window.Module.HEAP16);
+                if (!heap || !(pcmPtr > 0) || (pcmPtr & 1) !== 0) return false;
+                var start = pcmPtr >> 1;
+                if (start + needed > heap.length) return false;
+                s16 = heap.subarray(start, start + needed);
+            }
+            var ctx = new Ctor();
+            bootChimeCtx = ctx;
+            var buf = ctx.createBuffer(2, frames, sampleRate);
+            var left = buf.getChannelData(0);
+            var right = buf.getChannelData(1);
+            var inv = 1.0 / 32768.0;
+            for (var i = 0; i < frames; i++) {
+                left[i] = s16[i * 2] * inv;
+                right[i] = s16[i * 2 + 1] * inv;
+            }
+            var src = ctx.createBufferSource();
+            src.buffer = buf;
+            src.connect(ctx.destination);
+            src.onended = function () {
+                if (bootChimeSrc === src) window.__xcStopBootChime();
+            };
+            bootChimeSrc = src;
+            if (ctx.state === 'suspended' && typeof ctx.resume === 'function') {
+                var res = ctx.resume();
+                if (res && typeof res.then === 'function') {
+                    res.then(function () {
+                        if (bootChimeSrc === src) {
+                            try { src.start(0); } catch (e) { window.__xcStopBootChime(); }
+                        }
+                    }, function () {
+                        if (bootChimeSrc === src) window.__xcStopBootChime();
+                    });
+                    return true;
+                }
+            }
+            src.start(0);
+            return true;
+        } catch (e) {
+            window.__xcStopBootChime();
+            return false;
+        }
+    };
+
     var MAX_HTTP_RESPONSE_BYTES = 4 * 1024 * 1024;
     var activeFetches = Object.create(null);
 

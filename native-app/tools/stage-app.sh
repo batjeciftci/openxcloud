@@ -60,6 +60,7 @@ mkdir -p "$stage/bin" "$stage/lib" "$stage/media"
 
 cp "$here"/webos/app/* "$stage/"
 if [[ $preview == 1 ]]; then
+    cp "$here/webos/app/logo.png" "$stage/logo_mask.png"
     for f in icon.png icon_large.png logo.png splash.png; do
         cp "$here/tools/preview/$f" "$stage/$f"
     done

@@ -110,6 +110,8 @@ struct Settings : SettingsState {
              "Shows live fps, bitrate, cap, ping, codec, backend, region, delivery gap, jitter and loss while streaming.", false, ui::Icon::PictureInPicture, screens::kGroupStreaming, -1, 0, true},
             {"UI animations", ui_animations_label(supports_fluid_motion),
              "Auto uses smooth transitions on modern TVs and reduced motion on legacy TVs.", false, ui::Icon::Display, screens::kGroupStreaming, std::clamp(ui_animations, 0, kUiAnimationCount - 1), kUiAnimationCount},
+            {"Startup sound", startup_sound ? "On" : "Off",
+             "Plays a short startup sound during the opening animation.", false, ui::Icon::Audio, screens::kGroupStreaming, -1, 0, true},
             {"Controllers", "Manage",
              bluetooth_pairing
                  ? "Scan and pair Bluetooth controllers directly from this app."

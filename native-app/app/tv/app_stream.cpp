@@ -185,6 +185,7 @@ void App::connect_console(const Console &c, bool bypass_preflight) {
 }
 
 void App::quiesce_shell_background_for_session() {
+    stop_boot_chime();
     suspend_background_work();
     {
         std::lock_guard<std::mutex> lock(m_);
@@ -283,7 +284,7 @@ void App::clear_account_state_locked() {
         std::lock_guard<std::mutex> pending_lock(startup_pending_mutex_);
         startup_pending_ = {};
     }
-    screen_ = Screen::SignIn;
+    set_boot_target_screen_locked(Screen::SignIn);
 }
 
 void App::apply_pending_home_refresh() {
@@ -362,7 +363,7 @@ void App::publish_home_locked(const PlayerProfile &p, const std::vector<Game> &t
             avatar_bytes_ = *avatar;
             avatar_dirty_ = true;
         }
-        screen_ = Screen::Home;
+        set_boot_target_screen_locked(Screen::Home);
     }
     normalize_shell_focus_locked();
 }
@@ -888,7 +889,7 @@ void App::job_home() {
         {
             std::lock_guard<std::mutex> lock(m_);
             signin_ = {};
-            screen_ = Screen::SignIn;
+            set_boot_target_screen_locked(Screen::SignIn);
         }
         wake_ui();
         while (!sign_in_.has_session()) {

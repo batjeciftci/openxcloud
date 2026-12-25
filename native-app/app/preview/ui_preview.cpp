@@ -52,6 +52,7 @@ int main(int argc, char *argv[]) {
 
         SDL_Texture *avatar = nullptr;
         SDL_Texture *logo = nullptr;
+        SDL_Texture *logo_mask = nullptr;
         if (argc > 3 && argv[3][0]) {
             std::string bytes = read_file(argv[3]);
             if (!bytes.empty()) avatar = ui.load_image(bytes, true);
@@ -66,7 +67,12 @@ int main(int argc, char *argv[]) {
 #endif
             }
         }
+        if (argc > 6 && argv[6][0]) {
+            std::string bytes = read_file(argv[6]);
+            if (!bytes.empty()) logo_mask = ui.load_image_white(bytes, false);
+        }
         screens::set_logo(logo);
+        screens::set_logo_mask(logo_mask ? logo_mask : logo);
 
         std::vector<SDL_Texture *> art;
         std::vector<SDL_Texture *> hero;
@@ -198,6 +204,9 @@ int main(int argc, char *argv[]) {
             {"UI animations", "Auto (Smooth)",
              "Auto uses smooth transitions on modern TVs and reduced motion on legacy TVs.", false,
              ui::Icon::Display, screens::kGroupStreaming, 0, 3},
+            {"Startup sound", "On",
+             "Plays a short startup sound during the opening animation.", false,
+             ui::Icon::Audio, screens::kGroupStreaming, -1, 0, true},
             {"Controllers", "Manage",
              "View connected controllers; pair new ones in the TV's Bluetooth settings.", true,
              ui::Icon::Controller, screens::kGroupInput, -1, 0},
@@ -241,6 +250,24 @@ int main(int argc, char *argv[]) {
         };
 
         std::vector<std::pair<std::string, std::function<void()>>> shots;
+        shots.push_back({"boot-intro-frame0", [&] {
+            screens::boot_intro(ui, 0.0, false);
+        }});
+        shots.push_back({"boot-intro-mid", [&] {
+            screens::boot_intro(ui, 0.80, false);
+        }});
+        shots.push_back({"boot-intro-end", [&] {
+            screens::boot_intro(ui, 2.50, false);
+        }});
+        shots.push_back({"boot-intro-preview-frame0", [&] {
+            screens::boot_intro(ui, 0.0, true);
+        }});
+        shots.push_back({"boot-intro-preview-mid", [&] {
+            screens::boot_intro(ui, 0.80, true);
+        }});
+        shots.push_back({"boot-intro-preview-end", [&] {
+            screens::boot_intro(ui, 2.50, true);
+        }});
         shots.push_back({"home", [&] {
             screens::Shell sh = base_shell;
             screens::home(ui, base_home, sh);
@@ -944,7 +971,7 @@ int main(int argc, char *argv[]) {
             SDL_SetRenderDrawColor(ren, 5, 7, 12, 255);
             SDL_RenderClear(ren);
             draw();
-            screens::preview_watermark(ui);
+            if (name.rfind("boot-intro-", 0) != 0) screens::preview_watermark(ui);
             SDL_RenderPresent(ren);
             std::string path = std::string(argv[2]) + "/" + name + ".bmp";
             SDL_SaveBMP(surf, path.c_str());
@@ -967,7 +994,9 @@ int main(int argc, char *argv[]) {
             }
         }
 
+        screens::set_logo_mask(nullptr);
         screens::set_logo(nullptr);
+        if (logo_mask && logo_mask != logo) SDL_DestroyTexture(logo_mask);
         if (logo) SDL_DestroyTexture(logo);
         if (avatar) SDL_DestroyTexture(avatar);
         for (SDL_Texture *t : owned) SDL_DestroyTexture(t);

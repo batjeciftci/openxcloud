@@ -692,11 +692,13 @@ void Ui::image_vertical_fill(SDL_Texture *tex, int x, int y, int w, int h, float
     const int dx = x + (w - dw) / 2;
     const int dy = y + (h - dh) / 2;
 
-    SDL_SetTextureColorMod(tex, base_tint.r, base_tint.g, base_tint.b);
-    SDL_SetTextureAlphaMod(tex, base_tint.a);
-    SDL_FRect full_dst = snap(dx, dy, dw, dh);
-    SDL_RenderCopyF(ren_, tex, nullptr, &full_dst);
-    ++draw_calls_;
+    if (base_tint.a > 0) {
+        SDL_SetTextureColorMod(tex, base_tint.r, base_tint.g, base_tint.b);
+        SDL_SetTextureAlphaMod(tex, base_tint.a);
+        SDL_FRect full_dst = snap(dx, dy, dw, dh);
+        SDL_RenderCopyF(ren_, tex, nullptr, &full_dst);
+        ++draw_calls_;
+    }
 
     const float f = std::clamp(fill_fraction, 0.0f, 1.0f);
     if (f > 0.0f) {

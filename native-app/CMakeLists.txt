@@ -177,6 +177,7 @@ add_library(xc_ui_sdl STATIC
     adapters/ui/sdl/artwork.cpp
     adapters/ui/sdl/i18n.cpp
     adapters/ui/sdl/screens.cpp
+    adapters/ui/sdl/screens_boot.cpp
     adapters/ui/sdl/screens_shell.cpp
     adapters/ui/sdl/screens_home.cpp
     adapters/ui/sdl/screens_detail.cpp
@@ -202,6 +203,7 @@ target_link_libraries(xc_ui_sdl PUBLIC SDL2 xc_core)
 set_source_files_properties(
     adapters/ui/sdl/ui.cpp
     adapters/ui/sdl/screens.cpp
+    adapters/ui/sdl/screens_boot.cpp
     adapters/ui/sdl/screens_shell.cpp
     adapters/ui/sdl/screens_home.cpp
     adapters/ui/sdl/screens_detail.cpp

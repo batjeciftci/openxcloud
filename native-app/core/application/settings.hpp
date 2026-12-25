@@ -39,6 +39,7 @@ struct SettingsState {
     int logs = 0;        // on-stream session log overlay
     int codec_profile = 0;  // 0 Auto, 1 Compatibility (baseline), 2 Higher quality (Main profile first)
     int ui_animations = 0;  // 0 Auto (Fluid on modern decoder), 1 Smooth, 2 Reduced
+    int startup_sound = 1;  // 0 off, 1 on (procedural boot chime during BootIntro)
     int prefer_ipv6 = 0;    // 0 off, 1 prefer IPv6 server candidates
     int local_coop = 0;     // 0 off: V2 aggregates all pads on slot 0; 1 on: legacy per-controller slots
     std::string region;     // preferred xCloud region name, empty = Auto

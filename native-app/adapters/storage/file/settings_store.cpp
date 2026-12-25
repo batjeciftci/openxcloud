@@ -45,6 +45,7 @@ void load_settings_text(const std::string &text, SettingsState &state) {
     state.ui_animations = 0;
     for (int i = 0; i < SettingsState::kUiAnimationCount; i++)
         if (anim == SettingsState::kUiAnimationCodes[i]) state.ui_animations = i;
+    state.startup_sound = j.value("startup_sound", true) ? 1 : 0;
     state.prefer_ipv6 = j.value("prefer_ipv6", false) ? 1 : 0;
     state.local_coop = j.value("local_coop", false) ? 1 : 0;
     state.region = j.value("cloud_region", "");
@@ -63,6 +64,7 @@ std::string save_settings_text(const SettingsState &state) {
                 {"logs", state.logs != 0},
                 {"video_codec", SettingsState::kCodecCodes[std::clamp(state.codec_profile, 0, 2)]},
                 {"ui_animations", SettingsState::kUiAnimationCodes[std::clamp(state.ui_animations, 0, SettingsState::kUiAnimationCount - 1)]},
+                {"startup_sound", state.startup_sound != 0},
                 {"prefer_ipv6", state.prefer_ipv6 != 0},
                 {"local_coop", state.local_coop != 0},
                 {"cloud_region", state.region}}

@@ -309,6 +309,17 @@ void App::draw(App::Screen screen, double t) {
         motion_.note_focus(detail_.focus, t);
     }
     switch (screen) {
+        case Screen::BootIntro: {
+            const double now_s = static_cast<double>(
+                                     std::chrono::duration_cast<std::chrono::microseconds>(
+                                         std::chrono::steady_clock::now().time_since_epoch())
+                                         .count()) /
+                                 1000000.0;
+            const double elapsed = boot_intro_.elapsed(now_s);
+            lock.unlock();
+            screens::boot_intro(ui_, elapsed, kPreviewBuild);
+            break;
+        }
         case Screen::SignIn: {
             screens::SignIn s = signin_;
             s.seconds_left = std::max(
@@ -438,8 +449,8 @@ void App::draw(App::Screen screen, double t) {
         (screen == Screen::Home || screen == Screen::Library || screen == Screen::Consoles ||
          screen == Screen::GameDetail || screen == Screen::Settings || screen == Screen::Pair))
         screens::pip_overlay(ui_, pip_title, pip_live, pip_paused);
-    if (!toast_messages.empty()) screens::toast_overlay(ui_, toast_messages, pip_active);
-    screens::preview_watermark(ui_);
+    if (screen != Screen::BootIntro && !toast_messages.empty()) screens::toast_overlay(ui_, toast_messages, pip_active);
+    if (screen != Screen::BootIntro) screens::preview_watermark(ui_);
     capture_pending_ui_screenshot(screen);
     SDL_RenderPresent(ui_.renderer());
 }

@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Generate preview-build brand assets with a diagonal PREVIEW ribbon.
+"""Generate preview-build brand assets with preview markers.
 
 Preview assets are derived from the release assets in native-app/webos/app/ and written to
-native-app/tools/preview/ so release builds never carry the badge. Icons are overlaid on the
-release icon tiles; the logo keeps the monochrome in-app mark with only the ribbon carrying
-colour; splash carries the same ribbon as an opaque overlay. Requires
+native-app/tools/preview/ so release builds never carry the badge. Icons and logo carry the
+diagonal PREVIEW ribbon; splash matches Option 3 Frame 0 with a subtle Preview Blue wave-base
+tint across the bottom ~12% of the centered white mark on pure #000000 OLED black. Requires
 Python 3, Pillow and Liberation Sans Bold (the brand splash font; pass --font to override).
 
 Usage: native-app/tools/render-preview-icon.py [--source-dir DIR] [--out-dir DIR] [--font FILE]
@@ -136,40 +136,53 @@ def render_logo(source, out, font_path):
 
 
 def render_splash(source, out, font_path):
+    del font_path
     original = Image.open(source)
     output_mode = original.mode
-    base = original.convert("RGBA")
+    base = original.convert("RGB")
     width, height = base.size
 
-    scale = 2
-    canvas_w, canvas_h = width * scale, height * scale
-    layer = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(layer)
-    angle = math.atan2(0.5, 1.0)
-    dx, dy = math.cos(angle), -math.sin(angle)
-    nx, ny = math.sin(angle), math.cos(angle)
-    cx, cy = width * 0.185 * scale, height * 0.17 * scale
-    half_len = width * 0.30 * scale
-    half_thick = height * 0.078 * scale
-    draw.polygon(
-        [
-            (cx - dx * half_len - nx * half_thick, cy - dy * half_len - ny * half_thick),
-            (cx + dx * half_len - nx * half_thick, cy + dy * half_len - ny * half_thick),
-            (cx + dx * half_len + nx * half_thick, cy + dy * half_len + ny * half_thick),
-            (cx - dx * half_len + nx * half_thick, cy - dy * half_len + ny * half_thick),
-        ],
-        fill=PREVIEW_BLUE,
-    )
-    text_image = ribbon_text_layer(canvas_h, font_path, 0.095)
-    layer.alpha_composite(
-        text_image,
-        (round(cx - text_image.width / 2), round(cy - text_image.height / 2)),
-    )
+    # Option 3 Frame-0 cue: tint the bottom ~12% of the visible mark span (y=184..202 in 256px
+    # mark space, placed at translate(768, 356) scale(1.50) on 1920x1080) with Preview Blue.
+    scale_x = width / 1920.0
+    scale_y = height / 1080.0
+    mark_x0 = 768.0 * scale_x
+    mark_y0 = 356.0 * scale_y
+    mark_w = 384.0 * scale_x
+    mark_scale_y = 1.50 * scale_y
+    y_crest_base = mark_y0 + 184.0 * mark_scale_y
+    y_bottom = mark_y0 + 204.0 * mark_scale_y
+    wave_amp = 3.0 * scale_y
+    feather = max(1.0, 2.0 * scale_y)
 
-    overlay = layer.resize((width, height), Image.LANCZOS)
-    result = Image.alpha_composite(base, overlay)
-    if output_mode != "RGBA":
-        result = result.convert(output_mode)
+    blue_r, blue_g, blue_b = PREVIEW_BLUE[0] / 255.0, PREVIEW_BLUE[1] / 255.0, PREVIEW_BLUE[2] / 255.0
+    px = base.load()
+    y_start = max(0, int(math.floor(y_crest_base - wave_amp - feather)))
+    y_end = min(height, int(math.ceil(y_bottom + feather)))
+    x_start = max(0, int(math.floor(mark_x0)))
+    x_end = min(width, int(math.ceil(mark_x0 + mark_w)))
+
+    for y in range(y_start, y_end):
+        for x in range(x_start, x_end):
+            r, g, b = px[x, y]
+            if r == 0 and g == 0 and b == 0:
+                continue
+            u = (x - mark_x0) / max(1.0, mark_w)
+            crest_y = y_crest_base - math.sin(u * math.pi * 2.0) * wave_amp
+            t = (y - crest_y) / feather
+            if t <= 0.0:
+                continue
+            mix = 1.0 if t >= 1.0 else t
+            tr = r * blue_r
+            tg = g * blue_g
+            tb = b * blue_b
+            px[x, y] = (
+                round(r + (tr - r) * mix),
+                round(g + (tg - g) * mix),
+                round(b + (tb - b) * mix),
+            )
+
+    result = base if output_mode == "RGB" else base.convert(output_mode)
     out.parent.mkdir(parents=True, exist_ok=True)
     result.save(out, optimize=True)
     print(f"{out} ({width}x{height})")

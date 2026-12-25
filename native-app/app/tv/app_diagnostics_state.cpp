@@ -8,6 +8,7 @@ ports::DiagnosticState App::build_diagnostics_state() {
     std::lock_guard<std::mutex> lock(m_);
     auto screen_name = [](Screen s) -> std::string {
         switch (s) {
+            case Screen::BootIntro: return "boot_intro";
             case Screen::SignIn: return "signin";
             case Screen::Busy: return "busy";
             case Screen::Home: return "home";
