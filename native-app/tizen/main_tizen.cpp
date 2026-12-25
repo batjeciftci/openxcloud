@@ -218,9 +218,54 @@ std::string build_diag_json(App &app, TizenPlatformPort &platform) {
 }
 
 void install_js_hooks() {
-    EM_ASM({
-        if (window.xcEnableDiag) window.xcEnableDiag(true);
-    });
+    EM_ASM((function() {
+        if (window.__xcDiag) return;
+        var waiters = [];
+        window.xcAfterFrame = function() {
+            if (!waiters.length) return;
+            var canvas = document.getElementById("canvas");
+            var url = "";
+            try {
+                if (canvas && canvas.toDataURL) url = canvas.toDataURL("image/png");
+            } catch (e) {
+                url = "";
+            }
+            var pending = waiters;
+            waiters = [];
+            for (var i = 0; i < pending.length; i++) {
+                try { pending[i](url); } catch (e) {}
+            }
+        };
+        window.__xcDiag = {
+            enabled: true,
+            key: function(keyCode, down) {
+                if (window.Module && typeof Module._xc_tizen_key_event === "function") {
+                    Module._xc_tizen_key_event(keyCode | 0, down ? 1 : 0);
+                }
+            },
+            gamepad: function(index, present, buttons, lx, ly, rx, ry, lt, rt, playstation) {
+                if (window.Module && typeof Module._xc_tizen_debug_gamepad === "function") {
+                    Module._xc_tizen_debug_gamepad(index | 0, present ? 1 : 0, (buttons || 0) | 0,
+                        lx | 0, ly | 0, rx | 0, ry | 0, lt | 0, rt | 0, playstation ? 1 : 0);
+                }
+            },
+            state: function() {
+                if (window.Module && typeof Module._xc_tizen_debug_state === "function") {
+                    Module._xc_tizen_debug_state();
+                    try { return JSON.parse(window.__xcDiagState || "{}"); } catch (e) { return {}; }
+                }
+                return {};
+            },
+            screenshot: function() {
+                return new Promise(function(resolve) {
+                    waiters.push(resolve);
+                    setTimeout(function() {
+                        if (waiters.indexOf(resolve) >= 0) window.xcAfterFrame();
+                    }, 250);
+                });
+            }
+        };
+    })());
 }
 
 bool debug_mode_requested() {
@@ -363,7 +408,6 @@ void main_loop(void *arg) {
         }
     }
 
-    rt->gamepads->poll();
     rt->sink->pump();
     const double now = emscripten_get_now() / 1000.0;
     const double t = now - rt->started_seconds;
@@ -376,7 +420,22 @@ void main_loop(void *arg) {
     if (!keep_running) {
         destroy_runtime(rt);
         EM_ASM({
-            if (window.xcExit) window.xcExit();
+            var finished = false;
+            function finishExit() {
+                if (finished) return;
+                finished = true;
+                if (window.xcExit) window.xcExit();
+            }
+            setTimeout(finishExit, 1500);
+            try {
+                if (typeof FS !== "undefined" && FS.syncfs) {
+                    FS.syncfs(false, function() { finishExit(); });
+                } else {
+                    finishExit();
+                }
+            } catch (e) {
+                finishExit();
+            }
         });
         emscripten_cancel_main_loop();
         return;
@@ -395,7 +454,7 @@ void main_loop(void *arg) {
 
 extern "C" EMSCRIPTEN_KEEPALIVE void xc_tizen_debug_gamepad(int index, int present, int buttons, int lx, int ly, int rx,
                                                             int ry, int lt, int rt, int playstation) {
-    if (!g_runtime || !g_runtime->gamepads) return;
+    if (!g_runtime || !g_runtime->diag_enabled || !g_runtime->gamepads) return;
     GamepadState state;
     state.buttons = static_cast<uint16_t>(buttons & 0xFFFF);
     state.lx = static_cast<int16_t>(std::clamp(lx, -32767, 32767));
@@ -408,9 +467,8 @@ extern "C" EMSCRIPTEN_KEEPALIVE void xc_tizen_debug_gamepad(int index, int prese
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE void xc_tizen_debug_state() {
-    const std::string json = (g_runtime && g_runtime->app && g_runtime->platform)
-                                 ? build_diag_json(*g_runtime->app, *g_runtime->platform)
-                                 : std::string("{}");
+    if (!g_runtime || !g_runtime->diag_enabled || !g_runtime->app || !g_runtime->platform) return;
+    const std::string json = build_diag_json(*g_runtime->app, *g_runtime->platform);
     EM_ASM({
         window.__xcDiagState = UTF8ToString($0);
     }, json.c_str());
@@ -426,7 +484,13 @@ int main(int argc, char **argv) {
         window.__xcConfLoaded = 0;
         window.__xcConfError = "";
         try {
-            FS.mkdir("/conf");
+            if (!FS.analyzePath("/conf").exists) {
+                try {
+                    FS.mkdir("/conf");
+                } catch (mkdirError) {
+                    if (!FS.analyzePath("/conf").exists) throw mkdirError;
+                }
+            }
             FS.mount(FS.filesystems.IDBFS, {}, "/conf");
             FS.syncfs(true, function(err) {
                 window.__xcConfLoaded = 1;

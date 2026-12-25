@@ -28,6 +28,20 @@ REQUIRED_PRIVILEGES = {
     "unlimitedstorage",
     "mediastorage",
 }
+OPTIONAL_TIZEN_KEYS = {
+    "ColorF0Red",
+    "ColorF1Green",
+    "ColorF2Yellow",
+    "ColorF3Blue",
+    "MediaPlayPause",
+    "MediaPlay",
+    "MediaPause",
+    "MediaStop",
+    "Info",
+}
+MANDATORY_TIZEN_KEYS = {"Return", "Exit", "Up", "Down", "Left", "Right", "Enter"}
+TIZEN_PACKAGE_ID = "OpenXCloud"
+TIZEN_APP_ID = "OpenXCloud.OpenXCloud"
 FORBIDDEN_BRANDING = ("xbox", "microsoft", "samsung", "lg", "webos", "tizen")
 
 
@@ -46,13 +60,17 @@ def check_config():
     root = ET.parse(CONFIG).getroot()
     assert root.tag == f"{{{WIDGET_NS}}}widget"
     assert root.attrib.get("version") == VERSION, f"config.xml version must match VERSION ({VERSION})"
-    widget_id = root.attrib.get("id", "")
-    assert widget_id, "widget id is required"
+    assert root.attrib.get("id") == "http://github.com/batjeciftci/openxcloud"
 
     app = root.find(f"{{{TIZEN_NS}}}application")
     assert app is not None, "tizen:application is required"
     assert app.attrib.get("required_version") == "5.5"
-    assert app.attrib.get("id") and app.attrib.get("package")
+    package_id = app.attrib.get("package", "")
+    app_id = app.attrib.get("id", "")
+    assert re.fullmatch(r"[A-Za-z0-9]{10}", package_id), "Tizen package ID must be 10 alphanumeric characters"
+    assert package_id == TIZEN_PACKAGE_ID
+    assert app_id == TIZEN_APP_ID
+    assert app_id.startswith(package_id + ".") and re.fullmatch(r"[A-Za-z0-9]+\.[A-Za-z0-9]+", app_id)
 
     profile = root.find(f"{{{TIZEN_NS}}}profile")
     assert profile is not None and profile.attrib.get("name") == "tizen"
@@ -123,21 +141,26 @@ def check_platform_js():
         "xcSetVideoRect",
         "xcSetGamepadExclusive",
         "xcOpenUrl",
-        "xcAfterFrame",
-        "xcEnableDiag",
         "xcExit",
     ):
         assert function in js, f"platform.js missing {function}"
-    for key in ("Return", "Exit", "Info", "ColorF0Red", "ColorF1Green", "ColorF2Yellow", "ColorF3Blue", "MediaPlayPause"):
-        assert key in js, f"platform.js missing Tizen key {key}"
     assert "registerKeyBatch" in js
+    assert "registerKey(" in js, "platform.js needs a per-key registration fallback"
     assert "tvinputdevice" in js
     assert "xc-video" in js and "canvas" in js
     assert "10009" in js and "10182" in js and "10252" in js
     assert "webapis.productinfo" in js
-    for method in ("key:", "gamepad:", "state:", "screenshot:"):
-        assert method in js, f"platform.js debug hook missing {method}"
-    assert "__xcDiag" in js and "xc_tizen_key_event" in js and "xc_tizen_debug_gamepad" in js
+    assert "xc_debug=1" in js
+    assert "xcEnableDiag" not in js and "__xcDiag" not in js, "release page must not expose debug hooks"
+
+    optional_match = re.search(r"var\s+tizenOptionalKeys\s*=\s*\[(.*?)\];", js, re.S)
+    assert optional_match, "optional Tizen key list not found"
+    optional_keys = set(re.findall(r"['\"]([A-Za-z0-9]+)['\"]", optional_match.group(1)))
+    assert optional_keys == OPTIONAL_TIZEN_KEYS, f"optional Tizen keys mismatch: {sorted(optional_keys)}"
+    assert not (optional_keys & MANDATORY_TIZEN_KEYS), "mandatory Tizen keys must not be registered"
+    assert not re.search(r"registerKeyBatch\s*\(\s*\[[^\]]*['\"](Return|Exit|Up|Down|Left|Right|Enter)['\"]", js), (
+        "mandatory Tizen keys must not appear in registerKeyBatch"
+    )
 
 
 def main():

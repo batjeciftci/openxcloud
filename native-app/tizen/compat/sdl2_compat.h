@@ -47,10 +47,10 @@ typedef enum SDL_ScaleMode {
     SDL_ScaleModeBest
 } SDL_ScaleMode;
 
-// Per-texture scale mode is not available before SDL 2.0.12; apply the equivalent global hint.
+// SDL 2.0.9 has no per-texture scale mode; the renderer global hint owns filtering.
 static inline int SDL_SetTextureScaleMode(SDL_Texture *texture, SDL_ScaleMode scale_mode) {
     (void)texture;
-    SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, scale_mode == SDL_ScaleModeNearest ? "0" : "1");
+    (void)scale_mode;
     return 0;
 }
 #endif

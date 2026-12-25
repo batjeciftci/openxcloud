@@ -31,6 +31,63 @@ UiAction map_key(int keycode) {
     }
 }
 
+namespace {
+UiAction map_scancode_key(int scancode) {
+    switch (scancode) {
+        case kSdlScancodeUp:
+            return UiAction::Up;
+        case kSdlScancodeDown:
+            return UiAction::Down;
+        case kSdlScancodeLeft:
+            return UiAction::Left;
+        case kSdlScancodeRight:
+            return UiAction::Right;
+        case kSdlScancodeReturn:
+        case kSdlScancodeKPEnter:
+            return UiAction::Confirm;
+        case kSdlScancodeBackspace:
+        case kSdlScancodeEscape:
+        case kSdlScancodeACBack:
+            return UiAction::Back;
+        case kSdlScancodeMenu:
+        case kSdlScancodeApplication:
+            return UiAction::Menu;
+        default:
+            return UiAction::None;
+    }
+}
+
+uint16_t map_scancode_stream_pad_key(int scancode) {
+    switch (scancode) {
+        case kSdlScancodeUp:
+            return GamepadButton::kUp;
+        case kSdlScancodeDown:
+            return GamepadButton::kDown;
+        case kSdlScancodeLeft:
+            return GamepadButton::kLeft;
+        case kSdlScancodeRight:
+            return GamepadButton::kRight;
+        case kSdlScancodeReturn:
+        case kSdlScancodeKPEnter:
+            return GamepadButton::kA;
+        case kSdlScancodeBackspace:
+        case kSdlScancodeEscape:
+        case kSdlScancodeACBack:
+            return GamepadButton::kB;
+        case kSdlScancodeMenu:
+        case kSdlScancodeApplication:
+            return GamepadButton::kMenu;
+        default:
+            return 0;
+    }
+}
+}  // namespace
+
+UiAction map_key_with_scancode(int scancode, int keycode) {
+    if (scancode == kSdlScancodeUnknown) return map_key(keycode);
+    return map_scancode_key(scancode);
+}
+
 uint16_t map_stream_pad_key(int keycode) {
     switch (keycode) {
         case kKeyEnter:
@@ -58,6 +115,11 @@ uint16_t map_stream_pad_key(int keycode) {
         default:
             return 0;
     }
+}
+
+uint16_t map_stream_pad_key_with_scancode(int scancode, int keycode) {
+    if (scancode == kSdlScancodeUnknown) return map_stream_pad_key(keycode);
+    return map_scancode_stream_pad_key(scancode);
 }
 
 bool is_stream_menu_key(int keycode) { return keycode == kKeyExit || keycode == kKeyInfo; }

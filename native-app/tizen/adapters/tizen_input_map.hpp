@@ -26,10 +26,31 @@ inline constexpr int kKeyReturn = 10009;
 inline constexpr int kKeyExit = 10182;
 inline constexpr int kKeyMediaPlayPause = 10252;
 
+// SDL2 physical scan codes (SDL_scancode.h) needed to disambiguate browser keyboard events;
+// synthetic Tizen keys arrive with unknown scan code and use numeric key codes only.
+inline constexpr int kSdlScancodeUnknown = 0;
+inline constexpr int kSdlScancodeA = 4;
+inline constexpr int kSdlScancode5 = 34;
+inline constexpr int kSdlScancodeReturn = 40;
+inline constexpr int kSdlScancodeEscape = 41;
+inline constexpr int kSdlScancodeBackspace = 42;
+inline constexpr int kSdlScancodeRight = 79;
+inline constexpr int kSdlScancodeLeft = 80;
+inline constexpr int kSdlScancodeDown = 81;
+inline constexpr int kSdlScancodeUp = 82;
+inline constexpr int kSdlScancodeKPEnter = 88;
+inline constexpr int kSdlScancodeApplication = 101;
+inline constexpr int kSdlScancodeMenu = 118;
+inline constexpr int kSdlScancodeACBack = 270;
+
 // Shell navigation action for a Tizen remote key. The TV remote Return key (10009) is Back.
 UiAction map_key(int keycode);
 // Remote button -> virtual gamepad button bit while streaming (0 = not a gamepad button).
 uint16_t map_stream_pad_key(int keycode);
+// Scan-code aware mapping: any known physical SDL scan code wins over DOM numeric keyCode so
+// printable ASCII key codes 37-40 never collide with arrows.
+UiAction map_key_with_scancode(int scancode, int keycode);
+uint16_t map_stream_pad_key_with_scancode(int scancode, int keycode);
 // Stream menu keys: remote Exit (10182) and Info (457).
 bool is_stream_menu_key(int keycode);
 

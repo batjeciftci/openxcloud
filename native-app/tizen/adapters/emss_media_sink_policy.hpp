@@ -25,6 +25,7 @@ enum class EmssAudioDecision : uint8_t {
     Accept,
     DropEpoch,
     DropBackground,
+    DropNotOpen,
     DropInvalid,
 };
 
@@ -72,6 +73,7 @@ public:
         audio_fed_samples_ = 0;
         audio_dropped_epoch_samples_ = 0;
         audio_dropped_background_samples_ = 0;
+        audio_dropped_not_open_samples_ = 0;
         audio_invalid_ = 0;
     }
 
@@ -192,6 +194,11 @@ public:
             out.decision = EmssAudioDecision::DropBackground;
             return out;
         }
+        if (!source_open_) {
+            add_bounded(audio_dropped_not_open_samples_, samples);
+            out.decision = EmssAudioDecision::DropNotOpen;
+            return out;
+        }
         if (samples_per_channel <= 0) {
             add_bounded(audio_invalid_, 1);
             out.decision = EmssAudioDecision::DropInvalid;
@@ -235,10 +242,12 @@ public:
     uint64_t audio_fed_samples() const { return audio_fed_samples_; }
     uint64_t audio_dropped_epoch_samples() const { return audio_dropped_epoch_samples_; }
     uint64_t audio_dropped_background_samples() const { return audio_dropped_background_samples_; }
+    uint64_t audio_dropped_not_open_samples() const { return audio_dropped_not_open_samples_; }
     uint64_t audio_invalid() const { return audio_invalid_; }
     uint64_t audio_dropped_samples() const {
         uint64_t total = audio_dropped_epoch_samples_;
         add_bounded(total, audio_dropped_background_samples_);
+        add_bounded(total, audio_dropped_not_open_samples_);
         return total;
     }
 
@@ -284,6 +293,7 @@ private:
     uint64_t audio_fed_samples_ = 0;
     uint64_t audio_dropped_epoch_samples_ = 0;
     uint64_t audio_dropped_background_samples_ = 0;
+    uint64_t audio_dropped_not_open_samples_ = 0;
     uint64_t audio_invalid_ = 0;
 };
 

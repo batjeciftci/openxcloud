@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <samsung/html/html_media_element.h>
 #include <samsung/html/html_media_element_listener.h>
@@ -71,11 +72,20 @@ private:
     class MediaListener;
     class TrackListener;
 
+    std::shared_ptr<std::atomic<bool>> alive_token() const;
+    bool is_alive_now() const;
+    void retire_active_tracks_locked();
+    void attach_listeners();
+    void detach_listeners();
+    void retire_current_listeners();
+    void remove_retired_tracks();
+    void finish_close(samsung::wasm::OperationResult result);
     void on_source_open();
     void on_source_closed();
     void on_pipeline_error(const char *message);
     void on_session_id_changed(bool video, int32_t session_id);
     void refresh_session_ids();
+    void drop_not_ready(int samples);
     void fail(const std::string &reason);
     void notify_wake();
     bool append_video_locked(const std::byte *data, size_t size, bool keyframe,
@@ -84,15 +94,24 @@ private:
 
     ports::AudioDecoderPort &audio_;
     std::string element_id_;
+    // Listeners carry the current generation token and outlive their EMSS objects so queued
+    // callbacks from a closed generation cannot reach stale state or a destroyed sink.
+    mutable std::mutex alive_mutex_;
+    std::shared_ptr<std::atomic<bool>> alive_;
+    std::shared_ptr<SourceListener> source_listener_;
+    std::shared_ptr<MediaListener> media_listener_;
+    std::shared_ptr<TrackListener> video_listener_;
+    std::shared_ptr<TrackListener> audio_listener_;
+    std::vector<std::shared_ptr<SourceListener>> retired_source_listeners_;
+    std::vector<std::shared_ptr<MediaListener>> retired_media_listeners_;
+    std::vector<std::shared_ptr<TrackListener>> retired_track_listeners_;
+
     samsung::html::HTMLMediaElement media_;
     samsung::wasm::ElementaryMediaStreamSource source_;
-    std::unique_ptr<SourceListener> source_listener_;
-    std::unique_ptr<MediaListener> media_listener_;
-    std::unique_ptr<TrackListener> video_listener_;
-    std::unique_ptr<TrackListener> audio_listener_;
 
     mutable std::mutex policy_mutex_;
     EmssMediaSinkPolicy policy_;
+    uint64_t audio_dropped_not_ready_ = 0;  // guarded by policy_mutex_
 
     std::mutex config_mutex_;
     int video_width_ = 1920;
@@ -103,6 +122,8 @@ private:
     std::mutex tracks_mutex_;
     std::optional<samsung::wasm::ElementaryMediaTrack> video_track_;
     std::optional<samsung::wasm::ElementaryMediaTrack> audio_track_;
+    std::optional<samsung::wasm::ElementaryMediaTrack> retired_video_track_;
+    std::optional<samsung::wasm::ElementaryMediaTrack> retired_audio_track_;
     bool tracks_added_ = false;
     std::atomic<int32_t> video_session_id_{samsung::wasm::kIgnoreSessionId};
     std::atomic<int32_t> audio_session_id_{samsung::wasm::kIgnoreSessionId};
@@ -113,9 +134,10 @@ private:
     std::atomic<bool> closing_{false};
     std::atomic<bool> failed_{false};
     std::atomic<bool> background_{false};
+    std::atomic<bool> detach_pending_{false};
+    std::atomic<bool> listeners_stale_{false};
 
     std::atomic<uint64_t> audio_feed_errors_{0};
-    std::atomic<uint64_t> audio_dropped_not_ready_{0};
     std::atomic<uint64_t> audio_fed_wall_{0};
     std::atomic<int64_t> audio_start_us_{0};
     std::atomic<int> audio_target_ms_{40};

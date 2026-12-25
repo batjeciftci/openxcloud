@@ -1,19 +1,21 @@
-// Tizen 5.5+ TV platform bridge: webapis/productinfo version, remote key registration,
-// special Tizen key forwarding and the optional debug/E2E diagnostics hooks.
+// Tizen 5.5+ TV platform bridge: webapis/productinfo version, remote key registration and
+// special Tizen key forwarding. Debug diagnostics are installed only by the native host.
 (function () {
     'use strict';
 
     window.Module = window.Module || {};
 
     var search = (typeof location !== 'undefined' && location.search) ? location.search : '';
-    var debugFromStorage = false;
+    var explicitDebug = /(?:^|[?&])xc_debug=1(?:&|$)/.test(search);
     try {
-        debugFromStorage = !!(window.localStorage && window.localStorage.getItem('XC_DEBUG') === '1');
+        Object.defineProperty(window, '__xcDebugRequested', {
+            value: explicitDebug,
+            writable: false,
+            configurable: false
+        });
     } catch (e) {
-        debugFromStorage = false;
+        window.__xcDebugRequested = explicitDebug;
     }
-    window.__xcDebugRequested = window.XC_DEBUG === true ||
-        /(?:^|[?&])debug=1(?:&|$)/.test(search) || debugFromStorage;
     window.xcLinkHint = (typeof window.XC_LINK_HINT === 'number') ? window.XC_LINK_HINT : 0;
 
     window.xcOpenUrl = function (url) {
@@ -45,9 +47,11 @@
     };
 
     var keysRegistered = false;
-    var tizenKeys = [
-        'Return', 'Exit', 'Info', 'ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue',
-        'MediaPlayPause', 'Up', 'Down', 'Left', 'Right', 'Enter'
+    // Optional Tizen TV keys only: mandatory navigation/Return/Exit keys are always delivered
+    // and reject registerKeyBatch on TV firmware.
+    var tizenOptionalKeys = [
+        'ColorF0Red', 'ColorF1Green', 'ColorF2Yellow', 'ColorF3Blue',
+        'MediaPlayPause', 'MediaPlay', 'MediaPause', 'MediaStop', 'Info'
     ];
 
     window.xcRegisterTizenKeys = function () {
@@ -55,10 +59,22 @@
         keysRegistered = true;
         try {
             if (!(window.tizen && window.tizen.tvinputdevice)) return;
-            if (tizen.tvinputdevice.registerKeyBatch) {
-                tizen.tvinputdevice.registerKeyBatch(tizenKeys);
-            } else if (tizen.tvinputdevice.registerKey) {
-                for (var i = 0; i < tizenKeys.length; i++) tizen.tvinputdevice.registerKey(tizenKeys[i]);
+            var device = window.tizen.tvinputdevice;
+            if (typeof device.registerKeyBatch === 'function') {
+                try {
+                    device.registerKeyBatch(tizenOptionalKeys);
+                    return;
+                } catch (batchError) {
+                    // Fall back to per-key registration if the batch call is rejected.
+                }
+            }
+            if (typeof device.registerKey === 'function') {
+                for (var i = 0; i < tizenOptionalKeys.length; i++) {
+                    try {
+                        device.registerKey(tizenOptionalKeys[i]);
+                    } catch (keyError) {
+                    }
+                }
             }
         } catch (e) {
         }
@@ -133,61 +149,4 @@
             }
         }, false);
     }
-
-    var screenshotWaiters = [];
-    window.xcAfterFrame = function () {
-        if (!screenshotWaiters.length) return;
-        var canvas = document.getElementById('canvas');
-        var url = '';
-        try {
-            if (canvas && canvas.toDataURL) url = canvas.toDataURL('image/png');
-        } catch (e) {
-            url = '';
-        }
-        var waiters = screenshotWaiters;
-        screenshotWaiters = [];
-        for (var i = 0; i < waiters.length; i++) {
-            try {
-                waiters[i](url);
-            } catch (e) {
-            }
-        }
-    };
-
-    window.xcEnableDiag = function (enabled) {
-        if (!enabled || window.__xcDiag) return;
-        window.__xcDiag = {
-            enabled: true,
-            key: function (keyCode, down) {
-                if (window.Module && typeof Module._xc_tizen_key_event === 'function') {
-                    Module._xc_tizen_key_event(keyCode | 0, down ? 1 : 0);
-                }
-            },
-            gamepad: function (index, present, buttons, lx, ly, rx, ry, lt, rt, playstation) {
-                if (window.Module && typeof Module._xc_tizen_debug_gamepad === 'function') {
-                    Module._xc_tizen_debug_gamepad(index | 0, present ? 1 : 0, (buttons || 0) | 0,
-                        lx | 0, ly | 0, rx | 0, ry | 0, lt | 0, rt | 0, playstation ? 1 : 0);
-                }
-            },
-            state: function () {
-                if (window.Module && typeof Module._xc_tizen_debug_state === 'function') {
-                    Module._xc_tizen_debug_state();
-                    try {
-                        return JSON.parse(window.__xcDiagState || '{}');
-                    } catch (e) {
-                        return {};
-                    }
-                }
-                return {};
-            },
-            screenshot: function () {
-                return new Promise(function (resolve) {
-                    screenshotWaiters.push(resolve);
-                    setTimeout(function () {
-                        if (screenshotWaiters.indexOf(resolve) >= 0) window.xcAfterFrame();
-                    }, 250);
-                });
-            }
-        };
-    };
 })();

@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <widget xmlns="http://www.w3.org/ns/widgets" xmlns:tizen="http://tizen.org/ns/widgets"
-        id="io.github.batjeciftci.openxcloud" version="0.4.2" viewmodes="maximized">
-  <tizen:application id="io.github.batjeciftci.openxcloud" package="io.github.batjeciftci.openxcloud"
-                     required_version="5.5"/>
+        id="http://github.com/batjeciftci/openxcloud" version="0.4.2" viewmodes="maximized">
+  <tizen:application id="OpenXCloud.OpenXCloud" package="OpenXCloud" required_version="5.5"/>
   <content src="index.html"/>
   <icon src="icon.png"/>
   <name>OpenXCloud</name>

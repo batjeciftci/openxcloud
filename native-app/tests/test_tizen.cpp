@@ -146,8 +146,22 @@ static void test_emss_policy() {
     CHECK(!bg.source_open());
     CHECK(bg.offer_video(0, true, 3000).decision == EmssVideoDecision::DropNotOpen);
 
+    // Audio offered before the EMSS source opens is dropped without advancing PTS.
+    EmssMediaSinkPolicy closed_audio;
+    CHECK(closed_audio.offer_audio(0, 960).decision == EmssAudioDecision::DropNotOpen);
+    CHECK_EQ(closed_audio.audio_dropped_not_open_samples(), uint64_t{960});
+    CHECK_EQ(closed_audio.audio_fed_samples(), uint64_t{0});
+    CHECK(near(closed_audio.offer_audio(0, 480).timing.pts, 0.0));
+    CHECK_EQ(closed_audio.audio_dropped_samples(), uint64_t{1440});
+    closed_audio.note_source_open();
+    auto first_open_audio = closed_audio.offer_audio(0, 960);
+    CHECK(first_open_audio.decision == EmssAudioDecision::Accept);
+    CHECK(near(first_open_audio.timing.pts, 0.0));
+    CHECK_EQ(closed_audio.audio_fed_samples(), uint64_t{960});
+
     // Audio timing steps by samples at 48 kHz and rejects stale epochs/invalid sizes.
     EmssMediaSinkPolicy audio;
+    audio.note_source_open();
     auto a0 = audio.offer_audio(0, 960);
     CHECK(a0.decision == EmssAudioDecision::Accept);
     CHECK(near(a0.timing.pts, 0.0));
@@ -164,6 +178,36 @@ static void test_emss_policy() {
     CHECK_EQ(audio.audio_dropped_samples(), uint64_t{960});
     CHECK(audio.offer_audio(3, 0).decision == EmssAudioDecision::DropInvalid);
     CHECK_EQ(audio.audio_invalid(), uint64_t{1});
+
+    // Sink close/reopen resets the policy timeline, flags and counters for a fresh stream.
+    {
+        EmssMediaSinkPolicy reopen;
+        reopen.set_video_info(1920, 1080, 60);
+        reopen.note_source_open();
+        CHECK(reopen.offer_video(0, true, 0).decision == EmssVideoDecision::Accept);
+        CHECK(reopen.offer_audio(0, 960).decision == EmssAudioDecision::Accept);
+        CHECK(reopen.video_fed() > 0);
+        CHECK_EQ(reopen.audio_fed_samples(), uint64_t{960});
+        reopen.reset();
+        CHECK(!reopen.source_open());
+        CHECK(!reopen.background());
+        CHECK_EQ(reopen.video_fed(), uint64_t{0});
+        CHECK_EQ(reopen.video_errors(), uint64_t{0});
+        CHECK_EQ(reopen.audio_fed_samples(), uint64_t{0});
+        CHECK_EQ(reopen.audio_dropped_samples(), uint64_t{0});
+        CHECK_EQ(reopen.audio_dropped_not_open_samples(), uint64_t{0});
+        CHECK(reopen.awaiting_keyframe());
+        CHECK(reopen.offer_video(0, true, 0).decision == EmssVideoDecision::DropNotOpen);
+        CHECK(reopen.offer_audio(0, 960).decision == EmssAudioDecision::DropNotOpen);
+        reopen.set_video_info(1920, 1080, 60);
+        reopen.note_source_open();
+        const auto fresh_video = reopen.offer_video(0, true, 0);
+        CHECK(fresh_video.decision == EmssVideoDecision::Accept);
+        CHECK(near(fresh_video.timing.pts, 0.0));
+        const auto fresh_audio = reopen.offer_audio(0, 960);
+        CHECK(fresh_audio.decision == EmssAudioDecision::Accept);
+        CHECK(near(fresh_audio.timing.pts, 0.0));
+    }
 
     // Saturation helper keeps counters bounded.
     uint64_t value = 0;
@@ -196,6 +240,29 @@ static void test_input_map() {
     CHECK(map_key(kKeyMediaPlayPause) == UiAction::None);
     CHECK(map_key(0) == UiAction::None);
 
+    // Numeric DOM keyCodes 37-40 map to arrows only when the SDL scan code is unknown
+    // (synthetic Tizen keys). Printable ASCII keys use real scan codes and never collide.
+    CHECK(map_key_with_scancode(kSdlScancodeUnknown, 37) == UiAction::Left);
+    CHECK(map_key_with_scancode(kSdlScancodeUnknown, 38) == UiAction::Up);
+    CHECK(map_key_with_scancode(kSdlScancodeUnknown, 39) == UiAction::Right);
+    CHECK(map_key_with_scancode(kSdlScancodeUnknown, 40) == UiAction::Down);
+    CHECK(map_key_with_scancode(kSdlScancode5, 37) == UiAction::None);
+    CHECK(map_key_with_scancode(kSdlScancodeA, 38) == UiAction::None);
+    CHECK(map_key_with_scancode(kSdlScancode5, 39) == UiAction::None);
+    CHECK(map_key_with_scancode(kSdlScancodeA, 40) == UiAction::None);
+    CHECK(map_key_with_scancode(kSdlScancodeLeft, 0) == UiAction::Left);
+    CHECK(map_key_with_scancode(kSdlScancodeRight, 0) == UiAction::Right);
+    CHECK(map_key_with_scancode(kSdlScancodeUp, 0) == UiAction::Up);
+    CHECK(map_key_with_scancode(kSdlScancodeDown, 0) == UiAction::Down);
+    CHECK(map_key_with_scancode(kSdlScancodeReturn, 0) == UiAction::Confirm);
+    CHECK(map_key_with_scancode(kSdlScancodeKPEnter, 0) == UiAction::Confirm);
+    CHECK(map_key_with_scancode(kSdlScancodeEscape, 0) == UiAction::Back);
+    CHECK(map_key_with_scancode(kSdlScancodeBackspace, 0) == UiAction::Back);
+    CHECK(map_key_with_scancode(kSdlScancodeACBack, 0) == UiAction::Back);
+    CHECK(map_key_with_scancode(kSdlScancodeMenu, 0) == UiAction::Menu);
+    CHECK(map_key_with_scancode(kSdlScancodeApplication, 0) == UiAction::Menu);
+    CHECK(map_key_with_scancode(kSdlScancodeUnknown, kKeyReturn) == UiAction::Back);
+
     CHECK_EQ(map_stream_pad_key(kKeyEnter), GamepadButton::kA);
     CHECK_EQ(map_stream_pad_key(kKeyColorF1Green), GamepadButton::kA);
     CHECK_EQ(map_stream_pad_key(kKeyReturn), GamepadButton::kB);
@@ -211,6 +278,14 @@ static void test_input_map() {
     CHECK_EQ(map_stream_pad_key(kKeyMediaPlayPause), GamepadButton::kMenu);
     CHECK_EQ(map_stream_pad_key(kKeyInfo), uint16_t{0});
     CHECK_EQ(map_stream_pad_key(kKeyExit), uint16_t{0});
+    CHECK_EQ(map_stream_pad_key_with_scancode(kSdlScancodeUnknown, kKeyColorF1Green), GamepadButton::kA);
+    CHECK_EQ(map_stream_pad_key_with_scancode(kSdlScancodeUnknown, 37), GamepadButton::kLeft);
+    CHECK_EQ(map_stream_pad_key_with_scancode(kSdlScancode5, 37), uint16_t{0});
+    CHECK_EQ(map_stream_pad_key_with_scancode(kSdlScancodeA, 38), uint16_t{0});
+    CHECK_EQ(map_stream_pad_key_with_scancode(kSdlScancodeUp, 0), GamepadButton::kUp);
+    CHECK_EQ(map_stream_pad_key_with_scancode(kSdlScancodeReturn, 0), GamepadButton::kA);
+    CHECK_EQ(map_stream_pad_key_with_scancode(kSdlScancodeEscape, 0), GamepadButton::kB);
+    CHECK_EQ(map_stream_pad_key_with_scancode(kSdlScancodeMenu, 0), GamepadButton::kMenu);
 
     CHECK(is_stream_menu_key(kKeyExit));
     CHECK(is_stream_menu_key(kKeyInfo));
