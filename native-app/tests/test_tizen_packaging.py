@@ -150,6 +150,7 @@ def check_platform_js():
     assert "xc-video" in js and "canvas" in js
     assert "10009" in js and "10182" in js and "10252" in js
     assert "webapis.productinfo" in js
+    assert "Module.canvas" in js, "platform.js must bind Module.canvas before Emscripten starts"
     assert "xc_debug=1" in js
     assert "xcEnableDiag" not in js and "__xcDiag" not in js, "release page must not expose debug hooks"
 
