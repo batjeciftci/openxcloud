@@ -67,6 +67,8 @@ RUN mkdir -p /tmp/port-warmup && cd /tmp/port-warmup \
         -s ENVIRONMENT_MAY_BE_TIZEN=1 -s ALLOW_MEMORY_GROWTH=1 -s WASM_MEM_MAX=1073741824 \
         -o warmup.js \
     && cd / && rm -rf /tmp/port-warmup \
-    && chmod -R a+rwX /opt/emsdk/em_cache
+    && chmod a+rx /home/builder \
+    && chmod -R a+rwX /opt/emsdk/em_cache \
+    && rm -f /opt/emsdk/em_cache.lock
 
 CMD ["sleep", "infinity"]

@@ -28,9 +28,10 @@ first stable release.
 - Prerelease tags are `X.Y.Z-rc.N`; do not publish them to the release Homebrew manifest
   unless explicitly marked as a prerelease channel.
 - Build metadata is not used in `VERSION` or tags.
-- Maintainers bump versions at release time; feature and fix PRs do not change `VERSION` or
-  `appinfo.json`.
-- `VERSION`, app tag `vX.Y.Z`, `native-app/webos/app/appinfo.json`, IPK filename and Homebrew
+- Maintainers bump versions at release time; feature and fix PRs do not change `VERSION`,
+  `appinfo.json` or `config.xml`.
+- `VERSION`, app tag `vX.Y.Z`, `native-app/webos/app/appinfo.json`,
+  `native-app/tizen/app/config.xml`, webOS IPK filename, Tizen `.wgt` filename and Homebrew
   manifest version must agree.
 
 ## Branch model: trunk-based main
@@ -48,13 +49,16 @@ first stable release.
 
 1. Confirm `[Unreleased]` changelog entries are complete.
 2. Run `native-app/tools/prepare-release.sh X.Y.Z` (optionally `--date YYYY-MM-DD`); it
-   updates `VERSION`, `native-app/webos/app/appinfo.json`, the changelog section and the
-   bottom compare links.
+   atomically updates `VERSION`, `native-app/webos/app/appinfo.json`,
+   `native-app/tizen/app/config.xml`, the changelog section, the bottom compare links and
+   Homebrew HTML descriptions.
 3. Run `./tests/run-host-tests.sh`, commit the release prep and push to `main`.
 4. Create and push tag `vX.Y.Z` on that commit.
-5. `release.yml` verifies `VERSION == tag`, runs host tests, cross-builds the release IPK
-   and Homebrew manifests into `native-app/dist/`, extracts release notes from
-   `CHANGELOG.md` and creates a draft GitHub release titled `OpenXCloud X.Y.Z`.
+5. `release.yml` verifies `VERSION == tag`, runs host tests, builds the release webOS IPK +
+   Homebrew manifests and the signed Samsung Tizen `.wgt` (with containerized Tizen E2E smoke
+   checks), extracts release notes from `CHANGELOG.md` and creates a draft GitHub release
+   titled `OpenXCloud X.Y.Z` carrying one package per platform (webOS `.ipk` plus Homebrew
+   assets, and Tizen `OpenXCloud_<version>_tizen.wgt`).
 6. Verify `ipkHash.sha256`, `ipkSize`, `installedSize`, `ipkUrl` and the relative
    `fullDescriptionUrl` against the published assets using `tools/make-homebrew.sh`.
 7. Publish the release. `releases/latest/download/apps.json` then serves the new release.

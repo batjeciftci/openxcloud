@@ -6,8 +6,9 @@ libdatachannel WebRTC, SS4S/NDL hardware decode, Opus to PCM audio, SDL2 UI.
 - App ids: release `io.github.batjeciftci.openxcloud`; preview
   `io.github.batjeciftci.openxcloud.preview` (`OpenXCloud Preview`); binary `bin/xcloud-native`
 - Version: tracked in [`../VERSION`](../VERSION); `1.0.0` is the first stable release
-- Targets: webOS 3.5+ ARMv7 (legacy NDL v1 via `ndl-webos4`, 720p30 target) and webOS 5+/11.x
-  (`ndl-webos5`, up to 1080p60)
+- Targets: webOS 3.5+ ARMv7 (legacy NDL v1 via `ndl-webos4`, 720p30 target), webOS 5+/11.x
+  (`ndl-webos5`, up to 1080p60), and Samsung Tizen 5.5+ WASM (`.wgt`, EMSS hardware decode,
+  Game Mode metadata on 6.5+; container-verified, real Samsung TV pending)
 - Licence: MIT, forked from TDGalea/xbStreamTV; notices in
   [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) and `licenses/`
 
@@ -37,6 +38,8 @@ boundaries (see [`docs/HEXAGONAL.md`](../docs/HEXAGONAL.md)).
 | `app/host/`, `app/preview/` | Desktop protocol client and deterministic UI renderer |
 | `webos/` | webOS platform group: `main_webos.cpp`, `CMakeLists.txt`, `toolchain.cmake`, adapters and release assets |
 | `webos/app/` | Release manifest and assets staged into the IPK (public icon path unchanged) |
+| `tizen/` | Samsung Tizen 5.5+ platform group: `main_tizen.cpp`, `CMakeLists.txt`, `toolchain.cmake`, EMSS sink, window/gamepad/platform adapters, compat headers and patches |
+| `tizen/app/` | Tizen WGT manifest (`config.xml`), HTML shell, `platform.js` bridge and icon/logo assets |
 | `tools/` | Build, packaging, preview, diagnostics and container tooling |
 
 ## Build and test
@@ -54,6 +57,8 @@ cmake -S . -B build/host -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build/host --target xcloud-native-host
 ./tools/build-webos.sh "$(cat ../VERSION)"
 ./tools/build-webos.sh --preview
+./tools/build-tizen.sh "$(cat ../VERSION)"
+./tools/e2e-tizen.sh --all-versions --assert-only
 ./tools/dev-preview.sh --logs
 ./tools/dev-preview.sh --watch
 ./tools/containers.sh host up
@@ -61,10 +66,13 @@ cmake --build build/host --target xcloud-native-host
 ./tools/containers.sh tv up /path/to/firmware.epk
 ./tools/containers.sh tv preview
 ./tools/containers.sh tv screenshot
+./tools/containers.sh tizen-build build "$(cat ../VERSION)"
+./tools/containers.sh tizen-e2e run -- --all-versions --assert-only
+./tools/containers.sh tizen-install <TV_IP>
 ./tools/e2e-beanjar.sh --build --all
 ./tools/e2e-beanjar.sh --fast --all
 ./tools/e2e-beanjar.sh --fast --scenario app-sweep
-./tools/containers.sh host down && ./tools/containers.sh tv down
+./tools/containers.sh host down && ./tools/containers.sh tv down && ./tools/containers.sh tizen-build down && ./tools/containers.sh tizen-e2e down
 ```
 
 - Build third-party ARM code with `-O1`/`-O2`, never `-O3`: GCC 12 hangs in
@@ -117,8 +125,17 @@ cmake --build build/host --target xcloud-native-host
 - `tools/render-ui-preview.sh` renders deterministic 1080p/720p host UI previews from tracked
   fixtures for layout smoke checks only; preview mode defaults to the ribbon logo.
 - `tools/dev-preview.sh` wraps incremental preview build, install, launch, optional log pull
-  and `--watch`. `tools/containers.sh` provides reusable Podman host and Beanjar TV
-  workbenches; firmware/VM state stays under `.local/`.
+  and `--watch`. `tools/containers.sh` provides unified reusable Podman workbenches for
+  `host`, `webos`/`tv` (Beanjar), `tizen-build`, `tizen-e2e` and `tizen-install`;
+  firmware/VM state stays under `.local/`.
+- `tools/build-tizen.sh` builds `xcloud-tizen` inside `xc-tizen-build:latest` (Samsung
+  Emscripten 1.39.4.7 + Tizen Studio Web CLI 5.6) and packages signed
+  `dist/OpenXCloud_<version>_tizen.wgt`. `tools/e2e-tizen.sh` (wrapping `tools/e2e_tizen.py`)
+  runs headless Chromium WASM E2E inside `xc-tizen-e2e:latest` against Tizen 5.5 and 6.5
+  API shims (debug hooks, optional-only key registration, non-blank WebGL frame, input
+  injection and release-mode debug gating). Both run in GitHub Actions CI and Release
+  workflows with cached Docker images and `third_party/install-tizen` deps; release tags
+  attach one package per platform (webOS `.ipk` + Homebrew assets and Tizen `.wgt`).
 - `tools/xc-diag` and `tools/xc-diag-scenario` drive the opt-in diagnostics bridge, including
   `expect`/`log_contains`/`log_absent` assertions and offline `--validate` scenario checks.
   `tools/e2e-beanjar.sh` is the scripted Beanjar preview harness (cold/warm setup, `--fast`

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Prepare a release commit: move CHANGELOG [Unreleased] entries to [X.Y.Z] and update
-# VERSION, native-app/webos/app/appinfo.json and the changelog compare links.
+# VERSION, native-app/webos/app/appinfo.json, native-app/tizen/app/config.xml and the
+# changelog compare links.
 # Usage: tools/prepare-release.sh <X.Y.Z> [--date YYYY-MM-DD]
 set -euo pipefail
 
@@ -11,8 +12,8 @@ Usage: tools/prepare-release.sh <X.Y.Z> [--date YYYY-MM-DD]
   X.Y.Z        Strict numeric SemVer release version (no v prefix).
   --date DATE  Release date in YYYY-MM-DD form. Defaults to today UTC.
 
-Updates VERSION, native-app/webos/app/appinfo.json and CHANGELOG.md, then prints the
-next release steps.
+Updates VERSION, native-app/webos/app/appinfo.json, native-app/tizen/app/config.xml and
+CHANGELOG.md, then prints the next release steps.
 EOF
 }
 
@@ -78,6 +79,7 @@ import datetime
 import json
 import re
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 repo = Path(sys.argv[1])
@@ -97,8 +99,9 @@ except ValueError:
 
 version_path = repo / "VERSION"
 appinfo_path = repo / "native-app" / "webos" / "app" / "appinfo.json"
+config_xml_path = repo / "native-app" / "tizen" / "app" / "config.xml"
 changelog_path = repo / "CHANGELOG.md"
-for path in (version_path, appinfo_path, changelog_path):
+for path in (version_path, appinfo_path, config_xml_path, changelog_path):
     if not path.is_file():
         fail(f"missing required file {path}")
 
@@ -120,6 +123,21 @@ if replacements != 1:
 parsed_appinfo = json.loads(updated_appinfo)
 if parsed_appinfo.get("version") != new_version:
     fail(f"failed to update version in {appinfo_path}")
+
+config_xml_text = config_xml_path.read_text(encoding="utf-8")
+try:
+    ET.fromstring(config_xml_text)
+except ET.ParseError as exc:
+    fail(f"invalid XML in {config_xml_path}: {exc}")
+widget_version_pattern = re.compile(r'(<widget\b[^>]*\bversion=")[^"]*(")')
+updated_config_xml, config_replacements = widget_version_pattern.subn(
+    r"\g<1>" + new_version + r"\g<2>", config_xml_text, count=1
+)
+if config_replacements != 1:
+    fail(f"could not find widget version attribute in {config_xml_path}")
+parsed_config_xml = ET.fromstring(updated_config_xml)
+if parsed_config_xml.attrib.get("version") != new_version:
+    fail(f"failed to update version in {config_xml_path}")
 
 changelog = changelog_path.read_text(encoding="utf-8")
 lines = changelog.splitlines()
@@ -191,6 +209,7 @@ if "\u2014" in updated_changelog:
 
 (stage / "VERSION").write_text(new_version + "\n", encoding="utf-8")
 (stage / "appinfo.json").write_text(updated_appinfo, encoding="utf-8")
+(stage / "config.xml").write_text(updated_config_xml, encoding="utf-8")
 (stage / "CHANGELOG.md").write_text(updated_changelog, encoding="utf-8")
 PY
 
@@ -201,6 +220,7 @@ python3 "$render" --preview --changelog "$stage/CHANGELOG.md" --base-version "$v
 mkdir -p "$repo/homebrew"
 mv "$stage/VERSION" "$repo/VERSION"
 mv "$stage/appinfo.json" "$repo/native-app/webos/app/appinfo.json"
+mv "$stage/config.xml" "$repo/native-app/tizen/app/config.xml"
 mv "$stage/CHANGELOG.md" "$repo/CHANGELOG.md"
 mv "$stage/full_description.html" "$repo/homebrew/full_description.html"
 mv "$stage/preview_full_description.html" "$repo/homebrew/preview_full_description.html"
@@ -211,7 +231,7 @@ Prepared release v$version ($release_date).
 Next steps:
   git diff
   cd native-app && ./tests/run-host-tests.sh
-  git add VERSION native-app/webos/app/appinfo.json CHANGELOG.md homebrew/full_description.html homebrew/preview_full_description.html
+  git add VERSION native-app/webos/app/appinfo.json native-app/tizen/app/config.xml CHANGELOG.md homebrew/full_description.html homebrew/preview_full_description.html
   git commit -m "chore(release): v$version"
   git tag v$version
   git push origin main

@@ -193,6 +193,95 @@ jobs:
             native-app/dist/*.manifest.json
             native-app/dist/full_description.html
 
+  tizen-build-e2e:
+    name: Tizen 5.5+ WASM build & E2E
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: native-app
+    steps:
+      - uses: actions/checkout@v4
+      - name: Docs-only skip
+        if: needs.changes.outputs.app != 'true'
+        run: echo "Docs-only change; skipping Tizen WASM build & E2E"
+      - name: Fetch third-party sources
+        if: needs.changes.outputs.app == 'true'
+        run: tools/fetch-deps.sh
+      - name: Cache Tizen dependencies
+        if: needs.changes.outputs.app == 'true'
+        id: cache-tizen-deps
+        uses: actions/cache@v4
+        with:
+          path: native-app/third_party/install-tizen
+          key: tizen-deps-${{ hashFiles('native-app/tools/containers/tizen-build.Containerfile', 'native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh', 'native-app/tizen/patches/*') }}
+      - name: Set up Docker Buildx
+        if: needs.changes.outputs.app == 'true'
+        uses: docker/setup-buildx-action@v3
+      - name: Build xc-tizen-build image
+        if: needs.changes.outputs.app == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: native-app/tools/containers
+          file: native-app/tools/containers/tizen-build.Containerfile
+          tags: xc-tizen-build:latest
+          load: true
+          cache-from: type=gha,scope=tizen-build
+          cache-to: type=gha,scope=tizen-build
+      - name: Build signed Tizen WGT
+        if: needs.changes.outputs.app == 'true'
+        run: |
+          set -euo pipefail
+          repo_root=$(cd .. && pwd)
+          version=$(cat ../VERSION 2>/dev/null || echo 0.0.0-dev)
+          need_deps=0
+          if [[ "${{ steps.cache-tizen-deps.outputs.cache-hit }}" != "true" ]]; then need_deps=1; fi
+          if [[ ! -f third_party/install-tizen/lib/libdatachannel.a || ! -f third_party/install-tizen/lib/libopus.a ]]; then need_deps=1; fi
+          if [[ $need_deps == 1 ]]; then
+            rm -rf third_party/install-tizen
+            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e XC_TIZEN_IN_CONTAINER=1 \
+              -v "$repo_root:$repo_root" -w "$repo_root/native-app" \
+              xc-tizen-build:latest bash -euo pipefail -c \
+              'tools/build-deps.sh tizen && tools/build-tizen.sh "$1"' _ "$version"
+          else
+            echo "Using cached Tizen dependencies"
+            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e XC_TIZEN_IN_CONTAINER=1 \
+              -v "$repo_root:$repo_root" -w "$repo_root/native-app" \
+              xc-tizen-build:latest tools/build-tizen.sh "$version"
+          fi
+          wgt="dist/OpenXCloud_${version}_tizen.wgt"
+          test -f "$wgt"
+          size=$(wc -c < "$wgt")
+          echo "Built $wgt ($size bytes)"
+          sha256sum "$wgt"
+      - name: Build xc-tizen-e2e image
+        if: needs.changes.outputs.app == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: native-app/tools/containers
+          file: native-app/tools/containers/tizen-e2e.Containerfile
+          tags: xc-tizen-e2e:latest
+          load: true
+          cache-from: type=gha,scope=tizen-e2e
+          cache-to: type=gha,scope=tizen-e2e
+      - name: Run containerized Tizen E2E
+        if: needs.changes.outputs.app == 'true'
+        run: |
+          set -euo pipefail
+          repo_root=$(cd .. && pwd)
+          version=$(cat ../VERSION 2>/dev/null || echo 0.0.0-dev)
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp --shm-size=1g \
+            -e XC_TIZEN_E2E_IN_CONTAINER=1 \
+            -v "$repo_root:$repo_root" -w "$repo_root/native-app" \
+            xc-tizen-e2e:latest python3 tools/e2e_tizen.py \
+            --wgt "dist/OpenXCloud_${version}_tizen.wgt" --all-versions --assert-only --out /tmp/e2e-tizen
+      - uses: actions/upload-artifact@v4
+        if: needs.changes.outputs.app == 'true'
+        with:
+          name: tizen-wgt
+          path: native-app/dist/OpenXCloud_*_tizen.wgt
+
   preview-build:
     name: Build preview IPK + channel manifest
     needs: [changes, host-tests, cross-build]

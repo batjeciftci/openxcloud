@@ -1,6 +1,7 @@
-# Release workflow: tag vX.Y.Z on main -> host tests -> cached cross-build -> draft GitHub
-# release with CHANGELOG release notes and verified Homebrew assets. Maintainer publishes the
-# draft after checking the IPK and manifest (see docs/SEMVER.md).
+# Release workflow: tag vX.Y.Z on main -> host tests -> cached webOS IPK & Tizen WGT
+# builds + containerized Tizen E2E -> draft GitHub release with CHANGELOG release notes,
+# verified Homebrew assets and signed Tizen WGT. Maintainer publishes the draft after
+# checking the assets and manifest (see docs/SEMVER.md).
 name: Release
 
 on:
@@ -161,8 +162,128 @@ jobs:
             native-app/dist/apps.json
             native-app/dist/*.manifest.json
             native-app/dist/full_description.html
-      - name: Draft release
-        if: startsWith(github.ref, 'refs/tags/v')
+
+  tizen-wgt:
+    name: Tizen 5.5+ WASM .wgt & E2E
+    needs: host-tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        id: version
+        run: |
+          set -euo pipefail
+          file_version=$(cat VERSION)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            v="${GITHUB_REF#refs/tags/v}"
+            if [[ "$file_version" != "$v" ]]; then
+              echo "::error::VERSION ($file_version) does not match tag (v$v)"
+              exit 1
+            fi
+          else
+            v="$file_version"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Fetch third-party sources
+        working-directory: native-app
+        run: tools/fetch-deps.sh
+      - name: Cache Tizen dependencies
+        id: cache-tizen-deps
+        uses: actions/cache@v4
+        with:
+          path: native-app/third_party/install-tizen
+          key: tizen-deps-${{ hashFiles('native-app/tools/containers/tizen-build.Containerfile', 'native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh', 'native-app/tizen/patches/*') }}
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+      - name: Build xc-tizen-build image
+        uses: docker/build-push-action@v6
+        with:
+          context: native-app/tools/containers
+          file: native-app/tools/containers/tizen-build.Containerfile
+          tags: xc-tizen-build:latest
+          load: true
+          cache-from: type=gha,scope=tizen-build
+          cache-to: type=gha,scope=tizen-build
+      - name: Build signed Tizen WGT
+        working-directory: native-app
+        run: |
+          set -euo pipefail
+          repo_root=$(cd .. && pwd)
+          v="${{ steps.version.outputs.version }}"
+          need_deps=0
+          if [[ "${{ steps.cache-tizen-deps.outputs.cache-hit }}" != "true" ]]; then need_deps=1; fi
+          if [[ ! -f third_party/install-tizen/lib/libdatachannel.a || ! -f third_party/install-tizen/lib/libopus.a ]]; then need_deps=1; fi
+          if [[ $need_deps == 1 ]]; then
+            rm -rf third_party/install-tizen
+            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e XC_TIZEN_IN_CONTAINER=1 \
+              -v "$repo_root:$repo_root" -w "$repo_root/native-app" \
+              xc-tizen-build:latest bash -euo pipefail -c \
+              'tools/build-deps.sh tizen && tools/build-tizen.sh "$1"' _ "$v"
+          else
+            echo "Using cached Tizen dependencies"
+            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e XC_TIZEN_IN_CONTAINER=1 \
+              -v "$repo_root:$repo_root" -w "$repo_root/native-app" \
+              xc-tizen-build:latest tools/build-tizen.sh "$v"
+          fi
+          wgt="dist/OpenXCloud_${v}_tizen.wgt"
+          test -f "$wgt"
+          size=$(wc -c < "$wgt")
+          echo "Built $wgt ($size bytes)"
+          sha256sum "$wgt"
+      - name: Build xc-tizen-e2e image
+        uses: docker/build-push-action@v6
+        with:
+          context: native-app/tools/containers
+          file: native-app/tools/containers/tizen-e2e.Containerfile
+          tags: xc-tizen-e2e:latest
+          load: true
+          cache-from: type=gha,scope=tizen-e2e
+          cache-to: type=gha,scope=tizen-e2e
+      - name: Run containerized Tizen E2E
+        working-directory: native-app
+        run: |
+          set -euo pipefail
+          repo_root=$(cd .. && pwd)
+          v="${{ steps.version.outputs.version }}"
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp --shm-size=1g \
+            -e XC_TIZEN_E2E_IN_CONTAINER=1 \
+            -v "$repo_root:$repo_root" -w "$repo_root/native-app" \
+            xc-tizen-e2e:latest python3 tools/e2e_tizen.py \
+            --wgt "dist/OpenXCloud_${v}_tizen.wgt" --all-versions --assert-only --out /tmp/e2e-tizen
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tizen-wgt
+          path: native-app/dist/OpenXCloud_*_tizen.wgt
+
+  draft-release:
+    name: Draft release
+    needs: [ipk, tizen-wgt]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        id: version
+        run: |
+          set -euo pipefail
+          file_version=$(cat VERSION)
+          v="${GITHUB_REF#refs/tags/v}"
+          if [[ "$file_version" != "$v" ]]; then
+            echo "::error::VERSION ($file_version) does not match tag (v$v)"
+            exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: ipk
+          path: release-assets/ipk
+      - uses: actions/download-artifact@v4
+        with:
+          name: tizen-wgt
+          path: release-assets/tizen
+      - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -173,10 +294,20 @@ jobs:
             echo "Release $tag already exists; skipping draft creation."
             exit 0
           fi
+          ipk="release-assets/ipk/io.github.batjeciftci.openxcloud_${v}_arm.ipk"
+          apps="release-assets/ipk/apps.json"
+          manifest="release-assets/ipk/io.github.batjeciftci.openxcloud.manifest.json"
+          description="release-assets/ipk/full_description.html"
+          wgt="release-assets/tizen/OpenXCloud_${v}_tizen.wgt"
+          for path in "$ipk" "$apps" "$manifest" "$description" "$wgt"; do
+            if [[ ! -f $path ]]; then
+              echo "Missing release artifact $path" >&2
+              exit 1
+            fi
+          done
+          python3 native-app/tools/extract-release-notes.py \
+            "$v" CHANGELOG.md "$ipk" "$apps" > "$RUNNER_TEMP/release-notes.md"
           gh release create "$tag" \
-            "native-app/dist/io.github.batjeciftci.openxcloud_${v}_arm.ipk" \
-            native-app/dist/apps.json \
-            native-app/dist/io.github.batjeciftci.openxcloud.manifest.json \
-            native-app/dist/full_description.html \
+            "$ipk" "$apps" "$manifest" "$description" "$wgt" \
             --draft --title "OpenXCloud $v" \
             --notes-file "$RUNNER_TEMP/release-notes.md"
