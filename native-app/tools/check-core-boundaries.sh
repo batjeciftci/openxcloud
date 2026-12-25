@@ -48,9 +48,11 @@ fi
 # docs/HEXAGONAL.md). Platform groups (webos/adapters, tizen/adapters) are self-contained and may
 # use shared adapters only through their explicit edges.
 allowed_edges='adapters/transport/webrtc:adapters/protocol/xbox
+adapters/protocol/update:adapters/protocol/xbox
 adapters/transport/webrtc:adapters/media/timing
 webos/adapters:adapters/media/timing
-tizen/adapters:adapters/media/timing'
+tizen/adapters:adapters/media/timing
+tizen/adapters:adapters/protocol/xbox'
 
 adapter_module() {
     case "$1" in

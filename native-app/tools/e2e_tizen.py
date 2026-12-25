@@ -9,14 +9,18 @@ behavior against the live compiled xcloud-tizen.wasm binary.
 """
 import argparse
 import base64
+import gzip
 import hashlib
+import http.client
 import http.server
+import ipaddress
 import json
 import math
 import os
 import shutil
 import signal
 import socket
+import ssl
 import stat
 import struct
 import subprocess
@@ -97,6 +101,280 @@ WASM_ABORT_MARKERS = (
 
 WIDGET_NS = "http://www.w3.org/ns/widgets"
 TIZEN_NS = "http://tizen.org/ns/widgets"
+
+MAX_HTTP_RESPONSE_BYTES = 4 * 1024 * 1024
+MAX_PROXY_REQUEST_BYTES = 2 * 1024 * 1024
+MAX_PROXY_REDIRECTS = 5
+MAX_SEED_FILE_BYTES = 4 * 1024 * 1024
+
+SEED_ALLOWED_FILES = (
+    "tokens.json",
+    "settings.json",
+    "cache/startup.json",
+    "cache/startup-avatar.bin",
+)
+
+ALLOWED_PROXY_DOMAIN_SUFFIXES = (
+    "microsoftonline.com",
+    "live.com",
+    "xboxlive.com",
+    "xbox.com",
+    "microsoft.com",
+    "xboxservices.com",
+    "msftauth.net",
+    "akamaized.net",
+)
+
+ALLOWED_PROXY_EXACT_HOSTS = frozenset((
+    "store-images.s-microsoft.com",
+    "images-eds-ssl.xboxlive.com",
+    "github.com",
+    "raw.githubusercontent.com",
+    "objects.githubusercontent.com",
+))
+
+PROXY_HOP_BY_HOP_HEADERS = frozenset((
+    "host",
+    "connection",
+    "keep-alive",
+    "transfer-encoding",
+    "te",
+    "trailer",
+    "upgrade",
+    "content-length",
+    "proxy-authorization",
+    "proxy-authenticate",
+    "accept-encoding",
+))
+
+
+def is_allowed_proxy_host(hostname):
+    """Return True iff hostname matches the strict Microsoft/Xbox/GitHub allowlist."""
+    if not isinstance(hostname, str):
+        return False
+    host = hostname.strip().lower().rstrip(".")
+    if not host or any(ord(c) <= 0x20 or ord(c) >= 0x7F for c in host):
+        return False
+    if host == "localhost" or host.endswith(".localhost"):
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return False
+    except ValueError:
+        pass
+    if host in ALLOWED_PROXY_EXACT_HOSTS:
+        return True
+    for suffix in ALLOWED_PROXY_DOMAIN_SUFFIXES:
+        if host == suffix or host.endswith("." + suffix):
+            return True
+    return False
+
+
+def _is_public_ip(addr_str):
+    try:
+        ip = ipaddress.ip_address(addr_str)
+    except ValueError:
+        return False
+    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast:
+        return False
+    if ip.is_reserved or ip.is_unspecified:
+        return False
+    return bool(ip.is_global)
+
+
+def validate_proxy_url(url, resolve_fn=None):
+    """Validate proxy target URL against scheme, port, allowlist, and SSRF IP rules.
+
+    Returns (parsed_url, host, port, resolved_ips) or raises ValueError.
+    """
+    if not isinstance(url, str) or not url or any(ord(c) < 0x20 or ord(c) == 0x7F for c in url):
+        raise ValueError("invalid proxy URL")
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() != "https":
+        raise ValueError("only https scheme is allowed")
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+        raise ValueError("userinfo is not allowed in proxy URL")
+    host = (parsed.hostname or "").strip().lower().rstrip(".")
+    try:
+        port = parsed.port if parsed.port is not None else 443
+    except ValueError as exc:
+        raise ValueError("invalid proxy URL port") from exc
+    if port != 443:
+        raise ValueError("only port 443 is allowed")
+    if not is_allowed_proxy_host(host):
+        raise ValueError("host not in proxy allowlist")
+    resolver = resolve_fn if resolve_fn is not None else socket.getaddrinfo
+    try:
+        infos = resolver(host, port, type=socket.SOCK_STREAM)
+    except OSError as exc:
+        raise ValueError("DNS resolution failed") from exc
+    if not infos:
+        raise ValueError("DNS resolution returned no addresses")
+    addrs = []
+    for info in infos:
+        sockaddr = info[4]
+        addr = sockaddr[0]
+        if not _is_public_ip(addr):
+            raise ValueError("non-public IP blocked")
+        if addr not in addrs:
+            addrs.append(addr)
+    if not addrs:
+        raise ValueError("no valid public IP resolved")
+    return parsed, host, port, addrs
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPSConnection pinned to a pre-validated IP while preserving TLS SNI/hostname checks."""
+
+    def __init__(self, target_host, target_ip, port=443, timeout=30.0, context=None):
+        super().__init__(target_host, port=port, timeout=timeout, context=context)
+        self._target_host = target_host
+        self._target_ip = target_ip
+
+    def connect(self):
+        sock = socket.create_connection((self._target_ip, self.port), self.timeout, self.source_address)
+        self.sock = self._context.wrap_socket(sock, server_hostname=self._target_host)
+
+
+def _read_bounded_http_response(resp, max_bytes=MAX_HTTP_RESPONSE_BYTES):
+    chunks = []
+    total = 0
+    while True:
+        chunk = resp.read(65536)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise ValueError("upstream response body exceeds 4 MiB limit")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _decode_content_encoding(data, encoding):
+    enc = (encoding or "").strip().lower()
+    if not enc or enc == "identity":
+        return data
+    if enc == "gzip":
+        out = gzip.decompress(data)
+    elif enc == "deflate":
+        try:
+            out = zlib.decompress(data)
+        except zlib.error:
+            out = zlib.decompress(data, -zlib.MAX_WBITS)
+    else:
+        return data
+    if len(out) > MAX_HTTP_RESPONSE_BYTES:
+        raise ValueError("decompressed response body exceeds 4 MiB limit")
+    return out
+
+
+def forward_proxy_request(method, url, headers, body, timeout=30.0, resolve_fn=None):
+    """Forward a validated HTTPS request with manual redirect validation and SSRF protection.
+
+    Returns (status_code, body_bytes). Raises ValueError on policy block, RuntimeError on network error.
+    """
+    cur_method = str(method or "GET").upper()
+    if cur_method not in ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"):
+        raise ValueError("unsupported HTTP method")
+    cur_url = url
+    cur_body = body
+    cur_headers = {}
+    if isinstance(headers, dict):
+        for k, v in headers.items():
+            ks = str(k)
+            if ks.lower() not in PROXY_HOP_BY_HOP_HEADERS:
+                cur_headers[ks] = str(v)
+    cur_headers["Accept-Encoding"] = "identity"
+
+    ssl_ctx = ssl.create_default_context()
+    for _ in range(MAX_PROXY_REDIRECTS + 1):
+        parsed, host, port, addrs = validate_proxy_url(cur_url, resolve_fn=resolve_fn)
+        path = parsed.path or "/"
+        if parsed.query:
+            path += "?" + parsed.query
+        send_body = cur_body if cur_method not in ("GET", "HEAD") and cur_body else None
+        conn = _PinnedHTTPSConnection(host, addrs[0], port=port, timeout=timeout, context=ssl_ctx)
+        try:
+            conn.request(cur_method, path, body=send_body, headers=cur_headers)
+            resp = conn.getresponse()
+            status = resp.status
+            if status in (301, 302, 303, 307, 308):
+                location = resp.getheader("Location")
+                if not location:
+                    return status, b""
+                next_url = urllib.parse.urljoin(cur_url, location)
+                if status == 303 or (status in (301, 302) and cur_method == "POST"):
+                    cur_method = "GET"
+                    cur_body = b""
+                    cur_headers = {k: v for k, v in cur_headers.items() if k.lower() != "content-type"}
+                next_host = (urllib.parse.urlsplit(next_url).hostname or "").strip().lower().rstrip(".")
+                if next_host != host:
+                    cur_headers = {k: v for k, v in cur_headers.items() if k.lower() != "authorization"}
+                cur_url = next_url
+                continue
+            raw = _read_bounded_http_response(resp, MAX_HTTP_RESPONSE_BYTES)
+            decoded = _decode_content_encoding(raw, resp.getheader("Content-Encoding"))
+            return status, decoded
+        except ValueError:
+            raise
+        except (OSError, http.client.HTTPException, ssl.SSLError, zlib.error) as exc:
+            raise RuntimeError(f"upstream request failed: {type(exc).__name__}") from exc
+        finally:
+            conn.close()
+    raise ValueError("too many redirects")
+
+
+def load_seed_conf(seed_dir):
+    """Validate and load allowlisted /conf seed files without logging their contents."""
+    root = Path(seed_dir)
+    if not root.is_dir():
+        raise ValueError(f"seed directory not found: {root}")
+    root_resolved = root.resolve()
+    entries = []
+    for rel in SEED_ALLOWED_FILES:
+        candidate = root / rel
+        if not candidate.exists() and not candidate.is_symlink():
+            continue
+        if candidate.is_symlink():
+            raise ValueError(f"seed file must not be a symlink: {rel}")
+        # Also reject symlinked parent directories such as cache/.
+        parent = candidate.parent
+        while parent != root and parent != parent.parent:
+            if parent.is_symlink():
+                raise ValueError(f"seed parent directory must not be a symlink: {rel}")
+            parent = parent.parent
+        resolved = candidate.resolve()
+        if root_resolved not in resolved.parents:
+            raise ValueError(f"seed file escapes seed directory: {rel}")
+        st = resolved.lstat()
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"seed file must be a regular file: {rel}")
+        if st.st_size > MAX_SEED_FILE_BYTES:
+            raise ValueError(f"seed file exceeds size limit: {rel}")
+        data = resolved.read_bytes()
+        if rel.endswith(".json"):
+            try:
+                parsed = json.loads(data.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as exc:
+                raise ValueError(f"invalid JSON in seed file: {rel}") from exc
+            if not isinstance(parsed, dict):
+                raise ValueError(f"seed JSON file must be an object: {rel}")
+        entries.append({
+            "path": rel,
+            "b64": base64.b64encode(data).decode("ascii"),
+        })
+    return entries
+
+
+def build_debug_bootstrap_js(seed_entries=None, proxy_url=None):
+    """Build debug-only bootstrap JS injected before document scripts (never used in release mode)."""
+    parts = ["(function () {", "  'use strict';"]
+    if seed_entries:
+        parts.append("  window.__xcSeedFiles = " + json.dumps(seed_entries, separators=(",", ":")) + ";")
+    if proxy_url:
+        parts.append("  window.__xcHttpProxy = " + json.dumps(str(proxy_url)) + ";")
+    parts.append("})();")
+    return "\n".join(parts) + "\n"
 
 
 def validate_zip_member_name(name):
@@ -214,7 +492,8 @@ def find_default_wgt(dist_dir):
 
 
 class _WidgetRequestHandler(http.server.SimpleHTTPRequestHandler):
-    def __init__(self, *args, directory=None, **kwargs):
+    def __init__(self, *args, directory=None, proxy_state=None, **kwargs):
+        self._proxy_state = proxy_state
         super().__init__(*args, directory=directory, **kwargs)
 
     def end_headers(self):
@@ -223,6 +502,63 @@ class _WidgetRequestHandler(http.server.SimpleHTTPRequestHandler):
         self.send_header("Cross-Origin-Resource-Policy", "same-origin")
         self.send_header("Cache-Control", "no-store")
         super().end_headers()
+
+    def _send_json_error(self, http_status, message):
+        payload = json.dumps({"error": str(message)}).encode("utf-8")
+        self.send_response(http_status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_POST(self):
+        path = urllib.parse.urlsplit(self.path).path
+        if path != "/__xc_proxy" or self._proxy_state is None:
+            self._send_json_error(404, "not found")
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._send_json_error(400, "invalid content length")
+            return
+        if length < 0 or length > MAX_PROXY_REQUEST_BYTES:
+            self._send_json_error(413, "proxy request too large")
+            return
+        raw_body = self.rfile.read(length) if length > 0 else b"{}"
+        try:
+            req = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            self._send_json_error(400, "invalid proxy JSON")
+            return
+        if not isinstance(req, dict):
+            self._send_json_error(400, "invalid proxy request")
+            return
+        method = req.get("method", "GET")
+        url = req.get("url", "")
+        headers = req.get("headers") or {}
+        body_b64 = req.get("body_b64") or ""
+        try:
+            body_bytes = base64.b64decode(body_b64, validate=True) if body_b64 else b""
+        except (ValueError, TypeError):
+            self._send_json_error(400, "invalid body_b64")
+            return
+        self._proxy_state.inc_requests()
+        try:
+            upstream_status, resp_bytes = forward_proxy_request(method, url, headers, body_bytes)
+        except ValueError as exc:
+            self._proxy_state.inc_blocked()
+            self._send_json_error(403, str(exc))
+            return
+        except RuntimeError as exc:
+            self._send_json_error(502, str(exc))
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("X-XC-Status", str(upstream_status))
+        self.send_header("Content-Length", str(len(resp_bytes)))
+        self.end_headers()
+        if resp_bytes:
+            self.wfile.write(resp_bytes)
 
     def guess_type(self, path):
         suffix = Path(path.split("?", 1)[0].split("#", 1)[0]).suffix.lower()
@@ -234,12 +570,33 @@ class _WidgetRequestHandler(http.server.SimpleHTTPRequestHandler):
         return
 
 
+class _ProxyState:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self.requests = 0
+        self.blocked = 0
+
+    def inc_requests(self):
+        with self._lock:
+            self.requests += 1
+
+    def inc_blocked(self):
+        with self._lock:
+            self.blocked += 1
+
+    def snapshot(self):
+        with self._lock:
+            return {"requests": self.requests, "blocked": self.blocked}
+
+
 class WidgetServer:
     """Local 127.0.0.1 HTTP server with strict COOP/COEP headers for WASM pthreads."""
 
-    def __init__(self, directory, port=0):
+    def __init__(self, directory, port=0, live_auth=False):
         self.directory = str(Path(directory).resolve())
         self.requested_port = port
+        self.live_auth = bool(live_auth)
+        self.proxy_state = _ProxyState() if self.live_auth else None
         self._server = None
         self._thread = None
         self.port = None
@@ -248,11 +605,16 @@ class WidgetServer:
     def base_url(self):
         return f"http://127.0.0.1:{self.port}"
 
+    @property
+    def proxy_url(self):
+        return "/__xc_proxy" if self.live_auth else None
+
     def start(self):
         directory = self.directory
+        proxy_state = self.proxy_state
 
         def handler(*args, **kwargs):
-            return _WidgetRequestHandler(*args, directory=directory, **kwargs)
+            return _WidgetRequestHandler(*args, directory=directory, proxy_state=proxy_state, **kwargs)
 
         self._server = http.server.ThreadingHTTPServer(("127.0.0.1", self.requested_port), handler)
         self.port = self._server.server_address[1]
@@ -875,7 +1237,108 @@ def _is_wasm_abort(text):
     return any(marker in text for marker in WASM_ABORT_MARKERS)
 
 
-def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, save_screenshots):
+def _is_tizentvwasm_error(text):
+    return "tizentvwasm" in text and ("ReferenceError" in text or "not defined" in text or "TypeError" in text)
+
+
+def _has_modal(state):
+    modal = state.get("modal") if isinstance(state, dict) else None
+    return bool(modal) and modal != "none"
+
+
+def _press_key(cdp, key_code, timeout=10.0, settle=0.4):
+    cdp.evaluate(
+        f"window.__xcDiag.key({int(key_code)}, true); window.__xcDiag.key({int(key_code)}, false);",
+        timeout=timeout,
+    )
+    cdp.pump_events(settle)
+
+
+def _get_diag_state(cdp, timeout=10.0):
+    val, exc = cdp.evaluate("window.__xcDiag.state()", timeout=timeout)
+    if exc is None and isinstance(val, dict):
+        return val
+    return {}
+
+
+def _navigate_header_and_open(cdp, target_nav_id, target_screen, deadline, remaining_timeout):
+    """Focus the top header bar and select target_nav_id using Tizen remote keys."""
+    order = ["nav:guide", "nav:home", "nav:consoles", "nav:library", "nav:controllers", "nav:profile"]
+    for _ in range(20):
+        st = _get_diag_state(cdp, timeout=remaining_timeout())
+        if st.get("screen") == target_screen and not _has_modal(st):
+            return st
+        focus = st.get("focus") or {}
+        fid = focus.get("id", "")
+        if _has_modal(st):
+            _press_key(cdp, 10009, timeout=remaining_timeout(), settle=0.45)
+        elif fid == target_nav_id:
+            _press_key(cdp, 13, timeout=remaining_timeout(), settle=0.7)
+            st2 = _get_diag_state(cdp, timeout=remaining_timeout())
+            if st2.get("screen") == target_screen:
+                return st2
+        elif fid in order and target_nav_id in order:
+            cur_i = order.index(fid)
+            tgt_i = order.index(target_nav_id)
+            key = 39 if tgt_i > cur_i else 37
+            _press_key(cdp, key, timeout=remaining_timeout(), settle=0.35)
+        else:
+            _press_key(cdp, 38, timeout=remaining_timeout(), settle=0.45)
+        if time.monotonic() >= deadline:
+            break
+    return _get_diag_state(cdp, timeout=remaining_timeout())
+
+
+def _open_screen_via_guide(cdp, target_focus_id, target_screen, deadline, remaining_timeout):
+    """Open Guide overlay with Info key (457) and activate target_focus_id using real remote keys."""
+    for _ in range(24):
+        st = _get_diag_state(cdp, timeout=remaining_timeout())
+        if st.get("screen") == target_screen and not _has_modal(st):
+            return st
+        if st.get("modal") != "guide":
+            _press_key(cdp, 457, timeout=remaining_timeout(), settle=0.55)
+            continue
+        focus_id = (st.get("focus") or {}).get("id", "")
+        if focus_id == target_focus_id:
+            _press_key(cdp, 13, timeout=remaining_timeout(), settle=0.75)
+        else:
+            _press_key(cdp, 40, timeout=remaining_timeout(), settle=0.35)
+        if time.monotonic() >= deadline:
+            break
+    return _get_diag_state(cdp, timeout=remaining_timeout())
+
+
+def _count_actions_by_kind(state, kind):
+    actions = state.get("actions") if isinstance(state, dict) else None
+    if not isinstance(actions, list):
+        return 0
+    return sum(1 for a in actions if isinstance(a, dict) and a.get("kind") == kind)
+
+
+def _sanitize_state_for_summary(state):
+    """Return a PII-free subset of diag state (no labels, names, gamertags, emails, or IPs)."""
+    if not isinstance(state, dict):
+        return None
+    update = state.get("update") if isinstance(state.get("update"), dict) else {}
+    return {
+        "screen": state.get("screen"),
+        "modal": state.get("modal"),
+        "idle": state.get("idle"),
+        "busy": state.get("busy"),
+        "loading": state.get("loading"),
+        "has_error": state.get("has_error"),
+        "modern_tv": state.get("modern_tv"),
+        "cloudgame_capable": state.get("cloudgame_capable"),
+        "tizen_release": state.get("tizen_release"),
+        "search_results": state.get("search_results"),
+        "current_version": update.get("current_version"),
+        "titles_visible": _count_actions_by_kind(state, "title"),
+        "consoles_visible": _count_actions_by_kind(state, "console"),
+    }
+
+
+def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, save_screenshots,
+                    seed_entries=None, proxy_url=None, tour=False):
     """Run one headless Chromium verification case (version x debug/release)."""
     started = time.monotonic()
     deadline = started + timeout
@@ -885,12 +1348,14 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
     console_lines = []
     exceptions = []
     wasm_aborts = []
+    tizentvwasm_errors = []
     errors = []
     state = None
     pixel_stats = None
     canvas_pixel_stats = None
     screenshot_path = None
     canvas_screenshot_path = None
+    tour_info = None
     proc = None
     cdp = None
 
@@ -909,14 +1374,17 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
         level, text = _extract_console_text(event)
         if level is None:
             return
-        console_lines.append(f"[{tizen_version}/{mode}] {level}: {text}")
+        if not tour:
+            console_lines.append(f"[{tizen_version}/{mode}] {level}: {text}")
+        if _is_tizentvwasm_error(text):
+            tizentvwasm_errors.append(text[:200])
         if level == "exception":
-            exceptions.append(text)
+            exceptions.append(text if not tour else text[:200])
             if _is_wasm_abort(text):
-                wasm_aborts.append(text)
+                wasm_aborts.append(text if not tour else text[:200])
             return
         if _is_wasm_abort(text):
-            wasm_aborts.append(text)
+            wasm_aborts.append(text if not tour else text[:200])
 
     try:
         cmd = [
@@ -957,6 +1425,13 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
         )
         cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": build_tizen_shim_js(tizen_version)},
                  timeout=remaining_timeout())
+        # Strictly debug-only: release mode never receives __xcSeedFiles or __xcHttpProxy.
+        if mode == "debug" and (seed_entries or proxy_url):
+            cdp.send(
+                "Page.addScriptToEvaluateOnNewDocument",
+                {"source": build_debug_bootstrap_js(seed_entries=seed_entries, proxy_url=proxy_url)},
+                timeout=remaining_timeout(),
+            )
         cdp.send("Page.navigate", {"url": target_url}, timeout=remaining_timeout())
 
         if mode == "debug":
@@ -1088,6 +1563,105 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
                 )
                 if isinstance(post_state, dict):
                     state = post_state
+
+                if tour:
+                    tour_screens = {}
+                    home_wait_end = min(deadline, time.monotonic() + max(20.0, timeout * 0.6))
+                    home_state = {}
+                    while time.monotonic() < home_wait_end:
+                        cdp.pump_events(remaining_timeout(0.5))
+                        cur = _get_diag_state(cdp, timeout=remaining_timeout())
+                        if (cur.get("screen") == "home"
+                                and not cur.get("loading")
+                                and (_count_actions_by_kind(cur, "title") > 0
+                                     or _count_actions_by_kind(cur, "console") > 0)):
+                            home_state = cur
+                            break
+                        if cur.get("screen") == "home":
+                            home_state = cur
+                    home_ready = (
+                        home_state.get("screen") == "home"
+                        and (_count_actions_by_kind(home_state, "title") > 0
+                             or _count_actions_by_kind(home_state, "console") > 0)
+                    )
+                    record_check(
+                        "tour_home_loaded",
+                        home_ready,
+                        f"screen={home_state.get('screen')} titles={_count_actions_by_kind(home_state, 'title')} "
+                        f"consoles={_count_actions_by_kind(home_state, 'console')}",
+                    )
+                    # Let cover/hero artwork settle before capturing Home.
+                    cdp.pump_events(remaining_timeout(2.5))
+                    home_state = _get_diag_state(cdp, timeout=remaining_timeout())
+                    home_png = cdp.capture_screenshot(timeout=remaining_timeout(20.0))
+                    home_stats = analyze_png(home_png)
+                    if save_screenshots:
+                        p = Path(out_dir) / "home.png"
+                        p.write_bytes(home_png)
+                    tour_screens["home"] = {
+                        "screen": home_state.get("screen"),
+                        "titles_visible": _count_actions_by_kind(home_state, "title"),
+                        "consoles_visible": _count_actions_by_kind(home_state, "console"),
+                        "pixel_stats": home_stats,
+                        "screenshot": str(Path(out_dir) / "home.png") if save_screenshots else None,
+                    }
+
+                    cdp.pump_events(remaining_timeout(1.0))
+                    lib_state = _navigate_header_and_open(cdp, "nav:library", "library", deadline, remaining_timeout)
+                    cdp.pump_events(remaining_timeout(2.5))
+                    lib_state = _get_diag_state(cdp, timeout=remaining_timeout())
+                    lib_png = cdp.capture_screenshot(timeout=remaining_timeout(20.0))
+                    lib_stats = analyze_png(lib_png)
+                    if save_screenshots:
+                        (Path(out_dir) / "library.png").write_bytes(lib_png)
+                    tour_screens["library"] = {
+                        "screen": lib_state.get("screen"),
+                        "search_results": lib_state.get("search_results", 0),
+                        "titles_visible": _count_actions_by_kind(lib_state, "title"),
+                        "pixel_stats": lib_stats,
+                        "screenshot": str(Path(out_dir) / "library.png") if save_screenshots else None,
+                    }
+                    record_check("tour_library_screen", lib_state.get("screen") == "library",
+                                 f"screen={lib_state.get('screen')} total={lib_state.get('search_results')}")
+
+                    con_state = _open_screen_via_guide(cdp, "guide:consoles", "consoles", deadline, remaining_timeout)
+                    cdp.pump_events(remaining_timeout(1.0))
+                    con_state = _get_diag_state(cdp, timeout=remaining_timeout())
+                    con_png = cdp.capture_screenshot(timeout=remaining_timeout(20.0))
+                    con_stats = analyze_png(con_png)
+                    if save_screenshots:
+                        (Path(out_dir) / "consoles.png").write_bytes(con_png)
+                    tour_screens["consoles"] = {
+                        "screen": con_state.get("screen"),
+                        "consoles_visible": _count_actions_by_kind(con_state, "console"),
+                        "pixel_stats": con_stats,
+                        "screenshot": str(Path(out_dir) / "consoles.png") if save_screenshots else None,
+                    }
+                    record_check("tour_consoles_screen", con_state.get("screen") == "consoles",
+                                 f"screen={con_state.get('screen')} consoles={_count_actions_by_kind(con_state, 'console')}")
+
+                    set_state = _open_screen_via_guide(cdp, "guide:settings", "settings", deadline, remaining_timeout)
+                    cdp.pump_events(remaining_timeout(0.8))
+                    set_state = _get_diag_state(cdp, timeout=remaining_timeout())
+                    set_png = cdp.capture_screenshot(timeout=remaining_timeout(20.0))
+                    set_stats = analyze_png(set_png)
+                    if save_screenshots:
+                        (Path(out_dir) / "settings.png").write_bytes(set_png)
+                    tour_screens["settings"] = {
+                        "screen": set_state.get("screen"),
+                        "pixel_stats": set_stats,
+                        "screenshot": str(Path(out_dir) / "settings.png") if save_screenshots else None,
+                    }
+                    record_check("tour_settings_screen", set_state.get("screen") == "settings",
+                                 f"screen={set_state.get('screen')}")
+                    tour_info = {
+                        "screens": tour_screens,
+                        "home_titles_visible": tour_screens["home"]["titles_visible"],
+                        "home_consoles_visible": tour_screens["home"]["consoles_visible"],
+                        "library_titles_total": tour_screens["library"]["search_results"],
+                        "consoles_visible": tour_screens["consoles"]["consoles_visible"],
+                    }
+                    state = home_state
         else:
             # Release mode: verify debug hooks and state export are completely gated off.
             ready = False
@@ -1108,6 +1682,8 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
                 "(function(){"
                 "var debugRequested = window.__xcDebugRequested;"
                 "var hasDiag = typeof window.__xcDiag !== 'undefined';"
+                "var hasSeed = typeof window.__xcSeedFiles !== 'undefined';"
+                "var hasProxy = typeof window.__xcHttpProxy !== 'undefined';"
                 "var stateBefore = typeof window.__xcDiagState;"
                 "var exported = Boolean(window.Module && typeof window.Module._xc_tizen_debug_state === 'function');"
                 "if (exported) { window.Module._xc_tizen_debug_state(); }"
@@ -1116,6 +1692,8 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
                 "return {"
                 "debugRequested: debugRequested,"
                 "hasDiag: hasDiag,"
+                "hasSeed: hasSeed,"
+                "hasProxy: hasProxy,"
                 "stateBefore: stateBefore,"
                 "stateAfter: stateAfter,"
                 "exported: exported,"
@@ -1134,8 +1712,8 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
             )
             record_check(
                 "release_diag_undefined",
-                gate_exc is None and g.get("hasDiag") is False,
-                f"hasDiag={g.get('hasDiag')!r}",
+                gate_exc is None and g.get("hasDiag") is False and g.get("hasSeed") is False and g.get("hasProxy") is False,
+                f"hasDiag={g.get('hasDiag')!r} hasSeed={g.get('hasSeed')!r} hasProxy={g.get('hasProxy')!r}",
             )
             record_check(
                 "release_debug_state_gated",
@@ -1165,9 +1743,11 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
             cdp.pump_events(min(0.3, rem))
         record_check("zero_js_exceptions", not exceptions, f"count={len(exceptions)}")
         record_check("zero_wasm_aborts", not wasm_aborts, f"count={len(wasm_aborts)}")
+        record_check("zero_tizentvwasm_errors", not tizentvwasm_errors, f"count={len(tizentvwasm_errors)}")
     except Exception as exc:
         errors.append(f"runner_error: {exc}")
-        console_lines.append(f"[{tizen_version}/{mode}] runner_error: {exc}")
+        if not tour:
+            console_lines.append(f"[{tizen_version}/{mode}] runner_error: {exc}")
     finally:
         if cdp is not None:
             cdp.close()
@@ -1188,13 +1768,17 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
         "ok": ok,
         "elapsed_sec": round(time.monotonic() - started, 3),
         "checks": checks,
-        "state": state,
+        "state": _sanitize_state_for_summary(state) if tour else state,
+        "tour": tour_info,
         "pixel_stats": pixel_stats,
         "canvas_pixel_stats": canvas_pixel_stats,
         "screenshot": screenshot_path,
         "canvas_screenshot": canvas_screenshot_path,
-        "exceptions": exceptions,
-        "wasm_aborts": wasm_aborts,
+        "exceptions": exceptions if not tour else [],
+        "exceptions_count": len(exceptions),
+        "wasm_aborts": wasm_aborts if not tour else [],
+        "wasm_aborts_count": len(wasm_aborts),
+        "tizentvwasm_errors_count": len(tizentvwasm_errors),
         "errors": errors,
         "console_lines": console_lines,
     }
@@ -1216,6 +1800,9 @@ def build_parser():
     parser.add_argument("--dry-run", action="store_true", help="Validate and print execution plan without Chromium")
     parser.add_argument("--timeout", type=float, default=60.0, help="Per-case timeout in seconds (default: 60)")
     parser.add_argument("--chromium", help="Explicit Chromium executable path")
+    parser.add_argument("--seed-conf", help="Debug-only directory with conf files (tokens.json, settings.json, cache/*)")
+    parser.add_argument("--live-auth", action="store_true", help="Enable allowlisted local HTTPS proxy in debug mode")
+    parser.add_argument("--tour", action="store_true", help="Capture Home, Library, Consoles, Settings tour in debug mode")
     return parser
 
 
@@ -1224,6 +1811,14 @@ def main(argv=None):
     if args.timeout <= 0:
         print("e2e_tizen: --timeout must be positive", file=sys.stderr)
         return 2
+
+    seed_entries = None
+    if args.seed_conf:
+        try:
+            seed_entries = load_seed_conf(args.seed_conf)
+        except (OSError, ValueError) as exc:
+            print(f"e2e_tizen: invalid --seed-conf: {exc}", file=sys.stderr)
+            return 2
 
     native_app = Path(__file__).resolve().parent.parent
     repo_root = native_app.parent
@@ -1257,6 +1852,9 @@ def main(argv=None):
             "versions": versions,
             "modes": modes,
             "save_screenshots": save_screenshots,
+            "live_auth": bool(args.live_auth),
+            "seed_conf_count": len(seed_entries) if seed_entries else 0,
+            "tour": bool(args.tour),
             "timeout": args.timeout,
             "out_dir": str(out_dir),
         }
@@ -1269,6 +1867,7 @@ def main(argv=None):
     run_started = time.monotonic()
     runs = []
     all_console = []
+    proxy_stats = None
     prev_sigterm = signal.getsignal(signal.SIGTERM)
 
     def _handle_sigterm(signum, frame):
@@ -1277,7 +1876,7 @@ def main(argv=None):
     signal.signal(signal.SIGTERM, _handle_sigterm)
     try:
         extract_wgt(wgt_path, extract_dir)
-        with WidgetServer(extract_dir) as server:
+        with WidgetServer(extract_dir, live_auth=bool(args.live_auth)) as server:
             for ver in versions:
                 for mode in modes:
                     print(f"== tizen {ver} ({mode})", flush=True)
@@ -1289,6 +1888,9 @@ def main(argv=None):
                         timeout=args.timeout,
                         out_dir=out_dir,
                         save_screenshots=save_screenshots,
+                        seed_entries=seed_entries if mode == "debug" else None,
+                        proxy_url=server.proxy_url if mode == "debug" else None,
+                        tour=bool(args.tour) and mode == "debug",
                     )
                     all_console.extend(result.pop("console_lines"))
                     runs.append(result)
@@ -1300,6 +1902,8 @@ def main(argv=None):
                     for err in result["errors"]:
                         if err.startswith("runner_error:"):
                             print(f"   - {err}", flush=True)
+            if server.proxy_state is not None:
+                proxy_stats = server.proxy_state.snapshot()
     finally:
         signal.signal(signal.SIGTERM, prev_sigterm)
         shutil.rmtree(extract_dir, ignore_errors=True)
@@ -1312,11 +1916,15 @@ def main(argv=None):
         "versions": versions,
         "modes": modes,
         "save_screenshots": save_screenshots,
+        "live_auth": bool(args.live_auth),
+        "tour": bool(args.tour),
+        "proxy": proxy_stats,
         "out_dir": str(out_dir),
         "runs": runs,
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    (out_dir / "console.log").write_text("\n".join(all_console) + "\n", encoding="utf-8")
+    if not args.tour:
+        (out_dir / "console.log").write_text("\n".join(all_console) + "\n", encoding="utf-8")
     print(f"artifacts: {out_dir}")
     print(f"Tizen E2E result: {'PASS' if overall_ok else 'FAIL'} ({len(runs)} run(s), {summary['elapsed_sec']:.2f}s)")
     return 0 if overall_ok else 1

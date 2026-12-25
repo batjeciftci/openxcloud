@@ -5,6 +5,7 @@
 #include <cstdio>
 
 #include "tizen/adapters/emss_media_sink_policy.hpp"
+#include "tizen/adapters/tizen_http_policy.hpp"
 #include "tizen/adapters/tizen_input_map.hpp"
 #include "tizen/adapters/tizen_platform_info.hpp"
 
@@ -406,10 +407,86 @@ static void test_platform_info() {
     CHECK(!fallback.exclusive_gamepad_hint);
 }
 
+static void test_http_policy() {
+    // RFC 3986 encoding preserves unreserved characters and percent-encodes everything else uppercase.
+    CHECK_EQ(url_encode_rfc3986("AZaz09-._~"), std::string("AZaz09-._~"));
+    CHECK_EQ(url_encode_rfc3986("hello world+a/b=c&d"), std::string("hello%20world%2Ba%2Fb%3Dc%26d"));
+    CHECK_EQ(url_encode_rfc3986(std::string("\x00\x7f\xff", 3)), std::string("%00%7F%FF"));
+    CHECK_EQ(url_encode_rfc3986("urn:ietf:params:oauth:grant-type:device_code"),
+             std::string("urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code"));
+
+    std::map<std::string, std::string> fields = {
+        {"client_id", "abc-123"},
+        {"scope", "Xboxlive.signin offline_access"},
+    };
+    CHECK_EQ(encode_form_fields(fields),
+             std::string("client_id=abc-123&scope=Xboxlive.signin%20offline_access"));
+
+    // Forbidden headers are stripped case-insensitively; Xbox/API headers are preserved.
+    CHECK(is_browser_forbidden_header("User-Agent"));
+    CHECK(is_browser_forbidden_header("user-agent"));
+    CHECK(is_browser_forbidden_header("ORIGIN"));
+    CHECK(is_browser_forbidden_header("Referer"));
+    CHECK(is_browser_forbidden_header("Host"));
+    CHECK(is_browser_forbidden_header("connection"));
+    CHECK(is_browser_forbidden_header("Content-Length"));
+    CHECK(is_browser_forbidden_header("expect"));
+    CHECK(!is_browser_forbidden_header("Authorization"));
+    CHECK(!is_browser_forbidden_header("Content-Type"));
+    CHECK(!is_browser_forbidden_header("Accept"));
+    CHECK(!is_browser_forbidden_header("x-xbl-contract-version"));
+    CHECK(!is_browser_forbidden_header("x-gssv-client"));
+    CHECK(!is_browser_forbidden_header("Cache-Control"));
+    CHECK(!is_browser_forbidden_header("skillplatform"));
+    CHECK(!is_browser_forbidden_header("X-MS-Device-Info"));
+
+    std::map<std::string, std::string> raw = {
+        {"User-Agent", "Mozilla/5.0"},
+        {"Origin", "https://www.xbox.com"},
+        {"Referer", "https://www.xbox.com/"},
+        {"host", "xhome.gssv-play-prod.xboxlive.com"},
+        {"Connection", "close"},
+        {"Content-Length", "42"},
+        {"Expect", ""},
+        {"Authorization", "Bearer tok"},
+        {"Content-Type", "application/json"},
+        {"Accept", "application/json"},
+        {"x-xbl-contract-version", "2"},
+        {"x-gssv-client", "XboxComBrowser"},
+        {"Cache-Control", "no-store"},
+        {"skillplatform", "RemoteManagement"},
+        {"X-MS-Device-Info", "{}"},
+    };
+    const auto filtered = filter_browser_headers(raw);
+    CHECK_EQ(filtered.size(), size_t{8});
+    CHECK(filtered.count("User-Agent") == 0);
+    CHECK(filtered.count("Origin") == 0);
+    CHECK(filtered.count("Referer") == 0);
+    CHECK(filtered.count("host") == 0);
+    CHECK(filtered.count("Connection") == 0);
+    CHECK(filtered.count("Content-Length") == 0);
+    CHECK(filtered.count("Expect") == 0);
+    CHECK_EQ(filtered.at("Authorization"), std::string("Bearer tok"));
+    CHECK_EQ(filtered.at("Content-Type"), std::string("application/json"));
+    CHECK_EQ(filtered.at("Accept"), std::string("application/json"));
+    CHECK_EQ(filtered.at("x-xbl-contract-version"), std::string("2"));
+    CHECK_EQ(filtered.at("x-gssv-client"), std::string("XboxComBrowser"));
+    CHECK_EQ(filtered.at("Cache-Control"), std::string("no-store"));
+    CHECK_EQ(filtered.at("skillplatform"), std::string("RemoteManagement"));
+    CHECK_EQ(filtered.at("X-MS-Device-Info"), std::string("{}"));
+
+    // 4 MiB response body cap.
+    CHECK_EQ(kMaxHttpResponseBytes, size_t{4u * 1024u * 1024u});
+    CHECK(response_size_allowed(0));
+    CHECK(response_size_allowed(kMaxHttpResponseBytes));
+    CHECK(!response_size_allowed(kMaxHttpResponseBytes + 1));
+}
+
 int main() {
     test_emss_policy();
     test_input_map();
     test_platform_info();
+    test_http_policy();
     printf("tizen: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

@@ -385,6 +385,218 @@ esac
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=3)
+
+        # 9. Proxy domain allowlist and SSRF rejection.
+        def fake_public_dns(host, port, type=0):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("20.33.128.1", port))]
+
+        def fake_loopback_dns(host, port, type=0):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))]
+
+        def fake_metadata_dns(host, port, type=0):
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("169.254.169.254", port))]
+
+        allowed_urls = [
+            "https://login.microsoftonline.com/consumers/oauth2/v2.0/token",
+            "https://login.live.com/oauth20_token.srf",
+            "https://user.auth.xboxlive.com/user/authenticate",
+            "https://xsts.auth.xboxlive.com/xsts/authorize",
+            "https://profile.xboxlive.com/users/me/profile/settings",
+            "https://www.xbox.com/",
+            "https://displaycatalog.mp.microsoft.com/v7.0/products",
+            "https://uks.core.gssv-play-prod.xboxlive.com/v2/sessions/cloud/play",
+            "https://foo.xboxservices.com/api",
+            "https://aadcdn.msftauth.net/app.js",
+            "https://edge.akamaized.net/img.jpg",
+            "https://store-images.s-microsoft.com/image/apps.jpg",
+            "https://images-eds-ssl.xboxlive.com/image",
+            "https://github.com/batjeciftci/openxcloud",
+            "https://raw.githubusercontent.com/batjeciftci/openxcloud/main/VERSION",
+            "https://objects.githubusercontent.com/github-production-release-asset",
+        ]
+        for url in allowed_urls:
+            parsed, host, port, addrs = e2e_tizen.validate_proxy_url(url, resolve_fn=fake_public_dns)
+            check(port == 443 and addrs == ["20.33.128.1"], f"expected allowed URL {url}: {host} {port} {addrs}")
+
+        blocked_cases = [
+            ("http://login.microsoftonline.com/", fake_public_dns),
+            ("https://127.0.0.1/secret", fake_public_dns),
+            ("https://169.254.169.254/latest/meta-data/", fake_public_dns),
+            ("https://10.0.0.1/internal", fake_public_dns),
+            ("https://192.168.1.1/router", fake_public_dns),
+            ("https://[::1]/secret", fake_public_dns),
+            ("https://localhost/admin", fake_public_dns),
+            ("https://evil.example.com/steal", fake_public_dns),
+            ("https://notxboxlive.com/steal", fake_public_dns),
+            ("https://login.microsoftonline.com.evil.com/", fake_public_dns),
+            ("https://login.microsoftonline.com:8443/", fake_public_dns),
+            ("https://user@login.microsoftonline.com/", fake_public_dns),
+            ("https://login.microsoftonline.com/", fake_loopback_dns),
+            ("https://login.microsoftonline.com/", fake_metadata_dns),
+        ]
+        for url, resolver in blocked_cases:
+            try:
+                e2e_tizen.validate_proxy_url(url, resolve_fn=resolver)
+                check(False, f"expected SSRF/allowlist block for {url}")
+            except ValueError:
+                pass
+
+        # Live proxy disabled by default on WidgetServer.
+        with e2e_tizen.WidgetServer(extract_dir, live_auth=False) as server:
+            req = urllib.request.Request(
+                f"{server.base_url}/__xc_proxy",
+                data=b'{"method":"GET","url":"https://github.com/"}',
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                urllib.request.urlopen(req, timeout=5)
+                check(False, "expected 404 when live_auth=False")
+            except urllib.error.HTTPError as exc:
+                check(exc.code == 404, f"expected 404 on disabled proxy, got {exc.code}")
+
+        # Live proxy rejects blocked host with 403 and preserves CORP header.
+        with e2e_tizen.WidgetServer(extract_dir, live_auth=True) as server:
+            req = urllib.request.Request(
+                f"{server.base_url}/__xc_proxy",
+                data=b'{"method":"GET","url":"http://169.254.169.254/latest/meta-data/"}',
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            try:
+                urllib.request.urlopen(req, timeout=5)
+                check(False, "expected 403 for SSRF target on live proxy")
+            except urllib.error.HTTPError as exc:
+                check(exc.code == 403, f"expected 403 on SSRF target, got {exc.code}")
+                check(exc.headers.get("Cross-Origin-Resource-Policy") == "same-origin",
+                      "proxy error response missing CORP header")
+
+        # 10. --seed-conf validation (allowlist, JSON validity, symlink rejection).
+        seed_dir = tmpdir / "seed"
+        (seed_dir / "cache").mkdir(parents=True)
+        (seed_dir / "tokens.json").write_text('{"refresh_token":"dummy"}', encoding="utf-8")
+        (seed_dir / "settings.json").write_text('{"region":"us"}', encoding="utf-8")
+        (seed_dir / "cache" / "startup.json").write_text('{"version":1}', encoding="utf-8")
+        (seed_dir / "cache" / "startup-avatar.bin").write_bytes(b"\x89PNG\r\n")
+        (seed_dir / "ignored.txt").write_text("should not be loaded", encoding="utf-8")
+        entries = e2e_tizen.load_seed_conf(seed_dir)
+        entry_paths = [e["path"] for e in entries]
+        check(entry_paths == [
+            "tokens.json",
+            "settings.json",
+            "cache/startup.json",
+            "cache/startup-avatar.bin",
+        ], f"unexpected seed entry paths: {entry_paths}")
+
+        bad_json_dir = tmpdir / "seed-bad-json"
+        bad_json_dir.mkdir()
+        (bad_json_dir / "tokens.json").write_text("{not-json", encoding="utf-8")
+        try:
+            e2e_tizen.load_seed_conf(bad_json_dir)
+            check(False, "expected ValueError for invalid JSON in tokens.json")
+        except ValueError as exc:
+            check("invalid JSON" in str(exc), f"unexpected bad JSON error: {exc}")
+
+        sym_dir = tmpdir / "seed-sym"
+        sym_dir.mkdir()
+        secret_file = tmpdir / "outside.json"
+        secret_file.write_text('{"a":1}', encoding="utf-8")
+        (sym_dir / "tokens.json").symlink_to(secret_file)
+        try:
+            e2e_tizen.load_seed_conf(sym_dir)
+            check(False, "expected ValueError for symlinked seed file")
+        except ValueError as exc:
+            check("symlink" in str(exc), f"unexpected symlink error: {exc}")
+
+        # 11. Release-mode gating of __xcSeedFiles and __xcHttpProxy in main_tizen.cpp & platform.js.
+        main_cpp = (NATIVE_APP / "tizen" / "main_tizen.cpp").read_text(encoding="utf-8")
+        check("window.__xcDebugRequested !== true" in main_cpp,
+              "main_tizen.cpp must strictly gate __xcSeedFiles on __xcDebugRequested === true")
+        check("window.__xcDebugRequested === true" in main_cpp and "__xcHttpProxy" in main_cpp,
+              "main_tizen.cpp must strictly gate __xcHttpProxy on __xcDebugRequested === true")
+        platform_js = (NATIVE_APP / "tizen" / "app" / "platform.js").read_text(encoding="utf-8")
+        check("window.__xcDebugRequested === true" in platform_js and "__xcHttpProxy" in platform_js,
+              "platform.js must strictly gate __xcHttpProxy on __xcDebugRequested === true")
+        if node:
+            # Verify platform.js ignores __xcHttpProxy and filters forbidden headers when xc_debug=1 is absent.
+            js_probe = (
+                "const calls = [];\n"
+                "global.location = { search: '' };\n"
+                "global.document = { getElementById: () => null };\n"
+                "global.window = { __xcHttpProxy: '/__xc_proxy' };\n"
+                "global.fetch = (url, init) => {\n"
+                "  calls.push({ url, init });\n"
+                "  return Promise.resolve({\n"
+                "    status: 200,\n"
+                "    headers: { get: () => null },\n"
+                "    arrayBuffer: () => Promise.resolve(new Uint8Array([1, 2, 3]).buffer)\n"
+                "  });\n"
+                "};\n"
+                + platform_js
+                + "\n"
+                "const hdrs = JSON.stringify({\n"
+                "  'User-Agent': 'CustomUA',\n"
+                "  'Origin': 'https://www.xbox.com',\n"
+                "  'Referer': 'https://www.xbox.com/',\n"
+                "  'Host': 'example.com',\n"
+                "  'Connection': 'close',\n"
+                "  'Content-Length': '5',\n"
+                "  'Expect': '100-continue',\n"
+                "  'Authorization': 'Bearer ok',\n"
+                "  'x-xbl-contract-version': '2'\n"
+                "});\n"
+                "global.window.xcFetchBridge(1, 'GET', 'https://profile.xboxlive.com/test', hdrs, null, 5000,\n"
+                "  (status, bytes, err) => {\n"
+                "    if (status !== 200 || err || !bytes || bytes.length !== 3) process.exit(21);\n"
+                "    if (calls.length !== 1) process.exit(22);\n"
+                "    if (calls[0].url !== 'https://profile.xboxlive.com/test') process.exit(23);\n"
+                "    const h = calls[0].init.headers;\n"
+                "    if ('User-Agent' in h || 'Origin' in h || 'Referer' in h || 'Host' in h ||\n"
+                "        'Connection' in h || 'Content-Length' in h || 'Expect' in h) process.exit(24);\n"
+                "    if (h.Authorization !== 'Bearer ok' || h['x-xbl-contract-version'] !== '2') process.exit(25);\n"
+                "    if ('body' in calls[0].init) process.exit(26);\n"
+                "    console.log('FETCH_RELEASE_OK');\n"
+                "  });\n"
+            )
+            r = subprocess.run([node, "-e", js_probe], capture_output=True, text=True, timeout=10)
+            check(r.returncode == 0 and "FETCH_RELEASE_OK" in r.stdout,
+                  f"platform.js release gating check failed: rc={r.returncode} out={r.stdout} err={r.stderr}")
+
+            # Verify platform.js uses __xcHttpProxy with full unfiltered headers when xc_debug=1 is present.
+            js_debug_probe = (
+                "const calls = [];\n"
+                "global.location = { search: '?xc_debug=1' };\n"
+                "global.document = { getElementById: () => null };\n"
+                "global.window = { __xcHttpProxy: '/__xc_proxy' };\n"
+                "global.fetch = (url, init) => {\n"
+                "  calls.push({ url, init });\n"
+                "  return Promise.resolve({\n"
+                "    status: 200,\n"
+                "    headers: { get: (k) => (k === 'X-XC-Status' ? '201' : null) },\n"
+                "    arrayBuffer: () => Promise.resolve(new Uint8Array([9, 8]).buffer)\n"
+                "  });\n"
+                "};\n"
+                + platform_js
+                + "\n"
+                "const hdrs = JSON.stringify({\n"
+                "  'User-Agent': 'CustomUA',\n"
+                "  'Origin': 'https://www.xbox.com',\n"
+                "  'Authorization': 'Bearer ok'\n"
+                "});\n"
+                "global.window.xcFetchBridge(2, 'POST', 'https://xhome.gssv-play-prod.xboxlive.com/v2/login/user',\n"
+                "  hdrs, new Uint8Array([65, 66]), 5000,\n"
+                "  (status, bytes, err) => {\n"
+                "    if (status !== 201 || err || !bytes || bytes.length !== 2) process.exit(31);\n"
+                "    if (calls.length !== 1 || calls[0].url !== '/__xc_proxy') process.exit(32);\n"
+                "    const body = JSON.parse(calls[0].init.body);\n"
+                "    if (body.headers['User-Agent'] !== 'CustomUA' || body.headers.Origin !== 'https://www.xbox.com') process.exit(33);\n"
+                "    if (body.body_b64 !== 'QUI=') process.exit(34);\n"
+                "    console.log('FETCH_DEBUG_PROXY_OK');\n"
+                "  });\n"
+            )
+            r = subprocess.run([node, "-e", js_debug_probe], capture_output=True, text=True, timeout=10)
+            check(r.returncode == 0 and "FETCH_DEBUG_PROXY_OK" in r.stdout,
+                  f"platform.js debug proxy check failed: rc={r.returncode} out={r.stdout} err={r.stderr}")
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 

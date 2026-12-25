@@ -43,6 +43,10 @@
 #define XC_APP_VERSION "dev"
 #endif
 
+namespace xs::tizen {
+void set_http_debug_proxy_allowed(bool allowed);
+}  // namespace xs::tizen
+
 using namespace xs;
 using namespace xs::tizen;
 using namespace xs::tv::app_detail;
@@ -149,6 +153,7 @@ std::string build_diag_json(App &app, TizenPlatformPort &platform) {
     add_json_bool(out, "signin_code_ready", st.signin_code_ready, first);
     add_json_bool(out, "modern_tv", st.modern_tv, first);
     add_json_bool(out, "cloudgame_capable", st.cloudgame_capable, first);
+    add_json_num(out, "search_results", st.search_results, first);
     add_json_str(out, "tizen_release", platform.release(), first);
 
     if (!first) out << ',';
@@ -276,6 +281,61 @@ bool debug_mode_requested() {
     return access("/conf/debug", F_OK) == 0;
 }
 
+int seed_debug_conf_from_js() {
+    return EM_ASM_INT({
+        if (window.__xcDebugRequested !== true) return 0;
+        var entries = window.__xcSeedFiles;
+        if (!Array.isArray(entries)) return 0;
+        var maxFiles = 32;
+        var maxBytes = 4 * 1024 * 1024;
+        var written = 0;
+        try {
+            var count = Math.min(entries.length, maxFiles);
+            for (var i = 0; i < count; i++) {
+                var item = entries[i];
+                if (!item || typeof item.path !== "string" || typeof item.b64 !== "string") continue;
+                var rel = item.path;
+                if (!rel || rel.charAt(0) === "/" || rel.indexOf(String.fromCharCode(92)) >= 0 ||
+                    rel.indexOf(String.fromCharCode(0)) >= 0 || rel.indexOf(":") >= 0) {
+                    continue;
+                }
+                var parts = rel.split("/");
+                var ok = parts.length > 0;
+                for (var j = 0; j < parts.length; j++) {
+                    var seg = parts[j];
+                    if (!seg || seg === "." || seg === "..") {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (!ok) continue;
+                var bin = atob(item.b64);
+                if (bin.length > maxBytes) continue;
+                var bytes = new Uint8Array(bin.length);
+                for (var k = 0; k < bin.length; k++) {
+                    bytes[k] = bin.charCodeAt(k) & 0xFF;
+                }
+                var cur = "/conf";
+                for (var d = 0; d < parts.length - 1; d++) {
+                    cur += "/" + parts[d];
+                    if (!FS.analyzePath(cur).exists) {
+                        FS.mkdir(cur, 448);
+                    }
+                }
+                var target = cur + "/" + parts[parts.length - 1];
+                FS.writeFile(target, bytes);
+                try { FS.chmod(target, 384); } catch (chmodErr) {}
+                written++;
+            }
+        } catch (e) {
+            return -1;
+        } finally {
+            try { delete window.__xcSeedFiles; } catch (delErr) { window.__xcSeedFiles = undefined; }
+        }
+        return written;
+    });
+}
+
 void destroy_runtime(Runtime *rt) {
     if (!rt) return;
     if (rt->app) {
@@ -313,6 +373,22 @@ void destroy_runtime(Runtime *rt) {
 void initialize_runtime(Runtime *rt) {
     rt->diag_enabled = debug_mode_requested();
     ports::set_log_debug(rt->diag_enabled);
+
+    bool proxy_allowed = false;
+    if (rt->diag_enabled) {
+        const int seeded = seed_debug_conf_from_js();
+        if (seeded > 0) {
+            LOGI("main", "Seeded %d debug conf file(s)", seeded);
+        } else if (seeded < 0) {
+            LOGW("main", "Debug conf seeding failed");
+        }
+        proxy_allowed = EM_ASM_INT({
+            return (window.__xcDebugRequested === true &&
+                    typeof window.__xcHttpProxy === "string" &&
+                    window.__xcHttpProxy.length > 0) ? 1 : 0;
+        }) != 0;
+    }
+    set_http_debug_proxy_allowed(proxy_allowed);
 
     http::global_init();
     if (access(kCaBundlePath, R_OK) == 0) {
