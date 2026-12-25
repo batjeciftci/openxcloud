@@ -182,7 +182,7 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
 }
 
 void error(Ui &ui, const std::string &title, const std::string &message,
-           const std::vector<std::string> &log_lines, const char *ok_label) {
+           const std::vector<std::string> &log_lines, const char *ok_label, const char *alt_label, int focus) {
     const int W = ui.width(), CX = W / 2, M = kMargin;
     stage_bg(ui);
     brand_mark(ui, M, scaled(26), scaled(34));
@@ -199,13 +199,59 @@ void error(Ui &ui, const std::string &title, const std::string &message,
     const int msg_fs = scaled(22);
     const int after = draw_wrapped(ui, T(message.c_str()), CX, msg_y, msg_fs, scaled(1040), scaled(6), kTextMuted,
                                    Weight::Regular, Align::Center, logs ? 2 : 4);
+    int content_bottom = after;
     if (logs) {
         const int lw = std::min(scaled_even(1180), W - 2 * M);
-        log_panel(ui, log_lines, CX - lw / 2, after + scaled(40), lw, 7);
+        const int panel_y = after + scaled(40);
+        const int n = std::min<int>(static_cast<int>(log_lines.size()), 7);
+        const int lh = scaled(29);
+        log_panel(ui, log_lines, CX - lw / 2, panel_y, lw, 7);
+        content_bottom = panel_y + scaled(46) + n * lh + scaled(14);
     }
     const char *ok = ok_label && *ok_label ? ok_label : "Try again";
-    const Hint hints[] = {{"OK", ok}, {"BACK", "Back"}};
-    footer_hints(ui, hints, 2);
+    const char *alt = alt_label && *alt_label ? alt_label : nullptr;
+    if (!alt) {
+        const Hint hints[] = {{"OK", ok}, {"BACK", "Back"}};
+        footer_hints(ui, hints, 2);
+        return;
+    }
+    const int bw = kDialogButtonW, bh = kDialogButtonH;
+    const int by = content_bottom + scaled(40);
+    const int bx1 = CX - kDialogButtonGap / 2 - bw;
+    const int bx2 = CX + kDialogButtonGap / 2;
+    auto draw_button_label = [&](const char *label, int bx, Color color) {
+        const std::string text = T(label);
+        const int pad = scaled(20);
+        int fs = kTypeCard;
+        WrappedLines lines;
+        if (ui.measure(text, fs, Weight::Bold) <= bw - 2 * pad) {
+            lines = std::make_shared<const std::vector<std::string>>(1, text);
+        } else {
+            fs = kTypeSmall;
+            lines = wrap_lines(ui, text, fs, bw - 2 * pad, Weight::Bold);
+            if (lines->size() > 2 || wrap_height(ui, lines, fs, scaled(1), Weight::Bold) > bh - scaled(8)) {
+                fs = kTypeCaption;
+                lines = wrap_lines(ui, text, fs, bw - 2 * pad, Weight::Bold);
+            }
+        }
+        const int gap = scaled(1);
+        const int text_h = wrap_height(ui, lines, fs, gap, Weight::Bold);
+        draw_text_lines(ui, lines, bx + bw / 2, by + (bh - text_h) / 2, fs, gap, color, Weight::Bold,
+                        Align::Center);
+    };
+    const bool f_ok = focus == 0;
+    const bool hov_ok = ui.hover(hit::kErrorOk, bx1, by, bw, bh);
+    if (f_ok) ui.rounded(bx1, by, bw, bh, kRadiusMd, kAccent);
+    else ui.rounded(bx1, by, bw, bh, kRadiusMd, hov_ok ? kButtonHover : kButton);
+    draw_button_label(ok, bx1, f_ok ? kAccentInk : kText);
+    const bool f_alt = focus == 1;
+    const bool hov_alt = ui.hover(hit::kErrorAlt, bx2, by, bw, bh);
+    if (f_alt) ui.rounded(bx2, by, bw, bh, kRadiusMd, kText);
+    else ui.rounded(bx2, by, bw, bh, kRadiusMd, hov_alt ? kButtonHover : kButton);
+    draw_button_label(alt, bx2, f_alt ? Color{17, 18, 19} : kText);
+    const char *confirm = f_alt ? T(alt) : T(ok);
+    const Hint hints[] = {{"LEFT / RIGHT", "Select"}, {"OK", confirm}, {"BACK", "Back"}};
+    footer_hints(ui, hints, 3);
 }
 
 }  // namespace xs::screens

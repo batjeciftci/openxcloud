@@ -459,12 +459,24 @@ ports::DiagnosticState App::build_diagnostics_state() {
         add_action("action:cancel", i18n::tr("Cancel"), "action", false, false);
     } else if (screen_ == Screen::Error) {
         std::string ok = err_ok_label_.empty() ? "Try again" : err_ok_label_;
-        add_action("action:ok", i18n::tr(ok.c_str()), "action", true, true);
+        const bool has_alt = !err_alt_label_.empty();
+        const bool alt_focused = has_alt && err_focus_ == 1;
+        const std::string ok_label = i18n::tr(ok.c_str());
+        add_action("action:ok", ok_label, "action", !alt_focused, !alt_focused);
+        if (has_alt) {
+            const std::string alt_label = i18n::tr(err_alt_label_.c_str());
+            add_action("action:alt", alt_label, "action", alt_focused, alt_focused);
+            st.focus.kind = "action";
+            st.focus.id = alt_focused ? "action:alt" : "action:ok";
+            st.focus.label = alt_focused ? alt_label : ok_label;
+            st.focus.path = std::string("error/") + st.focus.id;
+        } else {
+            st.focus.kind = "action";
+            st.focus.id = "action:ok";
+            st.focus.label = ok_label;
+            st.focus.path = "error/action:ok";
+        }
         add_action("action:back", i18n::tr("Back"), "action", false, false);
-        st.focus.kind = "action";
-        st.focus.id = "action:ok";
-        st.focus.label = i18n::tr(ok.c_str());
-        st.focus.path = "error/action:ok";
     } else if (screen_ == Screen::SignIn) {
         st.signin_waiting = true;
         st.signin_code_ready = !signin_.code.empty();

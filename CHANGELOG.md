@@ -8,6 +8,13 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Fixed
+
+- Xbox sign-in no longer gets stuck on "Couldn't load your profile": accounts outside supported
+  Xbox Cloud Gaming regions now sign in with Remote Play only, failed sign-in no longer saves a
+  broken token file, startup errors explain the actual account or connection problem instead of
+  a generic message, and the error screen offers Sign out to recover a saved session.
+
 ## [0.4.1] - 2026-12-25
 
 ### Changed

@@ -247,6 +247,9 @@ void App::clear_account_state_locked() {
     startup_refresh_deferred_.store(false, std::memory_order_release);
     startup_refresh_started_ = {};
     startup_refresh_cached_picture_url_.clear();
+    err_alt_label_.clear();
+    err_focus_ = 0;
+    on_error_alt_ = nullptr;
     toasts_.clear();
     {
         std::lock_guard<std::mutex> pending_lock(startup_pending_mutex_);
@@ -268,11 +271,14 @@ void App::apply_pending_home_refresh() {
         consoles = std::move(startup_pending_.consoles);
         startup_pending_ = {};
     }
+    const char *notice = application::remote_play_only_notice(
+        sign_in_.cloud_available(), sign_in_.cloud_region_unavailable(), titles.empty());
     {
         std::lock_guard<std::mutex> lock(m_);
         publish_home_locked(p, titles, consoles, false, nullptr);
         startup_refreshing_ = false;
         toasts_.dismiss("home_refresh");
+        if (notice) toasts_.push("cloud_unavailable", i18n::tr(notice), clock_.monotonic_ms(), 10000);
     }
     wake_ui();
     LOGI("main", "Startup: warm refresh published (%zu titles, %zu consoles)", titles.size(), consoles.size());
@@ -474,7 +480,7 @@ void App::job_fetch_avatar(std::string picture_url, uint32_t background_epoch) {
 }
 
 void App::handle_startup_refresh_failure(application::StartupRefreshOutcome outcome, bool cached_home_visible,
-                                         uint32_t background_epoch) {
+                                         uint32_t background_epoch, const std::string &detail) {
     if (application::startup_refresh_action(outcome, cached_home_visible) ==
         application::StartupRefreshAction::ClearCacheAndSignIn) {
         auto write = admit_cache_write(background_epoch, true);
@@ -509,9 +515,10 @@ void App::handle_startup_refresh_failure(application::StartupRefreshOutcome outc
                 application::session_is_active(session_activity_locked()))
                 return;
             startup_refreshing_ = false;
-            toasts_.push("home_refresh",
-                         i18n::tr("Couldn't refresh Home. Showing saved data; retrying automatically."),
-                         clock_.monotonic_ms(), 8000);
+            const std::string message =
+                detail.empty() ? i18n::tr("Couldn't refresh Home. Showing saved data; retrying automatically.")
+                               : std::string(i18n::tr(detail.c_str()));
+            toasts_.push("home_refresh", message, clock_.monotonic_ms(), 8000);
             wake_ui();
         }
         return;
@@ -521,7 +528,8 @@ void App::handle_startup_refresh_failure(application::StartupRefreshOutcome outc
         if (startup_background_cancelled(background_epoch)) return;
         startup_refreshing_ = false;
     }
-    show_error("Couldn't refresh Home", "Check your connection and try again.", "Try again");
+    show_error("Couldn't refresh Home", detail.empty() ? "Check your connection and try again." : detail,
+               "Try again");
 }
 
 void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std::string cached_picture_url,
@@ -546,10 +554,14 @@ void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std
     if (cancelled()) return;
     if (!session) {
         const bool rejected = session.error().code == "rejected";
+        const std::string detail =
+            rejected || application::is_internal_error_key(session.error().message_key)
+                ? std::string()
+                : session.error().message_key;
         handle_startup_refresh_failure(
             rejected ? application::StartupRefreshOutcome::AuthRejected
                      : application::StartupRefreshOutcome::TransientError,
-            true, background_epoch);
+            true, background_epoch, detail);
         return;
     }
     PlayerProfile p;
@@ -594,6 +606,10 @@ void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std
             return startup_background_cancelled(background_epoch);
         });
         if (startup_background_cancelled(background_epoch)) return;
+        if (!sign_in_.cloud_available()) {
+            LOGI("main", "Cloud catalog refresh skipped; Cloud Gaming unavailable for this session");
+            return;
+        }
         try {
             auto loaded = catalog_.load_home(25);
             if (loaded) titles = std::move(*loaded);
@@ -620,10 +636,14 @@ void App::job_startup_refresh(std::chrono::steady_clock::time_point started, std
         pic_thread.join();
         const bool rejected = !sign_in_.has_session() ||
                               (profile_error && profile_error->code == "rejected");
+        const std::string detail = !rejected && profile_error &&
+                                           !application::is_internal_error_key(profile_error->message_key)
+                                       ? profile_error->message_key
+                                       : std::string();
         handle_startup_refresh_failure(
             rejected ? application::StartupRefreshOutcome::AuthRejected
                      : application::StartupRefreshOutcome::TransientError,
-            true, background_epoch);
+            true, background_epoch, detail);
         return;
     }
     if (!catalog_error.empty()) {
@@ -791,6 +811,8 @@ void App::job_home() {
             application::apply_preview_identity(cached_profile);
             application::apply_preview_identity(cached_consoles);
 #endif
+            const char *notice = application::remote_play_only_notice(
+                sign_in_.cloud_available(), sign_in_.cloud_region_unavailable(), cached_titles.empty());
             {
                 std::lock_guard<std::mutex> lock(m_);
                 if (job_cancelled()) throw Stream::Cancelled();
@@ -801,6 +823,7 @@ void App::job_home() {
                 startup_refresh_deferred_.store(false, std::memory_order_release);
                 startup_refresh_started_ = startup_started;
                 startup_refresh_cached_picture_url_ = cached_profile.picture_url;
+                if (notice) toasts_.push("cloud_unavailable", i18n::tr(notice), clock_.monotonic_ms(), 10000);
                 toasts_.push("home_refresh", i18n::tr("Refreshing Home..."), clock_.monotonic_ms(), 15000);
             }
             wake_ui();
@@ -868,7 +891,8 @@ void App::job_home() {
                 rejected_ = true;
                 return;
             }
-            throw std::runtime_error("Sign-in failed. Check the code and your connection, then try again.");
+            throw std::runtime_error(application::user_facing_error_message(
+                signed_in.error(), "Sign-in failed. Check the code and your connection, then try again."));
         }
         set_busy("Loading your profile", "");
     }
@@ -882,7 +906,9 @@ void App::job_home() {
                 rejected_ = true;
                 return;
             }
-            throw std::runtime_error("Couldn\xE2\x80\x99t load your profile. Check your connection and try again.");
+            const std::string fallback =
+                "Couldn\xE2\x80\x99t load your profile. Check your connection and try again.";
+            throw std::runtime_error(application::user_facing_error_message(session.error(), fallback));
         }
     }
     set_busy("Loading your profile", "Fetching consoles and cloud games");
@@ -905,6 +931,10 @@ void App::job_home() {
     std::thread cat_thread([this, &titles, &catalog_error, job_cancelled] {
         http::CancelScope thread_cancel(job_cancelled);
         if (job_cancelled()) return;
+        if (!sign_in_.cloud_available()) {
+            LOGI("main", "Cloud catalog skipped; Cloud Gaming unavailable for this session");
+            return;
+        }
         try {
             auto loaded = catalog_.load_home(25);
             if (loaded) titles = std::move(*loaded);
@@ -934,7 +964,9 @@ void App::job_home() {
                 rejected_ = true;
                 return;
             }
-            throw std::runtime_error("Couldn\xE2\x80\x99t load your profile. Check your connection and try again.");
+            const std::string fallback =
+                "Couldn\xE2\x80\x99t load your profile. Check your connection and try again.";
+            throw std::runtime_error(application::user_facing_error_message(*profile_error, fallback));
         }
     }
     set_failure_title("Couldn\xE2\x80\x99t load cloud games");
@@ -962,7 +994,13 @@ void App::job_home() {
             rejected_ = true;
             return;
         }
-        throw std::runtime_error(catalog_error);
+        if (application::startup_catalog_failure_degradable(!consoles.empty())) {
+            LOGW("main", "Cloud catalog unavailable; continuing with Remote Play consoles: %s",
+                 catalog_error.c_str());
+            titles.clear();
+        } else {
+            throw std::runtime_error(catalog_error);
+        }
     }
     for (size_t i = 0; i < titles.size() && i < 8; i++)
         LOGD("main", "Title: %s (%s)", titles[i].name.c_str(), titles[i].id.c_str());
@@ -972,10 +1010,13 @@ void App::job_home() {
     if (diagnostics_)
         diagnostics_->add_private_terms({p.gamertag, p.display_name, p.real_name});
 #endif
+    const char *notice = application::remote_play_only_notice(
+        sign_in_.cloud_available(), sign_in_.cloud_region_unavailable(), titles.empty());
     {
         std::lock_guard<std::mutex> lock(m_);
         if (job_cancelled()) throw Stream::Cancelled();
         publish_home_locked(p, titles, consoles, true, nullptr);
+        if (notice) toasts_.push("cloud_unavailable", i18n::tr(notice), clock_.monotonic_ms(), 10000);
     }
     wake_ui();
     if (!save_startup_cache(p, titles, consoles, job_epoch, false) && job_cancelled())

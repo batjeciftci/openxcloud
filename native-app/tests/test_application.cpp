@@ -482,6 +482,121 @@ private:
 
 }  // namespace
 
+static void test_auth_error_messages_and_remote_play_only() {
+    using namespace application;
+    CHECK(is_internal_error_key(""));
+    CHECK(is_internal_error_key("auth.failed"));
+    CHECK(is_internal_error_key("profile.failed"));
+    CHECK(is_internal_error_key("catalog.consoles_failed"));
+    CHECK(!is_internal_error_key("Xbox Live isn't available in this account's region."));
+    CHECK(!is_internal_error_key("Couldn't load your profile. Check your connection and try again."));
+
+    const std::string fallback = "Couldn't load your profile. Check your connection and try again.";
+    const DomainError specific{"no_xbox_profile",
+                               "This Microsoft account doesn't have an Xbox profile yet."};
+    CHECK_EQ(user_facing_error_message(specific, fallback), specific.message_key);
+    const DomainError internal{"failed", "auth.failed"};
+    CHECK_EQ(user_facing_error_message(internal, fallback), fallback);
+    const DomainError empty{"x", ""};
+    CHECK_EQ(user_facing_error_message(empty, fallback), fallback);
+
+    CHECK(remote_play_only_notice(true, false, false) == nullptr);
+    CHECK(remote_play_only_notice(false, true, true) == nullptr);
+    CHECK(remote_play_only_notice(false, false, true) == nullptr);
+    CHECK_EQ(std::string(remote_play_only_notice(false, true, false)),
+             std::string("Xbox Cloud Gaming isn't available in your region. Remote Play is ready."));
+    CHECK_EQ(std::string(remote_play_only_notice(false, false, false)),
+             std::string("Xbox Cloud Gaming is temporarily unavailable. Remote Play is ready."));
+    CHECK(startup_catalog_failure_degradable(true));
+    CHECK(!startup_catalog_failure_degradable(false));
+
+    fake::AuthPort auth;
+    auth.pending = {"https://example/link", "CODE", 900};
+    auth.profile_error = DomainError{
+        "child_account",
+        "This is a child account and needs to be added to a Microsoft family group before signing in."};
+    SignInUseCase sign_in(auth);
+    auto signed_in = sign_in.sign_in([&](const SignInRequest &) {}, {});
+    CHECK(!signed_in.ok());
+    CHECK_EQ(signed_in.error().code, std::string("child_account"));
+    CHECK_EQ(user_facing_error_message(signed_in.error(), fallback), auth.profile_error->message_key);
+
+    fake::AuthPort restore_auth;
+    restore_auth.signed_in = true;
+    restore_auth.restore_error = DomainError{"xbox_region_unavailable",
+                                             "Xbox Live isn't available in this account's region."};
+    SignInUseCase restore_use_case(restore_auth);
+    auto restored = restore_use_case.restore();
+    CHECK(!restored.ok());
+    CHECK_EQ(restored.error().code, std::string("xbox_region_unavailable"));
+    CHECK_EQ(user_facing_error_message(restored.error(), fallback), restore_auth.restore_error->message_key);
+
+    restore_auth.restore_error = DomainError{"failed", "auth.failed"};
+    restored = restore_use_case.restore();
+    CHECK(!restored.ok());
+    CHECK_EQ(user_facing_error_message(restored.error(), fallback), fallback);
+
+    // Confirmed region denial: Cloud Gaming is unavailable for this account's region.
+    fake::AuthPort denied_auth;
+    denied_auth.signed_in = true;
+    denied_auth.cloud_available_value = false;
+    denied_auth.cloud_region_unavailable_value = true;
+    denied_auth.user = {"Tag#1", "Tag", "Real", "pic"};
+    SignInUseCase denied_use_case(denied_auth);
+    CHECK(!denied_use_case.cloud_available());
+    CHECK(denied_use_case.cloud_region_unavailable());
+    auto denied_profile = denied_use_case.restore();
+    CHECK(denied_profile.ok());
+    CHECK_EQ(denied_use_case.profile().gamertag, std::string("Tag#1"));
+    CHECK_EQ(std::string(remote_play_only_notice(denied_use_case.cloud_available(),
+                                                denied_use_case.cloud_region_unavailable(), false)),
+             std::string("Xbox Cloud Gaming isn't available in your region. Remote Play is ready."));
+
+    // Transient cloud failure with valid xHome: restore still succeeds and Home degrades to
+    // Remote Play consoles with the temporary-unavailable toast instead of failing startup.
+    fake::AuthPort transient_auth;
+    transient_auth.signed_in = true;
+    transient_auth.cloud_available_value = false;
+    transient_auth.cloud_region_unavailable_value = false;
+    transient_auth.user = {"Tag#2", "Tag", "Real", "pic"};
+    SignInUseCase transient_use_case(transient_auth);
+    CHECK(!transient_use_case.cloud_available());
+    CHECK(!transient_use_case.cloud_region_unavailable());
+    auto transient_profile = transient_use_case.restore();
+    CHECK(transient_profile.ok());
+    CHECK_EQ(transient_use_case.profile().gamertag, std::string("Tag#2"));
+    CHECK_EQ(std::string(remote_play_only_notice(transient_use_case.cloud_available(),
+                                                transient_use_case.cloud_region_unavailable(), false)),
+             std::string("Xbox Cloud Gaming is temporarily unavailable. Remote Play is ready."));
+
+    const char *const new_keys[] = {
+        "This Microsoft account doesn't have an Xbox profile yet. Sign in once at xbox.com to create a "
+        "Gamertag, then try again.",
+        "Xbox Live isn't available in this account's region.",
+        "This account needs adult verification on xbox.com before signing in.",
+        "This is a child account and needs to be added to a Microsoft family group before signing in.",
+        "This Xbox account is restricted or suspended.",
+        "Couldn't verify a secure connection to Xbox. Check the TV's date, time and network, then try again.",
+        "Couldn't reach Xbox Live. Check your connection and try again.",
+        "Xbox Live authorization failed. Check your account and try again.",
+        "Xbox Cloud Gaming isn't available in your region. Remote Play is ready.",
+        "Xbox Cloud Gaming is temporarily unavailable. Remote Play is ready.",
+        "Xbox Cloud Gaming isn't available in this account's region and Remote Play couldn't be set up. "
+        "Check your connection and try again.",
+        "Couldn't set up Xbox Cloud Gaming or Remote Play. Check your connection and try again.",
+        "Couldn't reach Xbox Cloud Gaming. Check your connection and try again.",
+        "Couldn\xE2\x80\x99t load your profile. Check your connection and try again.",
+        "Sign-in failed. Check the code and your connection, then try again.",
+    };
+    for (int i = 1; i < SettingsState::kLocaleCount; i++) {
+        const std::string code = SettingsState::kLocaleCodes[i];
+        if (code.rfind("en", 0) == 0) continue;
+        i18n::set_language(code);
+        for (const char *key : new_keys) CHECK(std::strcmp(i18n::tr(key), key) != 0);
+    }
+    i18n::set_language("en-US");
+}
+
 static void test_session_intent_resolution() {
     using application::SessionAction;
     using application::SessionTarget;
@@ -1474,6 +1589,7 @@ int main() {
     test_navigation_and_fakes();
     test_shell_focus_normalization();
     test_sign_in_and_session_use_cases();
+    test_auth_error_messages_and_remote_play_only();
     test_session_intent_resolution();
     test_session_use_case_lifecycle();
     test_text_wrap_edge_cases();

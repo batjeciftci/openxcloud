@@ -429,6 +429,19 @@ void App::dispatch_pointer(int hit_id) {
             }
             return;
         }
+        case Screen::Error: {
+            std::unique_lock<std::mutex> lock(m_);
+            if (hit_id == kErrorOk) {
+                err_focus_ = 0;
+                lock.unlock();
+                on_key(UiAction::Confirm);
+            } else if (hit_id == kErrorAlt && !err_alt_label_.empty()) {
+                err_focus_ = 1;
+                lock.unlock();
+                on_key(UiAction::Confirm);
+            }
+            return;
+        }
         case Screen::Streaming: {
             if (!menu_open_) return;
             std::unique_lock<std::mutex> lock(m_);
