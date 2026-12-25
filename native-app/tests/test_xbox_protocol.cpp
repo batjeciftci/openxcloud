@@ -900,6 +900,66 @@ static void test_h264_access_unit_inspection() {
     CHECK(!info.has_idr);
 }
 
+static void test_xbox_auth_failure_classification() {
+    const char *no_profile_msg =
+        "This Microsoft account doesn't have an Xbox profile yet. Sign in once at xbox.com to create a Gamertag, "
+        "then try again.";
+    auto f = classify_xsts_failure(401, json{{"XErr", 2148916233ULL}}, "");
+    CHECK_EQ(f.code, std::string("no_xbox_profile"));
+    CHECK_EQ(f.message, std::string(no_profile_msg));
+    f = classify_xsts_failure(401, json{{"XErr", 2148916235ULL}}, "");
+    CHECK_EQ(f.code, std::string("xbox_region_unavailable"));
+    CHECK_EQ(f.message, std::string("Xbox Live isn't available in this account's region."));
+    f = classify_xsts_failure(401, json{{"XErr", 2148916236ULL}}, "");
+    CHECK_EQ(f.code, std::string("adult_verification_required"));
+    CHECK_EQ(f.message, std::string("This account needs adult verification on xbox.com before signing in."));
+    f = classify_xsts_failure(401, json{{"XErr", 2148916237ULL}}, "");
+    CHECK_EQ(f.code, std::string("adult_verification_required"));
+    f = classify_xsts_failure(401, json{{"XErr", 2148916238ULL}}, "");
+    CHECK_EQ(f.code, std::string("child_account"));
+    CHECK_EQ(f.message, std::string(
+        "This is a child account and needs to be added to a Microsoft family group before signing in."));
+    f = classify_xsts_failure(401, json{{"XErr", 2148916227ULL}}, "");
+    CHECK_EQ(f.code, std::string("account_banned"));
+    CHECK_EQ(f.message, std::string("This Xbox account is restricted or suspended."));
+
+    // Signed int64 XErr (two's-complement 32-bit code) decodes identically.
+    const int64_t signed_child = static_cast<int64_t>(static_cast<int32_t>(0x8015DC0Eu));
+    CHECK_EQ(parse_xsts_xerr(json{{"XErr", signed_child}}), 2148916238ULL);
+    f = classify_xsts_failure(401, json{{"XErr", signed_child}}, "");
+    CHECK_EQ(f.code, std::string("child_account"));
+    CHECK_EQ(parse_xsts_xerr(json{{"XErr", "2148916227"}}), 2148916227ULL);
+    CHECK_EQ(parse_xsts_xerr(json{{"XErr", 2148916235ULL}}), 2148916235ULL);
+    CHECK_EQ(parse_xsts_xerr(json::object()), 0ULL);
+    CHECK_EQ(parse_xsts_xerr(nullptr), 0ULL);
+
+    f = classify_xsts_failure(0, json::object(), "SSL certificate problem: unable to get local issuer certificate");
+    CHECK_EQ(f.code, std::string("tls_error"));
+    CHECK_EQ(f.message, std::string(
+        "Couldn't verify a secure connection to Xbox. Check the TV's date, time and network, then try again."));
+    f = classify_xsts_failure(0, json::object(), "TLS handshake timeout");
+    CHECK_EQ(f.code, std::string("tls_error"));
+    f = classify_xsts_failure(0, json::object(), "CERT verify failed");
+    CHECK_EQ(f.code, std::string("tls_error"));
+    f = classify_xsts_failure(0, json::object(), "Could not resolve host");
+    CHECK_EQ(f.code, std::string("network"));
+    CHECK_EQ(f.message, std::string("Couldn't reach Xbox Live. Check your connection and try again."));
+    f = classify_xsts_failure(500, json{{"XErr", 12345}}, "");
+    CHECK_EQ(f.code, std::string("xsts_failed"));
+    CHECK_EQ(f.message, std::string("Xbox Live authorization failed. Check your account and try again."));
+
+    CHECK(is_cloud_offering_denied(403, ""));
+    CHECK(is_cloud_offering_denied(403, "{\"message\":\"Forbidden\"}"));
+    CHECK(is_cloud_offering_denied(400, "{\"code\":\"OfferingAccessDenied\"}"));
+    CHECK(is_cloud_offering_denied(401, "{\"error\":\"unsupportedmarket\"}"));
+    CHECK(is_cloud_offering_denied(400, "MissingMarket"));
+    CHECK(is_cloud_offering_denied(400, "UserNotAuthorized"));
+    CHECK(is_cloud_offering_denied(401, "regionnotsupported"));
+    CHECK(!is_cloud_offering_denied(400, "{\"message\":\"Bad request\"}"));
+    CHECK(!is_cloud_offering_denied(500, "OfferingAccessDenied"));
+    CHECK(!is_cloud_offering_denied(0, "SSL connect error"));
+}
+
 int main() {
     test_parse_titles();
     test_badges_filter_search();
@@ -920,6 +980,7 @@ int main() {
     test_http_body_cap();
     test_modern_web_profile_and_resolution();
     test_h264_access_unit_inspection();
+    test_xbox_auth_failure_classification();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

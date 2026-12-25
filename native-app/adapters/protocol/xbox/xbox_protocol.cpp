@@ -112,7 +112,78 @@ bool user_programs_grant_cloud_access(const json &obj) {
     return false;
 }
 
+std::string ascii_lower(std::string s) {
+    std::transform(s.begin(), s.end(), s.begin(),
+                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
 }  // namespace
+
+uint64_t parse_xsts_xerr(const json &body) {
+    if (!body.is_object()) return 0;
+    auto it = body.find("XErr");
+    if (it == body.end()) it = body.find("xerr");
+    if (it == body.end()) return 0;
+    if (it->is_number_unsigned()) return it->get<uint64_t>();
+    if (it->is_number_integer()) {
+        const int64_t v = it->get<int64_t>();
+        if (v < 0) return static_cast<uint64_t>(static_cast<uint32_t>(static_cast<int32_t>(v)));
+        return static_cast<uint64_t>(v);
+    }
+    if (it->is_string()) {
+        try {
+            const std::string s = it->get<std::string>();
+            size_t used = 0;
+            const unsigned long long v = std::stoull(s, &used, 0);
+            if (used == s.size()) return static_cast<uint64_t>(v);
+        } catch (...) {}
+    }
+    return 0;
+}
+
+XboxAuthFailure classify_xsts_failure(long http_status, const json &body, const std::string &transport_error) {
+    const uint64_t xerr = parse_xsts_xerr(body);
+    switch (xerr) {
+        case 2148916233ULL:  // 0x8015DC09: account has no Xbox profile / gamertag
+            return {"no_xbox_profile",
+                    "This Microsoft account doesn't have an Xbox profile yet. Sign in once at xbox.com to create "
+                    "a Gamertag, then try again."};
+        case 2148916235ULL:  // 0x8015DC0B: Xbox Live unavailable in account region
+            return {"xbox_region_unavailable", "Xbox Live isn't available in this account's region."};
+        case 2148916236ULL:  // 0x8015DC0C: adult verification required
+        case 2148916237ULL:  // 0x8015DC0D: adult verification required
+            return {"adult_verification_required",
+                    "This account needs adult verification on xbox.com before signing in."};
+        case 2148916238ULL:  // 0x8015DC0E: child account needs Microsoft family group
+            return {"child_account",
+                    "This is a child account and needs to be added to a Microsoft family group before signing in."};
+        case 2148916227ULL:  // 0x8015DC03: account restricted / suspended
+            return {"account_banned", "This Xbox account is restricted or suspended."};
+        default:
+            break;
+    }
+    if (http_status == 0) {
+        const std::string lower = ascii_lower(transport_error);
+        if (lower.find("ssl") != std::string::npos || lower.find("tls") != std::string::npos ||
+            lower.find("certificate") != std::string::npos || lower.find("cert") != std::string::npos)
+            return {"tls_error",
+                    "Couldn't verify a secure connection to Xbox. Check the TV's date, time and network, then try "
+                    "again."};
+        return {"network", "Couldn't reach Xbox Live. Check your connection and try again."};
+    }
+    return {"xsts_failed", "Xbox Live authorization failed. Check your account and try again."};
+}
+
+bool is_cloud_offering_denied(long http_status, const std::string &body) {
+    if (http_status == 403) return true;
+    if (http_status != 400 && http_status != 401) return false;
+    const std::string lower = ascii_lower(body);
+    for (const char *marker : {"offeringaccessdenied", "unsupportedmarket", "missingmarket",
+                               "usernotauthorized", "regionnotsupported"})
+        if (lower.find(marker) != std::string::npos) return true;
+    return false;
+}
 
 std::string trim_trailing_slashes(std::string s) {
     while (!s.empty() && s.back() == '/') s.pop_back();

@@ -39,18 +39,30 @@ public:
     bool signed_in = false;
     PlayerProfile user;
     SignInRequest pending;
+    bool cloud_available_value = true;
+    bool cloud_region_unavailable_value = false;
+    std::optional<DomainError> sign_in_error;
+    std::optional<DomainError> restore_error;
+    std::optional<DomainError> profile_error;
     bool has_session() const override { return signed_in; }
+    bool cloud_available() const override { return cloud_available_value; }
+    bool cloud_region_unavailable() const override { return cloud_region_unavailable_value; }
     Result<AuthSession> sign_in(const CodeCallback &on_code, const CancelCheck &cancelled) override {
         if (cancelled && cancelled()) return Result<AuthSession>::failure({"cancelled", "sign_in.cancelled"});
+        if (sign_in_error) return Result<AuthSession>::failure(*sign_in_error);
         if (on_code) on_code(pending);
         signed_in = true;
         return AuthSession{{"fake-token", 0}, "account-1"};
     }
     Result<AuthSession> restore_session() override {
         if (!signed_in) return Result<AuthSession>::failure({"unauthenticated", "auth.required"});
+        if (restore_error) return Result<AuthSession>::failure(*restore_error);
         return AuthSession{{"fake-token", 0}, "account-1"};
     }
-    Result<PlayerProfile> profile() override { return user; }
+    Result<PlayerProfile> profile() override {
+        if (profile_error) return Result<PlayerProfile>::failure(*profile_error);
+        return user;
+    }
     void sign_out() override { signed_in = false; }
 };
 

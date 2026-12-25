@@ -67,6 +67,15 @@ json jwt_claims(const std::string &jwt) {
                              (r.error.empty() ? r.body.substr(0, 300) : r.error));
 }
 
+[[noreturn]] void throw_xsts_failure(const char *what, const Response &r) {
+    const json body = r.json_body();
+    const uint64_t xerr = parse_xsts_xerr(body);
+    const XboxAuthFailure failure = classify_xsts_failure(r.status, body, r.error);
+    LOGW("auth", "%s failed (HTTP %ld, XErr %llu): %s", what, r.status,
+         static_cast<unsigned long long>(xerr), failure.code.c_str());
+    throw Auth::AuthError(failure.code, failure.message);
+}
+
 std::string trim_slash(std::string s) {
     while (!s.empty() && s.back() == '/') s.pop_back();
     return s;
@@ -116,6 +125,9 @@ void Auth::load() {
         for (const auto &c : cloud_)
             if (!c.region.empty()) regions_.push_back(c.region);
     preferred_region_ = j.value("preferred_region", "");
+    cloud_unavailable_ = false;
+    last_cloud_denied_ = false;
+    last_cloud_error_.clear();
 }
 
 // Persist atomically (temp file + fsync + rename) with mode 0600: the refresh token rotates on
@@ -167,11 +179,36 @@ void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
             msa_access_ = tok.value("access_token", "");
             msa_access_expires_ = msa_access_.empty() ? 0 : now() + tok.value("expires_in", 3600);
             if (tok.contains("id_token")) id_claims_ = jwt_claims(tok.value("id_token", ""));
+            xbl_user_token_.clear();
+            xbl_user_token_expires_ = 0;
+            gssv_xsts_.clear();
+            gssv_xsts_expires_ = 0;
             cloud_.clear();
-            const std::string access = msa_access_;
-            save();  // keep the sign-in even if a later Xbox step fails
-            fetch_cloud(access);
-            save();
+            xhome_ = {};
+            cloud_unavailable_ = false;
+            last_cloud_denied_ = false;
+            last_cloud_error_.clear();
+            try {
+                ensure_session();
+            } catch (...) {
+                // A failed initial sign-in must not leave a token file that traps every launch.
+                refresh_token_.clear();
+                msa_access_.clear();
+                msa_access_expires_ = 0;
+                xbl_user_token_.clear();
+                xbl_user_token_expires_ = 0;
+                gssv_xsts_.clear();
+                gssv_xsts_expires_ = 0;
+                id_claims_ = json();
+                cloud_.clear();
+                xhome_ = {};
+                cloud_unavailable_ = false;
+                last_cloud_denied_ = false;
+                last_cloud_error_.clear();
+                if (!storage_.remove(token_key_))
+                    LOGW("auth", "Could not delete %s after failed sign-in", token_key_.c_str());
+                throw;
+            }
             return;
         }
         std::string err = tok.is_object() ? tok.value("error", "") : "";
@@ -194,6 +231,9 @@ void Auth::sign_out() {
     cloud_.clear();
     regions_.clear();
     xhome_ = {};
+    cloud_unavailable_ = false;
+    last_cloud_denied_ = false;
+    last_cloud_error_.clear();
     if (!storage_.remove(token_key_)) LOGW("auth", "Could not delete %s", token_key_.c_str());
 }
 
@@ -238,7 +278,7 @@ std::string Auth::xbl_user_token(const std::string &msa_access_token) {
                               {"RelyingParty", "http://auth.xboxlive.com"},
                               {"TokenType", "JWT"}},
                              kXblHeaders);
-    if (!u.ok()) fail("Xbox user auth", u);
+    if (!u.ok()) throw_xsts_failure("Xbox user auth", u);
     xbl_user_token_ = u.json_body().value("Token", "");
     const double exp = jwt_expiry(xbl_user_token_);
     xbl_user_token_expires_ = exp > 0 ? exp : 0;
@@ -247,22 +287,8 @@ std::string Auth::xbl_user_token(const std::string &msa_access_token) {
 
 PlayerProfile Auth::profile() {
     std::unique_lock<std::recursive_mutex> lock(mutex_);
-    std::string access = refresh_msa();
-    std::string user = xbl_user_token(access);
-    const bool need_cloud = cloud_.empty() || cloud_.front().expires < now() + 300;
-    const bool need_xhome = xhome_.gs_token.empty() || xhome_.expires < now() + 300;
-    if (need_cloud || need_xhome) {
-        const std::string xsts = gssv_xsts_token(user);  // one XSTS call serves cloud and xHome
-        if (need_cloud) fetch_cloud_with_xsts(xsts);
-        if (need_xhome) {
-            try {
-                fetch_xhome_with_xsts(xsts);
-            } catch (const std::exception &e) {
-                LOGW("auth", "xHome token unavailable: %s", e.what());
-            }
-        }
-        save();
-    }
+    ensure_session();
+    std::string user = xbl_user_token(refresh_msa());
 
     PlayerProfile p;
     if (id_claims_.is_object()) {
@@ -277,7 +303,7 @@ PlayerProfile Auth::profile() {
                               {"RelyingParty", "http://xboxlive.com"},
                               {"TokenType", "JWT"}},
                              kXblHeaders);
-    if (!x.ok()) fail("XSTS (xboxlive)", x);
+    if (!x.ok()) throw_xsts_failure("XSTS (xboxlive)", x);
     json xj = x.json_body();
     json xui = xj["DisplayClaims"]["xui"][0];
     std::string uhs = xui.value("uhs", ""), xid = xui.value("xid", "");
@@ -308,11 +334,13 @@ void Auth::fetch_cloud(const std::string &msa_access_token) {
 }
 
 bool Auth::login_offering(const std::string &offering, const std::string &xsts_token, CloudToken &out,
-                          std::string &err) {
+                          std::string &err, bool &denied) {
+    denied = false;
     const std::string url = "https://" + offering + ".gssv-play-prod.xboxlive.com/v2/login/user";
     auto h = http::post_json(url, {{"token", xsts_token}, {"offeringId", offering}},
                              {{"x-gssv-client", "XboxComBrowser"}, {"Cache-Control", "no-store"}});
     if (!h.ok()) {
+        denied = is_cloud_offering_denied(h.status, h.body);
         err = offering + " login failed (" + std::to_string(h.status) + "): " +
               (h.error.empty() ? h.body.substr(0, 200) : h.error);
         LOGW("auth", "%s", err.c_str());
@@ -383,7 +411,7 @@ std::string Auth::gssv_xsts_token(const std::string &user_token) {
                               {"RelyingParty", "http://gssv.xboxlive.com/"},
                               {"TokenType", "JWT"}},
                              kXblHeaders);
-    if (!x.ok()) fail("XSTS (gssv)", x);
+    if (!x.ok()) throw_xsts_failure("XSTS (gssv)", x);
     gssv_xsts_ = x.json_body().value("Token", "");
     const double exp = jwt_expiry(gssv_xsts_);
     gssv_xsts_expires_ = exp > 0 ? exp : 0;
@@ -397,30 +425,138 @@ void Auth::fetch_cloud_with_user_token(const std::string &user_token) {
 void Auth::fetch_cloud_with_xsts(const std::string &xsts) {
     std::vector<CloudToken> tokens;
     std::string last_err;
+    bool all_denied = true;
     for (const char *offering : kOfferings) {
         CloudToken ct;
         std::string err;
-        if (login_offering(offering, xsts, ct, err)) tokens.push_back(std::move(ct));
-        else last_err = err;
+        bool denied = false;
+        if (login_offering(offering, xsts, ct, err, denied)) tokens.push_back(std::move(ct));
+        else {
+            last_err = err;
+            if (!denied) all_denied = false;
+        }
     }
-    if (tokens.empty()) throw std::runtime_error("xCloud login failed: " + last_err);
+    last_cloud_denied_ = tokens.empty() && all_denied;
+    if (tokens.empty()) {
+        last_cloud_error_ = last_err;
+        if (last_cloud_denied_)
+            throw AuthError("cloud_region_unavailable",
+                            "Xbox Cloud Gaming isn't available in your region. Remote Play is ready.");
+        throw AuthError("cloud_failed", "Couldn't reach Xbox Cloud Gaming. Check your connection and try again.");
+    }
     cloud_ = std::move(tokens);
+    last_cloud_denied_ = false;
+    last_cloud_error_.clear();
+}
+
+bool Auth::xhome_valid() const {
+    return !xhome_.gs_token.empty() && xhome_.expires >= now() + 300;
+}
+
+void Auth::ensure_session() {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    const bool have_cloud = !cloud_.empty() && cloud_.front().expires >= now() + 300;
+    const bool have_xhome = xhome_valid();
+    if (have_cloud && have_xhome) {
+        cloud_unavailable_ = false;
+        return;
+    }
+    if (cloud_unavailable_ && have_xhome) return;
+    if (!have_cloud) cloud_.clear();
+    if (!have_xhome) xhome_ = {};
+    const std::string access = refresh_msa();
+    const std::string user = xbl_user_token(access);
+    const std::string xsts = gssv_xsts_token(user);
+    bool cloud_ok = have_cloud;
+    std::string cloud_error;
+    if (!have_cloud) {
+        try {
+            fetch_cloud_with_xsts(xsts);
+            cloud_ok = true;
+            cloud_unavailable_ = false;
+            last_cloud_denied_ = false;
+            last_cloud_error_.clear();
+        } catch (const std::exception &e) {
+            cloud_error = e.what();
+            if (last_cloud_denied_) {
+                cloud_unavailable_ = true;
+                last_cloud_error_ = cloud_error;
+                LOGW("auth",
+                     "Xbox Cloud Gaming is unavailable for this account or region (offering denied); continuing "
+                     "with Remote Play");
+            } else {
+                cloud_unavailable_ = false;
+                LOGW("auth", "Xbox Cloud Gaming login failed: %s", cloud_error.c_str());
+            }
+        }
+    }
+    bool xhome_ok = have_xhome;
+    std::string xhome_error;
+    if (!have_xhome) {
+        try {
+            fetch_xhome_with_xsts(xsts);
+            xhome_ok = true;
+        } catch (const std::exception &e) {
+            xhome_error = e.what();
+            LOGW("auth", "xHome Remote Play login failed: %s", xhome_error.c_str());
+        }
+    }
+    if (!cloud_ok && !xhome_ok) {
+        LOGW("auth", "Xbox initialization failed: cloud=%s xHome=%s",
+             cloud_error.empty() ? "unavailable" : cloud_error.c_str(),
+             xhome_error.empty() ? "unavailable" : xhome_error.c_str());
+        if (last_cloud_denied_)
+            throw AuthError("cloud_region_unavailable",
+                            "Xbox Cloud Gaming isn't available in this account's region and Remote Play couldn't be "
+                            "set up. Check your connection and try again.");
+        throw AuthError("xbox_unavailable",
+                        "Couldn't set up Xbox Cloud Gaming or Remote Play. Check your connection and try again.");
+    }
+    save();
+}
+
+bool Auth::cloud_available() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    return !cloud_unavailable_ && !cloud_.empty();
+}
+
+bool Auth::cloud_region_unavailable() const {
+    std::lock_guard<std::recursive_mutex> lock(mutex_);
+    return cloud_unavailable_;
 }
 
 const CloudToken &Auth::cloud() {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (cloud_unavailable_ && xhome_valid())
+        throw AuthError("cloud_region_unavailable",
+                        "Xbox Cloud Gaming isn't available in your region. Remote Play is ready.");
     if (cloud_.empty() || cloud_.front().expires < now() + 300) {
-        fetch_cloud(refresh_msa());
-        save();
+        cloud_.clear();
+        try {
+            fetch_cloud(refresh_msa());
+            cloud_unavailable_ = false;
+            save();
+        } catch (const AuthError &) {
+            if (last_cloud_denied_) cloud_unavailable_ = true;
+            throw;
+        }
     }
     return cloud_.front();
 }
 
 std::vector<CloudToken> Auth::cloud_tokens() {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
+    if (cloud_unavailable_ && xhome_valid()) return {};
     if (cloud_.empty() || cloud_.front().expires < now() + 300) {
-        fetch_cloud(refresh_msa());
-        save();
+        cloud_.clear();
+        try {
+            fetch_cloud(refresh_msa());
+            cloud_unavailable_ = false;
+            save();
+        } catch (const AuthError &) {
+            if (last_cloud_denied_) cloud_unavailable_ = true;
+            throw;
+        }
     }
     return cloud_;
 }
@@ -493,6 +629,9 @@ std::string Auth::selected_cloud_region() const {
 
 void Auth::set_preferred_region(const std::string &region) {
     std::lock_guard<std::recursive_mutex> lock(mutex_);
+    cloud_unavailable_ = false;
+    last_cloud_denied_ = false;
+    last_cloud_error_.clear();
     if (preferred_region_ == region) return;
     preferred_region_ = region;
     if (active_sessions_ > 0) {
@@ -616,15 +755,24 @@ Result<AuthSession> XboxAuthClient::sign_in(const CodeCallback &on_code, const C
                 if (on_code) on_code(SignInRequest{uri, code, expires_in});
             },
             cancelled);
-        const CloudToken &token = auth_.cloud();
+        if (auth_.cloud_available()) {
+            const CloudToken &token = auth_.cloud();
+            return AuthSession{{token.gs_token, token.expires}, "xbox"};
+        }
+        const XhomeToken &token = auth_.xhome();
         return AuthSession{{token.gs_token, token.expires}, "xbox"};
     } catch (const Auth::Cancelled &) {
         return Result<AuthSession>::failure({"cancelled", "auth.cancelled"});
     } catch (const Auth::Expired &) {
         return Result<AuthSession>::failure({"expired", "auth.expired"});
     } catch (const Auth::SignInRejected &) {
+        LOGW("auth", "Sign-in rejected: refresh token no longer valid");
         return Result<AuthSession>::failure({"rejected", "auth.rejected"});
-    } catch (const std::exception &) {
+    } catch (const Auth::AuthError &e) {
+        LOGW("auth", "Sign-in failed (%s)", e.code.c_str());
+        return Result<AuthSession>::failure({e.code, e.user_message});
+    } catch (const std::exception &e) {
+        LOGW("auth", "Sign-in failed: %.200s", e.what());
         return Result<AuthSession>::failure({"failed", "auth.failed"});
     }
 }
@@ -632,11 +780,21 @@ Result<AuthSession> XboxAuthClient::sign_in(const CodeCallback &on_code, const C
 Result<AuthSession> XboxAuthClient::restore_session() {
     if (!auth_.has_refresh_token()) return Result<AuthSession>::failure({"unauthenticated", "auth.required"});
     try {
-        const CloudToken &token = auth_.cloud();
+        auth_.ensure_session();
+        if (auth_.cloud_available()) {
+            const CloudToken &token = auth_.cloud();
+            return AuthSession{{token.gs_token, token.expires}, "xbox"};
+        }
+        const XhomeToken &token = auth_.xhome();
         return AuthSession{{token.gs_token, token.expires}, "xbox"};
     } catch (const Auth::SignInRejected &) {
+        LOGW("auth", "Session restore rejected: refresh token no longer valid");
         return Result<AuthSession>::failure({"rejected", "auth.rejected"});
-    } catch (const std::exception &) {
+    } catch (const Auth::AuthError &e) {
+        LOGW("auth", "Session restore failed (%s)", e.code.c_str());
+        return Result<AuthSession>::failure({e.code, e.user_message});
+    } catch (const std::exception &e) {
+        LOGW("auth", "Session restore failed: %.200s", e.what());
         return Result<AuthSession>::failure({"failed", "auth.failed"});
     }
 }
@@ -645,8 +803,13 @@ Result<PlayerProfile> XboxAuthClient::profile() {
     try {
         return auth_.profile();
     } catch (const Auth::SignInRejected &) {
+        LOGW("auth", "Profile rejected: refresh token no longer valid");
         return Result<PlayerProfile>::failure({"rejected", "auth.rejected"});
-    } catch (const std::exception &) {
+    } catch (const Auth::AuthError &e) {
+        LOGW("auth", "Profile failed (%s)", e.code.c_str());
+        return Result<PlayerProfile>::failure({e.code, e.user_message});
+    } catch (const std::exception &e) {
+        LOGW("auth", "Profile failed: %.200s", e.what());
         return Result<PlayerProfile>::failure({"profile", "profile.failed"});
     }
 }
