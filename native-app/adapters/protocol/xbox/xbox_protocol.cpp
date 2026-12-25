@@ -112,6 +112,12 @@ bool user_programs_grant_cloud_access(const json &obj) {
     return false;
 }
 
+bool has_user_programs_array(const json &obj) {
+    if (!obj.is_object()) return false;
+    auto it = obj.find("userPrograms");
+    return it != obj.end() && it->is_array();
+}
+
 std::string ascii_lower(std::string s) {
     std::transform(s.begin(), s.end(), s.begin(),
                    [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
@@ -515,6 +521,7 @@ std::vector<Game> parse_titles(const json &body) {
         bool explicit_cloud = false;
         bool cloud_value = false;
         bool account_cloud_program = false;
+        bool user_programs_present = false;
         bool entitlement_known = false;
         bool has_entitlement = false;
         bool free_known = false;
@@ -527,6 +534,7 @@ std::vector<Game> parse_titles(const json &body) {
             explicit_cloud = true;
         };
         apply_cloud_availability(item);
+        if (has_user_programs_array(item)) user_programs_present = true;
         if (user_programs_grant_cloud_access(item)) account_cloud_program = true;
         t.last_played_epoch = parse_timestamp_field(item);
         append_strings(item, "programs", t.programs);
@@ -546,6 +554,7 @@ std::vector<Game> parse_titles(const json &body) {
             if (!name.empty()) t.name = name;
             if (t.last_played_epoch == 0) t.last_played_epoch = parse_timestamp_field(*details);
             apply_cloud_availability(*details);
+            if (has_user_programs_array(*details)) user_programs_present = true;
             if (user_programs_grant_cloud_access(*details)) account_cloud_program = true;
             if (bool_field(*details, "hasEntitlement", has_entitlement)) {
                 entitlement_known = true;
@@ -572,19 +581,21 @@ std::vector<Game> parse_titles(const json &body) {
             free_known = true;
             t.entitlement.free_to_play = free_store;
         }
-        for (const auto &p : t.programs)
-            if (is_game_pass_program(p)) {
-                t.entitlement.game_pass = true;
-                break;
-            }
-        // Explicit cloud availability flags win. Otherwise only account cloud access facts
-        // (ownership/entitlement, free-to-play or account userPrograms cloud paths) confirm
-        // availability; static Game Pass program membership alone does not, so console-only
-        // Game Pass titles stay unconfirmed and cannot launch a cloud stream.
+        for (const auto &p : t.programs) {
+            if (is_game_pass_program(p)) t.entitlement.game_pass = true;
+            if (is_ea_play_program(p)) t.entitlement.ea_play = true;
+            if (is_ubisoft_plus_program(p)) t.entitlement.ubisoft_plus = true;
+        }
+        // Explicit cloud availability flags win. An account userPrograms array is authoritative:
+        // owned titles outside the cloud catalog return hasEntitlement with userPrograms []
+        // or an unknown program. Without that array, ownership/free-to-play/account cloud paths
+        // confirm availability; static Game Pass membership alone never does.
         t.cloud_playable = explicit_cloud
                                ? cloud_value
-                               : (t.entitlement.owned || t.entitlement.free_to_play ||
-                                  account_cloud_program);
+                               : (user_programs_present
+                                      ? account_cloud_program
+                                      : (t.entitlement.owned || t.entitlement.free_to_play ||
+                                         account_cloud_program));
         bool merged = false;
         for (auto &existing : out)
             if (existing.id == t.id) {

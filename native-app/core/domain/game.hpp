@@ -15,13 +15,15 @@ struct GameIdHash {
     size_t operator()(const GameId &id) const noexcept { return std::hash<std::string>{}(id); }
 };
 
-enum class GameBadge { GamePass, FreeToPlay, Owned, EarlyAccess };
+enum class GameBadge { GamePass, FreeToPlay, Owned, EarlyAccess, EaPlay, UbisoftPlus };
 
 struct Entitlement {
     bool owned = false;
     bool game_pass = false;
     bool free_to_play = false;
     bool early_access = false;
+    bool ea_play = false;
+    bool ubisoft_plus = false;
 };
 
 struct GameCapabilities {
@@ -72,6 +74,30 @@ inline bool is_game_pass_program(const std::string &program) {
     return program.size() >= 3 && a == 'X' && b == 'G' && upper(program[2]) == 'P';
 }
 
+// Compact uppercase program token: ignores separators and case.
+inline std::string normalized_program(const std::string &program) {
+    std::string out;
+    out.reserve(program.size());
+    for (char c : program) {
+        if (c == ' ' || c == '\t' || c == '_' || c == '-') continue;
+        out.push_back(c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c);
+    }
+    return out;
+}
+
+// EA Play subscription program identifiers (EAPLAY, EA_PLAY, EAACCESS, EA_ACCESS).
+inline bool is_ea_play_program(const std::string &program) {
+    const std::string token = normalized_program(program);
+    return token.compare(0, 6, "EAPLAY") == 0 || token == "EAACCESS";
+}
+
+// Ubisoft+ subscription program identifiers (UBISOFT, UBISOFTPLUS, UBISOFT+, UBIPLUS, UPLAY).
+inline bool is_ubisoft_plus_program(const std::string &program) {
+    const std::string token = normalized_program(program);
+    return token.compare(0, 7, "UBISOFT") == 0 || token.compare(0, 7, "UBIPLUS") == 0 ||
+           token.compare(0, 5, "UPLAY") == 0;
+}
+
 // Combines duplicate catalog rows without losing access facts from any scope.
 inline void merge_game_record(Game &into, const Game &from) {
     if (into.product_id.empty()) into.product_id = from.product_id;
@@ -102,6 +128,8 @@ inline void merge_game_record(Game &into, const Game &from) {
     into.entitlement.game_pass = into.entitlement.game_pass || from.entitlement.game_pass;
     into.entitlement.free_to_play = into.entitlement.free_to_play || from.entitlement.free_to_play;
     into.entitlement.early_access = into.entitlement.early_access || from.entitlement.early_access;
+    into.entitlement.ea_play = into.entitlement.ea_play || from.entitlement.ea_play;
+    into.entitlement.ubisoft_plus = into.entitlement.ubisoft_plus || from.entitlement.ubisoft_plus;
     into.cloud_playable = into.cloud_playable || from.cloud_playable;
     const bool had_recent = into.recent;
     if (!had_recent || (from.recent && from.recent_rank < into.recent_rank))
@@ -110,6 +138,8 @@ inline void merge_game_record(Game &into, const Game &from) {
     into.meta_loaded = into.meta_loaded || from.meta_loaded;
     for (const auto &p : from.programs) {
         if (is_game_pass_program(p)) into.entitlement.game_pass = true;
+        if (is_ea_play_program(p)) into.entitlement.ea_play = true;
+        if (is_ubisoft_plus_program(p)) into.entitlement.ubisoft_plus = true;
         bool exists = false;
         for (const auto &existing : into.programs)
             if (existing == p) {

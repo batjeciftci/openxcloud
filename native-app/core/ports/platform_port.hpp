@@ -18,6 +18,7 @@ struct PlatformCapabilities {
     bool list_paired_bluetooth = false;     // platform can list paired Bluetooth devices
     bool exclusive_gamepad_hint = false;    // platform supports exclusive gamepad input hint
     bool supports_browser_open = false;
+    bool supports_store_update = false;
     bool supports_full_screenshot = false;
     bool supports_audio_buffer_query = false;
     bool supports_remote_exit_menu = true;
@@ -41,6 +42,8 @@ public:
         (void)url;
         return false;
     }
+    // Opens the platform's update install surface when supported.
+    virtual bool open_update_store() { return false; }
     // Platform-native full-screen capture bytes; width/height may be filled or 0.
     virtual bool capture_full_screen(std::vector<uint8_t> &rgba, int &w, int &h, std::string &error) {
         rgba.clear();

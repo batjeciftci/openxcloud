@@ -30,6 +30,7 @@ WebosPlatformPort::WebosPlatformPort(std::string release) {
     caps_.exclusive_gamepad_hint =
         !ver.empty() && (ver[0] > 8 || (ver[0] == 8 && ver.size() > 1 && ver[1] >= 3));
     caps_.supports_browser_open = true;
+    caps_.supports_store_update = true;
     caps_.supports_full_screenshot = true;
     caps_.supports_audio_buffer_query = true;
     caps_.supports_remote_exit_menu = true;
@@ -39,6 +40,8 @@ WebosPlatformPort::WebosPlatformPort(std::string release) {
 bool WebosPlatformPort::is_wifi() const { return detect_link_hint() == LinkHint::Wifi; }
 
 bool WebosPlatformPort::open_url(const std::string &url) { return open_browser_url(url); }
+
+bool WebosPlatformPort::open_update_store() { return open_homebrew_channel(); }
 
 bool WebosPlatformPort::capture_full_screen(std::vector<uint8_t> &rgba, int &w, int &h, std::string &error) {
     w = 0;
