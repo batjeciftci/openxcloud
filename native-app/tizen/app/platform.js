@@ -123,29 +123,7 @@
     };
 
     var MAX_HTTP_RESPONSE_BYTES = 4 * 1024 * 1024;
-    var forbiddenFetchHeaders = {
-        'user-agent': true,
-        'origin': true,
-        'referer': true,
-        'host': true,
-        'connection': true,
-        'content-length': true,
-        'expect': true
-    };
     var activeFetches = Object.create(null);
-
-    function filterFetchHeaders(rawHeaders) {
-        var out = {};
-        if (!rawHeaders || typeof rawHeaders !== 'object') return out;
-        var keys = Object.keys(rawHeaders);
-        for (var i = 0; i < keys.length; i++) {
-            var k = keys[i];
-            if (!forbiddenFetchHeaders[String(k).toLowerCase()]) {
-                out[k] = String(rawHeaders[k]);
-            }
-        }
-        return out;
-    }
 
     function uint8ToBase64(bytes) {
         if (!bytes || !bytes.byteLength) return '';
@@ -240,6 +218,15 @@
             complete(status, bytes, errText);
         }
 
+        // Debug E2E proxy only: real Samsung TVs use native libcurl over tizentvwasm sockets.
+        var proxyUrl = (window.__xcDebugRequested === true && typeof window.__xcHttpProxy === 'string' && window.__xcHttpProxy)
+            ? window.__xcHttpProxy
+            : '';
+        if (!proxyUrl) {
+            finish(0, null, 'debug proxy disabled');
+            return;
+        }
+
         if (typeof fetch !== 'function') {
             finish(0, null, 'fetch unavailable');
             return;
@@ -263,63 +250,35 @@
         }, waitMs);
         entry.timer = timer;
 
-        // Debug E2E proxy is strictly gated on explicit ?xc_debug=1 mode.
-        var proxyUrl = (window.__xcDebugRequested === true && typeof window.__xcHttpProxy === 'string' && window.__xcHttpProxy)
-            ? window.__xcHttpProxy
-            : '';
-
-        if (proxyUrl) {
-            var payload = JSON.stringify({
-                method: upperMethod,
-                url: String(url || ''),
-                headers: rawHeaders,
-                body_b64: uint8ToBase64(bodyBytes)
-            });
-            var proxyInit = {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: payload
-            };
-            if (controller) proxyInit.signal = controller.signal;
-            fetch(proxyUrl, proxyInit).then(function (resp) {
-                var statusHeader = (resp.headers && typeof resp.headers.get === 'function')
-                    ? resp.headers.get('X-XC-Status')
-                    : null;
-                if (statusHeader !== null && statusHeader !== '') {
-                    var upstreamStatus = parseInt(statusHeader, 10);
-                    return readBoundedBody(resp, MAX_HTTP_RESPONSE_BYTES, controller).then(function (bytes) {
-                        finish(isNaN(upstreamStatus) ? 0 : upstreamStatus, bytes, '');
-                    });
-                }
-                return resp.text().then(function (text) {
-                    var errMsg = 'proxy error';
-                    try {
-                        var parsed = JSON.parse(text);
-                        if (parsed && parsed.error) errMsg = String(parsed.error);
-                    } catch (e) {}
-                    finish(0, null, errMsg);
-                });
-            }).catch(function (err) {
-                var msg = (err && err.name === 'AbortError')
-                    ? 'cancelled'
-                    : (err && err.message ? err.message : String(err));
-                finish(0, null, msg);
-            });
-            return;
-        }
-
-        var init = {
+        var payload = JSON.stringify({
             method: upperMethod,
-            headers: filterFetchHeaders(rawHeaders)
+            url: String(url || ''),
+            headers: rawHeaders,
+            body_b64: uint8ToBase64(bodyBytes)
+        });
+        var proxyInit = {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: payload
         };
-        if (upperMethod !== 'GET' && upperMethod !== 'HEAD' && bodyBytes && bodyBytes.byteLength > 0) {
-            init.body = bodyBytes;
-        }
-        if (controller) init.signal = controller.signal;
-        fetch(String(url || ''), init).then(function (resp) {
-            var status = resp.status | 0;
-            return readBoundedBody(resp, MAX_HTTP_RESPONSE_BYTES, controller).then(function (bytes) {
-                finish(status, bytes, '');
+        if (controller) proxyInit.signal = controller.signal;
+        fetch(proxyUrl, proxyInit).then(function (resp) {
+            var statusHeader = (resp.headers && typeof resp.headers.get === 'function')
+                ? resp.headers.get('X-XC-Status')
+                : null;
+            if (statusHeader !== null && statusHeader !== '') {
+                var upstreamStatus = parseInt(statusHeader, 10);
+                return readBoundedBody(resp, MAX_HTTP_RESPONSE_BYTES, controller).then(function (bytes) {
+                    finish(isNaN(upstreamStatus) ? 0 : upstreamStatus, bytes, '');
+                });
+            }
+            return resp.text().then(function (text) {
+                var errMsg = 'proxy error';
+                try {
+                    var parsed = JSON.parse(text);
+                    if (parsed && parsed.error) errMsg = String(parsed.error);
+                } catch (e) {}
+                finish(0, null, errMsg);
             });
         }).catch(function (err) {
             var msg = (err && err.name === 'AbortError')

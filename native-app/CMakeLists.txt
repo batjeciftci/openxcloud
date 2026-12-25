@@ -52,12 +52,14 @@ set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 
 if (XC_TARGET_TIZEN)
-    # Emscripten ports supply SDL2 and OpenSSL through -s flags; HTTP uses browser fetch()
-    # via tizen/adapters/tizen_http.cpp, while libdatachannel and Opus are built for wasm.
-    set(XC_TIZEN_EMCC_FLAGS "-D_GNU_SOURCE -pthread -s USE_SDL=2 -s USE_CRYPTO=1 -s USE_SSL=1 -s USE_PTHREADS=1 -s DISABLE_EXCEPTION_CATCHING=0 -s ENVIRONMENT_MAY_BE_TIZEN=1 -s ALLOW_MEMORY_GROWTH=1 -s WASM_MEM_MAX=1073741824 -s TOTAL_MEMORY=134217728 -s FORCE_FILESYSTEM=1")
+    # Emscripten ports supply SDL2, OpenSSL and curl (native tizentvwasm sockets on real TVs);
+    # tizen/adapters/tizen_http.cpp adds the debug-only E2E fetch proxy fallback when native
+    # sockets are absent. libdatachannel and Opus are built for wasm by tools/build-deps.sh tizen.
+    set(XC_TIZEN_EMCC_FLAGS "-D_GNU_SOURCE -pthread -s USE_SDL=2 -s USE_CURL=1 -s USE_CRYPTO=1 -s USE_SSL=1 -s USE_PTHREADS=1 -s DISABLE_EXCEPTION_CATCHING=0 -s ENVIRONMENT_MAY_BE_TIZEN=1 -s ALLOW_MEMORY_GROWTH=1 -s WASM_MEM_MAX=1073741824 -s TOTAL_MEMORY=134217728 -s FORCE_FILESYSTEM=1")
     string(APPEND CMAKE_C_FLAGS " ${XC_TIZEN_EMCC_FLAGS}")
     string(APPEND CMAKE_CXX_FLAGS " ${XC_TIZEN_EMCC_FLAGS}")
     string(APPEND CMAKE_EXE_LINKER_FLAGS " -lidbfs.js")
+    add_library(CURL::libcurl INTERFACE IMPORTED)
     add_library(LibDataChannel::LibDataChannel STATIC IMPORTED)
     set_target_properties(LibDataChannel::LibDataChannel PROPERTIES
         IMPORTED_LOCATION "${TP}/install-tizen/lib/libdatachannel.a"

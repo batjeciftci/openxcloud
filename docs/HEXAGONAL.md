@@ -6,7 +6,8 @@ supplies adapters, a composition root, toolchain files and assets. Adapters impl
 ports; composition roots select adapters and platform behavior. The explicit adapter-to-adapter
 edges are `adapters/transport/webrtc -> adapters/protocol/xbox` for wire helpers,
 `adapters/protocol/update -> adapters/protocol/xbox` and
-`tizen/adapters -> adapters/protocol/xbox` for the Tizen `fetch()` HTTP adapter, and
+`tizen/adapters -> adapters/protocol/xbox` for the Tizen HTTP adapter (native libcurl over
+`tizentvwasm` sockets on real TVs, debug-only JS fetch proxy bridge in Chromium E2E), and
 `adapters/transport/webrtc` / `webos/adapters` / `tizen/adapters -> adapters/media/timing` for
 the shared lock-free debug timing header.
 
@@ -34,7 +35,8 @@ the shared lock-free debug timing header.
    are not linked.
 5. **Sibling adapter edges:** `transport/webrtc` includes and links `protocol/xbox` for session
    HTTP/wire helpers; `protocol/update` (on Emscripten) and `tizen/adapters` use `protocol/xbox/http.hpp`
-   for the Tizen `fetch()` HTTP adapter; `transport/webrtc`, `webos/adapters` and `tizen/adapters` include
+   for the Tizen HTTP adapter (native libcurl on real TVs, debug-only E2E proxy fallback);
+   `transport/webrtc`, `webos/adapters` and `tizen/adapters` include
    the shared lock-free timing header under `adapters/media/timing`. All other adapters link
    only `xc_core` plus their own dependencies; shared adapters never include a platform group.
 6. **UI presenters stay testable:** screens render view models; input adapters emit semantic

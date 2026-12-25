@@ -33,9 +33,12 @@ extract_from_beanjar() {
     cleanup_tv() {
         if (( started_tv )); then
             XC_TV_STATE="$tv_state" "$here/tools/containers.sh" tv down >/dev/null 2>&1 || true
+            started_tv=0
         fi
     }
-    trap cleanup_tv EXIT INT TERM
+    trap cleanup_tv EXIT
+    trap 'cleanup_tv; exit 130' INT
+    trap 'cleanup_tv; exit 143' TERM
 
     local base_dir=""
     local app_id
@@ -81,18 +84,44 @@ extract_from_beanjar() {
 }
 
 from_beanjar=0
+seen_seed_conf=0
+has_tour=0
+has_live_auth=0
+has_shot_flag=0
 pass_args=()
 for arg in "$@"; do
     case "$arg" in
         --from-beanjar) from_beanjar=1 ;;
+        --seed-conf|--seed-conf=*)
+            if (( seen_seed_conf )); then
+                echo "e2e-tizen: duplicate --seed-conf option is not allowed" >&2
+                exit 2
+            fi
+            seen_seed_conf=1
+            pass_args+=("$arg")
+            ;;
+        --tour) has_tour=1; pass_args+=("$arg") ;;
+        --live-auth) has_live_auth=1; pass_args+=("$arg") ;;
+        --screenshots|--assert-only|--no-screenshots) has_shot_flag=1; pass_args+=("$arg") ;;
         *) pass_args+=("$arg") ;;
     esac
 done
+
+if (( from_beanjar && seen_seed_conf )); then
+    echo "e2e-tizen: --from-beanjar cannot be combined with --seed-conf" >&2
+    exit 2
+fi
 
 if (( from_beanjar )); then
     extract_from_beanjar
     if (( ${#pass_args[@]} == 0 )); then
         exit 0
+    fi
+    if (( has_tour && ! has_live_auth )); then
+        pass_args=("--live-auth" "${pass_args[@]}")
+    fi
+    if (( has_tour && ! has_shot_flag )); then
+        pass_args=("--screenshots" "${pass_args[@]}")
     fi
     pass_args=("--seed-conf" "$repo/.local/e2e-tizen/beanjar-conf" "${pass_args[@]}")
 fi

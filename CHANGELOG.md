@@ -17,6 +17,12 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
   CI and Release `.wgt` artifacts, and `prepare-release.sh` syncing `tizen/app/config.xml`.
   Verified via containerized build and headless Chromium WASM E2E for Tizen 5.5 and 6.5;
   physical Samsung TV hardware validation remains pending.
+- Tizen HTTP transport now dispatches to native libcurl over `tizentvwasm` POSIX sockets on
+  real Samsung TVs (avoiding CORS blocks on OAuth and update redirects), falls back to a
+  debug-only binary-safe JS fetch proxy in headless Chromium E2E (`--live-auth`, `--tour`,
+  `--from-beanjar`), and fails cleanly when native sockets are absent in release mode.
+  Added `<access origin="*" subdomains="true"/>` to `tizen/app/config.xml` and enabled
+  `-s DISABLE_EXCEPTION_CATCHING=0` on `XC_TARGET_TIZEN`.
 
 ## [0.4.2] - 2026-12-25
 

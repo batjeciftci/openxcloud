@@ -9,7 +9,6 @@ behavior against the live compiled xcloud-tizen.wasm binary.
 """
 import argparse
 import base64
-import gzip
 import hashlib
 import http.client
 import http.server
@@ -131,6 +130,7 @@ ALLOWED_PROXY_EXACT_HOSTS = frozenset((
     "github.com",
     "raw.githubusercontent.com",
     "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
 ))
 
 PROXY_HOP_BY_HOP_HEADERS = frozenset((
@@ -250,22 +250,56 @@ def _read_bounded_http_response(resp, max_bytes=MAX_HTTP_RESPONSE_BYTES):
     return b"".join(chunks)
 
 
-def _decode_content_encoding(data, encoding):
+def _decode_content_encoding(data, encoding, max_bytes=MAX_HTTP_RESPONSE_BYTES):
     enc = (encoding or "").strip().lower()
     if not enc or enc == "identity":
+        if len(data) > max_bytes:
+            raise ValueError("response body exceeds 4 MiB limit")
         return data
     if enc == "gzip":
-        out = gzip.decompress(data)
+        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
     elif enc == "deflate":
-        try:
-            out = zlib.decompress(data)
-        except zlib.error:
-            out = zlib.decompress(data, -zlib.MAX_WBITS)
+        decompressor = zlib.decompressobj(zlib.MAX_WBITS)
     else:
         return data
-    if len(out) > MAX_HTTP_RESPONSE_BYTES:
-        raise ValueError("decompressed response body exceeds 4 MiB limit")
-    return out
+
+    def _run_stream(decomp):
+        chunks = []
+        total = 0
+        pos = 0
+        step = 65536
+        while pos < len(data):
+            piece = data[pos : pos + step]
+            pos += step
+            remaining = max_bytes - total
+            out = decomp.decompress(piece, remaining + 1)
+            total += len(out)
+            if total > max_bytes:
+                raise ValueError("decompressed response body exceeds 4 MiB limit")
+            if out:
+                chunks.append(out)
+            while decomp.unconsumed_tail:
+                remaining = max_bytes - total
+                out = decomp.decompress(decomp.unconsumed_tail, remaining + 1)
+                total += len(out)
+                if total > max_bytes:
+                    raise ValueError("decompressed response body exceeds 4 MiB limit")
+                if out:
+                    chunks.append(out)
+        flushed = decomp.flush()
+        total += len(flushed)
+        if total > max_bytes:
+            raise ValueError("decompressed response body exceeds 4 MiB limit")
+        if flushed:
+            chunks.append(flushed)
+        return b"".join(chunks)
+
+    if enc == "deflate":
+        try:
+            return _run_stream(decompressor)
+        except zlib.error:
+            return _run_stream(zlib.decompressobj(-zlib.MAX_WBITS))
+    return _run_stream(decompressor)
 
 
 def forward_proxy_request(method, url, headers, body, timeout=30.0, resolve_fn=None):
@@ -1342,6 +1376,7 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
     """Run one headless Chromium verification case (version x debug/release)."""
     started = time.monotonic()
     deadline = started + timeout
+    sanitize_output = bool(tour or seed_entries or proxy_url)
     profile_dir = tempfile.mkdtemp(prefix=f"xc-tizen-prof-{tizen_version}-{mode}-")
     target_url = f"{base_url}/index.html?xc_debug=1" if mode == "debug" else f"{base_url}/index.html"
     checks = []
@@ -1374,17 +1409,17 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
         level, text = _extract_console_text(event)
         if level is None:
             return
-        if not tour:
+        if not sanitize_output:
             console_lines.append(f"[{tizen_version}/{mode}] {level}: {text}")
         if _is_tizentvwasm_error(text):
             tizentvwasm_errors.append(text[:200])
         if level == "exception":
-            exceptions.append(text if not tour else text[:200])
+            exceptions.append(text if not sanitize_output else text[:200])
             if _is_wasm_abort(text):
-                wasm_aborts.append(text if not tour else text[:200])
+                wasm_aborts.append(text if not sanitize_output else text[:200])
             return
         if _is_wasm_abort(text):
-            wasm_aborts.append(text if not tour else text[:200])
+            wasm_aborts.append(text if not sanitize_output else text[:200])
 
     try:
         cmd = [
@@ -1746,7 +1781,7 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
         record_check("zero_tizentvwasm_errors", not tizentvwasm_errors, f"count={len(tizentvwasm_errors)}")
     except Exception as exc:
         errors.append(f"runner_error: {exc}")
-        if not tour:
+        if not sanitize_output:
             console_lines.append(f"[{tizen_version}/{mode}] runner_error: {exc}")
     finally:
         if cdp is not None:
@@ -1768,15 +1803,15 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
         "ok": ok,
         "elapsed_sec": round(time.monotonic() - started, 3),
         "checks": checks,
-        "state": _sanitize_state_for_summary(state) if tour else state,
+        "state": _sanitize_state_for_summary(state) if sanitize_output else state,
         "tour": tour_info,
         "pixel_stats": pixel_stats,
         "canvas_pixel_stats": canvas_pixel_stats,
         "screenshot": screenshot_path,
         "canvas_screenshot": canvas_screenshot_path,
-        "exceptions": exceptions if not tour else [],
+        "exceptions": exceptions if not sanitize_output else [],
         "exceptions_count": len(exceptions),
-        "wasm_aborts": wasm_aborts if not tour else [],
+        "wasm_aborts": wasm_aborts if not sanitize_output else [],
         "wasm_aborts_count": len(wasm_aborts),
         "tizentvwasm_errors_count": len(tizentvwasm_errors),
         "errors": errors,
@@ -1803,6 +1838,7 @@ def build_parser():
     parser.add_argument("--seed-conf", help="Debug-only directory with conf files (tokens.json, settings.json, cache/*)")
     parser.add_argument("--live-auth", action="store_true", help="Enable allowlisted local HTTPS proxy in debug mode")
     parser.add_argument("--tour", action="store_true", help="Capture Home, Library, Consoles, Settings tour in debug mode")
+    parser.add_argument("--debug", action="store_true", help="Run debug mode only (skip release-gating run)")
     return parser
 
 
@@ -1841,8 +1877,9 @@ def main(argv=None):
         return 0
 
     versions = list(DEFAULT_VERSIONS) if args.all_versions else [str(args.tizen_version)]
-    modes = ["debug", "release"]
+    modes = ["debug"] if args.debug else ["debug", "release"]
     save_screenshots = bool(args.screenshots) and not bool(args.assert_only)
+    sanitize_run = bool(args.tour or seed_entries or args.live_auth)
     timestamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime())
     out_dir = Path(args.out) if args.out else (repo_root / ".local" / "e2e-tizen" / timestamp)
 
@@ -1863,6 +1900,8 @@ def main(argv=None):
 
     chromium = find_chromium(args.chromium)
     out_dir.mkdir(parents=True, exist_ok=True)
+    if seed_entries or args.live_auth:
+        os.chmod(out_dir, 0o700)
     extract_dir = tempfile.mkdtemp(prefix="xc-tizen-wgt-")
     run_started = time.monotonic()
     runs = []
@@ -1923,7 +1962,7 @@ def main(argv=None):
         "runs": runs,
     }
     (out_dir / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    if not args.tour:
+    if not sanitize_run:
         (out_dir / "console.log").write_text("\n".join(all_console) + "\n", encoding="utf-8")
     print(f"artifacts: {out_dir}")
     print(f"Tizen E2E result: {'PASS' if overall_ok else 'FAIL'} ({len(runs)} run(s), {summary['elapsed_sec']:.2f}s)")

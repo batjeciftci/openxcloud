@@ -1,10 +1,16 @@
-// Tizen/Emscripten HTTPS client backed by browser fetch() on the main thread, driven
-// asynchronously from background pthreads to avoid main-thread deadlocks.
+// Tizen/Emscripten HTTPS client:
+//  - On real Samsung TVs (tizentvwasm.SocketsHostBindings + HostResolverSync present), uses
+//    native libcurl + OpenSSL over POSIX sockets with zero CORS restrictions.
+//  - In desktop Chromium E2E debug mode (when native sockets are absent and __xcHttpProxy is
+//    explicitly active), uses the binary-safe pthread-to-main-thread JS fetch proxy bridge.
+//  - Otherwise (e.g. desktop Chromium release mode without native sockets), fails cleanly
+//    without calling into Emscripten libcurl/tizentvwasm JS glue.
 #if defined(__EMSCRIPTEN__)
 
 #include "adapters/protocol/xbox/http.hpp"
 #include "tizen/adapters/tizen_http_policy.hpp"
 
+#include <curl/curl.h>
 #include <emscripten.h>
 #include <emscripten/threading.h>
 
@@ -14,6 +20,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -49,6 +56,8 @@ namespace {
 const char *kDefaultUserAgent =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36";
 
+std::string g_ca_bundle;
+std::atomic<bool> g_has_native_sockets{false};
 std::atomic<bool> g_debug_proxy_allowed{false};
 std::atomic<uint32_t> g_next_request_id{1};
 
@@ -71,6 +80,127 @@ bool is_cancelled(const RequestOptions &options) {
     if (options.cancelled && options.cancelled()) return true;
     const auto &tc = thread_cancel();
     return tc && tc();
+}
+
+bool detect_native_tizen_sockets() {
+    return EM_ASM_INT({
+        var g = (typeof globalThis !== "undefined") ? globalThis
+              : ((typeof window !== "undefined") ? window
+              : ((typeof self !== "undefined") ? self : null));
+        if (!g || !g.tizentvwasm) return 0;
+        var tw = g.tizentvwasm;
+        return (tw.SocketsHostBindings && tw.HostResolverSync) ? 1 : 0;
+    }) != 0;
+}
+
+struct BodySink {
+    std::string body;
+    bool overflow = false;
+};
+
+size_t write_cb(char *ptr, size_t size, size_t nmemb, void *userdata) {
+    auto *sink = static_cast<BodySink *>(userdata);
+    if (size != 0 && nmemb > (std::numeric_limits<size_t>::max)() / size) {
+        sink->overflow = true;
+        return 0;
+    }
+    const size_t bytes = size * nmemb;
+    if (!append_http_body(sink->body, ptr, bytes, kMaxHttpResponseBytes)) {
+        sink->overflow = true;
+        return 0;
+    }
+    return bytes;
+}
+
+struct ThreadCurlHandle {
+    CURL *handle = nullptr;
+    ~ThreadCurlHandle() {
+        if (handle) curl_easy_cleanup(handle);
+    }
+    CURL *reset() {
+        if (!handle) handle = curl_easy_init();
+        if (handle) curl_easy_reset(handle);
+        return handle;
+    }
+};
+
+CURL *thread_curl() {
+    static thread_local ThreadCurlHandle cached;
+    return cached.reset();
+}
+
+struct ActiveCancel {
+    const std::function<bool()> *option = nullptr;
+    const std::function<bool()> *thread = nullptr;
+};
+
+int progress_cb(void *userdata, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+    const auto *active = static_cast<const ActiveCancel *>(userdata);
+    if (!active) return 0;
+    if (active->option && *active->option && (*active->option)()) return 1;
+    if (active->thread && *active->thread && (*active->thread)()) return 1;
+    return 0;
+}
+
+Response native_curl_request(const std::string &method, const std::string &url, const Headers &headers,
+                             const std::string &body, const RequestOptions &options) {
+    Response res;
+    BodySink sink;
+    CURL *curl = thread_curl();
+    if (!curl) {
+        res.error = "curl_easy_init failed";
+        return res;
+    }
+    curl_slist *hdrs = nullptr;
+    bool has_ua = false;
+    for (const auto &[k, v] : headers) {
+        hdrs = curl_slist_append(hdrs, (k + ": " + v).c_str());
+        if (tizen::ascii_iequals(k, "User-Agent")) has_ua = true;
+    }
+    if (!has_ua) curl_easy_setopt(curl, CURLOPT_USERAGENT, kDefaultUserAgent);
+    hdrs = curl_slist_append(hdrs, "Expect:");
+
+    curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
+    curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, method.c_str());
+    if (method == "POST" || !body.empty()) {
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDS, body.c_str());
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE, static_cast<long>(body.size()));
+    }
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
+#if LIBCURL_VERSION_NUM >= 0x075500
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS_STR, "https");
+    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+#else
+    curl_easy_setopt(curl, CURLOPT_PROTOCOLS, static_cast<long>(CURLPROTO_HTTPS));
+    curl_easy_setopt(curl, CURLOPT_REDIR_PROTOCOLS, static_cast<long>(CURLPROTO_HTTPS));
+#endif
+    curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_cb);
+    curl_easy_setopt(curl, CURLOPT_WRITEDATA, &sink);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT_MS, options.timeout_ms > 0 ? options.timeout_ms : 30000L);
+    if (options.connect_timeout_ms > 0)
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT_MS, options.connect_timeout_ms);
+    curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+    ActiveCancel active_cancel;
+    active_cancel.option = &options.cancelled;
+    active_cancel.thread = &thread_cancel();
+    if (options.cancelled || thread_cancel()) {
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, progress_cb);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &active_cancel);
+    }
+    if (!g_ca_bundle.empty()) curl_easy_setopt(curl, CURLOPT_CAINFO, g_ca_bundle.c_str());
+
+    const CURLcode rc = curl_easy_perform(curl);
+    if (rc != CURLE_OK) {
+        res.error = sink.overflow ? "HTTP response body exceeds 4 MiB limit" : curl_easy_strerror(rc);
+    } else {
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &res.status);
+    }
+    curl_slist_free_all(hdrs);
+    res.body = std::move(sink.body);
+    return res;
 }
 
 char *dup_cstr(const std::string &s) {
@@ -208,44 +338,23 @@ void start_in_js(uint32_t request_id, const std::string &method, const std::stri
     }, request_id, method_p, url_p, headers_p, body_p, body_len, timeout_i);
 }
 
-}  // namespace
-
-CancelScope::CancelScope(std::function<bool()> cancelled) : previous_(std::move(thread_cancel())) {
-    thread_cancel() = std::move(cancelled);
-}
-
-CancelScope::~CancelScope() { thread_cancel() = std::move(previous_); }
-
-std::function<bool()> current_cancel_check() { return thread_cancel(); }
-
-void global_init() {}
-
-void set_ca_bundle(const std::string &) {}
-
-Response request(const std::string &method, const std::string &url, const Headers &headers,
-                 const std::string &body, const RequestOptions &options) {
+Response debug_proxy_request(const std::string &method, const std::string &url, const Headers &headers,
+                             const std::string &body, const RequestOptions &options) {
     Response res;
-    if (is_cancelled(options)) {
-        res.error = "cancelled";
-        return res;
-    }
     if (emscripten_is_main_runtime_thread()) {
         res.error = "HTTP request blocked on main thread";
         return res;
     }
 
-    const bool allow_full_headers = g_debug_proxy_allowed.load(std::memory_order_acquire);
-    Headers effective_headers = allow_full_headers ? headers : tizen::filter_browser_headers(headers);
-    if (allow_full_headers) {
-        bool has_ua = false;
-        for (const auto &[k, v] : effective_headers) {
-            if (tizen::ascii_iequals(k, "User-Agent")) {
-                has_ua = true;
-                break;
-            }
+    Headers effective_headers = headers;
+    bool has_ua = false;
+    for (const auto &[k, v] : effective_headers) {
+        if (tizen::ascii_iequals(k, "User-Agent")) {
+            has_ua = true;
+            break;
         }
-        if (!has_ua) effective_headers.emplace("User-Agent", kDefaultUserAgent);
     }
+    if (!has_ua) effective_headers.emplace("User-Agent", kDefaultUserAgent);
 
     json hjson = json::object();
     for (const auto &[k, v] : effective_headers) {
@@ -297,6 +406,41 @@ Response request(const std::string &method, const std::string &url, const Header
         const auto wait_for_ms = rem < std::chrono::milliseconds(50) ? rem : std::chrono::milliseconds(50);
         entry->cv.wait_for(lock, wait_for_ms > std::chrono::milliseconds(0) ? wait_for_ms : std::chrono::milliseconds(1));
     }
+}
+
+}  // namespace
+
+CancelScope::CancelScope(std::function<bool()> cancelled) : previous_(std::move(thread_cancel())) {
+    thread_cancel() = std::move(cancelled);
+}
+
+CancelScope::~CancelScope() { thread_cancel() = std::move(previous_); }
+
+std::function<bool()> current_cancel_check() { return thread_cancel(); }
+
+void global_init() {
+    const bool has_native = detect_native_tizen_sockets();
+    g_has_native_sockets.store(has_native, std::memory_order_release);
+    if (has_native) curl_global_init(CURL_GLOBAL_DEFAULT);
+}
+
+void set_ca_bundle(const std::string &path) { g_ca_bundle = path; }
+
+Response request(const std::string &method, const std::string &url, const Headers &headers,
+                 const std::string &body, const RequestOptions &options) {
+    Response res;
+    if (is_cancelled(options)) {
+        res.error = "cancelled";
+        return res;
+    }
+    if (g_has_native_sockets.load(std::memory_order_acquire)) {
+        return native_curl_request(method, url, headers, body, options);
+    }
+    if (g_debug_proxy_allowed.load(std::memory_order_acquire)) {
+        return debug_proxy_request(method, url, headers, body, options);
+    }
+    res.error = "Tizen native socket runtime unavailable";
+    return res;
 }
 
 Response get(const std::string &url, const Headers &headers, const RequestOptions &options) {

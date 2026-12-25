@@ -286,45 +286,51 @@ int seed_debug_conf_from_js() {
         if (window.__xcDebugRequested !== true) return 0;
         var entries = window.__xcSeedFiles;
         if (!Array.isArray(entries)) return 0;
-        var maxFiles = 32;
-        var maxBytes = 4 * 1024 * 1024;
+        // Exact allowlist matching e2e_tizen.py SEED_ALLOWED_FILES with per-file and total caps.
+        var allowed = Object.create(null);
+        allowed["tokens.json"] = 65536;
+        allowed["settings.json"] = 65536;
+        allowed["cache/startup.json"] = 2 * 1024 * 1024;
+        allowed["cache/startup-avatar.bin"] = 512 * 1024;
+        var maxTotalBytes = 3 * 1024 * 1024;
+        var totalBytes = 0;
+        var seen = Object.create(null);
         var written = 0;
         try {
-            var count = Math.min(entries.length, maxFiles);
-            for (var i = 0; i < count; i++) {
+            if (entries.length > 4) return -1;
+            for (var i = 0; i < entries.length; i++) {
                 var item = entries[i];
                 if (!item || typeof item.path !== "string" || typeof item.b64 !== "string") continue;
                 var rel = item.path;
-                if (!rel || rel.charAt(0) === "/" || rel.indexOf(String.fromCharCode(92)) >= 0 ||
-                    rel.indexOf(String.fromCharCode(0)) >= 0 || rel.indexOf(":") >= 0) {
-                    continue;
-                }
-                var parts = rel.split("/");
-                var ok = parts.length > 0;
-                for (var j = 0; j < parts.length; j++) {
-                    var seg = parts[j];
-                    if (!seg || seg === "." || seg === "..") {
-                        ok = false;
-                        break;
-                    }
-                }
-                if (!ok) continue;
+                if (!Object.prototype.hasOwnProperty.call(allowed, rel) || seen[rel]) continue;
+                seen[rel] = true;
+                var maxFileBytes = allowed[rel];
                 var bin = atob(item.b64);
-                if (bin.length > maxBytes) continue;
+                if (bin.length > maxFileBytes || totalBytes + bin.length > maxTotalBytes) {
+                    return -1;
+                }
                 var bytes = new Uint8Array(bin.length);
                 for (var k = 0; k < bin.length; k++) {
                     bytes[k] = bin.charCodeAt(k) & 0xFF;
                 }
                 var cur = "/conf";
-                for (var d = 0; d < parts.length - 1; d++) {
-                    cur += "/" + parts[d];
-                    if (!FS.analyzePath(cur).exists) {
+                if (rel.indexOf("cache/") === 0) {
+                    cur = "/conf/cache";
+                    if (FS.analyzePath(cur).exists) {
+                        var dst = FS.lstat(cur);
+                        if (FS.isLink(dst.mode) || !FS.isDir(dst.mode)) return -1;
+                    } else {
                         FS.mkdir(cur, 448);
                     }
                 }
-                var target = cur + "/" + parts[parts.length - 1];
+                var target = "/conf/" + rel;
+                if (FS.analyzePath(target).exists) {
+                    var tst = FS.lstat(target);
+                    if (FS.isLink(tst.mode) || !FS.isFile(tst.mode)) return -1;
+                }
                 FS.writeFile(target, bytes);
                 try { FS.chmod(target, 384); } catch (chmodErr) {}
+                totalBytes += bin.length;
                 written++;
             }
         } catch (e) {
