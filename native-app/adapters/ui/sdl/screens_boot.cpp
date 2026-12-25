@@ -33,7 +33,7 @@ void draw_wave_crest(Ui &ui, SDL_Texture *tex, int x, int y, int size, float cre
     if (SDL_QueryTexture(tex, nullptr, nullptr, &tw, &th) != 0 || tw <= 0 || th <= 0) return;
 
     constexpr int kSlices = 24;
-    const float amp_frac = 0.014f;
+    const float amp_frac = kBootPreviewWaveAmpFrac;
     // Solid fill up to the wave trough guarantees zero seams across the body of the crest.
     const float min_crest = std::max(0.0f, crest_frac - amp_frac);
     ui.image_vertical_fill(tex, x, y, size, size, min_crest, Color{0, 0, 0, 0}, tint);

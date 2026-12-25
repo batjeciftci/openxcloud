@@ -1,4 +1,4 @@
-// Pure C++17 BootIntro timeline and phase math (zero SDL/OS headers, host-testable).
+// Pure C++17 BootIntro timeline, gate state and phase math (zero SDL/OS headers, host-testable).
 #pragma once
 
 #include <algorithm>
@@ -7,6 +7,7 @@
 namespace xs::ui {
 
 constexpr double kBootIntroDuration = 3.40;
+constexpr double kBootChimeMaxPrepWaitSec = 1.0;
 constexpr double kBootFillStart = 0.08;
 constexpr double kBootFillEnd = 1.54;
 constexpr double kBootGlideStart = 1.20;
@@ -19,8 +20,67 @@ constexpr double kBootFadeOutStart = 3.15;
 constexpr float kBootMarkBottomFrac = (256.0f - 202.0f) / 256.0f;  // 0.2109375
 constexpr float kBootMarkTopFrac = (256.0f - 50.0f) / 256.0f;      // 0.8046875
 constexpr float kBootMarkSpanFrac = kBootMarkTopFrac - kBootMarkBottomFrac;
-constexpr float kBootPreviewBaseCrestSpan = 0.12f;  // Frame 0: y=184..202 matching preview splash
-constexpr float kBootPreviewLeadCrestSpan = 0.18f;  // Mid-fill wave crest ahead of lime fill line
+// Exact Frame-0 match with render-preview-icon.py: y=184.0 baseline and 2.0px mark-space amp (3px @1080p).
+constexpr float kBootPreviewBaseCrestFrac = (256.0f - 184.0f) / 256.0f;
+constexpr float kBootPreviewBaseCrestSpan = 18.0f / 152.0f;  // (202 - 184) / (202 - 50)
+constexpr float kBootPreviewLeadCrestSpan = 0.18f;           // Mid-fill wave crest ahead of lime fill line
+constexpr float kBootPreviewWaveAmpFrac = 2.0f / 256.0f;     // 3.0px at 1920x1080 (scale 1.50)
+
+struct BootIntroGate {
+    bool played = false;         // set once on first startup arm/skip; prevents any replay/re-arm
+    bool active = false;         // currently showing Screen::BootIntro
+    bool started = false;        // Frame-0 hold released and 3.40s timeline running
+    bool wait_started = false;
+    double wait_start_s = 0.0;
+    double start_s = 0.0;
+
+    bool arm(bool fluid_motion) {
+        if (played) return false;
+        played = true;
+        if (!fluid_motion) return false;
+        active = true;
+        started = false;
+        wait_started = false;
+        wait_start_s = 0.0;
+        start_s = 0.0;
+        return true;
+    }
+
+    void note_wait_start(double now_s) {
+        if (!wait_started) {
+            wait_started = true;
+            wait_start_s = now_s;
+        }
+    }
+
+    bool wait_timed_out(double now_s, double max_wait_s = kBootChimeMaxPrepWaitSec) const {
+        return active && !started && wait_started && (now_s - wait_start_s) >= max_wait_s;
+    }
+
+    bool release_frame0(double now_s) {
+        if (!active || started) return false;
+        started = true;
+        start_s = now_s;
+        return true;
+    }
+
+    double elapsed(double now_s) const {
+        if (!started) return 0.0;
+        return std::max(0.0, now_s - start_s);
+    }
+
+    bool expired(double now_s) const {
+        return active && started && elapsed(now_s) >= kBootIntroDuration;
+    }
+
+    bool finish() {
+        if (!active) return false;
+        active = false;
+        started = false;
+        wait_started = false;
+        return true;
+    }
+};
 
 struct BootIntroFrame {
     float fill_progress = 0.0f;       // 0..1 across fill window
@@ -82,6 +142,7 @@ inline BootIntroFrame evaluate_boot_intro(double elapsed_s, bool preview, bool f
             (kBootPreviewLeadCrestSpan - kBootPreviewBaseCrestSpan) * std::sin(boot_clamp01(f.fill_progress) * 3.14159265f);
         const float crest_base = kBootMarkBottomFrac + kBootMarkSpanFrac * (f.fill_progress + crest_lead_span);
         f.crest_fill_frac = std::clamp(crest_base, f.lime_fill_frac, kBootMarkTopFrac);
+        if (f.fill_progress <= 0.0f) f.crest_fill_frac = kBootPreviewBaseCrestFrac;
         if (f.fill_progress >= 0.999f) f.crest_fill_frac = kBootMarkTopFrac;
     } else {
         f.crest_fill_frac = f.lime_fill_frac;

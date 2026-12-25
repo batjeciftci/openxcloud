@@ -310,7 +310,12 @@ void App::draw(App::Screen screen, double t) {
     }
     switch (screen) {
         case Screen::BootIntro: {
-            const double elapsed = boot_intro_started_ ? std::max(0.0, t - boot_intro_start_t_) : 0.0;
+            const double now_s = static_cast<double>(
+                                     std::chrono::duration_cast<std::chrono::microseconds>(
+                                         std::chrono::steady_clock::now().time_since_epoch())
+                                         .count()) /
+                                 1000000.0;
+            const double elapsed = boot_intro_.elapsed(now_s);
             lock.unlock();
             screens::boot_intro(ui_, elapsed, kPreviewBuild);
             break;

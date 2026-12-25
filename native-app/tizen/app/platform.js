@@ -150,13 +150,17 @@
         window.__xcStopBootChime();
         try {
             var Ctor = window.AudioContext || window.webkitAudioContext;
-            if (!Ctor || !frames || !sampleRate) return false;
+            if (!Ctor || !(frames > 0) || !(sampleRate > 0)) return false;
+            var needed = frames * 2;
             var s16 = samples;
-            if (!s16) {
+            if (s16) {
+                if (typeof s16.length !== 'number' || s16.length < needed) return false;
+            } else {
                 var heap = window.HEAP16 || (window.Module && window.Module.HEAP16);
-                if (!heap) return false;
+                if (!heap || !(pcmPtr > 0) || (pcmPtr & 1) !== 0) return false;
                 var start = pcmPtr >> 1;
-                s16 = heap.subarray(start, start + frames * 2);
+                if (start + needed > heap.length) return false;
+                s16 = heap.subarray(start, start + needed);
             }
             var ctx = new Ctor();
             bootChimeCtx = ctx;
@@ -183,7 +187,7 @@
                             try { src.start(0); } catch (e) { window.__xcStopBootChime(); }
                         }
                     }, function () {
-                        window.__xcStopBootChime();
+                        if (bootChimeSrc === src) window.__xcStopBootChime();
                     });
                     return true;
                 }

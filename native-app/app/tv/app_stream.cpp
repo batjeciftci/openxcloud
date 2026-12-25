@@ -284,7 +284,7 @@ void App::clear_account_state_locked() {
         std::lock_guard<std::mutex> pending_lock(startup_pending_mutex_);
         startup_pending_ = {};
     }
-    screen_ = Screen::SignIn;
+    set_boot_target_screen_locked(Screen::SignIn);
 }
 
 void App::apply_pending_home_refresh() {

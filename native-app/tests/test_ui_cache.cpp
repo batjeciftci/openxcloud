@@ -598,10 +598,40 @@ static void test_boot_intro_and_chime() {
 
     const BootIntroFrame prev0 = evaluate_boot_intro(0.0, true, true);
     CHECK(!prev0.finished);
+    CHECK_EQ(prev0.crest_fill_frac, kBootPreviewBaseCrestFrac);
     CHECK(prev0.crest_fill_frac > kBootMarkBottomFrac);
     CHECK(prev0.crest_fill_frac < kBootMarkTopFrac);
     CHECK_EQ(prev0.lime_fill_frac, 0.0f);
     CHECK_EQ(prev0.preview_pill_alpha, 0.0f);
+
+    // BootIntroGate one-shot arm, Frame-0 hold, post-audio start sync, timeout, and no re-arm.
+    {
+        BootIntroGate gate;
+        CHECK(!gate.played && !gate.active && !gate.started);
+        CHECK(gate.arm(true));
+        CHECK(gate.played && gate.active && !gate.started);
+        CHECK_EQ(gate.elapsed(10.0), 0.0);
+        // Holding Frame 0 waiting for async chime prep.
+        gate.note_wait_start(10.0);
+        CHECK(!gate.wait_timed_out(10.5));
+        CHECK(gate.wait_timed_out(11.0));
+        // Fresh timestamp after chime queued anchors the 3.40s animation clock.
+        CHECK(gate.release_frame0(10.25));
+        CHECK(!gate.release_frame0(11.0));  // idempotent
+        CHECK_EQ(gate.elapsed(10.25), 0.0);
+        CHECK(!gate.expired(13.60));
+        CHECK(gate.expired(13.65));
+        CHECK(gate.finish());
+        CHECK(!gate.active && gate.played);
+        // Auth rejection / Sign out calling load_home() again must NEVER re-arm BootIntro.
+        CHECK(!gate.arm(true));
+        CHECK(!gate.active);
+        // Minimal tier marks played immediately and never activates BootIntro.
+        BootIntroGate min_gate;
+        CHECK(!min_gate.arm(false));
+        CHECK(min_gate.played && !min_gate.active);
+        CHECK(!min_gate.arm(true));
+    }
 
     // Mid-fill: Preview crest leads Signal Lime fill line.
     const BootIntroFrame prev_mid = evaluate_boot_intro(0.80, true, true);

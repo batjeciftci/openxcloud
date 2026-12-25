@@ -289,7 +289,8 @@ int main(int argc, char *argv[]) {
                 session_use_case, stream_adapter, storage, clock, window, http_client, artwork_client, sink,
                 update_client, ui, diagnostics.get(), virtual_input.get(), release, std::string(XC_APP_VERSION));
         app_ptr = &app;
-        app.set_boot_chime_hooks([&boot_chime] { boot_chime.play(); },
+        app.set_boot_chime_hooks([&boot_chime] { boot_chime.prepare(); },
+                                 [&boot_chime] { return boot_chime.try_play(); },
                                  [&boot_chime] { boot_chime.stop(); });
         if (diagnostics) {
             std::string diag_error;

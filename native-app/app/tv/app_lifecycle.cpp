@@ -186,15 +186,23 @@ void App::open_stream_menu() {
     LOGI("input", "Stream menu opened");
 }
 
-void App::set_boot_chime_hooks(std::function<void()> play, std::function<void()> stop) {
-    boot_chime_play_ = std::move(play);
+void App::set_boot_chime_hooks(std::function<void()> prepare, std::function<bool()> try_play,
+                               std::function<void()> stop) {
+    boot_chime_prepare_ = std::move(prepare);
+    boot_chime_try_play_ = std::move(try_play);
     boot_chime_stop_ = std::move(stop);
 }
 
-void App::start_boot_chime() {
-    if (boot_chime_started_) return;
+void App::prepare_boot_chime() {
+    if (boot_chime_prepare_) boot_chime_prepare_();
+}
+
+bool App::try_play_boot_chime() {
+    if (boot_chime_started_ || boot_chime_failed_) return true;
+    if (!boot_chime_try_play_) return true;
+    if (!boot_chime_try_play_()) return false;
     boot_chime_started_ = true;
-    if (boot_chime_play_) boot_chime_play_();
+    return true;
 }
 
 void App::stop_boot_chime() {
@@ -202,7 +210,7 @@ void App::stop_boot_chime() {
 }
 
 void App::set_boot_target_screen_locked(App::Screen s) {
-    if (boot_intro_active_) {
+    if (boot_intro_.active) {
         boot_pending_screen_ = s;
         return;
     }
@@ -210,9 +218,7 @@ void App::set_boot_target_screen_locked(App::Screen s) {
 }
 
 bool App::finish_boot_intro_locked() {
-    if (!boot_intro_active_) return false;
-    boot_intro_active_ = false;
-    boot_intro_done_ = true;
+    if (!boot_intro_.finish()) return false;
     screen_ = boot_pending_screen_;
     streaming_screen_.store(screen_ == Screen::Streaming, std::memory_order_release);
     normalize_shell_focus_locked();
@@ -222,7 +228,7 @@ bool App::finish_boot_intro_locked() {
 
 bool App::shell_animating_locked(Screen s, double t) const {
     if (s == Screen::Streaming) return false;
-    if (s == Screen::BootIntro) return boot_intro_active_;
+    if (s == Screen::BootIntro) return boot_intro_.active;
     if (motion_.active(t)) return true;
     switch (s) {
         case Screen::SignIn:
@@ -251,7 +257,7 @@ void App::sync_motion_tier_locked() {
         prev_hero_tex_ = nullptr;
         home_.prev_hero_art = nullptr;
         home_.hero_blend = 1.0f;
-        if (boot_intro_active_) boot_intro_skip_requested_.store(true, std::memory_order_release);
+        if (boot_intro_.active) boot_intro_skip_requested_.store(true, std::memory_order_release);
     }
 }
 
@@ -264,6 +270,7 @@ int64_t App::toast_remaining_ms_locked() const {
 
 // Sign in if needed, then load the profile and consoles and show the start screen.
 void App::load_home() {
+    bool prepare_chime = false;
     {
         std::lock_guard<std::mutex> lock(m_);
         err_focus_ = 0;
@@ -274,17 +281,16 @@ void App::load_home() {
             err_alt_label_.clear();
             on_error_alt_ = nullptr;
         }
-        if (!boot_intro_done_ && motion_.tier == ui::MotionTier::Fluid) {
-            boot_intro_active_ = true;
-            boot_intro_started_ = false;
+        if (boot_intro_.arm(motion_.tier == ui::MotionTier::Fluid)) {
             boot_chime_started_ = false;
+            boot_chime_failed_ = false;
             boot_intro_skip_requested_.store(false, std::memory_order_release);
             boot_pending_screen_ = sign_in_.has_session() ? Screen::Busy : Screen::SignIn;
             screen_ = Screen::BootIntro;
-        } else {
-            boot_intro_done_ = true;
+            prepare_chime = (settings_.startup_sound != 0);
         }
     }
+    if (prepare_chime) prepare_boot_chime();
     run([this] { job_home(); }, sign_in_.has_session() ? "Loading your profile" : "");
     on_error_ok_ = [this] { load_home(); };
     on_error_back_ = [this] { quit_ = true; };
@@ -564,25 +570,49 @@ bool App::process_shell_frame(double t, bool toast_due) {
         if (skipped_boot_pad) stop_boot_chime();
         if (quick_launch) quick_launch_focused();
     }
-    bool start_chime_now = false;
+    bool try_play_now = false;
     bool stop_chime_now = false;
+    bool wait_timed_out = false;
+    double wait_now_s = 0.0;
     {
         std::lock_guard<std::mutex> lock(m_);
-        if (boot_intro_active_) {
-            if (!boot_intro_started_) {
-                boot_intro_started_ = true;
-                boot_intro_start_t_ = t;
-                start_chime_now = (settings_.startup_sound != 0) && (motion_.tier == ui::MotionTier::Fluid);
-            }
+        if (boot_intro_.active) {
             const bool skip_req = boot_intro_skip_requested_.exchange(false, std::memory_order_acq_rel);
-            const bool expired = (t - boot_intro_start_t_) >= ui::kBootIntroDuration;
-            if (skip_req || expired || motion_.tier == ui::MotionTier::Minimal) {
+            const double cur_s = static_cast<double>(steady_now_us()) / 1000000.0;
+            if (skip_req || motion_.tier == ui::MotionTier::Minimal) {
                 stop_chime_now = finish_boot_intro_locked();
-                start_chime_now = false;
+            } else if (!boot_intro_.started) {
+                if (settings_.startup_sound == 0 || !boot_chime_try_play_) {
+                    boot_intro_.release_frame0(cur_s);
+                } else {
+                    boot_intro_.note_wait_start(cur_s);
+                    wait_now_s = cur_s;
+                    try_play_now = true;
+                }
+            } else if (boot_intro_.expired(cur_s)) {
+                stop_chime_now = finish_boot_intro_locked();
             }
         }
     }
-    if (start_chime_now) start_boot_chime();
+    if (try_play_now) {
+        const bool audio_ready = try_play_boot_chime();
+        bool cancel_late_synth = false;
+        if (audio_ready) {
+            // Capture a fresh monotonic timestamp strictly after audio playback is queued.
+            const double started_s = static_cast<double>(steady_now_us()) / 1000000.0;
+            std::lock_guard<std::mutex> lock(m_);
+            boot_intro_.release_frame0(started_s);
+        } else {
+            std::lock_guard<std::mutex> lock(m_);
+            if (boot_intro_.wait_timed_out(wait_now_s)) {
+                wait_timed_out = true;
+                boot_chime_failed_ = true;
+                cancel_late_synth = true;
+                boot_intro_.release_frame0(static_cast<double>(steady_now_us()) / 1000000.0);
+            }
+        }
+        if (cancel_late_synth || wait_timed_out) stop_boot_chime();
+    }
     if (stop_chime_now) stop_boot_chime();
     bool dirty = ui_dirty_.load(std::memory_order_acquire) || pending_ui_screenshot_ ||
                  rejected_.load() || (after_cancel_.load() && job_finished_.load());
