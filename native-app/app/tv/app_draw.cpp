@@ -235,6 +235,39 @@ void App::draw(App::Screen screen, double t) {
     shell_.pad_name = pad_draw_snapshot.pad_name;
     shell_.hint_pad = last_input_pad_.load() && pad_draw_snapshot.pad_present;
     shell_.session_active = session_overlay_;
+    last_tick_t_ = t;
+    motion_.note_screen(static_cast<int>(screen), t);
+    int overlay_kind = 0;
+    if (screen == Screen::Settings) overlay_kind = 3;
+    else if (shell_.overlay == screens::Overlay::Guide) overlay_kind = 1;
+    else if (shell_.overlay == screens::Overlay::Profile) overlay_kind = 2;
+    motion_.note_overlay(overlay_kind, t);
+    if (screen == Screen::Home) {
+        const std::string hero_pid = home_hero_product_id_locked();
+        SDL_Texture *next_hero = hero_pid.empty() ? nullptr : art_texture(hero_pid, true);
+        if (next_hero != cur_hero_tex_) {
+            if (cur_hero_tex_ && next_hero && motion_.is_fluid(t)) {
+                prev_hero_tex_ = cur_hero_tex_;
+            } else {
+                prev_hero_tex_ = nullptr;
+            }
+            cur_hero_tex_ = next_hero;
+            motion_.note_hero(reinterpret_cast<uintptr_t>(next_hero), t);
+        }
+        const float hp = motion_.hero_progress(t);
+        if (hp >= 0.999f) prev_hero_tex_ = nullptr;
+        home_.prev_hero_art = prev_hero_tex_;
+        home_.hero_blend = hp;
+        const int focus_token = home_.focus == -4 ? (10000 + home_.lower_focus) : home_.focus;
+        motion_.note_focus(focus_token, {}, t);
+    } else if (screen == Screen::Library) {
+        const int focus_token = library_.focus == screens::kLibraryFocusFilters
+                                    ? (20000 + library_.filter_cursor)
+                                    : library_.focus;
+        motion_.note_focus(focus_token, {}, t);
+    } else if (screen == Screen::Consoles) {
+        motion_.note_focus(consoles_view_.focus, {}, t);
+    }
     switch (screen) {
         case Screen::SignIn: {
             screens::SignIn s = signin_;
@@ -254,15 +287,18 @@ void App::draw(App::Screen screen, double t) {
         }
         case Screen::Home: {
             // Draw directly from home_ under the lock: copying thousands of titles each frame is costly.
-            screens::home(ui_, home_, shell_, pip_active);
+            screens::home(ui_, home_, shell_, pip_active, &motion_, t);
+            motion_.had_active = motion_.active(t);
             break;
         }
         case Screen::Library: {
-            screens::library(ui_, library_, shell_, pip_active);
+            screens::library(ui_, library_, shell_, pip_active, &motion_, t);
+            motion_.had_active = motion_.active(t);
             break;
         }
         case Screen::Consoles: {
-            screens::consoles(ui_, consoles_view_, shell_, pip_active);
+            screens::consoles(ui_, consoles_view_, shell_, pip_active, &motion_, t);
+            motion_.had_active = motion_.active(t);
             break;
         }
         case Screen::Settings: {
@@ -278,7 +314,8 @@ void App::draw(App::Screen screen, double t) {
             sv.update_dialog_focus = update_dialog_focus_;
             sv.update_latest_version = update_latest_version_;
             sv.toast_height = toast_height;
-            screens::settings(ui_, settings_rows_, sv, &home_, &shell_, t);
+            screens::settings(ui_, settings_rows_, sv, &home_, &shell_, t, &motion_);
+            motion_.had_active = motion_.active(t);
             break;
         }
         case Screen::Pair: {

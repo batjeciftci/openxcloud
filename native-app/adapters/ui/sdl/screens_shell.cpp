@@ -1,6 +1,8 @@
 // screens_shell
 #include "adapters/ui/sdl/screens_internal.hpp"
+#include "adapters/ui/sdl/design_system.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <string>
 
@@ -35,8 +37,7 @@ void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t)
     const int x = (W - w) / 2, y = (H - h) / 2;
 
     ui.fill(0, 0, W, H, kScrimHeavy);
-    soft_shadow(ui, x, y, w, h, 160);
-    ui.rounded(x, y, w, h, kRadiusSheet, kSurface);
+    ds::sheet_panel(ui, x, y, w, h, kRadiusSheet, kSurface, 160);
     if (spec.spinner) ui.spinner(W / 2, y + top_pad + icon_size / 2, icon_size / 2, t, spec.icon_color);
     else ui.icon(spec.icon, W / 2, y + top_pad + icon_size / 2, icon_size, spec.icon_color);
     const int title_y = y + top_pad + icon_size + section_gap;
@@ -120,13 +121,13 @@ void status_dot(Ui &ui, Color c, int cx, int cy, int r) {
     ui.rounded(cx - r, cy - r, r * 2, r * 2, r, c);
 }
 
-void draw_guide_overlay(Ui &ui, const Shell &sh) {
-    const int W = ui.width(), H = ui.height();
-    ui.fill(0, 0, W, H, alpha(kStage, 168));
-    const int px = kGuideX, py = kGuideY, pw = kGuideW, ph = kGuideH;
+void draw_guide_overlay(Ui &ui, const Shell &sh, float progress = 1.0f) {
+    const float p = motion::clamp01(progress);
+    ds::sheet_scrim(ui, p, 168);
+    const int slide_x = -static_cast<int>(std::lround((1.0f - p) * static_cast<float>(kGuideW + kGuideX)));
+    const int px = kGuideX + slide_x, py = kGuideY, pw = kGuideW, ph = kGuideH;
     const int pad = kGuidePad;
-    soft_shadow(ui, px, py, pw, ph, 170);
-    ui.rounded(px, py, pw, ph, kRadiusSheet, kOverlay);
+    ds::sheet_panel(ui, px, py, pw, ph, kRadiusSheet, kOverlay, 170);
 
     // Close pill.
     const int cs = scaled(36), cx = px + pw - pad - cs, cy = py + pad;
@@ -242,13 +243,16 @@ void draw_guide_overlay(Ui &ui, const Shell &sh) {
     }
 }
 
-void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive) {
+void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progress = 1.0f) {
     const int W = ui.width(), H = ui.height();
+    const float p = motion::clamp01(progress);
     const int pad = kProfilePad;
-    if (interactive) ui.fill(0, 0, W, H, kScrimLight);
+    if (interactive) ds::sheet_scrim(ui, p, kScrimLight.a);
     const int pw = std::min(kProfileW, std::max(scaled(240), W - scaled(32)));
-    const int px = std::max(scaled(16), W - kProfileRight - pw);
-    const int py = std::min(kProfileTop, std::max(scaled(16), H - scaled(180)));
+    const int slide_x = static_cast<int>(std::lround((1.0f - p) * static_cast<float>(pw + kProfileRight)));
+    const int slide_y = -static_cast<int>(std::lround((1.0f - p) * static_cast<float>(scaled(14))));
+    const int px = std::max(scaled(16), W - kProfileRight - pw) + slide_x;
+    const int py = std::min(kProfileTop, std::max(scaled(16), H - scaled(180))) + slide_y;
     const int rows_y = py + kProfileHeaderH, row_h = kProfileRowH, row_gap = kProfileRowGap;
     const int visible_cap = std::max(1, (H - rows_y - pad + row_gap) / (row_h + row_gap));
     const int visible = std::min(profile_focus::kCount, visible_cap);
@@ -257,8 +261,7 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive) {
     const int ph = std::min(H - py - pad,
                             kProfileHeaderH + visible * row_h + (visible - 1) * row_gap + pad);
     if (interactive) ui.hover(hit::kProfileDismiss, 0, 0, W, H);
-    soft_shadow(ui, px, py, pw, ph, 150);
-    ui.rounded(px, py, pw, ph, scaled(18), kOverlay);
+    ds::sheet_panel(ui, px, py, pw, ph, scaled(18), kOverlay, 150);
     if (interactive) ui.hover(hit::kProfilePanel, px, py, pw, ph);
 
     // Account header. Reserve space for the online chip and close pill before fitting names.
@@ -328,16 +331,16 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive) {
     }
 }
 
-void draw_shell_overlay(Ui &ui, const Shell &sh, double t) {
+void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progress) {
     (void)t;
     if (sh.confirm != kConfirmNone) {
         if (sh.overlay == Overlay::Profile) {
             ui.set_hover_enabled(false);
-            draw_profile_overlay(ui, sh, false);
+            draw_profile_overlay(ui, sh, false, 1.0f);
             ui.set_hover_enabled(true);
         } else if (sh.overlay == Overlay::Guide) {
             ui.set_hover_enabled(false);
-            draw_guide_overlay(ui, sh);
+            draw_guide_overlay(ui, sh, 1.0f);
             ui.set_hover_enabled(true);
         }
         if (sh.confirm == kConfirmQuit) {
@@ -357,11 +360,11 @@ void draw_shell_overlay(Ui &ui, const Shell &sh, double t) {
     const char *ok = sh.hint_pad ? "A" : "OK";
     const char *back = sh.hint_pad ? "B" : "BACK";
     if (sh.overlay == Overlay::Guide) {
-        draw_guide_overlay(ui, sh);
+        draw_guide_overlay(ui, sh, overlay_progress);
         const Hint hints[] = {{ok, "Select"}, {back, "Close"}};
         footer_hints(ui, hints, 2, false);
     } else if (sh.overlay == Overlay::Profile) {
-        draw_profile_overlay(ui, sh, true);
+        draw_profile_overlay(ui, sh, true, overlay_progress);
         const Hint hints[] = {{ok, "Select"}, {back, "Close"}};
         footer_hints(ui, hints, 2, false);
     }

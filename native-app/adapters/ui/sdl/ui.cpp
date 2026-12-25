@@ -649,7 +649,11 @@ void Ui::image(SDL_Texture *tex, int x, int y, int w, int h) {
 }
 
 void Ui::image_cover(SDL_Texture *tex, int x, int y, int w, int h) {
-    if (!tex || w <= 0 || h <= 0) return;
+    image_cover_alpha(tex, x, y, w, h, 255);
+}
+
+void Ui::image_cover_alpha(SDL_Texture *tex, int x, int y, int w, int h, uint8_t alpha) {
+    if (!tex || w <= 0 || h <= 0 || alpha == 0) return;
     int tw = 0, th = 0;
     if (SDL_QueryTexture(tex, nullptr, nullptr, &tw, &th) != 0 || tw <= 0 || th <= 0) return;
     double ta = static_cast<double>(tw) / th, da = static_cast<double>(w) / h;
@@ -662,7 +666,9 @@ void Ui::image_cover(SDL_Texture *tex, int x, int y, int w, int h) {
         src.y = (th - src.h) / 2;
     }
     SDL_FRect dst = snap(x, y, w, h);
+    if (alpha < 255) SDL_SetTextureAlphaMod(tex, alpha);
     SDL_RenderCopyF(ren_, tex, &src, &dst);
+    if (alpha < 255) SDL_SetTextureAlphaMod(tex, 255);
     ++draw_calls_;
 }
 

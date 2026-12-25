@@ -64,6 +64,7 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
     auth_.set_preferred_region(settings_.region);
     last_refresh_ms_ = clock_.monotonic_ms();
     sync_controller_settings();
+    sync_motion_tier_locked();
     apply_language();
     refresh_settings_rows();
     stream_adapter_.set_stream_observer([this](Stream *stream) { on_stream_created(stream); });
@@ -75,6 +76,9 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
 App::~App() {
     shutdown();
     if (avatar_) SDL_DestroyTexture(avatar_);
+    prev_hero_tex_ = nullptr;
+    cur_hero_tex_ = nullptr;
+    home_.prev_hero_art = nullptr;
     for (auto &[k, t] : art_tex_) SDL_DestroyTexture(t);
     art_tex_.clear();
     art_.stop();
@@ -180,7 +184,9 @@ void App::open_stream_menu() {
     LOGI("input", "Stream menu opened");
 }
 
-bool App::shell_animating_locked(Screen s) const {
+bool App::shell_animating_locked(Screen s, double t) const {
+    if (s == Screen::Streaming) return false;
+    if (motion_.active(t)) return true;
     switch (s) {
         case Screen::SignIn:
             // Spinner while requesting/confirming the code; a code + error is fully static.
@@ -193,6 +199,16 @@ bool App::shell_animating_locked(Screen s) const {
             return update_dialog_ == screens::update_dialog::kChecking;
         default:
             return false;
+    }
+}
+
+void App::sync_motion_tier_locked() {
+    const bool fluid = settings_.resolve_motion_fluid(platform_.capabilities().modern_decoder);
+    motion_.set_tier(fluid ? ui::MotionTier::Fluid : ui::MotionTier::Minimal);
+    if (!fluid) {
+        prev_hero_tex_ = nullptr;
+        home_.prev_hero_art = nullptr;
+        home_.hero_blend = 1.0f;
     }
 }
 
@@ -271,8 +287,9 @@ bool App::tick(double t) {
             remote_pad_.pending() ? remote_pad_.release_remaining_ms(steady_now_us()) : -1;
         {
             std::lock_guard<std::mutex> lock(m_);
+            last_tick_t_ = t;
             wait_inputs.session_overlay = screen_ != Screen::Streaming && session_overlay_ && stream_ != nullptr;
-            wait_inputs.animating = shell_animating_locked(screen_);
+            wait_inputs.animating = shell_animating_locked(screen_, t);
             wait_inputs.toast_remaining_ms = toast_remaining_ms_locked();
         }
         {
@@ -449,10 +466,18 @@ bool App::process_shell_frame(double t, bool toast_due) {
     Screen screen = Screen::Busy;
     bool animating = false;
     bool pip_active = false;
+    bool settled_edge = false;
     {
         std::lock_guard<std::mutex> lock(m_);
+        last_tick_t_ = t;
         screen = screen_;
-        animating = shell_animating_locked(screen_);
+        settled_edge = (screen != Screen::Streaming) && motion_.consume_settled_edge(t);
+        if (settled_edge) {
+            prev_hero_tex_ = nullptr;
+            home_.prev_hero_art = nullptr;
+            home_.hero_blend = 1.0f;
+        }
+        animating = shell_animating_locked(screen_, t);
         pip_active = session_overlay_ && stream_ != nullptr;
     }
     bool art_pending = false;
@@ -462,12 +487,18 @@ bool App::process_shell_frame(double t, bool toast_due) {
     }
     if (screen == Screen::Streaming) {
         ui_.release_cached_layer();
+        std::lock_guard<std::mutex> lock(m_);
+        prev_hero_tex_ = nullptr;
+        home_.prev_hero_art = nullptr;
+        home_.hero_blend = 1.0f;
+        motion_.reset_for_streaming();
         streaming_screen_.store(true, std::memory_order_release);
         return process_streaming_frame(t);
     }
     const bool housekeeping_due = last_shell_housekeeping_ms_ == 0 ||
                                   now_ms - last_shell_housekeeping_ms_ >= kShellHousekeepingMs;
-    if (!dirty && !animating && !art_pending && !housekeeping_due && !toast_due && events == 0)
+    if (!dirty && !animating && !settled_edge && !art_pending && !housekeeping_due && !toast_due &&
+        events == 0)
         return true;
     const bool bg_allowed = background_allowed_.load(std::memory_order_acquire);
     if (housekeeping_due) {
@@ -484,11 +515,18 @@ bool App::process_shell_frame(double t, bool toast_due) {
     screen = current();
     if (screen == Screen::Streaming) {
         ui_.release_cached_layer();
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            prev_hero_tex_ = nullptr;
+            home_.prev_hero_art = nullptr;
+            home_.hero_blend = 1.0f;
+            motion_.reset_for_streaming();
+        }
         streaming_screen_.store(true, std::memory_order_release);
         return process_streaming_frame(t);
     }
     dirty = ui_dirty_.exchange(false, std::memory_order_acq_rel);
-    const bool draw_now = dirty || animating || pending_ui_screenshot_ || rejected_.load() ||
+    const bool draw_now = dirty || animating || settled_edge || pending_ui_screenshot_ || rejected_.load() ||
                           (after_cancel_.load() && job_finished_.load());
     if (draw_now) draw(screen, t);
     if (diagnostics_) {

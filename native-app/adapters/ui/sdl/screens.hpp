@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "adapters/ui/sdl/motion.hpp"
 #include "adapters/ui/sdl/tokens.hpp"
 #include "adapters/ui/sdl/ui.hpp"
 #include "core/domain/catalog.hpp"
@@ -146,8 +147,11 @@ struct Home {
     int focus = 1;                       // -2 header, -4 lower row, >=1 jump title (1-based)
     int saved_jump_focus = 1;
     int lower_focus = 0;                 // console or featured index
+    SDL_Texture *prev_hero_art = nullptr;  // borrowed previous hero texture during crossfade
+    float hero_blend = 1.0f;               // 0..1 crossfade progress from prev_hero_art -> current
 };
-void home(ui::Ui &ui, const Home &h, const Shell &sh, bool pip = false);
+void home(ui::Ui &ui, const Home &h, const Shell &sh, bool pip = false,
+          ui::MotionState *motion = nullptr, double t = 0.0);
 
 constexpr int kLibraryFocusFilters = -3;
 constexpr int kLibraryFocusSearch = -4;
@@ -164,14 +168,16 @@ struct LibraryState {
     int saved_focus = 1;
     int scroll_row = 0;                        // first visible grid row
 };
-void library(ui::Ui &ui, const LibraryState &l, const Shell &sh, bool pip = false);
+void library(ui::Ui &ui, const LibraryState &l, const Shell &sh, bool pip = false,
+             ui::MotionState *motion = nullptr, double t = 0.0);
 
 struct ConsolesState {
     std::vector<ConsoleTile> consoles;
     int focus = 0;       // -2 header, >=0 console index
     int saved_focus = 0;
 };
-void consoles(ui::Ui &ui, const ConsolesState &c, const Shell &sh, bool pip = false);
+void consoles(ui::Ui &ui, const ConsolesState &c, const Shell &sh, bool pip = false,
+              ui::MotionState *motion = nullptr, double t = 0.0);
 
 // Settings categories: 0 Audio & video, 1 Streaming, 2 Input, 3 Account.
 enum SettingGroup : int { kGroupAudioVideo = 0, kGroupStreaming = 1, kGroupInput = 2, kGroupAccount = 3 };
@@ -202,7 +208,8 @@ struct SettingsState {
 
 const char *setting_group_label(int group);
 void settings(ui::Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &v,
-              const Home *backdrop = nullptr, const Shell *backdrop_shell = nullptr, double t = 0.0);
+              const Home *backdrop = nullptr, const Shell *backdrop_shell = nullptr, double t = 0.0,
+              ui::MotionState *motion = nullptr);
 
 // Shared floating toast overlay drawn after normal screens and PiP. Entries are newest-last;
 // at most two are stacked, wrapping text instead of truncating, with no hit targets or focus.
