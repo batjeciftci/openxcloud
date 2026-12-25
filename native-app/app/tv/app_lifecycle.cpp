@@ -350,31 +350,33 @@ void App::refresh_stream_wait(application::FrameWaitInputs &in) {
                                    (pad_lost != drawn_pad_lost_) || needs_transparent_clear);
     in.release_remaining_ms =
         remote_pad_.pending() ? remote_pad_.release_remaining_ms(steady_now_us()) : -1;
-    if (!menu_open_ && !pad_lost && in.shell_active) {
-        const auto now = std::chrono::steady_clock::now();
-        if (stream_idle_kick_ == 0) {
-            if (settings_.hud != 0) {
-                if (last_hud_.time_since_epoch().count() == 0 || now - last_hud_ >= kHudRefresh)
-                    in.hud_remaining_ms = 0;
-                else
-                    in.hud_remaining_ms = remaining_ms(last_hud_ + kHudRefresh, now);
+    if (!menu_open_ && in.shell_active) {
+        if (!pad_lost) {
+            const auto now = std::chrono::steady_clock::now();
+            if (stream_idle_kick_ == 0) {
+                if (settings_.hud != 0) {
+                    if (last_hud_.time_since_epoch().count() == 0 || now - last_hud_ >= kHudRefresh)
+                        in.hud_remaining_ms = 0;
+                    else
+                        in.hud_remaining_ms = remaining_ms(last_hud_ + kHudRefresh, now);
+                }
+                if (settings_.logs != 0) {
+                    if (!drew_log_ || last_logs_.time_since_epoch().count() == 0 || now - last_logs_ >= kLogRefresh)
+                        in.logs_remaining_ms = 0;
+                    else
+                        in.logs_remaining_ms = remaining_ms(last_logs_ + kLogRefresh, now);
+                }
             }
-            if (settings_.logs != 0) {
-                if (!drew_log_ || last_logs_.time_since_epoch().count() == 0 || now - last_logs_ >= kLogRefresh)
-                    in.logs_remaining_ms = 0;
-                else
-                    in.logs_remaining_ms = remaining_ms(last_logs_ + kLogRefresh, now);
+            int64_t hint_remaining = -1;
+            const bool active_hint =
+                stream_started_.time_since_epoch().count() != 0 && now - stream_started_ < kStreamStartHint;
+            if (active_hint) {
+                hint_remaining = remaining_ms(stream_started_ + kStreamStartHint, now);
+            } else if (drew_stream_hint_) {
+                hint_remaining = 0;
             }
+            in.stream_hint_remaining_ms = hint_remaining;
         }
-        int64_t hint_remaining = -1;
-        const bool active_hint =
-            stream_started_.time_since_epoch().count() != 0 && now - stream_started_ < kStreamStartHint;
-        if (active_hint) {
-            hint_remaining = remaining_ms(stream_started_ + kStreamStartHint, now);
-        } else if (drew_stream_hint_) {
-            hint_remaining = 0;
-        }
-        in.stream_hint_remaining_ms = hint_remaining;
         if (stream_idle_kick_ > 0) in.idle_warning_remaining_ms = application::kFrameWaitStreamMs;
         if (stream_toast_deadline_ms_ >= 0) {
             const int64_t remaining = stream_toast_deadline_ms_ - steady_now_ms();
