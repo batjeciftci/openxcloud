@@ -59,6 +59,7 @@ $cxx -std=c++17 -O2 -Wall -Wextra "${version_define[@]}" "${preview_define[@]}" 
     "$here/adapters/ui/sdl/screens.cpp" \
     "$here/adapters/ui/sdl/screens_shell.cpp" \
     "$here/adapters/ui/sdl/screens_home.cpp" \
+    "$here/adapters/ui/sdl/screens_detail.cpp" \
     "$here/adapters/ui/sdl/screens_library.cpp" \
     "$here/adapters/ui/sdl/screens_consoles.cpp" \
     "$here/adapters/ui/sdl/screens_settings.cpp" \

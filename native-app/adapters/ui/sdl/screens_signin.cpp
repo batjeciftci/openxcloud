@@ -171,16 +171,25 @@ float cloud_fill_progress(double t) {
 }  // namespace
 
 void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
-          const std::vector<std::string> &log_lines) {
-    const int W = ui.width(), CX = W / 2, M = kMargin;
+          const std::vector<std::string> &log_lines, const BusyContext *ctx) {
+    const int W = ui.width(), H = ui.height(), CX = W / 2, M = kMargin;
     stage_bg(ui);
+    if (ctx && ctx->hero_art) {
+        ui.image_cover(ctx->hero_art, 0, 0, W, H);
+        ui.fill(0, 0, W, H, alpha(kStage, 186));
+        ui.gradient(0, 0, W, H * 42 / 100, alpha(kStage, 210), alpha(kStage, 0), false);
+        ui.gradient(0, H * 48 / 100, W, H - H * 48 / 100, alpha(kStage, 0), alpha(kStage, 244), false);
+    }
     brand_mark(ui, M, scaled(26), scaled(34));
     const bool logs = !log_lines.empty();
     const char *head = title.empty() ? T("One moment") : T(title.c_str());
     constexpr Color kCloudBase{244, 247, 251};
+    const std::string display_name = ctx ? ctx->display_name : std::string{};
+    const std::string sub_detail =
+        (ctx && !ctx->queue_detail.empty()) ? ctx->queue_detail : (detail.empty() ? std::string{} : std::string(T(detail.c_str())));
 
     if (logs) {
-        const int cy = scaled(176);
+        const int cy = scaled(172);
         if (g_logo) {
             const int mark = scaled(108);
             ui.image_vertical_fill(g_logo, CX - mark / 2, cy - mark / 2, mark, mark,
@@ -188,27 +197,39 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
         } else {
             ui.spinner(CX, cy, scaled(38), t, kAccent);
         }
-        fit_text(ui, head, CX, cy + scaled(72), scaled(42), scaled(28), W - 2 * M - scaled(140), kText,
+        int ty = cy + scaled(68);
+        if (!display_name.empty()) {
+            fit_text_raw(ui, display_name, CX, ty, kTypeSmall, scaled(14), W - 2 * M - scaled(180),
+                         kAccent, Weight::Bold, Align::Center);
+            ty += scaled(30);
+        }
+        fit_text(ui, head, CX, ty, scaled(40), scaled(26), W - 2 * M - scaled(140), kText,
                  Weight::Bold, Align::Center);
-        if (!detail.empty())
-            fit_text(ui, T(detail.c_str()), CX, cy + scaled(132), scaled(22), scaled(16),
-                     W - 2 * M - scaled(180), kTextMuted, Weight::Regular, Align::Center);
+        if (!sub_detail.empty())
+            fit_text_raw(ui, sub_detail, CX, ty + scaled(54), scaled(22), scaled(15),
+                         W - 2 * M - scaled(180), kTextMuted, Weight::Regular, Align::Center);
         const int lw = std::min(scaled_even(1260), W - 2 * M);
-        log_panel(ui, log_lines, (CX - lw / 2), scaled(430), lw, 8);
+        log_panel(ui, log_lines, (CX - lw / 2), scaled(440), lw, 8);
     } else {
-        const int cy = scaled(356);
+        const int cy = scaled(348);
         if (g_logo) {
-            const int mark = scaled(136);
+            const int mark = scaled(144);
             ui.image_vertical_fill(g_logo, CX - mark / 2, cy - mark / 2, mark, mark,
                                    cloud_fill_progress(t), kCloudBase, kAccent);
         } else {
             ui.spinner(CX, cy, scaled(42), t, kAccent);
         }
-        fit_text(ui, head, CX, cy + scaled(86), scaled(44), scaled(30), W - 2 * M - scaled(140), kText,
+        int ty = cy + scaled(88);
+        if (!display_name.empty()) {
+            fit_text_raw(ui, display_name, CX, ty, kTypeBody, scaled(16), W - 2 * M - scaled(180),
+                         kAccent, Weight::Bold, Align::Center);
+            ty += scaled(36);
+        }
+        fit_text(ui, head, CX, ty, scaled(44), scaled(28), W - 2 * M - scaled(140), kText,
                  Weight::Bold, Align::Center);
-        if (!detail.empty())
-            fit_text(ui, T(detail.c_str()), CX, cy + scaled(154), scaled(24), scaled(17),
-                     W - 2 * M - scaled(180), kTextMuted, Weight::Regular, Align::Center);
+        if (!sub_detail.empty())
+            fit_text_raw(ui, sub_detail, CX, ty + scaled(64), scaled(24), scaled(16),
+                         W - 2 * M - scaled(180), kTextSoft, Weight::Regular, Align::Center);
     }
     const Hint hints[] = {{"BACK", "Cancel"}};
     footer_hints(ui, hints, 1);

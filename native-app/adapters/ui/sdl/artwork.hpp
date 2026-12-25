@@ -23,6 +23,12 @@ struct TitleMeta {
     std::string name;
     std::string tile_url;  // portrait 2:3 cover art
     std::string hero_url;  // 16:9 key/hero art for full-bleed backdrops
+    std::string publisher;
+    std::string description;
+    std::string genre;
+    std::string age_rating;
+    int supported_language_count = 0;
+    GameCapabilities capabilities;
 };
 
 struct MetaUpdate {

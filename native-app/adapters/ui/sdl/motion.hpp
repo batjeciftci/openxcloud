@@ -271,6 +271,8 @@ struct MotionState {
     motion::Tween<float> hero_fade{1.0f, 1.0f, 0.0, 0.0, motion::Curve::OutCubic};
     // Overlay slide/fade progress (0 = hidden, 1 = settled open).
     motion::Tween<float> overlay_slide{1.0f, 1.0f, 0.0, 0.0, motion::Curve::OutQuint};
+    // Detail page enter fade (used strictly by Screen::GameDetail).
+    motion::Tween<float> detail_enter{1.0f, 1.0f, 0.0, 0.0, motion::Curve::OutCubic};
 
     int last_screen_id = -1;
     int last_focus_token = -1;
@@ -294,6 +296,7 @@ struct MotionState {
         hero_fade.snap(1.0f);
         prev_hero_key = 0;
         overlay_slide.snap(1.0f);
+        detail_enter.snap(1.0f);
         art_fades.clear();
     }
 
@@ -343,6 +346,18 @@ struct MotionState {
         hero_fade.restart(0.0f, 1.0f, motion::kDurHero, t, tier, motion::Curve::OutCubic);
     }
 
+    void note_detail_enter(double t) {
+        if (is_fluid(t)) {
+            detail_enter.restart(0.0f, 1.0f, motion::kDurPage, t, tier, motion::Curve::OutCubic);
+        } else {
+            detail_enter.snap(1.0f);
+        }
+    }
+
+    float detail_enter_progress(double t) const {
+        return is_fluid(t) ? detail_enter.value(t, tier) : 1.0f;
+    }
+
     void note_overlay(int overlay_kind, double t) {
         if (overlay_kind == last_overlay_kind) return;
         last_overlay_kind = overlay_kind;
@@ -369,7 +384,8 @@ struct MotionState {
     bool active(double t) const {
         if (!is_fluid(t)) return false;
         return focus_scale.active(t, tier) || hero_fade.active(t, tier) ||
-               overlay_slide.active(t, tier) || art_fades.active(t, tier);
+               overlay_slide.active(t, tier) || detail_enter.active(t, tier) ||
+               art_fades.active(t, tier);
     }
 
     // Returns true once on the frame where the last active tween finishes so the shell draws a

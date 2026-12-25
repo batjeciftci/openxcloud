@@ -5,12 +5,14 @@ namespace xs::tv::app_detail {
 void App::refresh_settings_rows() {
     const ports::PlatformCapabilities caps = platform_.capabilities();
     settings_rows_ = settings_.rows(caps.modern_decoder, caps.in_app_bluetooth_pairing,
-                                    auth_.selected_cloud_region(), auth_.cloud_regions(), current_version_);
+                                    auth_.selected_cloud_region(), auth_.cloud_regions(), current_version_,
+                                    caps.supports_fluid_motion);
     sync_settings_selection_locked();
 }
 
 void App::sync_controller_settings() {
     layout_atomic_ = settings_.layout;
+    rumble_atomic_.store(settings_.rumble, std::memory_order_release);
     game_input_.set_layout(settings_.layout);
     shell_input_.set_layout(settings_.layout);
     const int deadzone = Settings::kDeadzonePct[std::clamp(settings_.deadzone, 0, 3)];
@@ -65,6 +67,7 @@ void App::cycle_controller_setting(int dir) {
     const std::string &label = settings_rows_[settings_focus_].label;
     if (label == "Controller layout") settings_.layout = (settings_.layout + dir + 4) % 4;
     else if (label == "Controller deadzone") settings_.deadzone = (settings_.deadzone + dir + 4) % 4;
+    else if (label == "Controller rumble") settings_.rumble = (settings_.rumble + dir + 2) % 2;
     sync_controller_settings();
 }
 
@@ -75,6 +78,11 @@ void App::return_to_settings() {
         settings_confirm_action_ = 0;
         settings_dialog_focus_ = 1;
         close_update_dialog_locked();
+        shell_.header_focused = false;
+        return;
+    }
+    if (pair_return_screen_ == Screen::GameDetail) {
+        screen_ = Screen::GameDetail;
         shell_.header_focused = false;
         return;
     }
@@ -94,9 +102,10 @@ void App::open_controllers() {
     if (platform_.capabilities().in_app_bluetooth_pairing) {
         {
             std::lock_guard<std::mutex> lock(m_);
-            pair_return_screen_ = screen_ == Screen::Settings ? Screen::Settings
-                                 : (screen_ == Screen::Library ? Screen::Library
-                                 : (screen_ == Screen::Consoles ? Screen::Consoles : Screen::Home));
+            pair_return_screen_ = (screen_ == Screen::Settings || screen_ == Screen::Library ||
+                                   screen_ == Screen::Consoles || screen_ == Screen::GameDetail)
+                                      ? screen_
+                                      : Screen::Home;
             pair_state_ = {};
             pair_state_.can_pair = true;
             pair_state_.focus = 0;
@@ -112,9 +121,10 @@ void App::open_controllers() {
     }
     {
         std::lock_guard<std::mutex> lock(m_);
-        pair_return_screen_ = screen_ == Screen::Settings ? Screen::Settings
-                             : (screen_ == Screen::Library ? Screen::Library
-                             : (screen_ == Screen::Consoles ? Screen::Consoles : Screen::Home));
+        pair_return_screen_ = (screen_ == Screen::Settings || screen_ == Screen::Library ||
+                               screen_ == Screen::Consoles || screen_ == Screen::GameDetail)
+                                  ? screen_
+                                  : Screen::Home;
         pair_state_ = {};
         pair_state_.can_pair = false;
         pair_state_.status = "Loading paired controllers\xE2\x80\xA6";

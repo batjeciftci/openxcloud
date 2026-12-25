@@ -13,6 +13,7 @@ ports::DiagnosticState App::build_diagnostics_state() {
             case Screen::Home: return "home";
             case Screen::Library: return "library";
             case Screen::Consoles: return "consoles";
+            case Screen::GameDetail: return "game_detail";
             case Screen::Settings: return "settings";
             case Screen::Pair: return "pair";
             case Screen::Streaming: return "streaming";

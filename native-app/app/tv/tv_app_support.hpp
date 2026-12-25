@@ -72,16 +72,17 @@ struct Settings : SettingsState {
         if (resolution == 4) return modern ? i18n::tr("1440p") : i18n::tr("1080p");
         return kResolutions[std::clamp(resolution, 1, 2)];
     }
-    std::string ui_animations_label(bool modern) const {
+    std::string ui_animations_label(bool fluid_motion) const {
         if (ui_animations == 1) return i18n::tr("Smooth");
         if (ui_animations == 2) return i18n::tr("Reduced");
         return std::string(i18n::tr("Auto")) + " (" +
-               std::string(i18n::tr(modern ? "Smooth" : "Reduced")) + ")";
+               std::string(i18n::tr(fluid_motion ? "Smooth" : "Reduced")) + ")";
     }
     std::vector<screens::SettingRow> rows(bool modern, bool bluetooth_pairing,
                                           const std::string &current_region = "",
                                           const std::vector<std::string> &regions = {},
-                                          const std::string &current_version = {}) const {
+                                          const std::string &current_version = {},
+                                          bool supports_fluid_motion = true) const {
         std::string b = kBitrates[bitrate] ? std::to_string(kBitrates[bitrate] / 1000) + " Mbit/s"
                                            : std::string(i18n::tr("Auto"));
         std::string region_value = i18n::tr("Auto");
@@ -107,13 +108,16 @@ struct Settings : SettingsState {
              "Try IPv6 server candidates first; IPv4 candidates stay available as fallback.", false, ui::Icon::Globe, screens::kGroupStreaming, -1, 0, true},
             {"Performance HUD", hud ? "On" : "Off",
              "Shows live fps, bitrate, cap, ping, codec, backend, region, delivery gap, jitter and loss while streaming.", false, ui::Icon::PictureInPicture, screens::kGroupStreaming, -1, 0, true},
-            {"UI animations", ui_animations_label(modern),
+            {"UI animations", ui_animations_label(supports_fluid_motion),
              "Auto uses smooth transitions on modern TVs and reduced motion on legacy TVs.", false, ui::Icon::Display, screens::kGroupStreaming, std::clamp(ui_animations, 0, kUiAnimationCount - 1), kUiAnimationCount},
             {"Controllers", "Manage",
              bluetooth_pairing
                  ? "Scan and pair Bluetooth controllers directly from this app."
                  : "View connected controllers; pair new ones in the TV's Bluetooth settings.",
              true, ui::Icon::Controller, screens::kGroupInput, -1, 0},
+            {"Controller rumble", rumble ? "On" : "Off",
+             "Enable haptic vibration feedback on supported controllers while streaming.",
+             false, ui::Icon::Controller, screens::kGroupInput, -1, 0, true},
             {"Local co-op", local_coop ? "On" : "Off",
              "Off shares Player 1 across controllers over low-latency V2 input. On gives each controller its own slot on ordered legacy input. Applies on the next session.",
              false, ui::Icon::Controller, screens::kGroupInput, -1, 0, true},

@@ -1,5 +1,7 @@
-// screens_pairing
+// Redesigned OLED Controllers & Pairing screen using Wave 1 design_system primitives.
+#include "adapters/ui/sdl/design_system.hpp"
 #include "adapters/ui/sdl/screens_internal.hpp"
+
 #include <algorithm>
 #include <cstdio>
 #include <string>
@@ -10,9 +12,119 @@ namespace xs::screens {
 using namespace ui;
 using namespace ui::tok;
 
-// ---------------------------------------------------------------------------------------------
-// Controllers / pairing
-// ---------------------------------------------------------------------------------------------
+namespace {
+
+bool is_playstation_name(const std::string &name) {
+    auto contains_ci = [&](const char *needle) {
+        std::string low = name;
+        for (char &c : low)
+            if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        return low.find(needle) != std::string::npos;
+    };
+    return contains_ci("dualsense") || contains_ci("dualshock") || contains_ci("playstation") ||
+           contains_ci("sony") || contains_ci("ps4") || contains_ci("ps5");
+}
+
+void draw_controller_status_card(Ui &ui, const PairState &s, int x, int y, int w, int h) {
+    ds::sheet_panel(ui, x, y, w, h, kRadiusSheet, kSurface, 120, kHairline);
+
+    const bool has_pad = s.pad_present || !s.connected.empty();
+    const std::string active_name =
+        s.pad_present && !s.pad_name.empty()
+            ? s.pad_name
+            : (!s.connected.empty() ? s.connected.front() : std::string(T("No controllers connected")));
+    const bool ps = s.pad_playstation || is_playstation_name(active_name);
+
+    // Leading controller icon badge.
+    const int icon_box = scaled(68);
+    const int ix = x + scaled(26);
+    const int iy = y + (h - icon_box) / 2;
+    ui.rounded(ix, iy, icon_box, icon_box, scaled(18), has_pad ? alpha(kAccent, 28) : kSurfaceRaised);
+    ui.icon(Icon::Controller, ix + icon_box / 2, iy + icon_box / 2, scaled(34),
+            has_pad ? kAccent : kTextMuted);
+
+    // Right side: live button-press feedback indicator pill.
+    const bool btn_flash = has_pad && !s.last_button.empty() && s.last_button_age_s < 1.6;
+    const std::string test_label =
+        btn_flash ? (std::string(T("Button pressed")) + ": " + s.last_button)
+                  : std::string(T(has_pad ? "Press any button to test" : "Ready when connected"));
+    const int pill_h = scaled(40);
+    const int test_w =
+        std::min(w / 3, std::max(scaled(180), ui.measure_raw(test_label, kTypeBadge, Weight::Bold) + scaled(34)));
+    const int test_x = x + w - scaled(26) - test_w;
+    const int test_y = y + (h - pill_h) / 2;
+    ui.rounded(test_x, test_y, test_w, pill_h, pill_h / 2,
+               btn_flash ? kAccent : alpha(kSurfaceRaised, 230));
+    fit_text_raw(ui, test_label, test_x + test_w / 2,
+                 vcenter(ui, test_y, pill_h, kTypeBadge, btn_flash ? Weight::Bold : Weight::Regular),
+                 kTypeBadge, scaled(11), test_w - scaled(22),
+                 btn_flash ? kAccentInk : (has_pad ? kTextSoft : kTextMuted),
+                 btn_flash ? Weight::Bold : Weight::Regular, Align::Center);
+
+    // Center info stack: controller name + status pill + Xbox/PlayStation badge.
+    const int tx = ix + icon_box + scaled(22);
+    const int text_max = std::max(scaled(180), test_x - scaled(24) - tx);
+    fit_text_raw(ui, active_name, tx, y + scaled(22), scaled(26), scaled(18), text_max,
+                 has_pad ? kText : kTextMuted, Weight::Bold, Align::Left);
+
+    int bx = tx;
+    const int by = y + scaled(66);
+    const int badge_h = scaled(28);
+    if (has_pad) {
+        bx += ds::pill_badge(ui, T("Connected"), bx, by, badge_h, kAccent, kAccentInk,
+                             kTypeBadge, scaled(12), Weight::Bold) +
+              scaled(10);
+        bx += ds::pill_badge(ui, ps ? "PlayStation" : "Xbox", bx, by, badge_h, kSurfaceHigh, kTextSoft,
+                             kTypeBadge, scaled(12), Weight::Bold) +
+              scaled(10);
+        if (s.connected.size() > 1) {
+            char extra[32];
+            snprintf(extra, sizeof extra, "+%d", static_cast<int>(s.connected.size()) - 1);
+            ds::pill_badge(ui, extra, bx, by, badge_h, kSurfaceRaised, kTextSoft, kTypeBadge, scaled(11),
+                           Weight::Bold);
+        }
+    } else {
+        ds::pill_badge(ui, T("Not connected"), bx, by, badge_h, kSurfaceRaised, kTextMuted,
+                       kTypeBadge, scaled(12), Weight::Bold);
+    }
+}
+
+void draw_onboarding_steps(Ui &ui, int x, int y, int w, int h) {
+    ds::sheet_panel(ui, x, y, w, h, kRadiusSheet, kSurface, 120, kHairline);
+    const int pad = scaled(32);
+    ui.text(T("Pair in TV Settings"), x + pad, y + scaled(26), kTypeSection, kText, Weight::Bold);
+    ui.text(T("Your TV manages Bluetooth pairing directly."), x + pad, y + scaled(66), kTypeSmall,
+            kTextMuted, Weight::Regular);
+
+    struct Step {
+        const char *num;
+        const char *title;
+        const char *sub;
+    };
+    const Step steps[3] = {
+        {"1", "Put your controller in pairing mode", "Hold Pair (Xbox) or Create + PS (DualSense)."},
+        {"2", "Open Bluetooth in TV Settings", "Select your controller from the TV's device list."},
+        {"3", "Return to OpenXCloud", "Connected controllers appear automatically above."},
+    };
+    const int step_y0 = y + scaled(118);
+    const int row_h = scaled(82);
+    const int dot = scaled(38);
+    for (int i = 0; i < 3; i++) {
+        const int ry = step_y0 + i * row_h;
+        ui.rounded(x + pad, ry + scaled(8), dot, dot, dot / 2, kAccent);
+        ui.text_raw(steps[i].num, x + pad + dot / 2, vcenter(ui, ry + scaled(8), dot, scaled(19), Weight::Bold),
+                    scaled(19), kAccentInk, Weight::Bold, Align::Center);
+        const int tx = x + pad + dot + scaled(18);
+        const int tw = w - 2 * pad - dot - scaled(18);
+        fit_text(ui, T(steps[i].title), tx, ry + scaled(4), scaled(22), scaled(16), tw, kText,
+                 Weight::Bold, Align::Left);
+        fit_text(ui, T(steps[i].sub), tx, ry + scaled(34), scaled(18), scaled(14), tw, kTextMuted,
+                 Weight::Regular, Align::Left);
+    }
+}
+
+}  // namespace
+
 void pairing(Ui &ui, const PairState &s, bool pip) {
     (void)pip;
     const int W = ui.width();
@@ -20,117 +132,86 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
     stage_bg(ui);
     const bool modal = s.confirm_unpair;
     ui.set_hover_enabled(!modal);
+
     const int mark_y = scaled(26), mark_sz = scaled(34);
     brand_mark(ui, M, mark_y, mark_sz);
-    const int chip_cy = mark_y + mark_sz / 2;
-    if (s.pad_present || !s.pad_name.empty() || s.hint_pad) {
-        std::string label = s.pad_present ? (s.pad_name.empty() ? T("Controller") : s.pad_name) : T("Remote");
-        const int pad = scaled(14), icon = scaled(18), gap = scaled(8), h = scaled(38);
-        int lw = std::min(ui.measure(label, scaled(16), Weight::Regular), scaled(190));
-        int pw = 2 * pad + icon + gap + lw;
-        int px = right - pw, py = chip_cy - h / 2;
-        ui.rounded(px, py, pw, h, h / 2, alpha(kSurfaceRaised, 220));
-        ui.icon(Icon::Controller, px + pad + icon / 2, chip_cy, icon, s.pad_present ? kText : kTextMuted);
-        fit_text(ui, label, px + pad + icon + gap, vcenter(ui, py, h, scaled(16), Weight::Regular), scaled(16),
-                 scaled(13), lw, s.pad_present ? kTextSoft : kTextMuted, Weight::Regular, Align::Left);
-    }
-
     ui.text(T("Controllers"), M, kPageTitleY, kTypeTitle, kText, Weight::Bold);
     {
         char meta[64];
         snprintf(meta, sizeof meta, "%d %s", static_cast<int>(s.connected.size()), T("Connected"));
         ui.text(s.scanning ? T("Scanning") : meta, right,
                 vcenter(ui, kPageTitleY, ui.line_height(kTypeTitle, Weight::Bold), kTypeSmall, Weight::Regular),
-                kTypeSmall, kTextMuted, Weight::Regular, Align::Right);
+                kTypeSmall, s.scanning ? kAccent : kTextMuted, Weight::Regular, Align::Right);
     }
 
     const char *back = s.hint_pad ? "B" : "BACK";
 
+    // Top connected-controller status card (always shown).
+    const int card_y = scaled(162);
+    const int card_h = scaled(118);
+    draw_controller_status_card(ui, s, M, card_y, cw, card_h);
+
+    const int body_y = card_y + card_h + scaled(24);
+    const int gap = kGridGap;
+
     if (!s.can_pair) {
         const Hint hints[] = {{back, "Back"}};
         if (s.connected.empty()) {
-            const int pw = std::min(cw, scaled_even(1040)), ph = scaled(340);
-            const int px = M + (cw - pw) / 2, py = scaled(268);
-            ui.rounded(px, py, pw, ph, kRadiusSheet, kSurface);
-            const int cx = px + pw / 2;
-            const int icon = scaled(52);
-            ui.icon(Icon::Controller, cx, py + scaled(72), icon, kTextMuted);
-            const int title_fs = scaled(32), title_gap = scaled(3);
-            const auto title_lines =
-                wrap_lines(ui, std::string(T("Pair in TV Settings")), title_fs, pw - 2 * scaled(60), Weight::Bold);
-            const int title_h = wrap_height(ui, title_lines, title_fs, title_gap, Weight::Bold);
-            const int title_y = py + scaled(124);
-            draw_text_lines(ui, title_lines, cx, title_y, title_fs, title_gap, kText, Weight::Bold, Align::Center);
-            std::string status =
-                s.status.empty()
-                    ? std::string(T("Use Bluetooth Connection to add a controller. Connected pads appear here."))
-                    : s.status;
-            const int desc_fs = scaled(21), desc_gap = scaled(6);
-            const auto desc_lines = wrap_lines(ui, plain_arrow(T(status.c_str())), desc_fs,
-                                               std::min(pw - scaled(180), scaled(880)), Weight::Regular);
-            const int desc_y = title_y + title_h + scaled(24);
-            draw_text_lines(ui, desc_lines, cx, desc_y, desc_fs, desc_gap, kTextMuted, Weight::Regular,
-                            Align::Center);
+            draw_onboarding_steps(ui, M, body_y, cw, scaled(392));
             footer_hints(ui, hints, 1);
             return;
         }
-
-        // Read-only connected list for TVs that manage Bluetooth pairing themselves.
-        const int pw = std::min(cw, scaled_even(1040));
-        const int px = M + (cw - pw) / 2;
-        const int top = scaled(194), pad = scaled(12), gap = scaled(8);
-        const int row_h = scaled(78), slot_h = row_h + gap;
-        const int status_h = s.status.empty() ? 0 : scaled(48);
-        const int avail_h = ui.height() - top - scaled(126);
-        const int max_rows = std::max(4, (avail_h - 2 * pad - status_h + gap) / slot_h);
-        const int shown = std::min(static_cast<int>(s.connected.size()), max_rows);
-        const int sheet_h = 2 * pad + shown * slot_h - gap + status_h;
-        ui.rounded(px, top, pw, sheet_h, kRadiusSheet, kSurface);
-        const int row_x = px + pad, row_w = pw - 2 * pad;
-        const int status_fs = scaled(17), name_fs = scaled(22);
+        // Two-column OLED view: onboarding card left, connected devices list right.
+        const int left_w = (cw - gap) * 56 / 100;
+        const int right_x = M + left_w + gap;
+        const int right_w = right - right_x;
+        const int panel_h = scaled(392);
+        draw_onboarding_steps(ui, M, body_y, left_w, panel_h);
+        ds::sheet_panel(ui, right_x, body_y, right_w, panel_h, kRadiusSheet, kSidebar, 120, kHairline);
+        const int pad = scaled(24);
+        ui.text(T("Active controllers"), right_x + pad, body_y + scaled(24), kTypeCard, kTextSoft,
+                Weight::Bold);
+        const int row_h = scaled(68), row_gap = scaled(10);
+        const int ry0 = body_y + scaled(74);
+        const int shown = std::min(4, static_cast<int>(s.connected.size()));
         for (int i = 0; i < shown; i++) {
-            const int y = top + pad + i * slot_h;
-            ui.rounded(row_x, y, row_w, row_h, kRadiusMd, kSidebar);
-            const int cy = y + row_h / 2;
-            ui.icon(Icon::Controller, row_x + scaled(42), cy, scaled(26), kTextSoft);
-            const int text_x = row_x + scaled(78);
-            const char *state = T("Connected");
-            const int state_w = ui.measure(state, status_fs, Weight::Regular);
-            const int state_x = row_x + row_w - scaled(26) - state_w;
-            status_dot(ui, kOnline, state_x - scaled(14), cy, scaled(5));
-            ui.text(state, state_x, vcenter(ui, y, row_h, status_fs, Weight::Regular), status_fs, kTextMuted,
-                    Weight::Regular);
-            fit_text(ui, s.connected[static_cast<size_t>(i)], text_x, vcenter(ui, y, row_h, name_fs, Weight::Regular),
-                     name_fs, scaled(15), state_x - scaled(30) - text_x, kText, Weight::Regular, Align::Left);
-        }
-        if (!s.status.empty()) {
-            const int status_y = top + pad + shown * slot_h - gap + scaled(10);
-            fit_text(ui, s.status, px + pad + scaled(12), status_y, scaled(17), scaled(13), pw - 2 * pad - scaled(24),
-                     kTextMuted, Weight::Regular);
+            const int ry = ry0 + i * (row_h + row_gap);
+            const int rx = right_x + pad, rw = right_w - 2 * pad;
+            ui.rounded(rx, ry, rw, row_h, kRadiusMd, kSurface);
+            ui.icon(Icon::Controller, rx + scaled(30), ry + row_h / 2, scaled(24), kAccent);
+            const int pill_w = ds::pill_badge(ui, T("Active"), rx + rw - scaled(106),
+                                              ry + (row_h - scaled(26)) / 2, scaled(26),
+                                              alpha(kAccent, 38), kAccent, kTypeBadge, scaled(12));
+            fit_text_raw(ui, s.connected[static_cast<size_t>(i)], rx + scaled(58),
+                         vcenter(ui, ry, row_h, scaled(20), Weight::Regular), scaled(20), scaled(14),
+                         rw - scaled(82) - pill_w, kText, Weight::Regular, Align::Left);
         }
         footer_hints(ui, hints, 1);
         return;
     }
 
+    // Legacy in-app Bluetooth pairing (webOS 4.x): redesigned with OLED hairline panels.
     const int paired_n = static_cast<int>(s.paired.size());
     const int disc_n = static_cast<int>(s.devices.size());
     const int total = 1 + paired_n + disc_n;
-    const int visible = 7, slot_h = scaled(84), row_h = scaled(78), pad = scaled(8);
-    const int top = scaled(194);
-    const int gap = kGridGap;
-    const int list_w = (cw - gap) * 58 / 100;
+    const int visible = 6, slot_h = scaled(82), row_h = scaled(74), pad = scaled(10);
+    const int list_w = (cw - gap) * 60 / 100;
     const int deck_x = M + list_w + gap;
     const int deck_w = right - deck_x;
-    const int need_slots = std::max(total, 1 + std::min(4, static_cast<int>(s.connected.size())) + 1);
+    const int need_slots = std::max(total, 4);
     const int slots = std::clamp(need_slots, 3, visible);
-    const int list_h = slots * slot_h + pad + scaled(4);
+    const int list_h = slots * slot_h + 2 * pad + scaled(40);
     const int focus = std::clamp(s.focus, 0, std::max(0, total - 1));
     const int start = std::clamp(focus - std::max(1, slots - 1) / 2, 0, std::max(0, total - slots));
 
-    const int chip_h = scaled(40), chip_radius = chip_h / 2;
-    ui.rounded(M, top, list_w, list_h, kRadiusSheet, kSidebar);
+    ds::sheet_panel(ui, M, body_y, list_w, list_h, kRadiusSheet, kSidebar, 120, kHairline);
+    ui.text(T("Pair a new controller"), M + pad + scaled(16), body_y + scaled(16), kTypeSmall, kTextMuted,
+            Weight::Bold);
+    const int rows_top = body_y + scaled(46);
+    const int chip_h = scaled(38), chip_radius = chip_h / 2;
+
     for (int i = start; i < total && i < start + slots; i++) {
-        const int y = top + pad + (i - start) * slot_h;
+        const int y = rows_top + (i - start) * slot_h;
         const int x = M + pad, w = list_w - 2 * pad;
         const bool f = i == focus;
         const bool hov = ui.hover(i == 0 ? hit::kPairScan : hit::kPairRowBase + i, x, y, w, row_h);
@@ -139,38 +220,45 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
             const PairDevice &d = s.paired[static_cast<size_t>(i - 1)];
             danger = d.action == 1;
         }
-        if (f || hov) ui.rounded(x, y, w, row_h, kRadiusMd, f ? kPill : kPillHover);
+        if (f) {
+            const ds::FocusBox fb =
+                ds::focus_frame(ui, x, y, w, row_h, kRadiusMd, 1.0f, danger ? kDanger : kAccent, false, hov,
+                                kSidebar, false);
+            ui.rounded(fb.x, fb.y, fb.w, fb.h, fb.radius, kPill);
+        } else {
+            ds::action_row(ui, x, y, w, row_h, kRadiusMd, false, hov, kPill, kPillHover);
+        }
         const int tx = x + scaled(20);
         const int chip_right = x + w - scaled(16);
         if (i == 0) {
-            fit_text(ui, T("Scan for controllers"), tx, vcenter(ui, y, row_h, scaled(22), Weight::Regular),
-                     scaled(22), scaled(17), chip_right - tx - scaled(130), f || hov ? kText : kTextSoft,
+            fit_text(ui, T("Scan for controllers"), tx, vcenter(ui, y, row_h, scaled(21), Weight::Regular),
+                     scaled(21), scaled(16), chip_right - tx - scaled(150), f || hov ? kText : kTextSoft,
                      f ? Weight::Bold : Weight::Regular);
             if (s.scanning || s.busy) {
                 const double tt = static_cast<double>(SDL_GetTicks()) / 1000.0;
-                const int scanning_fs = scaled(18);
+                const int scanning_fs = scaled(17);
                 const int lw = ui.measure(T("Scanning"), scanning_fs, Weight::Regular);
-                ui.text(T("Scanning"), chip_right, vcenter(ui, y, row_h, scanning_fs, Weight::Regular), scanning_fs,
-                        kTextMuted, Weight::Regular, Align::Right);
-                ui.spinner(chip_right - lw - scaled(24), y + row_h / 2, scaled(13), tt, kTextMuted);
+                ui.text(T("Scanning"), chip_right, vcenter(ui, y, row_h, scanning_fs, Weight::Regular),
+                        scanning_fs, kAccent, Weight::Regular, Align::Right);
+                ui.spinner(chip_right - lw - scaled(22), y + row_h / 2, scaled(12), tt, kAccent);
             } else {
                 const char *scan = T("Scan");
-                const int chip_fs = scaled(18);
-                const int cwid = std::max(scaled(92), ui.measure(scan, chip_fs, Weight::Regular) + scaled(36));
+                const int chip_fs = scaled(17);
+                const int cwid = std::max(scaled(96), ui.measure(scan, chip_fs, Weight::Bold) + scaled(34));
                 const int chip_x = chip_right - cwid, chip_y = y + (row_h - chip_h) / 2;
-                ui.rounded(chip_x, chip_y, cwid, chip_h, chip_radius, f ? kAccent : (hov ? kButtonHover : kButton));
-                ui.text(scan, chip_x + cwid / 2, vcenter(ui, chip_y, chip_h, chip_fs, f ? Weight::Bold : Weight::Regular),
-                        chip_fs, f ? kAccentInk : kText, f ? Weight::Bold : Weight::Regular, Align::Center);
+                ds::pill_badge(ui, scan, chip_x, chip_y, chip_h,
+                               f ? kAccent : (hov ? kButtonHover : kButton),
+                               f ? kAccentInk : kText, chip_fs, scaled(16), Weight::Bold);
             }
         } else {
             const bool paired = i <= paired_n;
             const PairDevice &d = paired ? s.paired[static_cast<size_t>(i - 1)]
                                          : s.devices[static_cast<size_t>(i - 1 - paired_n)];
-            const char *act = T(paired ? (d.action == 1 ? "Unpair" : (d.connected ? "Disconnect" : "Connect"))
-                                       : "Pair");
-            const int chip_fs = scaled(18);
+            const char *act =
+                T(paired ? (d.action == 1 ? "Unpair" : (d.connected ? "Disconnect" : "Connect")) : "Pair");
+            const int chip_fs = scaled(17);
             const int chip_w =
-                std::clamp(ui.measure(act, chip_fs, Weight::Regular) + scaled(36), scaled(108), scaled(200));
+                std::clamp(ui.measure(act, chip_fs, Weight::Bold) + scaled(34), scaled(108), scaled(200));
             const int chip_x = chip_right - (f ? scaled(26) : 0) - chip_w;
             const int chip_y = y + (row_h - chip_h) / 2;
             if (f) {
@@ -179,73 +267,54 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
                 ui.icon(Icon::ChevronRight, chip_x + chip_w + off, y + row_h / 2, chev, kText);
             }
             const int name_max = chip_x - scaled(14) - tx - (f ? scaled(10) : 0);
-            fit_text(ui, d.name, tx, y + scaled(14), scaled(22), scaled(16), name_max, kText,
-                     f ? Weight::Bold : Weight::Regular);
+            fit_text_raw(ui, d.name, tx, y + scaled(12), scaled(21), scaled(16), name_max, kText,
+                         f ? Weight::Bold : Weight::Regular);
             if (paired) {
-                ui.text(T(d.connected ? "Connected" : "Paired"), tx, y + scaled(45), scaled(16),
+                ui.text(T(d.connected ? "Connected" : "Paired"), tx, y + scaled(42), scaled(15),
                         d.connected ? kOnline : kTextMuted, Weight::Regular);
             } else {
-                fit_text(ui, d.address, tx, y + scaled(45), scaled(15), scaled(12), name_max, kTextMuted,
-                         Weight::Regular);
+                fit_text_raw(ui, d.address, tx, y + scaled(42), scaled(14), scaled(12), name_max,
+                             kTextMuted, Weight::Regular);
             }
             const Color chip_bg = f ? (danger ? kDanger : kAccent) : (hov ? kButtonHover : kButton);
             ui.rounded(chip_x, chip_y, chip_w, chip_h, chip_radius, chip_bg);
-            fit_text(ui, act, chip_x + chip_w / 2, vcenter(ui, chip_y, chip_h, chip_fs, Weight::Regular), chip_fs,
-                     scaled(14), chip_w - scaled(16), f ? (danger ? kDangerInk : kAccentInk) : (danger ? kDangerText : kText),
-                     f ? Weight::Bold : Weight::Regular, Align::Center);
+            fit_text_raw(ui, act, chip_x + chip_w / 2, vcenter(ui, chip_y, chip_h, chip_fs, Weight::Bold),
+                         chip_fs, scaled(13), chip_w - scaled(16),
+                         f ? (danger ? kDangerInk : kAccentInk) : (danger ? kDangerText : kText),
+                         Weight::Bold, Align::Center);
         }
     }
 
-    // Connected / status deck.
-    ui.rounded(deck_x, top, deck_w, list_h, kRadiusSheet, kSurface);
-    const int deck_pad = scaled(24);
-    const int deck_head_y = top + scaled(18);
-    ui.text(T("Connected"), deck_x + deck_pad, deck_head_y, scaled(19), kTextSoft, Weight::Bold);
+    // Status & guidance deck.
+    ds::sheet_panel(ui, deck_x, body_y, deck_w, list_h, kRadiusSheet, kSurface, 120, kHairline);
+    const int deck_pad = scaled(26);
+    ui.text(T("Status"), deck_x + deck_pad, body_y + scaled(22), kTypeCard, kTextSoft, Weight::Bold);
     if (s.scanning || s.busy) {
         const double tt = static_cast<double>(SDL_GetTicks()) / 1000.0;
-        const int scan_fs = scaled(18);
+        const int scan_fs = scaled(17);
         const int scan_w = ui.measure(T("Scanning"), scan_fs, Weight::Regular);
         const int scan_x = deck_x + deck_w - deck_pad - scan_w;
-        const int scan_cy = deck_head_y + ui.line_height(scaled(19), Weight::Bold) / 2;
-        ui.spinner(scan_x - scaled(18), scan_cy, scaled(12), tt, kAccent);
-        ui.text(T("Scanning"), scan_x, deck_head_y, scan_fs, kTextMuted, Weight::Regular);
+        const int scan_cy = body_y + scaled(22) + ui.line_height(kTypeCard, Weight::Bold) / 2;
+        ui.spinner(scan_x - scaled(18), scan_cy, scaled(11), tt, kAccent);
+        ui.text(T("Scanning"), scan_x, body_y + scaled(22), scan_fs, kAccent, Weight::Regular);
     }
-    const int conn_x = deck_x + scaled(70);
-    if (s.connected.empty()) {
-        ui.icon(Icon::Controller, deck_x + scaled(44), top + scaled(82), scaled(26), kTextMuted);
-        fit_text(ui, T("No controllers connected"), conn_x, top + scaled(66), scaled(20), scaled(15),
-                 deck_w - scaled(70) - scaled(24), kTextMuted, Weight::Regular);
-    } else {
-        for (size_t i = 0; i < s.connected.size() && i < 4; i++) {
-            const int ry = top + scaled(58) + static_cast<int>(i) * scaled(56);
-            ui.icon(Icon::Controller, deck_x + scaled(44), ry + scaled(19), scaled(21), kTextSoft);
-            fit_text(ui, s.connected[i], conn_x, ry + scaled(6), scaled(20), scaled(15),
-                     deck_w - scaled(70) - scaled(130), kText, Weight::Regular, Align::Left);
-            const int active_fs = scaled(17);
-            const int active_w = ui.measure(T("Active"), active_fs, Weight::Regular);
-            const int active_x = deck_x + deck_w - scaled(22) - active_w;
-            const int active_cy = ry + scaled(8) + ui.line_height(active_fs, Weight::Regular) / 2;
-            status_dot(ui, kOnline, active_x - scaled(12), active_cy, scaled(4));
-            ui.text(T("Active"), active_x, ry + scaled(8), active_fs, kTextMuted, Weight::Regular);
-        }
-    }
-    const int slot_rows = std::max(1, std::min(4, static_cast<int>(s.connected.size())));
+    const int status_y = body_y + scaled(68);
     const int status_fs = scaled(19);
-    const int status_top = top + scaled(58) + slot_rows * scaled(56) + scaled(6);
-    const int status_y = status_top + scaled(16);
-    const int avail_bottom = top + list_h - scaled(20) - (s.info.empty() ? 0 : scaled(34));
-    const int lh = ui.line_height(status_fs, Weight::Regular) + scaled(4);
-    const int max_lines = std::clamp((avail_bottom - status_y) / std::max(1, lh), 1, 4);
-    draw_wrapped(ui, T(s.status.c_str()), deck_x + deck_pad, status_y, status_fs, deck_w - scaled(48),
-                 scaled(4), kTextMuted, Weight::Regular, Align::Left, max_lines);
-    if (!s.info.empty())
-        fit_text(ui, plain_arrow(s.info), deck_x + deck_pad, top + list_h - scaled(38), scaled(16), scaled(13),
-                 deck_w - scaled(48), kTextDim, Weight::Regular, Align::Left);
+    const int avail_bottom = body_y + list_h - scaled(24) - (s.info.empty() ? 0 : scaled(38));
+    const int lh = ui.line_height(status_fs, Weight::Regular) + scaled(5);
+    const int max_lines = std::clamp((avail_bottom - status_y) / std::max(1, lh), 1, 6);
+    const std::string status = s.status.empty() ? std::string(T("Select your controller and press OK / A to pair.")) : std::string(T(s.status.c_str()));
+    draw_wrapped(ui, status, deck_x + deck_pad, status_y, status_fs, deck_w - 2 * deck_pad, scaled(5),
+                 kTextMuted, Weight::Regular, Align::Left, max_lines);
+    if (!s.info.empty()) {
+        fit_text_raw(ui, plain_arrow(s.info), deck_x + deck_pad, body_y + list_h - scaled(40), scaled(16),
+                     scaled(13), deck_w - 2 * deck_pad, kTextDim, Weight::Regular, Align::Left);
+    }
 
     if (modal) {
         ui.set_hover_enabled(true);
-        draw_confirm_modal(ui, "Unpair controller?", s.confirm_name, "Unpair", s.confirm_focus, Icon::Controller,
-                           true);
+        draw_confirm_modal(ui, "Unpair controller?", s.confirm_name, "Unpair", s.confirm_focus,
+                           Icon::Controller, true);
     }
     const char *ok = s.hint_pad ? "A" : "OK";
     Hint hints[4];

@@ -30,38 +30,61 @@ void TizenGamepadPort::start(EventCallback cb) {
 void TizenGamepadPort::stop() {
     std::lock_guard<std::mutex> lock(mutex_);
     callback_ = nullptr;
+    pending_rumble_ = {};
 }
 
 void TizenGamepadPort::set_deadzone(int percent) { deadzone_.store(std::clamp(percent, 0, 100)); }
 
 void TizenGamepadPort::set_rumble(int index, const RumbleState &rumble) {
     if (index < 0 || index >= 4) return;
-    const double strong = static_cast<double>(std::min<uint8_t>(rumble.left_motor, 100)) / 100.0;
-    const double weak = static_cast<double>(std::min<uint8_t>(rumble.right_motor, 100)) / 100.0;
-    const int duration = static_cast<int>(rumble.duration_ms);
-    const int delay = static_cast<int>(rumble.delay_ms);
-    EM_ASM({
-        try {
-            var pads = navigator.getGamepads ? navigator.getGamepads() : null;
-            var pad = pads ? pads[$0] : null;
-            if (!pad || !pad.vibrationActuator) return;
-            if ($1 <= 0 && $2 <= 0) {
-                if (typeof pad.vibrationActuator.reset === 'function') {
-                    var r = pad.vibrationActuator.reset();
-                    if (r && typeof r.catch === 'function') r.catch(function() {});
+    // Queue only; WebRTC/input threads must not invoke EM_ASM off the browser main thread.
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!callback_) return;
+    pending_rumble_[static_cast<size_t>(index)] = {true, rumble};
+}
+
+void TizenGamepadPort::flush_rumble() {
+    std::array<PendingRumble, 4> queued{};
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!callback_) {
+            pending_rumble_ = {};
+            return;
+        }
+        queued = pending_rumble_;
+        pending_rumble_ = {};
+    }
+    for (int index = 0; index < 4; index++) {
+        const PendingRumble &item = queued[static_cast<size_t>(index)];
+        if (!item.pending) continue;
+        const RumbleState &rumble = item.state;
+        const double strong = static_cast<double>(std::min<uint8_t>(rumble.left_motor, 100)) / 100.0;
+        const double weak = static_cast<double>(std::min<uint8_t>(rumble.right_motor, 100)) / 100.0;
+        const int duration = static_cast<int>(rumble.duration_ms);
+        const int delay = static_cast<int>(rumble.delay_ms);
+        EM_ASM({
+            try {
+                var pads = navigator.getGamepads ? navigator.getGamepads() : null;
+                var pad = pads ? pads[$0] : null;
+                if (!pad || !pad.vibrationActuator) return;
+                if ($1 <= 0 && $2 <= 0) {
+                    if (typeof pad.vibrationActuator.reset === 'function') {
+                        var r = pad.vibrationActuator.reset();
+                        if (r && typeof r.catch === 'function') r.catch(function() {});
+                    }
+                    return;
                 }
-                return;
-            }
-            if (typeof pad.vibrationActuator.playEffect !== 'function') return;
-            var p = pad.vibrationActuator.playEffect('dual-rumble', {
-                startDelay: $4,
-                duration: $3,
-                weakMagnitude: $2,
-                strongMagnitude: $1
-            });
-            if (p && typeof p.catch === 'function') p.catch(function() {});
-        } catch (e) {}
-    }, index, strong, weak, duration, delay);
+                if (typeof pad.vibrationActuator.playEffect !== 'function') return;
+                var p = pad.vibrationActuator.playEffect('dual-rumble', {
+                    startDelay: $4,
+                    duration: $3,
+                    weakMagnitude: $2,
+                    strongMagnitude: $1
+                });
+                if (p && typeof p.catch === 'function') p.catch(function() {});
+            } catch (e) {}
+        }, index, strong, weak, duration, delay);
+    }
 }
 
 void TizenGamepadPort::emit_pending(const std::array<Slot, 4> &previous,
@@ -83,6 +106,7 @@ void TizenGamepadPort::poll() {
         previous = last_;
     }
     if (!cb) return;
+    flush_rumble();
 
     int count = 0;
     if (emscripten_sample_gamepad_data() == EMSCRIPTEN_RESULT_SUCCESS) {

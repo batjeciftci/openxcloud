@@ -20,11 +20,81 @@ std::string App::tile_label(const screens::TitleTile &t) {
                : t.name;
 }
 
+bool App::apply_meta_to_game(Game &g, const TitleMeta &m) {
+    bool changed = false;
+    if (!m.name.empty() && g.name != m.name) {
+        g.name = m.name;
+        changed = true;
+    }
+    if (!m.publisher.empty() && g.publisher != m.publisher) {
+        g.publisher = m.publisher;
+        changed = true;
+    }
+    if (!m.description.empty() && g.description != m.description) {
+        g.description = m.description;
+        changed = true;
+    }
+    if (!m.genre.empty() && g.genre != m.genre) {
+        g.genre = m.genre;
+        changed = true;
+    }
+    if (!m.age_rating.empty() && g.age_rating != m.age_rating) {
+        g.age_rating = m.age_rating;
+        changed = true;
+    }
+    if (m.supported_language_count > g.supported_language_count) {
+        g.supported_language_count = m.supported_language_count;
+        changed = true;
+    }
+    auto merge_flag = [&](bool &dst, bool src) {
+        if (src && !dst) {
+            dst = true;
+            changed = true;
+        }
+    };
+    merge_flag(g.capabilities.optimized_nextgen, m.capabilities.optimized_nextgen);
+    merge_flag(g.capabilities.smart_delivery, m.capabilities.smart_delivery);
+    merge_flag(g.capabilities.achievements, m.capabilities.achievements);
+    merge_flag(g.capabilities.cloud_saves, m.capabilities.cloud_saves);
+    merge_flag(g.capabilities.mouse_keyboard, m.capabilities.mouse_keyboard);
+    merge_flag(g.capabilities.touch_controls, m.capabilities.touch_controls);
+    return changed;
+}
+
+void App::apply_meta_to_tile(screens::TitleTile &tile, const TitleMeta &m) {
+    if (!m.name.empty()) tile.name = m.name;
+    if (!m.publisher.empty()) tile.publisher = m.publisher;
+    if (!m.description.empty()) tile.description = m.description;
+    if (!m.genre.empty()) tile.genre = m.genre;
+    if (!m.age_rating.empty()) tile.age_rating = m.age_rating;
+    if (m.supported_language_count > tile.supported_language_count)
+        tile.supported_language_count = m.supported_language_count;
+    tile.capabilities.optimized_nextgen =
+        tile.capabilities.optimized_nextgen || m.capabilities.optimized_nextgen;
+    tile.capabilities.smart_delivery =
+        tile.capabilities.smart_delivery || m.capabilities.smart_delivery;
+    tile.capabilities.achievements =
+        tile.capabilities.achievements || m.capabilities.achievements;
+    tile.capabilities.cloud_saves =
+        tile.capabilities.cloud_saves || m.capabilities.cloud_saves;
+    tile.capabilities.mouse_keyboard =
+        tile.capabilities.mouse_keyboard || m.capabilities.mouse_keyboard;
+    tile.capabilities.touch_controls =
+        tile.capabilities.touch_controls || m.capabilities.touch_controls;
+}
+
 screens::TitleTile App::make_tile(const Game &t) const {
     screens::TitleTile tile;
     tile.game_id = t.id;
     tile.product_id = t.product_id;
     tile.name = has_display_name(t) ? t.name : std::string();
+    tile.publisher = t.publisher;
+    tile.description = t.description;
+    tile.genre = t.genre;
+    tile.age_rating = t.age_rating;
+    tile.supported_language_count = t.supported_language_count;
+    tile.last_played_epoch = t.last_played_epoch;
+    tile.capabilities = t.capabilities;
     tile.badges = {t.entitlement.game_pass, t.entitlement.free_to_play, t.entitlement.owned,
                    t.entitlement.early_access, t.cloud_playable};
     // Thumbnails are cheap per-card art; hero art is bound only by refresh_art_pointers_locked()
@@ -207,12 +277,11 @@ void App::set_titles(const std::vector<Game> &titles) {
     all_titles_ = titles;
     // Warm metadata cache entries are never re-fetched, so apply their names before first paint.
     for (auto &t : all_titles_) {
-        if (has_display_name(t) || t.product_id.empty()) continue;
+        if (t.product_id.empty()) continue;
         TitleMeta cached = art_.meta(t.product_id);
-        if (!cached.name.empty()) {
-            t.name = cached.name;
-            t.meta_loaded = true;
-        }
+        if (cached.product_id.empty()) continue;
+        apply_meta_to_game(t, cached);
+        if (!cached.name.empty()) t.meta_loaded = true;
     }
     rebuild_home_tiles_locked();
     apply_filter_locked();

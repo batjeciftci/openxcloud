@@ -179,6 +179,7 @@ add_library(xc_ui_sdl STATIC
     adapters/ui/sdl/screens.cpp
     adapters/ui/sdl/screens_shell.cpp
     adapters/ui/sdl/screens_home.cpp
+    adapters/ui/sdl/screens_detail.cpp
     adapters/ui/sdl/screens_library.cpp
     adapters/ui/sdl/screens_consoles.cpp
     adapters/ui/sdl/screens_settings.cpp
@@ -203,6 +204,7 @@ set_source_files_properties(
     adapters/ui/sdl/screens.cpp
     adapters/ui/sdl/screens_shell.cpp
     adapters/ui/sdl/screens_home.cpp
+    adapters/ui/sdl/screens_detail.cpp
     adapters/ui/sdl/screens_library.cpp
     adapters/ui/sdl/screens_consoles.cpp
     adapters/ui/sdl/screens_settings.cpp

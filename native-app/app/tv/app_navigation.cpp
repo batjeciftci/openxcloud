@@ -122,6 +122,32 @@ void App::activate_profile_locked(int row, std::unique_lock<std::mutex> &lock) {
 
 // Guide/Profile/quit/sign-out modals own input on all shell screens.
 bool App::shell_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
+    if (preflight_state_.open) {
+        if (k == UiAction::Left || k == UiAction::Right) {
+            preflight_state_.move_focus(k == UiAction::Right ? 1 : -1);
+        } else if (k == UiAction::Back || k == UiAction::Exit) {
+            preflight_state_.close();
+            preflight_open_.store(false, std::memory_order_release);
+        } else if (k == UiAction::Confirm) {
+            const int f = preflight_state_.focus;
+            const auto kind = preflight_state_.target_kind;
+            Game g = preflight_game_;
+            Console c = preflight_console_;
+            preflight_state_.close();
+            preflight_open_.store(false, std::memory_order_release);
+            if (f == 0) {
+                lock.unlock();
+                open_controllers();
+            } else if (kind == ui::ControllerPreflightState::TargetKind::Cloud) {
+                lock.unlock();
+                connect_cloud(g, true);
+            } else if (kind == ui::ControllerPreflightState::TargetKind::Console) {
+                lock.unlock();
+                connect_console(c, true);
+            }
+        }
+        return true;
+    }
     if (shell_.confirm != screens::kConfirmNone) {
         if (k == UiAction::Left || k == UiAction::Right) {
             shell_.dialog_focus ^= 1;
@@ -289,7 +315,7 @@ void App::home_key(UiAction k) {
             if (h.focus >= 1 && h.focus <= jump_n) {
                 Game t = recent_titles_[static_cast<size_t>(h.focus - 1)];
                 lock.unlock();
-                connect_cloud(t);
+                open_game_detail(t);
             } else if (h.focus == -4) {
                 if (!home_.consoles.empty()) {
                     if (h.lower_focus >= 0 && h.lower_focus < static_cast<int>(consoles_.size())) {
@@ -304,7 +330,7 @@ void App::home_key(UiAction k) {
                     if (g) {
                         Game t = *g;
                         lock.unlock();
-                        connect_cloud(t);
+                        open_game_detail(t);
                     }
                 }
             }
@@ -538,7 +564,7 @@ void App::library_key(UiAction k) {
                 if (l.focus >= 1 && l.focus <= static_cast<int>(library_titles_.size())) {
                     Game t = library_titles_[static_cast<size_t>(l.focus - 1)];
                     lock.unlock();
-                    connect_cloud(t);
+                    open_game_detail(t);
                 }
                 break;
             default:
@@ -613,14 +639,127 @@ void App::consoles_key(UiAction k) {
     }
 }
 
+void App::open_game_detail(const Game &t) {
+    if (t.id.empty()) return;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        detail_return_screen_ = (screen_ == Screen::Library) ? Screen::Library : Screen::Home;
+        detail_game_ = t;
+        detail_.tile = make_tile(t);
+        detail_.tile.art = art_texture(t.product_id, false);
+        detail_.tile.hero_art = art_texture(t.product_id, true);
+        detail_.focus = screens::detail_layout::initial_focus(t.cloud_playable);
+        shell_.overlay = screens::Overlay::None;
+        shell_.confirm = screens::kConfirmNone;
+        shell_.header_focused = false;
+        screen_ = Screen::GameDetail;
+        art_hash_valid_ = false;
+        request_visible_art_locked(true);
+    }
+    mark_ui_dirty();
+    wake_ui();
+}
+
+void App::close_game_detail_locked() {
+    screen_ = (detail_return_screen_ == Screen::Library) ? Screen::Library : Screen::Home;
+    shell_.header_focused = false;
+    shell_.header_cursor = (screen_ == Screen::Library) ? screens::shell_focus::kLibrary
+                                                        : screens::shell_focus::kHome;
+    art_hash_valid_ = false;
+    request_visible_art_locked(true);
+    normalize_shell_focus_locked();
+}
+
+void App::detail_key(UiAction k) {
+    std::unique_lock<std::mutex> lock(m_);
+    if (preflight_state_.open) {
+        if (shell_modal_key_locked(k, lock)) return;
+    }
+    if (k == UiAction::Left || k == UiAction::Up) {
+        detail_.focus = screens::detail_layout::move_focus(detail_.focus, -1);
+    } else if (k == UiAction::Right || k == UiAction::Down) {
+        detail_.focus = screens::detail_layout::move_focus(detail_.focus, 1);
+    } else if (k == UiAction::Back || k == UiAction::Exit) {
+        close_game_detail_locked();
+    } else if (k == UiAction::Confirm) {
+        if (detail_.focus == screens::detail_focus::kPlay && detail_game_.cloud_playable) {
+            Game t = detail_game_;
+            lock.unlock();
+            connect_cloud(t);
+        } else if (detail_.focus == screens::detail_focus::kBack || !detail_game_.cloud_playable) {
+            close_game_detail_locked();
+        }
+    }
+}
+
+void App::preflight_key(UiAction k) {
+    std::unique_lock<std::mutex> lock(m_);
+    (void)shell_modal_key_locked(k, lock);
+}
+
+void App::resume_preflight_launch() {
+    Game g;
+    Console c;
+    auto kind = ui::ControllerPreflightState::TargetKind::None;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        if (!preflight_state_.on_pad_activity(physical_pads_mask_.load(std::memory_order_acquire) != 0))
+            return;
+        preflight_open_.store(false, std::memory_order_release);
+        kind = preflight_state_.target_kind;
+        g = preflight_game_;
+        c = preflight_console_;
+        preflight_state_.target_kind = ui::ControllerPreflightState::TargetKind::None;
+    }
+    LOGI("input", "Controller detected during pre-flight; auto-resuming launch");
+    if (kind == ui::ControllerPreflightState::TargetKind::Cloud && !g.id.empty()) {
+        connect_cloud(g, true);
+    } else if (kind == ui::ControllerPreflightState::TargetKind::Console && !c.id.empty()) {
+        connect_console(c, true);
+    }
+}
+
+void App::quick_launch_focused() {
+    Game g;
+    bool have = false;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        if (preflight_state_.open || modal_owns_input_locked() || shell_.header_focused) return;
+        if (screen_ == Screen::Home) {
+            if (home_.focus >= 1 && home_.focus <= static_cast<int>(recent_titles_.size())) {
+                g = recent_titles_[static_cast<size_t>(home_.focus - 1)];
+                have = true;
+            } else if (home_.focus == -4 && home_.consoles.empty() &&
+                       home_.lower_focus >= 0 &&
+                       home_.lower_focus < static_cast<int>(home_.featured.size())) {
+                if (const Game *found = find_game_by_id_locked(
+                        home_.featured[static_cast<size_t>(home_.lower_focus)].game_id)) {
+                    g = *found;
+                    have = true;
+                }
+            }
+        } else if (screen_ == Screen::Library && !library_.keyboard_open) {
+            if (library_.focus >= 1 && library_.focus <= static_cast<int>(library_titles_.size())) {
+                g = library_titles_[static_cast<size_t>(library_.focus - 1)];
+                have = true;
+            }
+        } else if (screen_ == Screen::GameDetail && detail_game_.cloud_playable) {
+            g = detail_game_;
+            have = true;
+        }
+    }
+    if (have) connect_cloud(g);
+}
+
 // With m_ held: true when a modal overlay owns input on the current screen.
 bool App::modal_owns_input_locked() const {
+    if (preflight_state_.open) return true;
     if (screen_ == Screen::Home || screen_ == Screen::Library || screen_ == Screen::Consoles)
         return shell_.overlay != screens::Overlay::None || shell_.confirm != screens::kConfirmNone;
     if (screen_ == Screen::Settings)
         return settings_confirm_action_ != 0 || update_dialog_ != screens::update_dialog::kNone;
     if (screen_ == Screen::Pair) return pair_state_.confirm_unpair;
-    if (screen_ == Screen::Streaming) return stream_confirm_ != 0;
+    if (screen_ == Screen::Streaming) return stream_confirm_ != 0 || stream_pad_lost_overlay_.load(std::memory_order_acquire);
     return false;
 }
 

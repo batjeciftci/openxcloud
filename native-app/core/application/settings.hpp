@@ -35,6 +35,7 @@ struct SettingsState {
     int hud = 0;         // 0 off, 1 on (in-stream performance overlay)
     int layout = 0;      // index into kLayouts
     int deadzone = 0;    // index into kDeadzones (Off matches official raw axes)
+    int rumble = 1;      // 0 off, 1 on (controller haptic/rumble output)
     int logs = 0;        // on-stream session log overlay
     int codec_profile = 0;  // 0 Auto, 1 Compatibility (baseline), 2 Higher quality (Main profile first)
     int ui_animations = 0;  // 0 Auto (Fluid on modern decoder), 1 Smooth, 2 Reduced

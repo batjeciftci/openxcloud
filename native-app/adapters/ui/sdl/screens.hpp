@@ -2,9 +2,11 @@
 // Pure drawing plus pointer hit regions: all navigation state stays in the App.
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
+#include "adapters/ui/sdl/detail_layout.hpp"
 #include "adapters/ui/sdl/motion.hpp"
 #include "adapters/ui/sdl/tokens.hpp"
 #include "adapters/ui/sdl/ui.hpp"
@@ -54,11 +56,28 @@ struct TitleTile {
     GameId game_id;
     ProductId product_id;
     std::string name;  // store display name when loaded, else descriptive fallback
+    std::string publisher;
+    std::string description;
+    std::string genre;
+    std::string age_rating;
+    int supported_language_count = 0;
+    int64_t last_played_epoch = 0;
+    GameCapabilities capabilities;
     Badges badges;
     SDL_Texture *art = nullptr;       // lazy-loaded cover art (borrowed)
     SDL_Texture *hero_art = nullptr;  // lazy-loaded spotlight art (borrowed)
     bool meta_loaded = false;
 };
+
+struct GameDetailState {
+    TitleTile tile;
+    int focus = detail_focus::kPlay;  // 0 = Play, 1 = Back
+    bool pad_present = false;
+    std::string pad_name;
+    bool hint_pad = false;
+    bool suppress_hints = false;
+};
+void game_detail(ui::Ui &ui, const GameDetailState &d, ui::MotionState *motion = nullptr, double t = 0.0);
 
 struct ConsoleTile {
     std::string name, type;
@@ -128,6 +147,7 @@ struct Shell {
     bool pad_present = false;
     std::string pad_name;
     bool hint_pad = false;
+    bool suppress_hints = false;
     bool session_active = false;
     Overlay overlay = Overlay::None;
     int overlay_focus = guide_focus::kHome;
@@ -234,7 +254,10 @@ struct PairState {
     bool busy = false;
     bool can_pair = true;
     bool pad_present = false;
+    bool pad_playstation = false;
     std::string pad_name;
+    std::string last_button;
+    double last_button_age_s = 999.0;
     bool hint_pad = false;
     bool confirm_unpair = false;
     int confirm_focus = 1;            // 0 = Unpair, 1 = Cancel
@@ -246,6 +269,10 @@ void pairing(ui::Ui &ui, const PairState &s, bool pip = false);
 std::vector<std::vector<std::string>> keyboard_rows();
 
 void idle_warning(ui::Ui &ui, int seconds);
+// Non-destructive mid-stream overlay shown when a connected controller drops out.
+void controller_disconnected_overlay(ui::Ui &ui, bool hint_pad = false);
+// Pre-flight modal shown before launch when no physical controller is connected.
+void controller_preflight_modal(ui::Ui &ui, int focus, bool hint_pad = false);
 // confirm_dialog: 0 = none, 1 = end session, 2 = quit app, 3 = restart Xbox (Remote Play only).
 void stream_menu(ui::Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_on,
                  bool local_coop_pending, const std::string &title = "", bool cloud = true,
@@ -308,6 +335,11 @@ constexpr int kProfilePanel = 381;        // blank panel area: swallows clicks
 constexpr int kProfileClose = 382;        // profile close pill
 constexpr int kErrorOk = 390;             // error screen primary button
 constexpr int kErrorAlt = 391;            // error screen secondary button
+constexpr int kDetailPlay = 400;          // game detail Play button
+constexpr int kDetailBack = 401;          // game detail Back button
+constexpr int kPreflightConnect = 410;    // controller pre-flight Connect controller button
+constexpr int kPreflightContinue = 411;   // controller pre-flight Continue anyway button
+constexpr int kStreamPadLostContinue = 420;  // mid-stream reconnect overlay Continue button
 
 static_assert(kProfileDismiss < kProfileRowBase ||
                   kProfileDismiss >= kProfileRowBase + profile_focus::kCount,
@@ -343,8 +375,14 @@ static_assert(kProfileDismiss > kSearchClear && kProfileClose < kTitleBase,
               "profile overlay ids must not alias earlier screen targets");
 }  // namespace hit
 
+struct BusyContext {
+    SDL_Texture *hero_art = nullptr;   // borrowed hero/cover texture for dimmed OLED backdrop
+    std::string display_name;          // game or console display name
+    std::string queue_detail;          // optional queue ETA / wait detail line
+};
+
 void busy(ui::Ui &ui, const std::string &title, const std::string &detail, double t,
-          const std::vector<std::string> &log_lines = {});
+          const std::vector<std::string> &log_lines = {}, const BusyContext *ctx = nullptr);
 void error(ui::Ui &ui, const std::string &title, const std::string &message,
            const std::vector<std::string> &log_lines = {}, const char *ok_label = "Try again",
            const char *alt_label = nullptr, int focus = 0);

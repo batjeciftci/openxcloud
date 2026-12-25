@@ -23,7 +23,7 @@ void App::set_pointer_logical(int lx, int ly) {
     if (!was_active || old_hit != new_hit || visibility_changed) {
         pointer_revision_++;
         if (streaming_screen_.load(std::memory_order_acquire)) {
-            if (menu_open_) mark_stream_dirty();
+            if (menu_open_ || stream_pad_lost_overlay_.load(std::memory_order_acquire)) mark_stream_dirty();
         } else {
             mark_ui_dirty();
         }
@@ -82,7 +82,9 @@ void App::virtual_stream_action(UiAction action) {
 void App::dispatch_virtual_input(const ports::InputEvent &ev) {
     using Kind = ports::InputEvent::Kind;
     if (ev.kind == Kind::PointerMove || ev.kind == Kind::PointerClick) {
-        if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_) return;
+        if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_ &&
+            !stream_pad_lost_overlay_.load(std::memory_order_acquire))
+            return;
     }
     if (ev.kind == Kind::PointerMove) {
         set_pointer_logical(ev.x, ev.y);
@@ -122,7 +124,7 @@ void App::clear_pointer_hover() {
     pointer_revision_++;
     ui_.set_pointer(pointer_x_, pointer_y_, false);
     if (streaming_screen_.load(std::memory_order_acquire)) {
-        if (menu_open_) mark_stream_dirty();
+        if (menu_open_ || stream_pad_lost_overlay_.load(std::memory_order_acquire)) mark_stream_dirty();
     } else {
         mark_ui_dirty();
     }
@@ -212,6 +214,34 @@ void App::dispatch_pointer(int hit_id) {
     }
 
     const Screen cur = current();
+    if (cur == Screen::Home || cur == Screen::Library || cur == Screen::Consoles ||
+        cur == Screen::GameDetail) {
+        std::unique_lock<std::mutex> lock(m_);
+        if (preflight_state_.open) {
+            if (hit_id == kPreflightConnect) {
+                preflight_state_.focus = 0;
+                shell_modal_key_locked(UiAction::Confirm, lock);
+            } else if (hit_id == kPreflightContinue) {
+                preflight_state_.focus = 1;
+                shell_modal_key_locked(UiAction::Confirm, lock);
+            }
+            return;
+        }
+        if (cur == Screen::GameDetail) {
+            if (hit_id == kDetailPlay) {
+                detail_.focus = screens::detail_focus::kPlay;
+                if (detail_game_.cloud_playable) {
+                    Game t = detail_game_;
+                    lock.unlock();
+                    connect_cloud(t);
+                }
+            } else if (hit_id == kDetailBack) {
+                detail_.focus = screens::detail_focus::kBack;
+                close_game_detail_locked();
+            }
+            return;
+        }
+    }
     if (cur == Screen::Home || cur == Screen::Library || cur == Screen::Consoles) {
         std::unique_lock<std::mutex> lock(m_);
         if (shell_.confirm != screens::kConfirmNone) {
@@ -271,7 +301,7 @@ void App::dispatch_pointer(int hit_id) {
                     home_.saved_jump_focus = i + 1;
                     Game t = recent_titles_[static_cast<size_t>(i)];
                     lock.unlock();
-                    connect_cloud(t);
+                    open_game_detail(t);
                 }
             } else if (hit_id >= kConsoleCardBase &&
                        hit_id < kConsoleCardBase + screens::hit::kConsoleCardCapacity) {
@@ -292,7 +322,7 @@ void App::dispatch_pointer(int hit_id) {
                     if (g) {
                         Game t = *g;
                         lock.unlock();
-                        connect_cloud(t);
+                        open_game_detail(t);
                     }
                 }
             }
@@ -331,7 +361,7 @@ void App::dispatch_pointer(int hit_id) {
                         screens::kLibraryColumns, visible_rows);
                     Game t = library_titles_[static_cast<size_t>(i)];
                     lock.unlock();
-                    connect_cloud(t);
+                    open_game_detail(t);
                 }
             }
             return;
@@ -443,6 +473,16 @@ void App::dispatch_pointer(int hit_id) {
             return;
         }
         case Screen::Streaming: {
+            if (stream_pad_lost_overlay_.load(std::memory_order_acquire) &&
+                hit_id == kStreamPadLostContinue) {
+                std::lock_guard<std::mutex> lock(m_);
+                if (stream_pad_watch_.dismiss()) {
+                    stream_pad_lost_overlay_.store(false, std::memory_order_release);
+                    if (!menu_open_) clear_pointer_hover();
+                    mark_stream_dirty();
+                }
+                return;
+            }
             if (!menu_open_) return;
             std::unique_lock<std::mutex> lock(m_);
             if (stream_confirm_ != 0) {

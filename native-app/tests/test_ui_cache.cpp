@@ -9,10 +9,13 @@
 
 #include "adapters/ui/sdl/art_visibility.hpp"
 #include "adapters/ui/sdl/bounded_lru.hpp"
+#include "adapters/ui/sdl/detail_layout.hpp"
+#include "adapters/ui/sdl/launch_guards.hpp"
 #include "adapters/ui/sdl/layer_cache_state.hpp"
 #include "adapters/ui/sdl/motion.hpp"
 #include "adapters/ui/sdl/rounded_rect_mask.hpp"
 #include "adapters/ui/sdl/wrap_cache.hpp"
+#include "core/application/frame_policy.hpp"
 
 static int g_fail = 0, g_checks = 0;
 
@@ -433,6 +436,151 @@ static void test_motion_engine() {
     }
 }
 
+static void test_detail_and_launch_guards() {
+    using namespace xs::screens;
+    using namespace xs::ui;
+
+    // GameDetail focus policy and hit geometry.
+    CHECK_EQ(detail_layout::initial_focus(true), detail_focus::kPlay);
+    CHECK_EQ(detail_layout::initial_focus(false), detail_focus::kBack);
+    CHECK_EQ(detail_layout::move_focus(detail_focus::kPlay, -1), detail_focus::kPlay);
+    CHECK_EQ(detail_layout::move_focus(detail_focus::kPlay, 1), detail_focus::kBack);
+    CHECK_EQ(detail_layout::move_focus(detail_focus::kBack, 1), detail_focus::kBack);
+    CHECK_EQ(detail_layout::move_focus(detail_focus::kBack, -1), detail_focus::kPlay);
+    const auto btns = detail_layout::compute_buttons(74, 520, 240, 180, 72, 20);
+    CHECK(!btns.play.overlaps(btns.back));
+    CHECK(btns.play.contains(100, 550));
+    CHECK(!btns.play.contains(btns.back.x + 10, 550));
+    CHECK(btns.back.contains(btns.back.x + 10, 550));
+    CHECK(btns.back.x + btns.back.w <= 1920);
+    CHECK(btns.play.y + btns.play.h <= 1080);
+
+    // Controller pre-flight modal and auto-resume transitions.
+    ControllerPreflightState pf;
+    CHECK(!pf.request_launch(true, ControllerPreflightState::TargetKind::Cloud));
+    CHECK(!pf.open);
+    CHECK(pf.request_launch(false, ControllerPreflightState::TargetKind::Cloud));
+    CHECK(pf.open);
+    CHECK_EQ(pf.focus, 0);
+    pf.move_focus(1);
+    CHECK_EQ(pf.focus, 1);
+    pf.move_focus(-1);
+    CHECK_EQ(pf.focus, 0);
+    CHECK(!pf.on_pad_activity(false));
+    CHECK(pf.open);
+    CHECK(pf.on_pad_activity(true));
+    CHECK(!pf.open);
+    CHECK(!pf.on_pad_activity(true));  // fires only once
+
+    pf.request_launch(false, ControllerPreflightState::TargetKind::Console);
+    CHECK(pf.open);
+    pf.close();
+    CHECK(!pf.open);
+    CHECK(pf.target_kind == ControllerPreflightState::TargetKind::None);
+
+    // Mid-stream controller disconnect/reconnect/dismiss state transitions.
+    StreamPadWatchState watch;
+    watch.reset(false);
+    CHECK(!watch.update(false));  // never had a pad: never nag
+    CHECK(!watch.overlay_open);
+    CHECK(!watch.update(true));   // pad connects mid-stream
+    CHECK(watch.had_pad);
+    CHECK(!watch.overlay_open);
+    CHECK(watch.update(false));   // pad drops out: show overlay
+    CHECK(watch.overlay_open);
+    CHECK(!watch.update(false));  // stays open without spurious edge
+    CHECK(watch.update(true));    // pad reconnects: auto-clear overlay
+    CHECK(!watch.overlay_open);
+    CHECK(watch.update(false));   // drops again: overlay re-opens
+    CHECK(watch.overlay_open);
+    CHECK(watch.dismiss());       // user clicks Continue anyway
+    CHECK(!watch.overlay_open);
+    CHECK(!watch.update(false));  // stays dismissed while still disconnected
+    CHECK(!watch.update(true));   // reconnecting clears dismissed state
+    CHECK(watch.update(false));   // next disconnect opens overlay again
+    CHECK(watch.overlay_open);
+
+    // Regression: BusyLaunchMeta survives stop_stream() when carried into run(), and clears on
+    // non-launch run() calls or explicit clear().
+    {
+        BusyLaunchMeta meta;
+        const BusyLaunchMeta cloud_launch{"PROD123", "Sea of Thieves", ""};
+        meta.clear();  // simulates stop_stream() inside run()
+        meta.apply_for_run(&cloud_launch);
+        CHECK_EQ(meta.hero_product_id, std::string("PROD123"));
+        CHECK_EQ(meta.display_name, std::string("Sea of Thieves"));
+        CHECK(!meta.empty());
+
+        meta.queue_detail = "Estimated wait: ~2 minutes";
+        meta.clear();  // cancel / error / Home return
+        CHECK(meta.empty());
+
+        meta.apply_for_run(&cloud_launch);
+        meta.apply_for_run(nullptr);  // non-launch run() must never retain stale hero art
+        CHECK(meta.empty());
+    }
+
+    // Regression: pad-lost overlay never leaves drew_transparent_ false (no 0ms polling spin),
+    // and reconnecting within the first 6s stream_hint window always forces a clearing frame.
+    {
+        // First frame after disconnect: draw overlay, keep drew_transparent_ true.
+        const auto d1 = evaluate_pad_lost_draw(true, false, true, false, false, false);
+        CHECK(d1.draw_overlay);
+        CHECK(!d1.clearing);
+        CHECK(d1.next_drew_pad_lost);
+        CHECK(d1.next_drew_transparent);
+        CHECK(!d1.next_drew_stream_hint);
+
+        // Steady state while overlay is visible: no redraw, no transparent-clear spin, dormant wait.
+        const auto d2 = evaluate_pad_lost_draw(true, d1.next_drew_pad_lost, d1.next_drew_stream_hint,
+                                               false, false, false);
+        CHECK(!d2.draw_overlay);
+        CHECK(!d2.clearing);
+        CHECK(d2.next_drew_pad_lost);
+        CHECK(d2.next_drew_transparent);
+        CHECK(!xs::application::stream_shell_needs_transparent_clear(false, false, d2.next_drew_transparent));
+        xs::application::FrameWaitInputs wait;
+        wait.streaming = true;
+        wait.shell_active = false;
+        wait.dirty = false;
+        CHECK_EQ(xs::application::frame_wait_ms(wait), xs::application::kFrameWaitDormantMs);
+
+        // Pointer hover change while pad-lost overlay is up triggers redraw for Continue anyway.
+        const auto d_hov = evaluate_pad_lost_draw(true, true, false, false, false, true);
+        CHECK(d_hov.draw_overlay);
+        CHECK(d_hov.next_drew_transparent);
+
+        // Reconnect inside the 6s hint window: forces clearing frame and resets drew_pad_lost_.
+        const auto d3 = evaluate_pad_lost_draw(false, true, false, false, false, false);
+        CHECK(!d3.draw_overlay);
+        CHECK(d3.clearing);
+        CHECK(!d3.next_drew_pad_lost);
+        CHECK(d3.next_drew_transparent);
+        CHECK(!d3.next_drew_stream_hint);
+
+        // Even if drew_stream_hint was still true, reconnect forces clearing=true.
+        const auto d4 = evaluate_pad_lost_draw(false, true, true, false, false, false);
+        CHECK(d4.clearing);
+        CHECK(!d4.next_drew_pad_lost);
+        CHECK(!d4.next_drew_stream_hint);
+    }
+
+    // Wave 1 review regression: clear_hero_fade() resets both, while preserving last_hero_key
+    // when only prev_hero_key is cleared keeps next crossfade intact.
+    MotionState ms;
+    ms.set_tier(MotionTier::Fluid);
+    ms.note_hero(10, 1.0);
+    ms.note_hero(20, 1.2);
+    CHECK_EQ(ms.prev_hero_key, uintptr_t(10));
+    CHECK_EQ(ms.last_hero_key, uintptr_t(20));
+    ms.prev_hero_key = 0;
+    ms.hero_fade.snap(1.0f);
+    CHECK_EQ(ms.last_hero_key, uintptr_t(20));
+    ms.note_hero(30, 1.5);
+    CHECK_EQ(ms.prev_hero_key, uintptr_t(20));
+    CHECK(ms.active(1.6));
+}
+
 int main() {
     test_bounded_lru();
     test_rounded_mask_cache_rules();
@@ -440,6 +588,7 @@ int main() {
     test_wrap_cache();
     test_art_visibility();
     test_motion_engine();
+    test_detail_and_launch_guards();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

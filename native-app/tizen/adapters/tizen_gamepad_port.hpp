@@ -39,13 +39,19 @@ private:
         GamepadState state{};
         std::string name;
     };
+    struct PendingRumble {
+        bool pending = false;
+        RumbleState state{};
+    };
     static bool same_slot(const Slot &a, const Slot &b);
+    void flush_rumble();
     void emit_pending(const std::array<Slot, 4> &previous, const std::array<Slot, 4> &current, EventCallback cb);
 
     std::mutex mutex_;
     EventCallback callback_;
     std::array<Slot, 4> last_{};
     std::array<DebugSlot, 4> debug_{};
+    std::array<PendingRumble, 4> pending_rumble_{};
     std::atomic<int> deadzone_{0};
 };
 

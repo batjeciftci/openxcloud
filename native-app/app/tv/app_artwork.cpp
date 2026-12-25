@@ -123,6 +123,14 @@ std::vector<App::ArtNeed> App::collect_art_needs_locked() const {
         }
     }
     if (want_home) add(home_hero_product_id_locked(), true);
+    if (screen_ == Screen::GameDetail && !detail_.tile.product_id.empty()) {
+        add(detail_.tile.product_id, true);
+        add(detail_.tile.product_id, false);
+    }
+    if (screen_ == Screen::Busy && !busy_meta_.hero_product_id.empty()) {
+        add(busy_meta_.hero_product_id, true);
+        add(busy_meta_.hero_product_id, false);
+    }
     if (screen_ == Screen::Library && !library_.titles.empty()) {
         const int n = static_cast<int>(library_.titles.size());
         const int cols = screens::kLibraryColumns;
@@ -242,6 +250,10 @@ void App::refresh_art_pointers_locked() {
             tile.hero_art = nullptr;
         }
     }
+    if (screen_ == Screen::GameDetail && !detail_.tile.product_id.empty()) {
+        detail_.tile.art = art_texture(detail_.tile.product_id, false);
+        detail_.tile.hero_art = art_texture(detail_.tile.product_id, true);
+    }
     refresh_shell_locked();
     shell_.last_played.art =
         shell_.last_played.product_id.empty() ? nullptr : art_texture(shell_.last_played.product_id, false);
@@ -261,9 +273,19 @@ void App::evict_art_locked() {
             auto tx = art_tex_.find(key);
             if (tx != art_tex_.end()) {
                 SDL_Texture *victim = tx->second;
-                if (prev_hero_tex_ == victim || cur_hero_tex_ == victim) {
-                    if (prev_hero_tex_ == victim) prev_hero_tex_ = nullptr;
-                    if (cur_hero_tex_ == victim) cur_hero_tex_ = nullptr;
+                if (prev_hero_tex_ == victim) {
+                    prev_hero_tex_ = nullptr;
+                    home_.prev_hero_art = nullptr;
+                    home_.hero_blend = 1.0f;
+                    if (cur_hero_tex_ == nullptr) {
+                        motion_.clear_hero_fade();
+                    } else {
+                        motion_.prev_hero_key = 0;
+                        motion_.hero_fade.snap(1.0f);
+                    }
+                }
+                if (cur_hero_tex_ == victim) {
+                    cur_hero_tex_ = nullptr;
                     home_.prev_hero_art = nullptr;
                     home_.hero_blend = 1.0f;
                     motion_.clear_hero_fade();
@@ -429,11 +451,11 @@ void App::update_art() {
             art_.release_image(dec_key);
         }
     }
-    std::unordered_map<std::string, std::string> names;
+    std::unordered_map<std::string, TitleMeta> meta_by_id;
     std::set<std::string> loaded_ids;
     for (const auto &mu : metas) {
         loaded_ids.insert(mu.product_id);
-        if (!mu.meta.name.empty()) names[mu.product_id] = mu.meta.name;
+        meta_by_id[mu.product_id] = mu.meta;
     }
     bool meta_changed = false;
     bool names_changed = false;
@@ -443,31 +465,42 @@ void App::update_art() {
             t.meta_loaded = true;
             meta_changed = true;
         }
-        auto it = names.find(t.product_id);
-        if (it != names.end() && t.name != it->second) {
-            t.name = it->second;
-            meta_changed = true;
-            names_changed = true;
+        auto it = meta_by_id.find(t.product_id);
+        if (it != meta_by_id.end()) {
+            const bool name_changed = !it->second.name.empty() && t.name != it->second.name;
+            if (apply_meta_to_game(t, it->second)) meta_changed = true;
+            if (name_changed) names_changed = true;
         }
     }
     if (meta_changed) {
         auto apply_games = [&](std::vector<Game> &vec) {
             for (auto &t : vec) {
-                auto it = names.find(t.product_id);
-                if (it != names.end()) t.name = it->second;
+                auto it = meta_by_id.find(t.product_id);
+                if (it != meta_by_id.end()) apply_meta_to_game(t, it->second);
                 if (loaded_ids.count(t.product_id)) t.meta_loaded = true;
             }
         };
         apply_games(recent_titles_);
         auto apply_tiles = [&](std::vector<screens::TitleTile> &tiles) {
             for (auto &t : tiles) {
-                auto it = names.find(t.product_id);
-                if (it != names.end()) t.name = it->second;
+                auto it = meta_by_id.find(t.product_id);
+                if (it != meta_by_id.end()) apply_meta_to_tile(t, it->second);
                 if (loaded_ids.count(t.product_id)) t.meta_loaded = true;
             }
         };
         apply_tiles(home_.titles);
         apply_tiles(home_.featured);
+        if (!detail_.tile.product_id.empty()) {
+            auto it = meta_by_id.find(detail_.tile.product_id);
+            if (it != meta_by_id.end()) {
+                apply_meta_to_tile(detail_.tile, it->second);
+                apply_meta_to_game(detail_game_, it->second);
+            }
+            if (loaded_ids.count(detail_.tile.product_id)) {
+                detail_.tile.meta_loaded = true;
+                detail_game_.meta_loaded = true;
+            }
+        }
         if (names_changed) {
             // Names can add/remove Library matches and facet counts; refilter now only when
             // Library is visible, otherwise defer until Library is entered.
@@ -477,8 +510,11 @@ void App::update_art() {
                 art_visible_hash_ |= art::kLibraryDirtyFlag;
             }
         } else {
-            for (auto &t : library_.titles)
+            for (auto &t : library_.titles) {
+                auto it = meta_by_id.find(t.product_id);
+                if (it != meta_by_id.end()) apply_meta_to_tile(t, it->second);
                 if (loaded_ids.count(t.product_id)) t.meta_loaded = true;
+            }
         }
         refresh_art_pointers_locked();
     }
