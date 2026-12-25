@@ -19,21 +19,24 @@ boundaries (see [`docs/HEXAGONAL.md`](../docs/HEXAGONAL.md)).
 | Path | Role |
 |---|---|
 | `core/domain/` | Pure domain types and value objects |
-| `core/ports/` | Port interfaces for auth, catalog, session, transport, media, input, storage, HTTP, clock, log, artwork, diagnostics and updates |
+| `core/ports/` | Port interfaces for auth, catalog, session, transport, media, input, platform/gamepad backend, storage, HTTP, clock, log, artwork, diagnostics and updates |
 | `core/application/` | Pure use cases and policy: catalog/filter/scroll math, focus/navigation, stream metrics, network/media/settings policy, update decision, toast queue, diagnostics redaction |
 | `adapters/protocol/xbox/` | Auth, catalog, artwork, curl HTTP, wire parsers, endpoints, SDP/ICE/control envelopes |
 | `adapters/protocol/update/` | Homebrew channel manifest parser and update client |
 | `adapters/transport/webrtc/` | libdatachannel stream, data channels, RTP recovery, Opus decoder, session adapter |
-| `adapters/platform/webos/` | SS4S/NDL sink, SDL window, capability/network probes, Luna/Bluetooth helpers |
 | `adapters/platform/posix/` | Clock and log ring |
-| `adapters/input/` | Raw evdev gamepads, remote/Magic Remote mapping, virtual diagnostics input |
+| `adapters/input/` | Shared controller routing and virtual diagnostics input |
+| `webos/adapters/` | webOS SS4S/NDL sink, SDL window, capability/network probes, Luna/Bluetooth, screenshot, `PlatformPort` |
+| `webos/adapters/evdev/` | Raw evdev gamepads (`GamepadBackendPort`) |
+| `webos/adapters/remote/` | webOS remote/Magic Remote and keyboard scancode mapping |
 | `adapters/diagnostics/local/` | Opt-in Unix-socket bridge and sanitized artifacts |
 | `adapters/ui/sdl/` | Renderer, theme, screens, icons, i18n, artwork cache |
 | `adapters/storage/file/` | Atomic 0600 settings/token files |
 | `adapters/fake/` | In-memory test fakes |
-| `app/webos/` | webOS composition root and UI loop |
+| `app/tv/` | Shared platform-agnostic TV shell: app loop, screens, flow and state |
 | `app/host/`, `app/preview/` | Desktop protocol client and deterministic UI renderer |
-| `webos/app/` | Release manifest and assets staged into the IPK |
+| `webos/` | webOS platform group: `main_webos.cpp`, `CMakeLists.txt`, `toolchain.cmake`, adapters and release assets |
+| `webos/app/` | Release manifest and assets staged into the IPK (public icon path unchanged) |
 | `tools/` | Build, packaging, preview, diagnostics and container tooling |
 
 ## Build and test

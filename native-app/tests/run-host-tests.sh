@@ -22,7 +22,7 @@ compile model -I . -I core \
     adapters/protocol/xbox/xbox_session_wire.cpp \
     adapters/protocol/xbox/xbox_input_codec.cpp \
     adapters/protocol/xbox/xbox_h264.cpp \
-    adapters/input/evdev/gamepad_discovery.cpp \
+    webos/adapters/evdev/gamepad_discovery.cpp \
     -I third_party/libdatachannel/deps/json/include
 compile application -I . -I core -pthread \
     tests/test_application.cpp \
@@ -69,7 +69,7 @@ compile session-teardown -I . -I core -pthread \
 compile input -I . -I core -pthread \
     -I third_party/libdatachannel/deps/json/include \
     tests/test_input.cpp \
-    adapters/input/evdev/evdev_mapping.cpp \
+    webos/adapters/evdev/evdev_mapping.cpp \
     adapters/input/controller/controller_input_router.cpp \
     adapters/transport/webrtc/input_transport.cpp \
     adapters/protocol/xbox/xbox_protocol.cpp \
@@ -78,9 +78,9 @@ compile input -I . -I core -pthread \
     adapters/protocol/xbox/xbox_h264.cpp
 compile evdev-lifecycle -I . -I core -pthread \
     tests/test_evdev_lifecycle.cpp \
-    adapters/input/evdev/input_evdev.cpp \
-    adapters/input/evdev/evdev_mapping.cpp \
-    adapters/input/evdev/gamepad_discovery.cpp
+    webos/adapters/evdev/input_evdev.cpp \
+    webos/adapters/evdev/evdev_mapping.cpp \
+    webos/adapters/evdev/gamepad_discovery.cpp
 compile webos-release -I . -I core \
     tests/test_webos_release.cpp
 have_rtp=0

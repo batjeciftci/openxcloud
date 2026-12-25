@@ -10,7 +10,7 @@
 
 #include "adapters/fake/fake_ports.hpp"
 #include "adapters/ui/sdl/i18n.hpp"
-#include "app/webos/background_write_gate.hpp"
+#include "app/tv/background_write_gate.hpp"
 #include "core/application/art_lookahead.hpp"
 #include "core/application/background_policy.hpp"
 #include "core/application/catalog_use_case.hpp"
@@ -1535,7 +1535,7 @@ static void test_background_work_policy() {
 }
 
 static void test_background_write_admission_interleaving() {
-    using namespace webos::app_detail;
+    using namespace tv::app_detail;
     BackgroundWriteTracker tracker;
     bool gate_open = true;
     auto admitted = try_admit_background_write(tracker, [&] { return gate_open; });

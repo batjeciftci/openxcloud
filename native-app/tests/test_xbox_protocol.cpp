@@ -7,7 +7,7 @@
 
 #include "adapters/protocol/xbox/artwork_client.hpp"
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
-#include "adapters/input/evdev/gamepad_discovery.hpp"
+#include "webos/adapters/evdev/gamepad_discovery.hpp"
 #include "core/application/catalog_use_case.hpp"
 #include "core/application/navigation.hpp"
 #include "core/domain/input.hpp"

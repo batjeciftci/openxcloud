@@ -27,7 +27,7 @@ public:
     }
 
     // Snapshot of the last n lines; never waits for stderr I/O.
-    std::vector<std::string> tail(size_t n) const {
+    std::vector<std::string> tail(size_t n) const override {
         std::lock_guard<std::mutex> lock(ring_mutex_);
         const size_t count = std::min(n, ring_.size());
         return std::vector<std::string>(ring_.end() - static_cast<long>(count), ring_.end());
@@ -70,8 +70,5 @@ inline PosixLog &posix_log() {
 }
 
 inline void install_posix_log() { ports::set_log_port(&posix_log()); }
-
-// Last n log lines (for on-screen diagnostics while connecting a session).
-inline std::vector<std::string> log_tail(size_t n) { return posix_log().tail(n); }
 
 }  // namespace xs

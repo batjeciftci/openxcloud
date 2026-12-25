@@ -1,15 +1,19 @@
 #!/bin/bash
 # Enforce hexagonal boundaries:
 #  - core/ is pure C++17: no platform/adapter/OS headers, no OS/time/thread facilities, no wire terms
-#  - adapters depend inward on core/ports+domain only; one explicit adapter-to-adapter edge is allowed
-#    (transport/webrtc composes protocol/xbox's session wire helpers).
+#  - app/tv/ is platform-agnostic: no webOS/Tizen or platform adapter headers, globals or macros
+#  - adapters depend inward on core/ports+domain only; explicit shared composition edges are listed
+#  - webos/adapters and tizen/adapters are platform groups: they may use their own group and only
+#    explicitly allowed shared adapter edges, never another platform group
 set -euo pipefail
 root=$(cd "${1:-$(dirname "$0")/..}" && pwd)
 core="$root/core"
+app_tv="$root/app/tv"
 adapters="$root/adapters"
+webos_adapters="$root/webos/adapters"
 fail=0
 
-bad_include='(SDL|rtc/|curl/|nlohmann|ss4s|sys/|unistd|dirent|fcntl|poll\.h|netinet|arpa/|linux/|dlfcn|opus/|openssl|adapters/|app/)'
+bad_include='(SDL|rtc/|curl/|nlohmann|ss4s|webos|tizen|sys/|unistd|dirent|fcntl|poll\.h|netinet|arpa/|linux/|dlfcn|opus/|openssl|adapters/|app/)'
 if grep -rnE "#include[[:space:]]*[<\"].*($bad_include)" "$core" --include='*.hpp' --include='*.cpp'; then
     echo "ERROR: core/ includes a forbidden platform/adapter header" >&2
     fail=1
@@ -27,27 +31,72 @@ if grep -rnE '"[^"]*(titleId|serverId|sessionPath|xgpuweb|transferUri|MRU|cloudg
     fail=1
 fi
 
+bad_tv_include='(webos|tizen|ss4s|evdev|remote_input|input_evdev|gamepad_discovery|webos_luna|webos_network|webos_platform|webos_release|webos_screenshot|sdl_window|adapters/platform/|adapters/input/(evdev|remote)/)'
+if [ -d "$app_tv" ]; then
+    if grep -rnE "#include[[:space:]]*[<\"].*($bad_tv_include)" "$app_tv" --include='*.hpp' --include='*.cpp'; then
+        echo "ERROR: app/tv/ includes a platform-specific header (keep the TV shell platform-agnostic)" >&2
+        fail=1
+    fi
+    if grep -rnE '\b(g_modern_tv|g_bluetooth2_pairing|g_cloudgame_capable|luna_send|parse_bt_devices|open_browser_url|capture_screen_composite)\b|SDL_HINT_WEBOS|SDL_SCANCODE_WEBOS|SDL_WEBOS_CLOUDGAME_ACTIVE' "$app_tv" --include='*.hpp' --include='*.cpp'; then
+        echo "ERROR: app/tv/ uses a platform global/helper directly (use ports::PlatformPort)" >&2
+        fail=1
+    fi
+fi
+
 # Adapter-inward rule: a file under adapters/<ring>/<module>/ may include another adapter module
 # only for the explicit allowed composition/shared-utility edges below (documented in
-# docs/HEXAGONAL.md).
+# docs/HEXAGONAL.md). Platform groups (webos/adapters, tizen/adapters) are self-contained and may
+# use shared adapters only through their explicit edges.
 allowed_edges='adapters/transport/webrtc:adapters/protocol/xbox
 adapters/transport/webrtc:adapters/media/timing
-adapters/platform/webos:adapters/media/timing'
+webos/adapters:adapters/media/timing
+tizen/adapters:adapters/media/timing'
+
+adapter_module() {
+    case "$1" in
+        adapters/*) printf '%s' "$1" | cut -d/ -f1-3 ;;
+        webos/adapters/*) printf '%s' "webos/adapters" ;;
+        tizen/adapters/*) printf '%s' "tizen/adapters" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+adapter_edge_allowed() {
+    grep -qxF "$1:$2" <<< "$allowed_edges"
+}
+
+adapter_roots=("$adapters")
+[ -d "$webos_adapters" ] && adapter_roots+=("$webos_adapters")
+[ -d "$root/tizen/adapters" ] && adapter_roots+=("$root/tizen/adapters")
+
 while IFS= read -r -d '' file; do
     rel=${file#"$root"/}
-    module=$(printf '%s' "$rel" | cut -d/ -f1-3)
+    module=$(adapter_module "$rel")
     while IFS= read -r inc; do
         [ -n "$inc" ] || continue
-        target=${inc#adapters/}
-        target_module="adapters/$(printf '%s' "$target" | cut -d/ -f1-2)"
-        if [ "$target_module" != "$module" ]; then
-            edge="$module:$target_module"
-            if ! grep -qxF "$edge" <<< "$allowed_edges"; then
+        target_module=$(adapter_module "$inc")
+        if [[ $rel == adapters/* ]]; then
+            if [[ $inc == webos/* || $inc == tizen/* ]]; then
+                echo "ERROR: $rel includes platform header $inc (shared adapters must stay platform-neutral)" >&2
+                fail=1
+            elif [ "$target_module" != "$module" ] && ! adapter_edge_allowed "$module" "$target_module"; then
                 echo "ERROR: $rel includes sibling adapter header $inc ($module -> $target_module)" >&2
                 fail=1
             fi
+        elif [[ $rel == webos/adapters/* || $rel == tizen/adapters/* ]]; then
+            platform=${rel%%/*}
+            if [[ $inc == webos/* || $inc == tizen/* ]]; then
+                target_platform=${inc%%/*}
+                if [ "$target_platform" != "$platform" ]; then
+                    echo "ERROR: $rel includes other-platform adapter header $inc" >&2
+                    fail=1
+                fi
+            elif [[ $inc == adapters/* ]] && ! adapter_edge_allowed "$module" "$target_module"; then
+                echo "ERROR: $rel includes shared adapter header $inc outside allowed edges ($module -> $target_module)" >&2
+                fail=1
+            fi
         fi
-    done < <(grep -oE '#include[[:space:]]*"adapters/[^"]+"' "$file" | sed -E 's/.*"(adapters\/[^"]+)"/\1/' || true)
-done < <(find "$adapters" \( -name '*.hpp' -o -name '*.cpp' \) -print0)
+    done < <(grep -oE '#include[[:space:]]*"(adapters|webos|tizen)/[^"]+"' "$file" | sed -E 's/.*"([^"]+)"/\1/' || true)
+done < <(find "${adapter_roots[@]}" \( -name '*.hpp' -o -name '*.cpp' \) -print0)
 
 exit $fail

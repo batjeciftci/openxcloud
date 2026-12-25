@@ -12,8 +12,8 @@ socket, listener, thread or ring buffer is created.
   `$HOME/conf/diagnostics.sock`. It never binds TCP or LAN.
 - `adapters/input/virtual/` implements the debug-only virtual `InputSourcePort`; actions are
   drained through the normal input path.
-- `adapters/platform/webos/webos_screenshot.*` optionally calls webOS `executeOneShot` for
-  full TV/NDL composite captures.
+- `webos/adapters/webos_screenshot.*` (via `PlatformPort::capture_full_screen`) optionally
+  calls webOS `executeOneShot` for full TV/NDL composite captures.
 - Redaction and semantic action validation live in `core/application/diagnostics_redaction.*`
   and `core/application/ui_automation.*`.
 

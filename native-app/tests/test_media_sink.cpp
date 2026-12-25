@@ -13,7 +13,7 @@
 #include <mutex>
 #include <thread>
 
-#include "adapters/platform/webos/ss4s_media_sink.hpp"
+#include "webos/adapters/ss4s_media_sink.hpp"
 
 namespace {
 using namespace std::chrono_literals;
