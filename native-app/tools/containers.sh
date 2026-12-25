@@ -1,10 +1,13 @@
 #!/bin/bash
-# Warm, reusable Podman workbench for host checks/builds and the Beanjar TV VM.
-# The TV VM library (including sign-in and installed apps) persists in .local/beanjar;
-# the containers themselves stay open during a dev session and are removed by `down`.
+# Warm, reusable Podman workbench for host, webOS (Beanjar TV VM), and Tizen targets.
+# The webOS TV VM library persists in .local/beanjar; containers stay open during a dev
+# session and are removed by `down`.
 # Usage:
 #   tools/containers.sh host up|down|run CMD...
-#   tools/containers.sh tv up [FIRMWARE]|down|reset|preview [IPK]|screenshot [FILE]|run CMD...
+#   tools/containers.sh tv|webos up [FIRMWARE]|down|reset|name|preview [IPK]|screenshot [FILE]|run CMD...
+#   tools/containers.sh tizen-build up|down|run CMD...|build [VERSION]
+#   tools/containers.sh tizen-e2e up|down|run [ARGS...]
+#   tools/containers.sh tizen-install <TV_IP> [WGT]
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -12,20 +15,32 @@ root=$(cd "$here/.." && pwd)
 tag=$(printf %s "$here" | cksum); tag=${tag%% *}
 host_name=xc-host-$tag
 tv_name=xc-tv-$tag
+tizen_build_name=xc-tizen-build-$tag
+tizen_e2e_name=xc-tizen-e2e-$tag
 host_image=xc-host:latest
 tv_image=xc-tv:latest
+tizen_build_image=xc-tizen-build:latest
+tizen_e2e_image=xc-tizen-e2e:latest
 tv_state=${XC_TV_STATE:-$root/.local/beanjar}
 
 die() { echo "containers: $*" >&2; exit 1; }
 usage() {
     echo "usage: tools/containers.sh host up|down|run CMD..." >&2
-    echo "       tools/containers.sh tv up [FIRMWARE]|down|reset|name|preview [IPK]|screenshot [FILE]|run CMD..." >&2
+    echo "       tools/containers.sh tv|webos up [FIRMWARE]|down|reset|name|preview [IPK]|screenshot [FILE]|run CMD..." >&2
+    echo "       tools/containers.sh tizen-build up|down|run CMD...|build [VERSION]" >&2
+    echo "       tools/containers.sh tizen-e2e up|down|run [ARGS...]" >&2
+    echo "       tools/containers.sh tizen-install <TV_IP> [WGT]" >&2
     exit 2
 }
 running() { podman inspect -f '{{.State.Running}}' "$1" 2>/dev/null | grep -qx true; }
 drop() { podman rm -f "$1" >/dev/null 2>&1 || true; }
 build_image() {
     podman build -q -t "$2" -f "$here/tools/containers/$1" "$here/tools/containers" >/dev/null
+}
+ensure_image() {
+    if ! podman image exists "$2" >/dev/null 2>&1; then
+        build_image "$1" "$2"
+    fi
 }
 
 host_up() {
@@ -144,9 +159,52 @@ tv_screenshot() {
     echo "$out"
 }
 
+tizen_build_up() {
+    if running "$tizen_build_name"; then return; fi
+    drop "$tizen_build_name"
+    ensure_image tizen-build.Containerfile "$tizen_build_image"
+    local args=(-d --name "$tizen_build_name" -v "$root:$root" -w "$here" -e XC_TIZEN_IN_CONTAINER=1)
+    local tp
+    tp=$(readlink -f "$here/third_party" 2>/dev/null || true)
+    [[ -n $tp && $tp != "$here/third_party" ]] && args+=(-v "$tp:$tp")
+    podman run "${args[@]}" "$tizen_build_image" >/dev/null
+    echo "tizen-build container ready: $tizen_build_name"
+}
+
+tizen_e2e_up() {
+    if running "$tizen_e2e_name"; then return; fi
+    drop "$tizen_e2e_name"
+    ensure_image tizen-e2e.Containerfile "$tizen_e2e_image"
+    local args=(-d --name "$tizen_e2e_name" --shm-size=1g -v "$root:$root" -w "$here" -e XC_TIZEN_E2E_IN_CONTAINER=1)
+    podman run "${args[@]}" "$tizen_e2e_image" >/dev/null
+    echo "tizen-e2e container ready: $tizen_e2e_name"
+}
+
+tizen_install() {
+    local target=${1:-}
+    local wgt=${2:-}
+    [[ -n $target ]] || usage
+    if [[ $target != *:* ]]; then
+        target="${target}:26101"
+    fi
+    if [[ -z $wgt ]]; then
+        wgt=$(ls -t "$here"/dist/OpenXCloud_*_tizen.wgt 2>/dev/null | head -n1 || true)
+    fi
+    [[ -n $wgt && -f $wgt ]] || die "no signed WGT found; build with tools/containers.sh tizen-build build or pass WGT"
+    wgt=$(readlink -f "$wgt")
+    local wgt_dir=${wgt%/*}
+    local wgt_name=${wgt##*/}
+    ensure_image tizen-build.Containerfile "$tizen_build_image"
+    local args=(--rm --network host -v "$wgt_dir:$wgt_dir:ro" -w "$wgt_dir")
+    podman run "${args[@]}" "$tizen_build_image" bash -euo pipefail -c \
+        'sdb connect "$1" && tizen install -n "$2" -s "$1" -- "$3"' \
+        _ "$target" "$wgt_name" "$wgt_dir"
+}
+
 [[ $# -ge 2 ]] || usage
 service=$1 action=$2; shift 2
 if [[ ${1:-} == -- ]]; then shift; fi
+if [[ $service == webos ]]; then service=tv; fi
 case "$service:$action" in
     host:up) host_up ;;
     host:down) drop "$host_name" ;;
@@ -164,5 +222,23 @@ case "$service:$action" in
         running "$tv_name" || die "tv container is not running; run 'tools/containers.sh tv up' first"
         [[ $# -gt 0 ]] || usage
         podman exec "$tv_name" "$@" ;;
+    tizen-build:up) tizen_build_up ;;
+    tizen-build:down) drop "$tizen_build_name" ;;
+    tizen-build:name) echo "$tizen_build_name" ;;
+    tizen-build:build)
+        if ! running "$tizen_build_name"; then tizen_build_up; fi
+        podman exec -w "$here" "$tizen_build_name" "$here/tools/build-tizen.sh" "$@" ;;
+    tizen-build:run)
+        if ! running "$tizen_build_name"; then tizen_build_up; fi
+        [[ $# -gt 0 ]] || usage
+        podman exec -w "$here" "$tizen_build_name" "$@" ;;
+    tizen-e2e:up) tizen_e2e_up ;;
+    tizen-e2e:down) drop "$tizen_e2e_name" ;;
+    tizen-e2e:name) echo "$tizen_e2e_name" ;;
+    tizen-e2e:run)
+        if ! running "$tizen_e2e_name"; then tizen_e2e_up; fi
+        podman exec -w "$here" "$tizen_e2e_name" "$here/tools/e2e-tizen.sh" "$@" ;;
+    tizen-install:*)
+        tizen_install "$action" "$@" ;;
     *) usage ;;
 esac

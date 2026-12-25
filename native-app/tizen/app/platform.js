@@ -4,6 +4,12 @@
     'use strict';
 
     window.Module = window.Module || {};
+    var initialCanvas = (typeof document !== 'undefined' && document.getElementById)
+        ? document.getElementById('canvas')
+        : null;
+    if (initialCanvas && !window.Module.canvas) {
+        window.Module.canvas = initialCanvas;
+    }
 
     var search = (typeof location !== 'undefined' && location.search) ? location.search : '';
     var explicitDebug = /(?:^|[?&])xc_debug=1(?:&|$)/.test(search);
