@@ -190,9 +190,10 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
 
     if (logs) {
         const int cy = scaled(172);
-        if (g_logo) {
+        SDL_Texture *fill_logo = g_logo_mask ? g_logo_mask : g_logo;
+        if (fill_logo) {
             const int mark = scaled(108);
-            ui.image_vertical_fill(g_logo, CX - mark / 2, cy - mark / 2, mark, mark,
+            ui.image_vertical_fill(fill_logo, CX - mark / 2, cy - mark / 2, mark, mark,
                                    cloud_fill_progress(t), kCloudBase, kAccent);
         } else {
             ui.spinner(CX, cy, scaled(38), t, kAccent);
@@ -212,9 +213,10 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
         log_panel(ui, log_lines, (CX - lw / 2), scaled(440), lw, 8);
     } else {
         const int cy = scaled(348);
-        if (g_logo) {
+        SDL_Texture *fill_logo = g_logo_mask ? g_logo_mask : g_logo;
+        if (fill_logo) {
             const int mark = scaled(144);
-            ui.image_vertical_fill(g_logo, CX - mark / 2, cy - mark / 2, mark, mark,
+            ui.image_vertical_fill(fill_logo, CX - mark / 2, cy - mark / 2, mark, mark,
                                    cloud_fill_progress(t), kCloudBase, kAccent);
         } else {
             ui.spinner(CX, cy, scaled(42), t, kAccent);

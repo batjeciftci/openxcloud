@@ -24,8 +24,10 @@ struct SignIn {
 };
 
 std::string signin_qr_url(const std::string &uri, const std::string &code);
+void boot_intro(ui::Ui &ui, double elapsed_s, bool preview);
 void sign_in(ui::Ui &ui, const SignIn &s, double t);
 void set_logo(SDL_Texture *logo);
+void set_logo_mask(SDL_Texture *logo_mask);
 // Build-time application version (XC_APP_VERSION, or "dev" when not provided).
 const char *app_version();
 // Fixed bottom-left preview watermark with the preview build label; empty in release builds.

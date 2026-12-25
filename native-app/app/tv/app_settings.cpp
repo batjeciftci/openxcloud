@@ -59,7 +59,8 @@ void App::cycle_setting(int dir) {
         settings_.ui_animations =
             (settings_.ui_animations + dir + Settings::kUiAnimationCount) % Settings::kUiAnimationCount;
         sync_motion_tier_locked();
-    } else if (label == "Local co-op") settings_.local_coop = (settings_.local_coop + dir + 2) % 2;
+    } else if (label == "Startup sound") settings_.startup_sound = (settings_.startup_sound + dir + 2) % 2;
+    else if (label == "Local co-op") settings_.local_coop = (settings_.local_coop + dir + 2) % 2;
 }
 
 void App::cycle_controller_setting(int dir) {

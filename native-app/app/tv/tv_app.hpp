@@ -29,6 +29,7 @@
 #include "adapters/diagnostics/local/diagnostics_protocol.hpp"
 #include "adapters/input/virtual/virtual_input.hpp"
 #include "adapters/ui/sdl/artwork.hpp"
+#include "adapters/ui/sdl/boot_intro.hpp"
 #include "adapters/ui/sdl/i18n.hpp"
 #include "adapters/ui/sdl/launch_guards.hpp"
 #include "adapters/ui/sdl/motion.hpp"
@@ -104,8 +105,9 @@ public:
         diagnostics::LocalDiagnostics *diagnostics, VirtualInputSource *virtual_input,
         std::string platform_release, std::string current_version);
     ~App();
-    enum class Screen { SignIn, Busy, Home, Library, Consoles, GameDetail, Settings, Pair, Streaming, Error };
+    enum class Screen { BootIntro, SignIn, Busy, Home, Library, Consoles, GameDetail, Settings, Pair, Streaming, Error };
     static const char *screen_id(Screen s);
+    void set_boot_chime_hooks(std::function<void()> play, std::function<void()> stop);
     void load_home();
     void panic();
     void request_ui_screenshot(std::function<void(diagnostics::DiagnosticImage, std::string)> done);
@@ -145,6 +147,10 @@ private:
     bool handle_sdl_event(const SDL_Event &e);
     Screen current();
     void set_screen(Screen s);
+    void start_boot_chime();
+    void stop_boot_chime();
+    bool finish_boot_intro_locked();
+    void set_boot_target_screen_locked(Screen s);
     void run(std::function<void()> job, const std::string &busy_title, bool stop_session = true,
              bool show_log = false, const ui::BusyLaunchMeta *launch_meta = nullptr);
     void on_key(UiAction k);
@@ -531,6 +537,15 @@ private:
     bool guide_stop_ = false;
     std::atomic<int> layout_atomic_{0};
     bool cloudgame_on_ = false;
+    std::function<void()> boot_chime_play_;
+    std::function<void()> boot_chime_stop_;
+    bool boot_intro_active_ = false;
+    bool boot_intro_done_ = false;
+    bool boot_intro_started_ = false;
+    double boot_intro_start_t_ = 0.0;
+    bool boot_chime_started_ = false;
+    std::atomic<bool> boot_intro_skip_requested_{false};
+    Screen boot_pending_screen_ = Screen::Busy;
     std::string last_diag_screen_;
     std::function<void(diagnostics::DiagnosticImage, std::string)> pending_ui_screenshot_;
 };

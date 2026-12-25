@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <vector>
 
+#include "adapters/audio/boot_chime_player.hpp"
 #include "adapters/diagnostics/local/diagnostics_local.hpp"
 #include "adapters/input/virtual/virtual_input.hpp"
 #include "adapters/platform/posix/clock.hpp"
@@ -259,6 +260,7 @@ int main(int argc, char *argv[]) {
 
         ui::Ui ui(window.renderer(), {"/usr/share/fonts", home + "/fonts"});
         SDL_Texture *logo = nullptr;
+        SDL_Texture *logo_mask = nullptr;
         if (FILE *f = fopen("logo.png", "rb")) {
             std::string bytes;
             char buf[16384];
@@ -267,16 +269,28 @@ int main(int argc, char *argv[]) {
             fclose(f);
 #if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
             logo = ui.load_image(bytes, false);
+            if (FILE *mf = fopen("logo_mask.png", "rb")) {
+                std::string mbytes;
+                char mbuf[16384];
+                size_t mn;
+                while ((mn = fread(mbuf, 1, sizeof mbuf, mf)) > 0) mbytes.append(mbuf, mn);
+                fclose(mf);
+                if (!mbytes.empty()) logo_mask = ui.load_image_white(mbytes, false);
+            }
 #else
             logo = ui.load_image_white(bytes, false);
 #endif
         }
         screens::set_logo(logo);
+        screens::set_logo_mask(logo_mask ? logo_mask : logo);
+        audio::BootChimePlayer boot_chime;
         EvdevGamepadPort gamepads;
         App app(platform_port, gamepads, auth_client, auth_client, sign_in_use_case, catalog_use_case,
                 session_use_case, stream_adapter, storage, clock, window, http_client, artwork_client, sink,
                 update_client, ui, diagnostics.get(), virtual_input.get(), release, std::string(XC_APP_VERSION));
         app_ptr = &app;
+        app.set_boot_chime_hooks([&boot_chime] { boot_chime.play(); },
+                                 [&boot_chime] { boot_chime.stop(); });
         if (diagnostics) {
             std::string diag_error;
             if (diagnostics->start(&diag_error)) {
@@ -291,7 +305,9 @@ int main(int argc, char *argv[]) {
         while (true) {
             const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             if (!app.tick(t)) break;
+            boot_chime.poll();
         }
+        boot_chime.stop();
         app.shutdown();
         app_ptr = nullptr;
         // Swap to the process-lifetime async log first, then flush the debug writer before
@@ -301,7 +317,9 @@ int main(int argc, char *argv[]) {
             debug_log->stop();
         }
         if (diagnostics) diagnostics->stop();
+        screens::set_logo_mask(nullptr);
         screens::set_logo(nullptr);
+        if (logo_mask && logo_mask != logo) SDL_DestroyTexture(logo_mask);
         if (logo) SDL_DestroyTexture(logo);
     }
     SS4S_PlayerClose(player);

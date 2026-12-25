@@ -501,6 +501,23 @@ static void test_settings_backward_compat() {
     CHECK(!anim.resolve_motion_fluid(true));
     storage::load_settings_text(storage::save_settings_text(anim), anim_loaded);
     CHECK_EQ(anim_loaded.ui_animations, 2);
+
+    // Startup sound default (1) and round-trip persistence (0 / 1).
+    CHECK_EQ(defaults.startup_sound, 1);
+    SettingsState sound_missing;
+    sound_missing.startup_sound = 0;
+    storage::load_settings_text("{}", sound_missing);
+    CHECK_EQ(sound_missing.startup_sound, 1);
+    SettingsState sound_off;
+    sound_off.startup_sound = 0;
+    const std::string sound_json = storage::save_settings_text(sound_off);
+    CHECK(sound_json.find("\"startup_sound\": false") != std::string::npos);
+    SettingsState sound_loaded;
+    storage::load_settings_text(sound_json, sound_loaded);
+    CHECK_EQ(sound_loaded.startup_sound, 0);
+    sound_off.startup_sound = 1;
+    storage::load_settings_text(storage::save_settings_text(sound_off), sound_loaded);
+    CHECK_EQ(sound_loaded.startup_sound, 1);
 }
 
 static void test_update_translations() {
@@ -532,6 +549,8 @@ static void test_update_translations() {
         "Waking console",
         "Connecting stream",
         "Controller rumble",
+        "Startup sound",
+        "Plays a short startup sound during the opening animation.",
         "Pair a new controller",
         "No controllers connected",
         "Select your controller and press OK / A to pair.",

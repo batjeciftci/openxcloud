@@ -27,6 +27,7 @@ using namespace ui::tok;
 // Shared primitives
 // ---------------------------------------------------------------------------------------------
 SDL_Texture *g_logo = nullptr;
+SDL_Texture *g_logo_mask = nullptr;
 bool g_ps_hints = false;
 int g_layout_swaps = 0;
 uint64_t g_visual_epoch = 1;
@@ -413,6 +414,10 @@ void art_rounded(Ui &ui, SDL_Texture *tex, int x, int y, int w, int h, int r, Co
 void set_logo(SDL_Texture *logo) {
     if (g_logo != logo) ++g_visual_epoch;
     g_logo = logo;
+}
+void set_logo_mask(SDL_Texture *logo_mask) {
+    if (g_logo_mask != logo_mask) ++g_visual_epoch;
+    g_logo_mask = logo_mask;
 }
 void set_controller_hints(bool playstation, int layout_swaps) {
     const int swaps = layout_swaps & 3;

@@ -1,5 +1,7 @@
 // Deterministic host tests for UI cache bounds, rounded mask keying/equivalence and artwork
 // visibility gating.
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
@@ -8,6 +10,7 @@
 #include <vector>
 
 #include "adapters/ui/sdl/art_visibility.hpp"
+#include "adapters/ui/sdl/boot_intro.hpp"
 #include "adapters/ui/sdl/bounded_lru.hpp"
 #include "adapters/ui/sdl/detail_layout.hpp"
 #include "adapters/ui/sdl/launch_guards.hpp"
@@ -15,6 +18,7 @@
 #include "adapters/ui/sdl/motion.hpp"
 #include "adapters/ui/sdl/rounded_rect_mask.hpp"
 #include "adapters/ui/sdl/wrap_cache.hpp"
+#include "core/application/boot_chime.hpp"
 #include "core/application/frame_policy.hpp"
 
 static int g_fail = 0, g_checks = 0;
@@ -581,6 +585,77 @@ static void test_detail_and_launch_guards() {
     CHECK(ms.active(1.6));
 }
 
+static void test_boot_intro_and_chime() {
+    using namespace xs::ui;
+    // Frame 0: Release starts white-only; Preview starts with ~12% Preview Blue wave base.
+    const BootIntroFrame rel0 = evaluate_boot_intro(0.0, false, true);
+    CHECK(!rel0.finished);
+    CHECK_EQ(rel0.fill_progress, 0.0f);
+    CHECK_EQ(rel0.lime_fill_frac, 0.0f);
+    CHECK_EQ(rel0.mark_offset_y, 0.0f);
+    CHECK_EQ(rel0.wordmark_alpha, 0.0f);
+    CHECK_EQ(rel0.preview_pill_alpha, 0.0f);
+
+    const BootIntroFrame prev0 = evaluate_boot_intro(0.0, true, true);
+    CHECK(!prev0.finished);
+    CHECK(prev0.crest_fill_frac > kBootMarkBottomFrac);
+    CHECK(prev0.crest_fill_frac < kBootMarkTopFrac);
+    CHECK_EQ(prev0.lime_fill_frac, 0.0f);
+    CHECK_EQ(prev0.preview_pill_alpha, 0.0f);
+
+    // Mid-fill: Preview crest leads Signal Lime fill line.
+    const BootIntroFrame prev_mid = evaluate_boot_intro(0.80, true, true);
+    CHECK(prev_mid.fill_progress > 0.35f && prev_mid.fill_progress < 0.65f);
+    CHECK(prev_mid.crest_fill_frac > prev_mid.lime_fill_frac + 0.05f);
+
+    // Settled reveal: mark glided up -60px, wordmark and preview pill fully visible.
+    const BootIntroFrame prev_end = evaluate_boot_intro(2.50, true, true);
+    CHECK(!prev_end.finished);
+    CHECK_EQ(prev_end.fill_progress, 1.0f);
+    CHECK_EQ(prev_end.lime_fill_frac, kBootMarkTopFrac);
+    CHECK_EQ(prev_end.crest_fill_frac, kBootMarkTopFrac);
+    CHECK_EQ(prev_end.mark_offset_y, -60.0f);
+    CHECK_EQ(prev_end.wordmark_alpha, 1.0f);
+    CHECK_EQ(prev_end.preview_pill_alpha, 1.0f);
+    CHECK_EQ(prev_end.fade_out, 0.0f);
+
+    const BootIntroFrame rel_end = evaluate_boot_intro(2.50, false, true);
+    CHECK_EQ(rel_end.preview_pill_alpha, 0.0f);
+
+    // Fade-out window and completion / Minimal tier instant completion.
+    const BootIntroFrame fading = evaluate_boot_intro(3.28, false, true);
+    CHECK(fading.fade_out > 0.0f && fading.fade_out < 1.0f);
+    CHECK(evaluate_boot_intro(3.40, false, true).finished);
+    CHECK(evaluate_boot_intro(0.0, true, false).finished);
+
+    // Final C procedural startup chime: exact frame count, peak -4.5..-2.5 dBFS, non-silent
+    // groove & sparkle windows, and click-free start/end edges.
+    const std::vector<int16_t> pcm = xs::application::synthesize_boot_chime_pcm();
+    CHECK_EQ(pcm.size(), xs::application::kBootChimeFrames * xs::application::kBootChimeChannels);
+
+    int peak = 0;
+    double groove_sq = 0.0;
+    double sparkle_sq = 0.0;
+    for (size_t i = 0; i < xs::application::kBootChimeFrames; ++i) {
+        const int l = pcm[i * 2];
+        const int r = pcm[i * 2 + 1];
+        peak = std::max(peak, std::max(std::abs(l), std::abs(r)));
+        if (i < 48) {  // first 1 ms
+            CHECK(std::abs(l) < 64 && std::abs(r) < 64);
+        }
+        if (i >= xs::application::kBootChimeFrames - 960) {  // last 20 ms
+            CHECK(std::abs(l) < 64 && std::abs(r) < 64);
+        }
+        const double t = static_cast<double>(i) / static_cast<double>(xs::application::kBootChimeSampleRate);
+        if (t >= 0.04 && t < 1.80) groove_sq += 0.5 * (static_cast<double>(l) * l + static_cast<double>(r) * r);
+        if (t >= 1.80 && t < 2.80) sparkle_sq += 0.5 * (static_cast<double>(l) * l + static_cast<double>(r) * r);
+    }
+    const double peak_dbfs = 20.0 * std::log10(static_cast<double>(peak) / 32767.0);
+    CHECK(peak_dbfs >= -4.5 && peak_dbfs <= -2.5);
+    CHECK(std::sqrt(groove_sq / (1.76 * 48000.0)) > 800.0);
+    CHECK(std::sqrt(sparkle_sq / (1.00 * 48000.0)) > 200.0);
+}
+
 int main() {
     test_bounded_lru();
     test_rounded_mask_cache_rules();
@@ -589,6 +664,7 @@ int main() {
     test_art_visibility();
     test_motion_engine();
     test_detail_and_launch_guards();
+    test_boot_intro_and_chime();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

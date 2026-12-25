@@ -31,6 +31,7 @@
 #include "adapters/ui/sdl/screens.hpp"
 #include "adapters/ui/sdl/ui.hpp"
 #include "app/tv/tv_app_support.hpp"
+#include "core/application/boot_chime.hpp"
 #include "core/application/catalog_use_case.hpp"
 #include "core/application/session_use_case.hpp"
 #include "core/application/sign_in_use_case.hpp"
@@ -366,6 +367,7 @@ void destroy_runtime(Runtime *rt) {
     rt->http_client.reset();
     rt->storage.reset();
     rt->decoder.reset();
+    screens::set_logo_mask(nullptr);
     screens::set_logo(nullptr);
     if (rt->logo && rt->ui) SDL_DestroyTexture(rt->logo);
     rt->logo = nullptr;
@@ -445,14 +447,11 @@ void initialize_runtime(Runtime *rt) {
         while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) bytes.append(buf, n);
         std::fclose(f);
         if (!bytes.empty()) {
-#if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
-            rt->logo = rt->ui->load_image(bytes, false);
-#else
             rt->logo = rt->ui->load_image_white(bytes, false);
-#endif
         }
     }
     screens::set_logo(rt->logo);
+    screens::set_logo_mask(rt->logo);
 
     rt->gamepads = std::make_unique<TizenGamepadPort>();
     try {
@@ -466,6 +465,27 @@ void initialize_runtime(Runtime *rt) {
         destroy_runtime(rt);
         return;
     }
+    rt->app->set_boot_chime_hooks(
+        [] {
+            const std::vector<int16_t> pcm = application::synthesize_boot_chime_pcm();
+            if (pcm.empty()) return;
+            const int frames = static_cast<int>(pcm.size() / application::kBootChimeChannels);
+            EM_ASM({
+                if (typeof window.__xcPlayBootChime === "function") {
+                    var start = $0 >> 1;
+                    var len = $1 * 2;
+                    var copy = HEAP16.subarray(start, start + len).slice();
+                    window.__xcPlayBootChime($0, $1, $2, copy);
+                }
+            }, pcm.data(), frames, application::kBootChimeSampleRate);
+        },
+        [] {
+            EM_ASM({
+                if (typeof window.__xcStopBootChime === "function") {
+                    window.__xcStopBootChime();
+                }
+            });
+        });
     rt->app->set_nonblocking_wait(true);
     rt->app->start_gamepads();
     rt->app->load_home();

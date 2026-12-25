@@ -85,6 +85,7 @@ App::~App() {
 }
 const char *App::screen_id(App::Screen s) {
     switch (s) {
+        case Screen::BootIntro: return "boot_intro";
         case Screen::SignIn: return "signin";
         case Screen::Busy: return "busy";
         case Screen::Home: return "home";
@@ -185,8 +186,43 @@ void App::open_stream_menu() {
     LOGI("input", "Stream menu opened");
 }
 
+void App::set_boot_chime_hooks(std::function<void()> play, std::function<void()> stop) {
+    boot_chime_play_ = std::move(play);
+    boot_chime_stop_ = std::move(stop);
+}
+
+void App::start_boot_chime() {
+    if (boot_chime_started_) return;
+    boot_chime_started_ = true;
+    if (boot_chime_play_) boot_chime_play_();
+}
+
+void App::stop_boot_chime() {
+    if (boot_chime_stop_) boot_chime_stop_();
+}
+
+void App::set_boot_target_screen_locked(App::Screen s) {
+    if (boot_intro_active_) {
+        boot_pending_screen_ = s;
+        return;
+    }
+    screen_ = s;
+}
+
+bool App::finish_boot_intro_locked() {
+    if (!boot_intro_active_) return false;
+    boot_intro_active_ = false;
+    boot_intro_done_ = true;
+    screen_ = boot_pending_screen_;
+    streaming_screen_.store(screen_ == Screen::Streaming, std::memory_order_release);
+    normalize_shell_focus_locked();
+    mark_ui_dirty();
+    return true;
+}
+
 bool App::shell_animating_locked(Screen s, double t) const {
     if (s == Screen::Streaming) return false;
+    if (s == Screen::BootIntro) return boot_intro_active_;
     if (motion_.active(t)) return true;
     switch (s) {
         case Screen::SignIn:
@@ -215,6 +251,7 @@ void App::sync_motion_tier_locked() {
         prev_hero_tex_ = nullptr;
         home_.prev_hero_art = nullptr;
         home_.hero_blend = 1.0f;
+        if (boot_intro_active_) boot_intro_skip_requested_.store(true, std::memory_order_release);
     }
 }
 
@@ -236,6 +273,16 @@ void App::load_home() {
         } else {
             err_alt_label_.clear();
             on_error_alt_ = nullptr;
+        }
+        if (!boot_intro_done_ && motion_.tier == ui::MotionTier::Fluid) {
+            boot_intro_active_ = true;
+            boot_intro_started_ = false;
+            boot_chime_started_ = false;
+            boot_intro_skip_requested_.store(false, std::memory_order_release);
+            boot_pending_screen_ = sign_in_.has_session() ? Screen::Busy : Screen::SignIn;
+            screen_ = Screen::BootIntro;
+        } else {
+            boot_intro_done_ = true;
         }
     }
     run([this] { job_home(); }, sign_in_.has_session() ? "Loading your profile" : "");
@@ -499,9 +546,12 @@ bool App::process_shell_frame(double t, bool toast_due) {
         else if (btns & GamepadButton::kLS) btn_name = "L3";
         else if (btns & GamepadButton::kRS) btn_name = "R3";
         bool quick_launch = false;
+        bool skipped_boot_pad = false;
         {
             std::lock_guard<std::mutex> lock(m_);
-            if (screen_ == Screen::Pair && btn_name) {
+            if (screen_ == Screen::BootIntro && btn_name) {
+                skipped_boot_pad = finish_boot_intro_locked();
+            } else if (screen_ == Screen::Pair && btn_name) {
                 last_pad_test_label_ = btn_name;
                 last_pad_test_ms_ = steady_now_ms();
                 mark_ui_dirty();
@@ -511,8 +561,29 @@ bool App::process_shell_frame(double t, bool toast_due) {
                 quick_launch = true;
             }
         }
+        if (skipped_boot_pad) stop_boot_chime();
         if (quick_launch) quick_launch_focused();
     }
+    bool start_chime_now = false;
+    bool stop_chime_now = false;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        if (boot_intro_active_) {
+            if (!boot_intro_started_) {
+                boot_intro_started_ = true;
+                boot_intro_start_t_ = t;
+                start_chime_now = (settings_.startup_sound != 0) && (motion_.tier == ui::MotionTier::Fluid);
+            }
+            const bool skip_req = boot_intro_skip_requested_.exchange(false, std::memory_order_acq_rel);
+            const bool expired = (t - boot_intro_start_t_) >= ui::kBootIntroDuration;
+            if (skip_req || expired || motion_.tier == ui::MotionTier::Minimal) {
+                stop_chime_now = finish_boot_intro_locked();
+                start_chime_now = false;
+            }
+        }
+    }
+    if (start_chime_now) start_boot_chime();
+    if (stop_chime_now) stop_boot_chime();
     bool dirty = ui_dirty_.load(std::memory_order_acquire) || pending_ui_screenshot_ ||
                  rejected_.load() || (after_cancel_.load() && job_finished_.load());
     Screen screen = Screen::Busy;
@@ -630,8 +701,10 @@ void App::set_app_background(bool background) {
     bool pip_live = false;
     bool have_stream = false;
     if (background) {
+        bool finished_boot = false;
         {
             std::lock_guard<std::mutex> lock(m_);
+            finished_boot = finish_boot_intro_locked();
             release_pad_locked();
             have_stream = stream_ != nullptr;
             if (stream_ && stream_->running() && !pip_paused_) {
@@ -640,6 +713,7 @@ void App::set_app_background(bool background) {
             }
             refresh_input_live_locked();
         }
+        if (finished_boot || boot_chime_started_) stop_boot_chime();
         window_.set_gamepad_exclusive(false);
         cloudgame_on_ = false;
         ui_.release_cached_layer();
@@ -688,6 +762,7 @@ void App::on_stream_created(Stream *stream) {
         if (stream) defer_startup_refresh_locked();
     }
     if (stream) {
+        boot_intro_skip_requested_.store(true, std::memory_order_release);
         suspend_background_work();
         ports::GamepadInputPort *gamepad_input = static_cast<ports::GamepadInputPort *>(stream);
         game_input_.set_stream_sink([gamepad_input](const GamepadState pads[4], uint8_t mask) {
@@ -942,6 +1017,7 @@ void App::drain_pad_ui() {
 }
 
 void App::shutdown() {
+    stop_boot_chime();
     gamepads_.stop();
     stop_guide_timer();
     {
@@ -999,6 +1075,15 @@ bool App::handle_sdl_event(const SDL_Event &e) {
         return true;
     }
     if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
+        bool skipped_boot = false;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            if (screen_ == Screen::BootIntro) skipped_boot = finish_boot_intro_locked();
+        }
+        if (skipped_boot) {
+            stop_boot_chime();
+            return true;
+        }
         if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_ &&
             !stream_pad_lost_overlay_.load(std::memory_order_acquire))
             return true;
@@ -1008,6 +1093,17 @@ bool App::handle_sdl_event(const SDL_Event &e) {
         return true;
     }
     if (e.type != SDL_KEYDOWN && e.type != SDL_KEYUP) return true;
+    if (e.type == SDL_KEYDOWN) {
+        bool skipped_boot = false;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            if (screen_ == Screen::BootIntro) skipped_boot = finish_boot_intro_locked();
+        }
+        if (skipped_boot) {
+            stop_boot_chime();
+            return true;
+        }
+    }
     if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_) {
         if (stream_pad_lost_overlay_.load(std::memory_order_acquire)) {
             if (e.type != SDL_KEYDOWN) return true;
@@ -1074,7 +1170,7 @@ void App::run(std::function<void()> job, const std::string &busy_title, bool sto
         if (!busy_title.empty()) {
             busy_title_ = busy_title;
             busy_detail_.clear();
-            screen_ = Screen::Busy;
+            set_boot_target_screen_locked(Screen::Busy);
             streaming_screen_.store(false, std::memory_order_release);
         }
     }
@@ -1114,6 +1210,15 @@ void App::on_key(UiAction k) {
     mark_ui_dirty();
     if (streaming_screen_.load(std::memory_order_acquire)) mark_stream_dirty();
     switch (current()) {
+        case Screen::BootIntro: {
+            bool skipped = false;
+            {
+                std::lock_guard<std::mutex> lock(m_);
+                skipped = finish_boot_intro_locked();
+            }
+            if (skipped) stop_boot_chime();
+            break;
+        }
         case Screen::SignIn:
             if (k == UiAction::Back || k == UiAction::Exit) quit_ = true;
             break;
@@ -1394,7 +1499,7 @@ void App::show_error(const std::string &title, const std::string &msg, const cha
         err_focus_ = 0;
         if (err_alt_label_.empty()) on_error_alt_ = nullptr;
         err_show_log_ = busy_show_log_;
-        screen_ = Screen::Error;
+        set_boot_target_screen_locked(Screen::Error);
         streaming_screen_.store(false, std::memory_order_release);
         refresh_input_live_locked();
     }
@@ -1412,7 +1517,7 @@ void App::set_busy(const std::string &title, const std::string &detail) {
         std::lock_guard<std::mutex> lock(m_);
         busy_title_ = title;
         busy_detail_ = detail;
-        screen_ = Screen::Busy;
+        set_boot_target_screen_locked(Screen::Busy);
         streaming_screen_.store(false, std::memory_order_release);
     }
     wake_ui();

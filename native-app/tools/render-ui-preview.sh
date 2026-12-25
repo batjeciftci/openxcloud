@@ -57,6 +57,7 @@ $cxx -std=c++17 -O2 -Wall -Wextra "${version_define[@]}" "${preview_define[@]}" 
     -I "$here" -I "$here/core" -isystem "$here/third_party/stb" -isystem "$here/third_party/qrcodegen/c" \
     "$here/app/preview/ui_preview.cpp" \
     "$here/adapters/ui/sdl/screens.cpp" \
+    "$here/adapters/ui/sdl/screens_boot.cpp" \
     "$here/adapters/ui/sdl/screens_shell.cpp" \
     "$here/adapters/ui/sdl/screens_home.cpp" \
     "$here/adapters/ui/sdl/screens_detail.cpp" \
@@ -70,10 +71,10 @@ $cxx -std=c++17 -O2 -Wall -Wextra "${version_define[@]}" "${preview_define[@]}" 
     "$here/adapters/ui/sdl/i18n.cpp" \
     "$qr" $cflags -o "$bin" $libs
 
-args=("$fonts" "$out/1080" "$avatar" "$logo" "$art")
+args=("$fonts" "$out/1080" "$avatar" "$logo" "$art" "$here/webos/app/logo.png")
 "$bin" "${args[@]}" | tee "$out/1080.log"
 
-args720=("$fonts" "$out/720" "$avatar" "$logo" "$art")
+args720=("$fonts" "$out/720" "$avatar" "$logo" "$art" "$here/webos/app/logo.png")
 XS_PREVIEW_720=1 "$bin" "${args720[@]}" | tee "$out/720.log"
 
 # Convert the BMP dumps to PNG for visual inspection when ImageMagick is available.
