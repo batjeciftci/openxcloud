@@ -3,11 +3,14 @@
 import json
 import os
 import shutil
+import signal
+import socket
 import stat
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.request
 import zipfile
 import zlib
@@ -131,22 +134,32 @@ def main():
         except ValueError as exc:
             check("missing required WGT member" in str(exc), f"unexpected missing error: {exc}")
 
-        # Traversal, absolute, backslash, drive-letter, and symlink entries must be rejected.
-        for label, extra, sym in (
+        # Traversal, absolute, backslash, drive-letter, symlink, and special file entries must be rejected.
+        for label, extra, special_entry in (
             ("dotdot", [("../escape.txt", b"bad")], None),
             ("absolute", [("/etc/passwd", b"bad")], None),
             ("backslash", [("foo\\..\\bar", b"bad")], None),
             ("drive", [("C:/evil.txt", b"bad")], None),
-            ("symlink", None, ("link.js", "/etc/passwd")),
+            ("symlink", None, ("link.js", stat.S_IFLNK | 0o777, b"/etc/passwd")),
+            ("fifo", None, ("pipe.fifo", stat.S_IFIFO | 0o644, b"")),
+            ("sock", None, ("dev.sock", stat.S_IFSOCK | 0o644, b"")),
+            ("chrdev", None, ("tty.dev", stat.S_IFCHR | 0o600, b"")),
         ):
             bad_wgt = tmpdir / f"bad-{label}.wgt"
-            make_wgt(bad_wgt, extra=extra, symlink_entry=sym)
+            make_wgt(bad_wgt, extra=extra)
+            if special_entry is not None:
+                sname, smode, sdata = special_entry
+                with zipfile.ZipFile(bad_wgt, "a", compression=zipfile.ZIP_DEFLATED) as zf:
+                    info = zipfile.ZipInfo(sname)
+                    info.external_attr = smode << 16
+                    zf.writestr(info, sdata)
             try:
                 e2e_tizen.validate_wgt(bad_wgt)
                 check(False, f"expected ValueError for {label} WGT")
             except ValueError as exc:
-                check("unsafe zip member" in str(exc) or "symlink" in str(exc),
-                      f"unexpected error for {label}: {exc}")
+                msg = str(exc)
+                check("unsafe zip member" in msg or "symlink" in msg or "special file" in msg,
+                      f"unexpected error for {label}: {msg}")
 
         # 2. Local HTTP server headers (COOP/COEP/CORP) and application/wasm MIME type.
         with e2e_tizen.WidgetServer(extract_dir) as server:
@@ -286,6 +299,92 @@ esac
               f"tizen-e2e missing e2e-tizen.sh call: {calls}")
         check("sdb connect" in calls and "tizen install" in calls and "192.168.1.50:26101" in calls,
               f"tizen-install missing sdb/tizen install call: {calls}")
+
+        # 7. WebSocket mid-frame socket.timeout must not desync framing.
+        client_sock, peer_sock = socket.socketpair()
+        try:
+            cdp = e2e_tizen.CdpClient("ws://127.0.0.1:9999/devtools/page/1", timeout=1.0)
+            cdp.sock = client_sock
+            payload1 = b"x" * 200  # triggers 16-bit extended length header (126)
+            frame1 = bytes([0x81, 126]) + struct.pack("!H", len(payload1)) + payload1
+            # Split inside the extended length header, timeout, then send payload prefix, timeout, then finish.
+            peer_sock.sendall(frame1[:3])
+            try:
+                cdp._read_message(0.05)
+                check(False, "expected socket.timeout on partial WS header")
+            except socket.timeout:
+                pass
+            peer_sock.sendall(frame1[3:50])
+            try:
+                cdp._read_message(0.05)
+                check(False, "expected socket.timeout on partial WS payload")
+            except socket.timeout:
+                pass
+            peer_sock.sendall(frame1[50:])
+            op1, got1 = cdp._read_message(0.5)
+            check(op1 == 0x1 and got1 == payload1,
+                  f"mid-frame timeout corrupted message: op={op1} len={len(got1)}")
+            # Next frame must parse cleanly with no leftover bytes.
+            payload2 = b'{"ok":true}'
+            frame2 = bytes([0x81, len(payload2)]) + payload2
+            peer_sock.sendall(frame2)
+            op2, got2 = cdp._read_message(0.5)
+            check(op2 == 0x1 and got2 == payload2,
+                  f"subsequent WS frame desynced: op={op2} got={got2!r}")
+        finally:
+            client_sock.close()
+            peer_sock.close()
+
+        # 8. SIGTERM unwinds cleanly: kills fake Chromium child and removes temp dirs.
+        sig_tmp = tmpdir / "sigterm-tmp"
+        sig_tmp.mkdir()
+        pid_file = tmpdir / "fake-chromium.pid"
+        fake_chromium = tmpdir / "fake-chromium"
+        fake_chromium.write_text(
+            f"#!/bin/sh\necho $$ > '{pid_file}'\nexec sleep 30\n",
+            encoding="utf-8",
+        )
+        fake_chromium.chmod(0o755)
+        sig_env = dict(os.environ)
+        sig_env["TMPDIR"] = str(sig_tmp)
+        sig_out = tmpdir / "sigterm-out"
+        proc = subprocess.Popen(
+            [
+                sys.executable, str(RUNNER),
+                "--wgt", str(valid_wgt),
+                "--chromium", str(fake_chromium),
+                "--out", str(sig_out),
+                "--timeout", "30",
+            ],
+            cwd=str(NATIVE_APP),
+            env=sig_env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        try:
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and not pid_file.exists():
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.05)
+            check(pid_file.is_file(), "fake chromium never started during SIGTERM test")
+            child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            proc.send_signal(signal.SIGTERM)
+            rc = proc.wait(timeout=5.0)
+            check(rc == 143, f"expected exit code 143 on SIGTERM, got {rc}")
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline and Path(f"/proc/{child_pid}").exists():
+                time.sleep(0.05)
+            check(not Path(f"/proc/{child_pid}").exists(),
+                  f"SIGTERM leaked Chromium child pid {child_pid}")
+            leftovers = [p.name for p in sig_tmp.iterdir()
+                         if p.name.startswith("xc-tizen-wgt-") or p.name.startswith("xc-tizen-prof-")]
+            check(not leftovers, f"SIGTERM leaked temp dirs: {leftovers}")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait(timeout=3)
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
 

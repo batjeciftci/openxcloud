@@ -15,6 +15,7 @@ import json
 import math
 import os
 import shutil
+import signal
 import socket
 import stat
 import struct
@@ -118,9 +119,9 @@ def validate_zip_member_name(name):
     return "/".join(parts)
 
 
-def is_zip_symlink(info):
-    mode = info.external_attr >> 16
-    return stat.S_ISLNK(mode)
+def is_unsafe_zip_mode(info):
+    ftype = stat.S_IFMT(info.external_attr >> 16)
+    return ftype != 0 and ftype not in (stat.S_IFREG, stat.S_IFDIR)
 
 
 def parse_config_xml(xml_bytes):
@@ -151,8 +152,10 @@ def validate_wgt(wgt_path):
                 raise ValueError("WGT archive is empty")
             files = {}
             for info in infos:
-                if is_zip_symlink(info):
-                    raise ValueError(f"archive symlink member is not allowed: {info.filename!r}")
+                if is_unsafe_zip_mode(info):
+                    ftype = stat.S_IFMT(info.external_attr >> 16)
+                    kind = "symlink" if ftype == stat.S_IFLNK else "special file"
+                    raise ValueError(f"archive {kind} member is not allowed: {info.filename!r}")
                 if info.is_dir():
                     raw = info.filename.rstrip("/")
                     if raw:
@@ -186,7 +189,7 @@ def extract_wgt(wgt_path, dest_dir):
     root.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(wgt_path, "r") as zf:
         for info in zf.infolist():
-            if info.is_dir() or is_zip_symlink(info):
+            if info.is_dir() or is_unsafe_zip_mode(info):
                 continue
             rel = validate_zip_member_name(info.filename)
             target = (root / rel).resolve()
@@ -572,17 +575,6 @@ def analyze_png(png_bytes):
     }
 
 
-def _recv_exact(sock, buf, count):
-    while len(buf) < count:
-        chunk = sock.recv(max(4096, count - len(buf)))
-        if not chunk:
-            raise ConnectionError("WebSocket connection closed unexpectedly")
-        buf.extend(chunk)
-    out = bytes(buf[:count])
-    del buf[:count]
-    return out
-
-
 class CdpClient:
     """Minimal stdlib RFC 6455 WebSocket client for Chrome DevTools Protocol."""
 
@@ -598,6 +590,8 @@ class CdpClient:
         self.timeout = timeout
         self.sock = None
         self._buf = bytearray()
+        self._frag_opcode = None
+        self._fragments = bytearray()
         self._next_id = 1
         self.events = []
         self._event_handler = None
@@ -670,24 +664,60 @@ class CdpClient:
         masked = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
         self.sock.sendall(bytes(header) + masked)
 
-    def _read_message(self, timeout):
-        self.sock.settimeout(timeout)
-        fragments = bytearray()
-        frag_opcode = None
+    def _try_parse_frame(self):
+        # Peek header and payload non-destructively so mid-frame timeouts never desync _buf.
+        if len(self._buf) < 2:
+            return None
+        b0, b1 = self._buf[0], self._buf[1]
+        fin = (b0 & 0x80) != 0
+        opcode = b0 & 0x0F
+        masked = (b1 & 0x80) != 0
+        length = b1 & 0x7F
+        offset = 2
+        if length == 126:
+            if len(self._buf) < offset + 2:
+                return None
+            length = struct.unpack_from("!H", self._buf, offset)[0]
+            offset += 2
+        elif length == 127:
+            if len(self._buf) < offset + 8:
+                return None
+            length = struct.unpack_from("!Q", self._buf, offset)[0]
+            offset += 8
+        if masked:
+            if len(self._buf) < offset + 4:
+                return None
+            mask = bytes(self._buf[offset : offset + 4])
+            offset += 4
+        else:
+            mask = None
+        end = offset + length
+        if len(self._buf) < end:
+            return None
+        payload = bytes(self._buf[offset:end])
+        del self._buf[:end]
+        if mask is not None:
+            payload = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+        return fin, opcode, payload
+
+    def _read_frame(self, deadline):
         while True:
-            b0, b1 = _recv_exact(self.sock, self._buf, 2)
-            fin = (b0 & 0x80) != 0
-            opcode = b0 & 0x0F
-            masked = (b1 & 0x80) != 0
-            length = b1 & 0x7F
-            if length == 126:
-                length = struct.unpack("!H", _recv_exact(self.sock, self._buf, 2))[0]
-            elif length == 127:
-                length = struct.unpack("!Q", _recv_exact(self.sock, self._buf, 8))[0]
-            mask = _recv_exact(self.sock, self._buf, 4) if masked else None
-            payload = _recv_exact(self.sock, self._buf, length) if length else b""
-            if masked:
-                payload = bytes(b ^ mask[i & 3] for i, b in enumerate(payload))
+            parsed = self._try_parse_frame()
+            if parsed is not None:
+                return parsed
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise socket.timeout("timed out reading WebSocket frame")
+            self.sock.settimeout(remaining)
+            chunk = self.sock.recv(4096)
+            if not chunk:
+                raise ConnectionError("WebSocket connection closed unexpectedly")
+            self._buf.extend(chunk)
+
+    def _read_message(self, timeout):
+        deadline = time.monotonic() + timeout
+        while True:
+            fin, opcode, payload = self._read_frame(deadline)
             if opcode == 0x9:  # ping
                 self._send_frame(0xA, payload)
                 continue
@@ -696,14 +726,18 @@ class CdpClient:
             if opcode == 0x8:  # close
                 raise ConnectionError("CDP WebSocket closed by browser")
             if opcode == 0x0:
-                fragments.extend(payload)
+                self._fragments.extend(payload)
                 if fin:
-                    return frag_opcode, bytes(fragments)
+                    out_opcode = self._frag_opcode
+                    out_payload = bytes(self._fragments)
+                    self._frag_opcode = None
+                    self._fragments = bytearray()
+                    return out_opcode, out_payload
             else:
                 if fin:
                     return opcode, payload
-                frag_opcode = opcode
-                fragments = bytearray(payload)
+                self._frag_opcode = opcode
+                self._fragments = bytearray(payload)
 
     def _record_event(self, msg):
         self.events.append(msg)
@@ -843,6 +877,7 @@ def _is_wasm_abort(text):
 def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, save_screenshots):
     """Run one headless Chromium verification case (version x debug/release)."""
     started = time.monotonic()
+    deadline = started + timeout
     profile_dir = tempfile.mkdtemp(prefix=f"xc-tizen-prof-{tizen_version}-{mode}-")
     target_url = f"{base_url}/index.html?xc_debug=1" if mode == "debug" else f"{base_url}/index.html"
     checks = []
@@ -862,6 +897,12 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
         checks.append({"name": name, "ok": bool(ok), "detail": detail})
         if not ok:
             errors.append(f"{name}: {detail}" if detail else name)
+
+    def remaining_timeout(cap=None):
+        rem = deadline - time.monotonic()
+        if rem <= 0:
+            raise TimeoutError(f"case timed out after {timeout}s")
+        return min(rem, cap) if cap is not None else rem
 
     def on_event(event):
         level, text = _extract_console_text(event)
@@ -902,29 +943,31 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
         ]
         stderr_file = tempfile.TemporaryFile()
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=stderr_file)
-        ws_url = wait_for_cdp_ws_url(profile_dir, proc, timeout=min(timeout, 25.0))
-        cdp = CdpClient(ws_url, timeout=min(timeout, 30.0)).connect()
+        ws_url = wait_for_cdp_ws_url(profile_dir, proc, timeout=remaining_timeout(25.0))
+        cdp = CdpClient(ws_url, timeout=remaining_timeout(30.0)).connect()
         cdp.set_event_handler(on_event)
-        cdp.send("Page.enable")
-        cdp.send("Runtime.enable")
-        cdp.send("Log.enable")
+        cdp.send("Page.enable", timeout=remaining_timeout())
+        cdp.send("Runtime.enable", timeout=remaining_timeout())
+        cdp.send("Log.enable", timeout=remaining_timeout())
         cdp.send(
             "Emulation.setDeviceMetricsOverride",
             {"width": 1920, "height": 1080, "deviceScaleFactor": 1, "mobile": False},
+            timeout=remaining_timeout(),
         )
-        cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": build_tizen_shim_js(tizen_version)})
-        cdp.send("Page.navigate", {"url": target_url})
+        cdp.send("Page.addScriptToEvaluateOnNewDocument", {"source": build_tizen_shim_js(tizen_version)},
+                 timeout=remaining_timeout())
+        cdp.send("Page.navigate", {"url": target_url}, timeout=remaining_timeout())
 
-        deadline = time.monotonic() + timeout
         if mode == "debug":
             ready = False
             while time.monotonic() < deadline:
-                cdp.pump_events(0.25)
+                cdp.pump_events(remaining_timeout(0.25))
                 if wasm_aborts:
                     break
                 val, exc = cdp.evaluate(
                     "Boolean(window.__xcDebugRequested === true && window.__xcDiag && "
-                    "typeof window.__xcDiag.state === 'function')"
+                    "typeof window.__xcDiag.state === 'function')",
+                    timeout=remaining_timeout(),
                 )
                 if exc is None and val is True:
                     ready = True
@@ -935,8 +978,8 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
                 # Let a few frames render before reading state and capturing screenshots.
                 deadline_state = min(deadline, time.monotonic() + 15.0)
                 while time.monotonic() < deadline_state:
-                    cdp.pump_events(0.3)
-                    raw_state, exc = cdp.evaluate("window.__xcDiag.state()")
+                    cdp.pump_events(remaining_timeout(0.3))
+                    raw_state, exc = cdp.evaluate("window.__xcDiag.state()", timeout=remaining_timeout())
                     if exc is None and isinstance(raw_state, dict) and raw_state.get("screen"):
                         state = raw_state
                         break
@@ -973,7 +1016,8 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
                     "appRejectedBeforeProbe: s.rejectedKeys.slice(0, Math.max(0, s.rejectedKeys.length - 2)),"
                     "mandatoryProbe: mandatoryProbe"
                     "};"
-                    "})()"
+                    "})()",
+                    timeout=remaining_timeout(),
                 )
                 registered = set((shim_info or {}).get("registered", []))
                 mandatory_hit = sorted(registered & set(MANDATORY_TIZEN_KEYS))
@@ -991,8 +1035,8 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
                 )
 
                 # Wait briefly for a painted frame after navigation/offline error handling.
-                cdp.pump_events(1.5)
-                png = cdp.capture_screenshot()
+                cdp.pump_events(remaining_timeout(1.5))
+                png = cdp.capture_screenshot(timeout=remaining_timeout(20.0))
                 pixel_stats = analyze_png(png)
                 record_check(
                     "webgl_screenshot_non_blank",
@@ -1006,7 +1050,7 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
                 canvas_url, _ = cdp.evaluate(
                     "window.__xcDiag.screenshot()",
                     await_promise=True,
-                    timeout=10.0,
+                    timeout=remaining_timeout(10.0),
                 )
                 if isinstance(canvas_url, str) and canvas_url.startswith("data:image/png;base64,"):
                     canvas_png = base64.b64decode(canvas_url.split(",", 1)[1])
@@ -1024,10 +1068,11 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
                     "window.__xcDiag.gamepad(0, true, 0, 16000, 0, 0, 0, 0, 0, false);"
                     "window.__xcDiag.gamepad(0, true, 0, 0, 0, 0, 0, 0, 0, false);"
                     "return true;"
-                    "})()"
+                    "})()",
+                    timeout=remaining_timeout(),
                 )
-                cdp.pump_events(0.8)
-                post_state, post_exc = cdp.evaluate("window.__xcDiag.state()")
+                cdp.pump_events(remaining_timeout(0.8))
+                post_state, post_exc = cdp.evaluate("window.__xcDiag.state()", timeout=remaining_timeout())
                 input_ok = (
                     exc is None
                     and alive_after_input is True
@@ -1046,17 +1091,18 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
             # Release mode: verify debug hooks and state export are completely gated off.
             ready = False
             while time.monotonic() < deadline:
-                cdp.pump_events(0.25)
+                cdp.pump_events(remaining_timeout(0.25))
                 if wasm_aborts:
                     break
                 val, exc = cdp.evaluate(
                     "Boolean(window.__xcTizenShim && window.__xcTizenShim.registeredKeys.length > 0 && "
-                    "window.Module && typeof window.Module._xc_tizen_debug_state === 'function')"
+                    "window.Module && typeof window.Module._xc_tizen_debug_state === 'function')",
+                    timeout=remaining_timeout(),
                 )
                 if exc is None and val is True:
                     ready = True
                     break
-            cdp.pump_events(2.0)
+            cdp.pump_events(remaining_timeout(2.0))
             gate_info, gate_exc = cdp.evaluate(
                 "(function(){"
                 "var debugRequested = window.__xcDebugRequested;"
@@ -1075,7 +1121,8 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
                 "registered: s.registeredKeys.slice(),"
                 "rejected: s.rejectedKeys.slice()"
                 "};"
-                "})()"
+                "})()",
+                timeout=remaining_timeout(),
             )
             record_check("release_wasm_ready", ready, "module booted and registered Tizen keys" if ready else "timed out")
             g = gate_info or {}
@@ -1101,7 +1148,7 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
                 bool(registered) and not mandatory_hit and not g.get("rejected"),
                 f"registered={len(registered)} mandatory_hit={mandatory_hit} rejected={g.get('rejected')}",
             )
-            png = cdp.capture_screenshot()
+            png = cdp.capture_screenshot(timeout=remaining_timeout(20.0))
             pixel_stats = analyze_png(png)
             record_check(
                 "webgl_screenshot_non_blank",
@@ -1112,7 +1159,9 @@ def run_single_case(chromium, base_url, tizen_version, mode, timeout, out_dir, s
                 screenshot_path = str(Path(out_dir) / f"tizen-{tizen_version}-release.png")
                 Path(screenshot_path).write_bytes(png)
 
-        cdp.pump_events(0.3)
+        rem = deadline - time.monotonic()
+        if rem > 0:
+            cdp.pump_events(min(0.3, rem))
         record_check("zero_js_exceptions", not exceptions, f"count={len(exceptions)}")
         record_check("zero_wasm_aborts", not wasm_aborts, f"count={len(wasm_aborts)}")
     except Exception as exc:
@@ -1219,6 +1268,12 @@ def main(argv=None):
     run_started = time.monotonic()
     runs = []
     all_console = []
+    prev_sigterm = signal.getsignal(signal.SIGTERM)
+
+    def _handle_sigterm(signum, frame):
+        raise SystemExit(143)
+
+    signal.signal(signal.SIGTERM, _handle_sigterm)
     try:
         extract_wgt(wgt_path, extract_dir)
         with WidgetServer(extract_dir) as server:
@@ -1245,6 +1300,7 @@ def main(argv=None):
                         if err.startswith("runner_error:"):
                             print(f"   - {err}", flush=True)
     finally:
+        signal.signal(signal.SIGTERM, prev_sigterm)
         shutil.rmtree(extract_dir, ignore_errors=True)
 
     overall_ok = all(r["ok"] for r in runs)
