@@ -454,6 +454,7 @@ static void test_settings_backward_compat() {
     CHECK_EQ(SettingsState::kBitrates[low_bitrate.bitrate], 1000u);
     CHECK_EQ(low_bitrate.local_coop, 0);  // absent setting keeps Local co-op off
     CHECK_EQ(low_bitrate.deadzone, 0);    // absent setting keeps deadzone Off
+    CHECK_EQ(low_bitrate.rumble, 1);      // absent setting keeps Controller rumble On
 
     SettingsState defaults;
     defaults.defaults();
@@ -461,8 +462,18 @@ static void test_settings_backward_compat() {
     CHECK_EQ(defaults.logs, 0);
     CHECK_EQ(defaults.local_coop, 0);
     CHECK_EQ(defaults.deadzone, 0);
+    CHECK_EQ(defaults.rumble, 1);
     CHECK_EQ(std::string(SettingsState::kDeadzones[defaults.deadzone]), std::string("Off"));
+    CHECK(storage::save_settings_text(defaults).find("\"controller_rumble\": true") != std::string::npos);
     CHECK(storage::save_settings_text(defaults).find("auto_update_check") == std::string::npos);
+
+    SettingsState rumble_off;
+    rumble_off.rumble = 0;
+    const std::string rumble_json = storage::save_settings_text(rumble_off);
+    CHECK(rumble_json.find("\"controller_rumble\": false") != std::string::npos);
+    SettingsState rumble_loaded;
+    storage::load_settings_text(rumble_json, rumble_loaded);
+    CHECK_EQ(rumble_loaded.rumble, 0);
 
     SettingsState high;
     high.resolution = 4;
@@ -510,6 +521,21 @@ static void test_update_translations() {
         "Open release page",
         "Update {version} available",
         "Update checks are unavailable during a game session.",
+        "A controller is required to play",
+        "Already connected? Press any button on your controller.",
+        "Connect controller",
+        "Continue anyway",
+        "Controller disconnected",
+        "Reconnect your controller to resume playing",
+        "Finding a cloud console",
+        "Waiting in queue\xE2\x80\xA6",
+        "Waking console",
+        "Connecting stream",
+        "Controller rumble",
+        "Pair a new controller",
+        "Quick play",
+        "Press any button to test",
+        "Not available on Xbox Cloud Gaming",
     };
     static const char *const codes[] = {"en-US", "nl-NL", "tr-TR", "fr-FR", "de-DE",
                                         "es-ES", "it-IT", "pt-PT", "pl-PL", "ru-RU"};

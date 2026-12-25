@@ -144,6 +144,18 @@ void ArtService::load_cache() {
                 m.name = it.value().value("n", "");
                 m.tile_url = it.value().value("t", "");
                 m.hero_url = it.value().value("h", "");
+                m.publisher = it.value().value("p", "");
+                m.description = it.value().value("d", "");
+                m.genre = it.value().value("g", "");
+                m.age_rating = it.value().value("a", "");
+                m.supported_language_count = it.value().value("l", 0);
+                const unsigned caps = it.value().value("c", 0u);
+                m.capabilities.optimized_nextgen = (caps & 1u) != 0;
+                m.capabilities.smart_delivery = (caps & 2u) != 0;
+                m.capabilities.achievements = (caps & 4u) != 0;
+                m.capabilities.cloud_saves = (caps & 8u) != 0;
+                m.capabilities.mouse_keyboard = (caps & 16u) != 0;
+                m.capabilities.touch_controls = (caps & 32u) != 0;
                 const bool stale_art = m.tile_url.find("w=480&h=360") != std::string::npos ||
                                        m.hero_url.find("w=500&h=750") != std::string::npos;
                 if (!stale_art && (!m.name.empty() || !m.tile_url.empty()))
@@ -175,7 +187,21 @@ std::string ArtService::serialize_cache_locked() const {
     json j = json::object();
     for (const auto &[pid, m] : cache_) {
         if (m.name.empty() && m.tile_url.empty()) continue;
-        j[pid] = {{"n", m.name}, {"t", m.tile_url}, {"h", m.hero_url}};
+        unsigned caps = 0;
+        if (m.capabilities.optimized_nextgen) caps |= 1u;
+        if (m.capabilities.smart_delivery) caps |= 2u;
+        if (m.capabilities.achievements) caps |= 4u;
+        if (m.capabilities.cloud_saves) caps |= 8u;
+        if (m.capabilities.mouse_keyboard) caps |= 16u;
+        if (m.capabilities.touch_controls) caps |= 32u;
+        json entry = {{"n", m.name}, {"t", m.tile_url}, {"h", m.hero_url}};
+        if (!m.publisher.empty()) entry["p"] = m.publisher;
+        if (!m.description.empty()) entry["d"] = m.description;
+        if (!m.genre.empty()) entry["g"] = m.genre;
+        if (!m.age_rating.empty()) entry["a"] = m.age_rating;
+        if (m.supported_language_count > 0) entry["l"] = m.supported_language_count;
+        if (caps != 0) entry["c"] = caps;
+        j[pid] = std::move(entry);
     }
     return j.dump();
 }
@@ -349,6 +375,12 @@ std::vector<MetaUpdate> ArtService::fetch_meta_for(const std::vector<std::string
         update.name = meta.name;
         update.tile_url = meta.tile_url;
         update.hero_url = meta.hero_url;
+        update.publisher = meta.publisher;
+        update.description = meta.description;
+        update.genre = meta.genre;
+        update.age_rating = meta.age_rating;
+        update.supported_language_count = meta.supported_language_count;
+        update.capabilities = meta.capabilities;
         updates.push_back({update.product_id, std::move(update)});
     }
     LOGD("art", "Metadata batch: %zu products, %zu updated", ids.size(), updates.size());

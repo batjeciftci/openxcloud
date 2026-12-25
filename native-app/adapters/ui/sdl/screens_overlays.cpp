@@ -38,6 +38,110 @@ void idle_warning(Ui &ui, int seconds) {
         ui.rounded(track_x, track_y, std::max(track_h, track_w * pct / 100), track_h, track_h / 2, tc);
 }
 
+void controller_preflight_modal(Ui &ui, int focus, bool hint_pad) {
+    const int W = ui.width(), H = ui.height();
+    const int w = std::max(kDialogW, scaled_even(700));
+    const int pad_x = kDialogPadX;
+    const int max_text_w = w - 2 * pad_x;
+    const std::string title = T("A controller is required to play");
+    const std::string body = T("Already connected? Press any button on your controller.");
+    const std::string primary = T("Connect controller");
+    const std::string secondary = T("Continue anyway");
+    const auto title_lines = wrap_lines(ui, title, kTypeModal, max_text_w, Weight::Bold);
+    const auto body_lines = wrap_lines(ui, body, kTypeBody, max_text_w, Weight::Regular);
+    const int title_gap = scaled(4);
+    const int title_h = wrap_height(ui, title_lines, kTypeModal, title_gap, Weight::Bold);
+    const int body_h = wrap_height(ui, body_lines, kTypeBody, title_gap, Weight::Regular);
+    const int top_pad = scaled(38), icon_sz = scaled(52), gap = scaled(14), bottom_pad = scaled(30);
+    const int bh = kDialogButtonH;
+    int h = top_pad + icon_sz + gap + title_h + scaled(10) + body_h + scaled(28) + bh + bottom_pad;
+    if (h & 1) h++;
+    const int x = (W - w) / 2, y = (H - h) / 2;
+
+    ds::sheet_scrim(ui, 1.0f, 220);
+    ds::sheet_panel(ui, x, y, w, h, kRadiusSheet, kSurface, 180);
+    ui.rounded(W / 2 - scaled(40), y + top_pad - scaled(10), scaled(80), scaled(72), scaled(22),
+               alpha(kAccent, 32));
+    ui.icon(Icon::Controller, W / 2, y + top_pad + icon_sz / 2, icon_sz, kAccent);
+    const int title_y = y + top_pad + icon_sz + gap + scaled(6);
+    draw_text_lines(ui, title_lines, W / 2, title_y, kTypeModal, title_gap, kText, Weight::Bold,
+                    Align::Center);
+    const int body_y = title_y + title_h + scaled(10);
+    draw_text_lines(ui, body_lines, W / 2, body_y, kTypeBody, title_gap, kTextMuted, Weight::Regular,
+                    Align::Center);
+
+    const int bw = std::max(kDialogButtonW, scaled_even(270));
+    const int bgap = kDialogButtonGap;
+    const int bx1 = W / 2 - bgap / 2 - bw;
+    const int bx2 = W / 2 + bgap / 2;
+    const int by = y + h - bottom_pad - bh;
+    const bool f_connect = focus == 0;
+    const bool hov_connect = ui.hover(hit::kPreflightConnect, bx1, by, bw, bh);
+    if (f_connect) ui.rounded(bx1, by, bw, bh, kRadiusPill, kAccent);
+    else ui.rounded(bx1, by, bw, bh, kRadiusPill, hov_connect ? kButtonHover : kButton);
+    fit_text_raw(ui, primary, bx1 + bw / 2, vcenter(ui, by, bh, kTypeCard, Weight::Bold), kTypeCard,
+                 scaled(15), bw - scaled(28), f_connect ? kAccentInk : kText, Weight::Bold, Align::Center);
+
+    const bool f_cont = focus == 1;
+    const bool hov_cont = ui.hover(hit::kPreflightContinue, bx2, by, bw, bh);
+    if (f_cont) ui.rounded(bx2, by, bw, bh, kRadiusPill, kText);
+    else ui.rounded(bx2, by, bw, bh, kRadiusPill, hov_cont ? kButtonHover : kButton);
+    fit_text_raw(ui, secondary, bx2 + bw / 2, vcenter(ui, by, bh, kTypeCard, Weight::Bold), kTypeCard,
+                 scaled(15), bw - scaled(28), f_cont ? Color{17, 18, 19} : kText, Weight::Bold,
+                 Align::Center);
+
+    const char *ok = hint_pad ? "A" : "OK";
+    const char *back = hint_pad ? "B" : "BACK";
+    const Hint hints[] = {{"LEFT / RIGHT", "Choose"}, {ok, "Confirm"}, {back, "Cancel"}};
+    footer_hints(ui, hints, 3, false);
+}
+
+void controller_disconnected_overlay(Ui &ui, bool hint_pad) {
+    const int W = ui.width(), H = ui.height();
+    ui.clear({0, 0, 0, 0});
+    ds::sheet_scrim(ui, 1.0f, 178);
+    const int w = std::max(kDialogW, scaled_even(660));
+    const int pad_x = kDialogPadX;
+    const int max_text_w = w - 2 * pad_x;
+    const std::string title = T("Controller disconnected");
+    const std::string body = T("Reconnect your controller to resume playing");
+    const std::string action = T("Continue anyway");
+    const auto title_lines = wrap_lines(ui, title, kTypeModal, max_text_w, Weight::Bold);
+    const auto body_lines = wrap_lines(ui, body, kTypeBody, max_text_w, Weight::Regular);
+    const int title_gap = scaled(4);
+    const int title_h = wrap_height(ui, title_lines, kTypeModal, title_gap, Weight::Bold);
+    const int body_h = wrap_height(ui, body_lines, kTypeBody, title_gap, Weight::Regular);
+    const int top_pad = scaled(36), icon_sz = scaled(48), gap = scaled(14), bottom_pad = scaled(28);
+    const int bh = kDialogButtonH;
+    int h = top_pad + icon_sz + gap + title_h + scaled(8) + body_h + scaled(26) + bh + bottom_pad;
+    if (h & 1) h++;
+    const int x = (W - w) / 2, y = (H - h) / 2;
+
+    ds::sheet_panel(ui, x, y, w, h, kRadiusSheet, alpha(kOverlay, 245), 180);
+    ui.rounded(W / 2 - scaled(36), y + top_pad - scaled(8), scaled(72), scaled(64), scaled(20),
+               alpha(kWarning, 34));
+    ui.icon(Icon::Controller, W / 2, y + top_pad + icon_sz / 2, icon_sz, kWarning);
+    const int title_y = y + top_pad + icon_sz + gap + scaled(4);
+    draw_text_lines(ui, title_lines, W / 2, title_y, kTypeModal, title_gap, kText, Weight::Bold,
+                    Align::Center);
+    const int body_y = title_y + title_h + scaled(8);
+    draw_text_lines(ui, body_lines, W / 2, body_y, kTypeBody, title_gap, kTextMuted, Weight::Regular,
+                    Align::Center);
+
+    const int bw = std::max(kDialogButtonW, scaled_even(270));
+    const int bx = W / 2 - bw / 2;
+    const int by = y + h - bottom_pad - bh;
+    const bool hov = ui.hover(hit::kStreamPadLostContinue, bx, by, bw, bh);
+    ui.rounded(bx, by, bw, bh, kRadiusPill, hov ? kAccent : kAccent);
+    fit_text_raw(ui, action, bx + bw / 2, vcenter(ui, by, bh, kTypeCard, Weight::Bold), kTypeCard,
+                 scaled(15), bw - scaled(28), kAccentInk, Weight::Bold, Align::Center);
+
+    const char *ok = hint_pad ? "A" : "OK";
+    const char *back = hint_pad ? "B" : "BACK";
+    const Hint hints[] = {{ok, "Continue anyway"}, {back, "Dismiss"}};
+    footer_hints(ui, hints, 2, false);
+}
+
 void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_on, bool local_coop_pending,
                  const std::string &title, bool cloud, int confirm_dialog, int confirm_focus) {
     const int W = ui.width(), H = ui.height();

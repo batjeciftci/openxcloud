@@ -268,10 +268,10 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
             hints[hn++] = {tab_key, "Tabs"};
             hints[hn++] = {back, "Back"};
         } else {
-            hints[hn++] = {ok, "Play"};
+            hints[hn++] = {ok, "Details"};
+            hints[hn++] = {sh.hint_pad ? "X" : "PLAY", "Quick play"};
             hints[hn++] = {"UP / DOWN", "Scroll"};
             hints[hn++] = {"LEFT / RIGHT", "Browse"};
-            hints[hn++] = {"UP", "Filters"};
             hints[hn++] = {sh.hint_pad ? "LB / RB" : "PAGE UP / PAGE DOWN", "Page"};
             hints[hn++] = {back, "Back"};
         }
@@ -315,7 +315,7 @@ void library(Ui &ui, const LibraryState &l, const Shell &sh, bool pip, MotionSta
     const bool modal = sh.overlay != Overlay::None || sh.confirm != kConfirmNone;
     if (!modal) {
         ui.release_cached_layer();
-        library_contents(ui, l, sh, true, motion, t);
+        library_contents(ui, l, sh, !sh.suppress_hints, motion, t);
         return;
     }
     ui.set_hover_enabled(false);

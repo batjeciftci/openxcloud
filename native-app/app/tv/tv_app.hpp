@@ -30,6 +30,7 @@
 #include "adapters/input/virtual/virtual_input.hpp"
 #include "adapters/ui/sdl/artwork.hpp"
 #include "adapters/ui/sdl/i18n.hpp"
+#include "adapters/ui/sdl/launch_guards.hpp"
 #include "adapters/ui/sdl/motion.hpp"
 #include "adapters/ui/sdl/screens.hpp"
 #include "adapters/ui/sdl/ui.hpp"
@@ -103,7 +104,7 @@ public:
         diagnostics::LocalDiagnostics *diagnostics, VirtualInputSource *virtual_input,
         std::string platform_release, std::string current_version);
     ~App();
-    enum class Screen { SignIn, Busy, Home, Library, Consoles, Settings, Pair, Streaming, Error };
+    enum class Screen { SignIn, Busy, Home, Library, Consoles, GameDetail, Settings, Pair, Streaming, Error };
     static const char *screen_id(Screen s);
     void load_home();
     void panic();
@@ -159,6 +160,7 @@ private:
     bool stream_shell_active() const;
     void service_stream_events();
     void service_coop_notice(bool reset = false);
+    void service_stream_pad_watch();
     void sync_stream_toasts(bool advance);
     void refresh_stream_wait(application::FrameWaitInputs &in);
     void request_shell_event(uint32_t bits);
@@ -174,6 +176,8 @@ private:
     static std::string console_label(const Console &c);
     static std::string tile_label(const screens::TitleTile &t);
     screens::TitleTile make_tile(const Game &t) const;
+    static bool apply_meta_to_game(Game &g, const TitleMeta &m);
+    static void apply_meta_to_tile(screens::TitleTile &tile, const TitleMeta &m);
     const Game *find_game_by_id_locked(const std::string &id) const;
     int first_row_in_group_locked(int g) const;
     int next_setting_group_locked(int from, int dir) const;
@@ -210,6 +214,12 @@ private:
     void home_key(UiAction k);
     void library_key(UiAction k);
     void consoles_key(UiAction k);
+    void detail_key(UiAction k);
+    void preflight_key(UiAction k);
+    void open_game_detail(const Game &t);
+    void close_game_detail_locked();
+    void quick_launch_focused();
+    void resume_preflight_launch();
     bool modal_owns_input_locked() const;
     void dispatch_pointer(int hit_id);
     void set_ndl_display_rect(const screens::PipRect &r);
@@ -217,8 +227,8 @@ private:
     void enter_pip_browse();
     void resume_session();
     bool try_resume_target(const application::SessionTarget &requested);
-    void connect_cloud(const Game &t);
-    void connect_console(const Console &c);
+    void connect_cloud(const Game &t, bool bypass_preflight = false);
+    void connect_console(const Console &c, bool bypass_preflight = false);
     void restart_console(ConsoleId console_id);
     void sync_controller_settings();
     void apply_language();
@@ -391,6 +401,14 @@ private:
     screens::Home home_;
     screens::LibraryState library_;
     screens::ConsolesState consoles_view_;
+    screens::GameDetailState detail_;
+    Game detail_game_;
+    Screen detail_return_screen_ = Screen::Home;
+    ui::ControllerPreflightState preflight_state_;
+    std::atomic<bool> preflight_open_{false};
+    Game preflight_game_;
+    Console preflight_console_;
+    std::atomic<bool> preflight_auto_resume_{false};
     std::vector<Game> recent_titles_;
     std::vector<Game> library_titles_;
     std::vector<Game> all_titles_;
@@ -446,6 +464,18 @@ private:
     Stream *stream_ = nullptr;
     bool stream_modern_input_ = false;
     bool stream_local_coop_ = false;
+    ui::StreamPadWatchState stream_pad_watch_;
+    std::atomic<bool> stream_pad_lost_overlay_{false};
+    bool drawn_pad_lost_ = false;
+    std::string busy_hero_pid_;
+    std::string busy_display_name_;
+    std::string busy_queue_detail_;
+    std::atomic<int> rumble_atomic_{1};
+    std::atomic<uint16_t> last_pad_buttons_{0};
+    std::atomic<uint16_t> last_pad_pressed_buttons_{0};
+    std::atomic<bool> last_pad_activity_{false};
+    std::string last_pad_test_label_;
+    int64_t last_pad_test_ms_ = 0;
     application::InputCoopNotice active_coop_notice_ = application::InputCoopNotice::None;
     std::atomic<bool> cancel_{false}, quit_{false}, after_cancel_{false}, rejected_{false};
     bool drew_transparent_ = false;

@@ -201,6 +201,9 @@ int main(int argc, char *argv[]) {
             {"Controllers", "Manage",
              "View connected controllers; pair new ones in the TV's Bluetooth settings.", true,
              ui::Icon::Controller, screens::kGroupInput, -1, 0},
+            {"Controller rumble", "On",
+             "Enable haptic vibration feedback on supported controllers while streaming.",
+             false, ui::Icon::Controller, screens::kGroupInput, -1, 0, true},
             {"Local co-op", "Off",
              "Off shares Player 1 across controllers over low-latency V2 input. On gives each controller its own slot on ordered legacy input. Applies on the next session.",
              false, ui::Icon::Controller, screens::kGroupInput, -1, 0, true},
@@ -221,6 +224,10 @@ int main(int argc, char *argv[]) {
         base_pair.devices = {{"DualSense Wireless Controller", "AA:BB:CC:DD:EE:FF", false, false, 0}};
         base_pair.paired = {{"Xbox Wireless Controller", "11:22:33:44:55:66", true, true, 0}};
         base_pair.connected = {"Xbox Wireless Controller"};
+        base_pair.pad_present = true;
+        base_pair.pad_name = "Xbox Wireless Controller";
+        base_pair.last_button = "A";
+        base_pair.last_button_age_s = 0.4;
         base_pair.focus = 2;
         base_pair.status = "Select a controller and press OK / A to pair.";
         base_pair.info = "Bluetooth is on.";
@@ -780,7 +787,69 @@ int main(int argc, char *argv[]) {
             p.can_pair = false;
             p.status.clear();
             p.connected.clear();
+            p.pad_present = false;
+            p.pad_name.clear();
+            p.last_button.clear();
             screens::pairing(ui, p);
+        }});
+        shots.push_back({"game-detail", [&] {
+            screens::GameDetailState d;
+            d.tile = all_tiles[0];
+            d.tile.name = "Sea of Thieves";
+            d.tile.publisher = "Xbox Game Studios";
+            d.tile.genre = "Action & Adventure";
+            d.tile.age_rating = "PEGI 12";
+            d.tile.supported_language_count = 14;
+            d.tile.description =
+                "Set sail in a shared-world pirate adventure filled with treasure voyages, naval battles, "
+                "and legendary tales across an expansive ocean sandbox.";
+            d.tile.badges.game_pass = true;
+            d.tile.badges.owned = true;
+            d.tile.badges.cloud_playable = true;
+            d.tile.capabilities.optimized_nextgen = true;
+            d.tile.capabilities.smart_delivery = true;
+            d.tile.capabilities.achievements = true;
+            d.tile.capabilities.cloud_saves = true;
+            d.tile.capabilities.mouse_keyboard = true;
+            d.tile.capabilities.touch_controls = true;
+            d.focus = screens::detail_focus::kPlay;
+            d.pad_present = true;
+            d.pad_name = "Xbox Wireless Controller";
+            d.hint_pad = true;
+            screens::game_detail(ui, d);
+        }});
+        shots.push_back({"game-detail-unavailable", [&] {
+            screens::GameDetailState d;
+            d.tile = all_tiles[3];
+            d.tile.name = "The Outer Worlds 2";
+            d.tile.publisher = "Obsidian Entertainment";
+            d.tile.genre = "Role playing";
+            d.tile.age_rating = "PEGI 18";
+            d.tile.description = "Preview of a title that is not currently available to stream on Cloud Gaming.";
+            d.tile.badges.cloud_playable = false;
+            d.tile.badges.game_pass = false;
+            d.tile.capabilities.achievements = true;
+            d.focus = screens::detail_focus::kBack;
+            d.pad_present = false;
+            d.hint_pad = false;
+            screens::game_detail(ui, d);
+        }});
+        shots.push_back({"controller-preflight", [&] {
+            screens::Shell sh = base_shell;
+            sh.suppress_hints = true;
+            screens::home(ui, base_home, sh);
+            screens::controller_preflight_modal(ui, 0, false);
+        }});
+        shots.push_back({"connecting-hero", [&] {
+            screens::BusyContext ctx;
+            ctx.hero_art = all_tiles[0].hero_art;
+            ctx.display_name = "Sea of Thieves";
+            ctx.queue_detail = "Estimated wait: ~2 minutes";
+            screens::busy(ui, "Waiting in queue\xE2\x80\xA6", "", 0.45, {}, &ctx);
+        }});
+        shots.push_back({"stream-controller-lost", [&] {
+            clear_transparent(ui);
+            screens::controller_disconnected_overlay(ui, true);
         }});
         shots.push_back({"signin", [&] {
             screens::sign_in(ui, {"https://www.microsoft.com/link", "ABCD1234", 872, ""}, 0.3);

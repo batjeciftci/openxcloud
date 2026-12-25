@@ -89,6 +89,27 @@ void App::draw(App::Screen screen, double t) {
             return;
         }
         drew_idle_ = 0;
+        const bool pad_lost = stream_pad_lost_overlay_.load(std::memory_order_acquire);
+        if (pad_lost) {
+            if (!drawn_pad_lost_ || pending_ui_screenshot_ || toast_changed) {
+                ui_.begin_frame();
+                screens::controller_disconnected_overlay(ui_, last_input_pad_.load() && last_input_ps_.load());
+                if (have_toasts) screens::toast_overlay(ui_, toast_messages, false);
+                screens::preview_watermark(ui_);
+                capture_pending_ui_screenshot(screen);
+                SDL_RenderPresent(ui_.renderer());
+                drawn_pad_lost_ = true;
+                drew_transparent_ = false;
+                drew_hud_ = false;
+                drew_log_ = false;
+                drawn_toast_lines_ = toast_messages;
+            }
+            return;
+        }
+        if (drawn_pad_lost_) {
+            drawn_pad_lost_ = false;
+            drew_transparent_ = false;
+        }
         bool want_hud = settings_.hud != 0;
         bool want_logs = settings_.logs != 0;
         if (!want_hud && !want_logs && !have_toasts) {
@@ -234,7 +255,16 @@ void App::draw(App::Screen screen, double t) {
     shell_.pad_present = pad_draw_snapshot.pad_present;
     shell_.pad_name = pad_draw_snapshot.pad_name;
     shell_.hint_pad = last_input_pad_.load() && pad_draw_snapshot.pad_present;
+    shell_.suppress_hints = preflight_state_.open;
+    if (preflight_state_.open &&
+        (screen == Screen::Home || screen == Screen::Library || screen == Screen::Consoles ||
+         screen == Screen::GameDetail)) {
+        ui_.set_hover_enabled(false);
+    }
     shell_.session_active = session_overlay_;
+    const bool entering_detail =
+        screen == Screen::GameDetail && motion_.last_screen_id != static_cast<int>(Screen::GameDetail);
+    if (entering_detail) motion_.note_detail_enter(t);
     motion_.note_screen(static_cast<int>(screen));
     int overlay_kind = 0;
     if (screen == Screen::Settings) overlay_kind = 3;
@@ -266,6 +296,8 @@ void App::draw(App::Screen screen, double t) {
         motion_.note_focus(focus_token, t);
     } else if (screen == Screen::Consoles) {
         motion_.note_focus(consoles_view_.focus, t);
+    } else if (screen == Screen::GameDetail) {
+        motion_.note_focus(detail_.focus, t);
     }
     switch (screen) {
         case Screen::SignIn: {
@@ -279,9 +311,18 @@ void App::draw(App::Screen screen, double t) {
         case Screen::Busy: {
             std::string title = busy_title_, detail = busy_detail_;
             bool show_log = busy_show_log_;
+            screens::BusyContext ctx;
+            if (!busy_hero_pid_.empty()) {
+                ctx.hero_art = art_texture(busy_hero_pid_, true);
+                if (!ctx.hero_art) ctx.hero_art = art_texture(busy_hero_pid_, false);
+            }
+            ctx.display_name = busy_display_name_;
+            ctx.queue_detail = busy_queue_detail_;
+            const bool has_ctx = ctx.hero_art || !ctx.display_name.empty() || !ctx.queue_detail.empty();
             lock.unlock();
             screens::busy(ui_, title, detail, t,
-                          show_log ? ports::log_tail(10) : std::vector<std::string>{});
+                          show_log ? ports::log_tail(10) : std::vector<std::string>{},
+                          has_ctx ? &ctx : nullptr);
             break;
         }
         case Screen::Home: {
@@ -297,6 +338,15 @@ void App::draw(App::Screen screen, double t) {
         }
         case Screen::Consoles: {
             screens::consoles(ui_, consoles_view_, shell_, pip_active, &motion_, t);
+            motion_.had_active = motion_.active(t);
+            break;
+        }
+        case Screen::GameDetail: {
+            detail_.pad_present = shell_.pad_present;
+            detail_.pad_name = shell_.pad_name;
+            detail_.hint_pad = shell_.hint_pad;
+            detail_.suppress_hints = preflight_state_.open;
+            screens::game_detail(ui_, detail_, &motion_, t);
             motion_.had_active = motion_.active(t);
             break;
         }
@@ -320,8 +370,16 @@ void App::draw(App::Screen screen, double t) {
         case Screen::Pair: {
             screens::PairState p = pair_state_;
             p.pad_present = pad_draw_snapshot.pad_present;
+            p.pad_playstation = last_input_ps_.load(std::memory_order_acquire);
             p.pad_name = pad_draw_snapshot.pad_name;
             p.hint_pad = last_input_pad_.load() && pad_draw_snapshot.pad_present;
+            if (!last_pad_test_label_.empty() && last_pad_test_ms_ > 0) {
+                const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                           std::chrono::steady_clock::now().time_since_epoch())
+                                           .count();
+                p.last_button = last_pad_test_label_;
+                p.last_button_age_s = std::max(0.0, static_cast<double>(now_ms - last_pad_test_ms_) / 1000.0);
+            }
             std::vector<std::string> pad_connected;
             for (int i = 0; i < 4; i++)
                 if ((pad_draw_snapshot.pads_mask & (1u << i)) &&
@@ -347,9 +405,29 @@ void App::draw(App::Screen screen, double t) {
         case Screen::Streaming:
             break;
     }
-    if (pip_active && !pip_modal &&
+    bool draw_preflight = false;
+    int preflight_focus = 0;
+    bool preflight_hint_pad = false;
+    if (lock.owns_lock()) {
+        draw_preflight = preflight_state_.open;
+        preflight_focus = preflight_state_.focus;
+        preflight_hint_pad = shell_.hint_pad;
+        lock.unlock();
+    } else {
+        std::lock_guard<std::mutex> relock(m_);
+        draw_preflight = preflight_state_.open;
+        preflight_focus = preflight_state_.focus;
+        preflight_hint_pad = shell_.hint_pad;
+    }
+    if (draw_preflight &&
         (screen == Screen::Home || screen == Screen::Library || screen == Screen::Consoles ||
-         screen == Screen::Settings || screen == Screen::Pair))
+         screen == Screen::GameDetail)) {
+        ui_.set_hover_enabled(true);
+        screens::controller_preflight_modal(ui_, preflight_focus, preflight_hint_pad);
+    }
+    if (pip_active && !pip_modal && !draw_preflight &&
+        (screen == Screen::Home || screen == Screen::Library || screen == Screen::Consoles ||
+         screen == Screen::GameDetail || screen == Screen::Settings || screen == Screen::Pair))
         screens::pip_overlay(ui_, pip_title, pip_live, pip_paused);
     if (!toast_messages.empty()) screens::toast_overlay(ui_, toast_messages, pip_active);
     screens::preview_watermark(ui_);

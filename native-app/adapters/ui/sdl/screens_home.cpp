@@ -256,6 +256,18 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
             featured_tile(ui, h.featured[static_cast<size_t>(i)], x, tile_y, w, kLowerTileH, true, false, kBase,
                           motion, t);
     }
+
+    if (draw_hints) {
+        const bool card_focused =
+            !sh.header_focused && ((h.focus >= 1 && h.focus <= titles_n) ||
+                                   (h.focus == -4 && !has_consoles && has_featured));
+        if (card_focused) {
+            const char *ok = sh.hint_pad ? "A" : "OK";
+            const char *quick = sh.hint_pad ? "X" : "PLAY";
+            const Hint hints[] = {{ok, "Details"}, {quick, "Quick play"}};
+            footer_hints(ui, hints, 2, true);
+        }
+    }
 }
 
 uint64_t home_backdrop_key(Ui &ui, const Home &h, const Shell &sh) {
@@ -299,7 +311,7 @@ void home(Ui &ui, const Home &h, const Shell &sh, bool pip, MotionState *motion,
     const bool modal = sh.overlay != Overlay::None || sh.confirm != kConfirmNone;
     if (!modal) {
         ui.release_cached_layer();
-        home_contents(ui, h, sh, true, motion, t);
+        home_contents(ui, h, sh, !sh.suppress_hints, motion, t);
         return;
     }
     ui.set_hover_enabled(false);

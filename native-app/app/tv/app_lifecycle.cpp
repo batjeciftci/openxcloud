@@ -90,6 +90,7 @@ const char *App::screen_id(App::Screen s) {
         case Screen::Home: return "home";
         case Screen::Library: return "library";
         case Screen::Consoles: return "consoles";
+        case Screen::GameDetail: return "game_detail";
         case Screen::Settings: return "settings";
         case Screen::Pair: return "pair";
         case Screen::Streaming: return "streaming";
@@ -193,8 +194,13 @@ bool App::shell_animating_locked(Screen s, double t) const {
             return signin_.error.empty() || signin_.code.empty();
         case Screen::Busy:
             return true;
-        case Screen::Pair:
-            return pair_state_.scanning || pair_state_.busy;
+        case Screen::Pair: {
+            if (pair_state_.scanning || pair_state_.busy) return true;
+            if (!last_pad_test_label_.empty() && last_pad_test_ms_ > 0 &&
+                steady_now_ms() - last_pad_test_ms_ < 1700)
+                return true;
+            return false;
+        }
         case Screen::Settings:
             return update_dialog_ == screens::update_dialog::kChecking;
         default:
@@ -203,7 +209,7 @@ bool App::shell_animating_locked(Screen s, double t) const {
 }
 
 void App::sync_motion_tier_locked() {
-    const bool fluid = settings_.resolve_motion_fluid(platform_.capabilities().modern_decoder);
+    const bool fluid = settings_.resolve_motion_fluid(platform_.capabilities().supports_fluid_motion);
     motion_.set_tier(fluid ? ui::MotionTier::Fluid : ui::MotionTier::Minimal);
     if (!fluid) {
         prev_hero_tex_ = nullptr;
@@ -389,7 +395,8 @@ bool App::stream_shell_active() const {
     state.hint_active = drew_stream_hint_;
     state.toasts = !stream_toast_lines_.empty() || !drawn_toast_lines_.empty();
     state.pending_screenshot = pending_ui_screenshot_ != nullptr;
-    state.dirty = stream_dirty_.load(std::memory_order_acquire);
+    state.dirty = stream_dirty_.load(std::memory_order_acquire) ||
+                  stream_pad_lost_overlay_.load(std::memory_order_acquire) || drawn_pad_lost_;
     state.drew_transparent = drew_transparent_;
     return application::stream_shell_active(state);
 }
@@ -404,8 +411,10 @@ bool App::process_streaming_frame(double t) {
     }
     if (events & shell_event::kSession) service_stream_events();
     if (!streaming_screen_.load(std::memory_order_acquire)) return process_shell_frame(t, false);
-    if (events & (shell_event::kCoop | shell_event::kStreamStarted))
+    if (events & (shell_event::kCoop | shell_event::kStreamStarted)) {
         service_coop_notice((events & shell_event::kStreamStarted) != 0);
+        service_stream_pad_watch();
+    }
     if (remote_pad_.pending()) flush_releases();
     const int64_t now_ms = steady_now_ms();
     const bool toast_due = stream_toast_deadline_ms_ >= 0 && now_ms >= stream_toast_deadline_ms_;
@@ -433,7 +442,8 @@ bool App::process_streaming_frame(double t) {
         menu_open_, stream_idle_kick_ > 0, drew_transparent_);
     bool due = stream_dirty_.exchange(false, std::memory_order_acq_rel) || pending_ui_screenshot_ ||
                needs_transparent_clear || stream_toast_lines_ != drawn_toast_lines_ ||
-               stream_idle_kick_ != drew_idle_;
+               stream_idle_kick_ != drew_idle_ ||
+               stream_pad_lost_overlay_.load(std::memory_order_acquire) != drawn_pad_lost_;
     if (!due) {
         const bool active_hint =
             stream_started_.time_since_epoch().count() != 0 && now - stream_started_ < kStreamStartHint;
@@ -458,8 +468,48 @@ bool App::process_shell_frame(double t, bool toast_due) {
     const int64_t now_ms = steady_now_ms();
     const uint32_t events = shell_events_.exchange(0, std::memory_order_acq_rel);
     if ((events & shell_event::kSession) && stream_live_.load()) service_stream_events();
-    if ((events & (shell_event::kCoop | shell_event::kStreamStarted)) && stream_live_.load())
+    if ((events & (shell_event::kCoop | shell_event::kStreamStarted)) && stream_live_.load()) {
         service_coop_notice((events & shell_event::kStreamStarted) != 0);
+        service_stream_pad_watch();
+    }
+    if (preflight_auto_resume_.exchange(false, std::memory_order_acq_rel)) {
+        resume_preflight_launch();
+    }
+    if (last_pad_activity_.exchange(false, std::memory_order_acq_rel)) {
+        const uint16_t btns = last_pad_pressed_buttons_.exchange(0, std::memory_order_acq_rel);
+        const bool ps = last_input_ps_.load(std::memory_order_acquire);
+        const auto mapped = apply_controller_layout(gamepad_from_buttons(btns), layout_atomic_.load());
+        const bool x_pressed = (mapped.buttons & GamepadButton::kX) != 0;
+        const char *btn_name = nullptr;
+        if (btns & GamepadButton::kA) btn_name = ps ? "Cross" : "A";
+        else if (btns & GamepadButton::kB) btn_name = ps ? "Circle" : "B";
+        else if (btns & GamepadButton::kX) btn_name = ps ? "Square" : "X";
+        else if (btns & GamepadButton::kY) btn_name = ps ? "Triangle" : "Y";
+        else if (btns & GamepadButton::kLB) btn_name = ps ? "L1" : "LB";
+        else if (btns & GamepadButton::kRB) btn_name = ps ? "R1" : "RB";
+        else if (btns & GamepadButton::kMenu) btn_name = ps ? "Options" : "Menu";
+        else if (btns & GamepadButton::kView) btn_name = ps ? "Create" : "View";
+        else if (btns & GamepadButton::kUp) btn_name = "D-Pad Up";
+        else if (btns & GamepadButton::kDown) btn_name = "D-Pad Down";
+        else if (btns & GamepadButton::kLeft) btn_name = "D-Pad Left";
+        else if (btns & GamepadButton::kRight) btn_name = "D-Pad Right";
+        else if (btns & GamepadButton::kLS) btn_name = "L3";
+        else if (btns & GamepadButton::kRS) btn_name = "R3";
+        bool quick_launch = false;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            if (screen_ == Screen::Pair && btn_name) {
+                last_pad_test_label_ = btn_name;
+                last_pad_test_ms_ = steady_now_ms();
+                mark_ui_dirty();
+            } else if (x_pressed && !preflight_state_.open &&
+                       (screen_ == Screen::Home || screen_ == Screen::Library ||
+                        screen_ == Screen::GameDetail)) {
+                quick_launch = true;
+            }
+        }
+        if (quick_launch) quick_launch_focused();
+    }
     bool dirty = ui_dirty_.load(std::memory_order_acquire) || pending_ui_screenshot_ ||
                  rejected_.load() || (after_cancel_.load() && job_finished_.load());
     Screen screen = Screen::Busy;
@@ -663,6 +713,7 @@ bool App::shell_background_visible_locked() const {
         case Screen::Home:
         case Screen::Library:
         case Screen::Consoles:
+        case Screen::GameDetail:
         case Screen::Settings:
         case Screen::Pair:
             return true;
@@ -854,12 +905,26 @@ void App::start_gamepads() {
         }
         if (!update.ui_actions.empty()) wake_ui_controller();
         bool hint_changed = false;
-        if (present && (raw.buttons || raw.lx || raw.ly || raw.rx || raw.ry || raw.lt || raw.rt)) {
+        const bool any_input = present && (raw.buttons || raw.lx || raw.ly || raw.rx || raw.ry || raw.lt || raw.rt);
+        if (any_input) {
             const bool was_pad = last_input_pad_.exchange(true);
             const bool was_ps = last_input_ps_.exchange(ps);
             if (!was_pad || was_ps != ps) hint_changed = true;
         }
-        if ((update.presence_changed || hint_changed) && update.ui_actions.empty()) wake_ui();
+        const uint16_t prev_btns = last_pad_buttons_.exchange(present ? raw.buttons : 0, std::memory_order_acq_rel);
+        const uint16_t newly_pressed = present ? static_cast<uint16_t>(raw.buttons & ~prev_btns) : 0;
+        if (present && (update.presence_changed || any_input) &&
+            preflight_open_.load(std::memory_order_acquire)) {
+            preflight_auto_resume_.store(true, std::memory_order_release);
+            wake_ui();
+        }
+        if (newly_pressed != 0) {
+            last_pad_pressed_buttons_.fetch_or(newly_pressed, std::memory_order_acq_rel);
+            last_pad_activity_.store(true, std::memory_order_release);
+            wake_ui();
+        } else if ((update.presence_changed || hint_changed) && update.ui_actions.empty()) {
+            wake_ui();
+        }
     });
 }
 
@@ -937,6 +1002,19 @@ bool App::handle_sdl_event(const SDL_Event &e) {
     }
     if (e.type != SDL_KEYDOWN && e.type != SDL_KEYUP) return true;
     if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_) {
+        if (stream_pad_lost_overlay_.load(std::memory_order_acquire)) {
+            if (e.type != SDL_KEYDOWN) return true;
+            const UiAction act =
+                platform_.map_key(static_cast<int>(e.key.keysym.scancode), static_cast<int>(e.key.keysym.sym));
+            if (act == UiAction::Confirm || act == UiAction::Back || act == UiAction::Exit) {
+                std::lock_guard<std::mutex> lock(m_);
+                if (stream_pad_watch_.dismiss()) {
+                    stream_pad_lost_overlay_.store(false, std::memory_order_release);
+                    mark_stream_dirty();
+                }
+            }
+            return true;
+        }
         stream_key(e.key, e.type == SDL_KEYDOWN);
         return true;
     }
@@ -944,7 +1022,13 @@ bool App::handle_sdl_event(const SDL_Event &e) {
     clear_pointer_hover();
     if (last_input_pad_.exchange(false)) mark_ui_dirty();
     last_input_ps_ = false;
-    on_key(platform_.map_key(static_cast<int>(e.key.keysym.scancode), static_cast<int>(e.key.keysym.sym)));
+    const int sc = static_cast<int>(e.key.keysym.scancode);
+    const int sym = static_cast<int>(e.key.keysym.sym);
+    if (sc == SDL_SCANCODE_AUDIOPLAY || sym == SDLK_AUDIOPLAY || sym == 415 || sym == 10252) {
+        quick_launch_focused();
+        return true;
+    }
+    on_key(platform_.map_key(sc, sym));
     return true;
 }
 
@@ -1040,6 +1124,9 @@ void App::on_key(UiAction k) {
             break;
         case Screen::Consoles:
             consoles_key(k);
+            break;
+        case Screen::GameDetail:
+            detail_key(k);
             break;
         case Screen::Settings:
             settings_key(k);

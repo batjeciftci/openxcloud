@@ -35,6 +35,7 @@ void load_settings_text(const std::string &text, SettingsState &state) {
     state.hud = j.value("hud", false) ? 1 : 0;
     state.layout = std::clamp(j.value("controller_layout", 0), 0, 3);
     state.deadzone = std::clamp(j.value("controller_deadzone", 0), 0, 3);
+    state.rumble = j.value("controller_rumble", true) ? 1 : 0;
     state.logs = j.value("logs", false) ? 1 : 0;
     std::string codec = j.value("video_codec", "auto");
     state.codec_profile = 0;
@@ -58,6 +59,7 @@ std::string save_settings_text(const SettingsState &state) {
                 {"hud", state.hud != 0},
                 {"controller_layout", state.layout},
                 {"controller_deadzone", state.deadzone},
+                {"controller_rumble", state.rumble != 0},
                 {"logs", state.logs != 0},
                 {"video_codec", SettingsState::kCodecCodes[std::clamp(state.codec_profile, 0, 2)]},
                 {"ui_animations", SettingsState::kUiAnimationCodes[std::clamp(state.ui_animations, 0, SettingsState::kUiAnimationCount - 1)]},
