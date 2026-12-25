@@ -1,0 +1,151 @@
+#!/usr/bin/env python3
+"""Tizen WGT packaging checks: manifest schema, version sync, brand neutrality and web app shell."""
+import hashlib
+import re
+import struct
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+NATIVE_APP = HERE.parent
+REPO = NATIVE_APP.parent
+TIZEN_APP = NATIVE_APP / "tizen" / "app"
+CONFIG = TIZEN_APP / "config.xml"
+VERSION = (REPO / "VERSION").read_text(encoding="utf-8").strip()
+BRAND_ICON = REPO / "brand" / "openxcloud-app-icon-512.png"
+WEBOS_LOGO = NATIVE_APP / "webos" / "app" / "logo.png"
+
+WIDGET_NS = "http://www.w3.org/ns/widgets"
+TIZEN_NS = "http://tizen.org/ns/widgets"
+REQUIRED_PRIVILEGES = {
+    "internet",
+    "tv.inputdevice",
+    "tv.audio",
+    "fullscreen",
+    "productinfo",
+    "filesystem.read",
+    "filesystem.write",
+    "unlimitedstorage",
+    "mediastorage",
+}
+FORBIDDEN_BRANDING = ("xbox", "microsoft", "samsung", "lg", "webos", "tizen")
+
+
+def png_size(path):
+    data = path.read_bytes()
+    assert data[:8] == b"\x89PNG\r\n\x1a\n", f"{path} is not a PNG"
+    width, height = struct.unpack(">II", data[16:24])
+    return width, height
+
+
+def sha256(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def check_config():
+    root = ET.parse(CONFIG).getroot()
+    assert root.tag == f"{{{WIDGET_NS}}}widget"
+    assert root.attrib.get("version") == VERSION, f"config.xml version must match VERSION ({VERSION})"
+    widget_id = root.attrib.get("id", "")
+    assert widget_id, "widget id is required"
+
+    app = root.find(f"{{{TIZEN_NS}}}application")
+    assert app is not None, "tizen:application is required"
+    assert app.attrib.get("required_version") == "5.5"
+    assert app.attrib.get("id") and app.attrib.get("package")
+
+    profile = root.find(f"{{{TIZEN_NS}}}profile")
+    assert profile is not None and profile.attrib.get("name") == "tizen"
+
+    name = root.find(f"{{{WIDGET_NS}}}name")
+    assert name is not None and name.text == "OpenXCloud"
+    description = root.find(f"{{{WIDGET_NS}}}description")
+    assert description is not None and description.text == "OpenXCloud"
+
+    metadata = {}
+    for item in root.findall(f"{{{TIZEN_NS}}}metadata"):
+        metadata[item.attrib.get("key", "")] = item.attrib.get("value", "")
+    assert metadata.get("http://samsung.com/tv/metadata/use.game.mode") == "true"
+
+    privileges = {
+        item.attrib.get("name", "").rsplit("/", 1)[-1]
+        for item in root.findall(f"{{{TIZEN_NS}}}privilege")
+    }
+    missing = REQUIRED_PRIVILEGES - privileges
+    assert not missing, f"missing Tizen privileges: {sorted(missing)}"
+
+    icon = root.find(f"{{{WIDGET_NS}}}icon")
+    assert icon is not None and icon.attrib.get("src") == "icon.png"
+    content = root.find(f"{{{WIDGET_NS}}}content")
+    assert content is not None and content.attrib.get("src") == "index.html"
+
+    icon_path = TIZEN_APP / "icon.png"
+    assert icon_path.is_file()
+    assert png_size(icon_path) == (512, 512), "Tizen icon must be 512x512"
+    assert sha256(icon_path) == sha256(BRAND_ICON), "Tizen icon must come from the shared brand master"
+    logo_path = TIZEN_APP / "logo.png"
+    assert logo_path.is_file()
+    assert png_size(logo_path) == (256, 256)
+    assert sha256(logo_path) == sha256(WEBOS_LOGO), "Tizen logo must reuse the shared brand mark"
+
+    for label, text in (("name", name.text or ""), ("description", description.text or "")):
+        lowered = text.lower()
+        for brand in FORBIDDEN_BRANDING:
+            assert brand not in lowered, f"{label} contains forbidden brand term {brand!r}"
+
+
+def check_index_html():
+    html = (TIZEN_APP / "index.html").read_text(encoding="utf-8")
+    lower = html.lower()
+    title = re.search(r"<title>(.*?)</title>", lower, re.S)
+    assert title and title.group(1).strip() == "openxcloud"
+    video_pos = lower.find('<video id="xc-video"')
+    canvas_pos = lower.find('<canvas id="canvas"')
+    assert video_pos >= 0 and canvas_pos >= 0, "video and canvas elements are required"
+    assert video_pos < canvas_pos, "video must sit behind the canvas"
+    assert 'width="1920"' in lower and 'height="1080"' in lower
+    assert "background: transparent" in lower
+    assert "xcloud-tizen.js" in html and "platform.js" in html
+    assert html.find("platform.js") < html.find("xcloud-tizen.js"), "platform.js must load before the module"
+    assert "http://" not in html and "https://" not in html, "no external URLs in index.html"
+    assert 'src="xcloud-tizen.js"' in html
+    # The document title is the visible brand surface; bundle filenames stay platform-specific.
+    for brand in FORBIDDEN_BRANDING:
+        assert brand not in title.group(1), f"index title contains forbidden brand term {brand!r}"
+
+
+def check_platform_js():
+    js = (TIZEN_APP / "platform.js").read_text(encoding="utf-8")
+    assert "\u2014" not in js
+    for function in (
+        "xcRegisterTizenKeys",
+        "xcGetTizenVersion",
+        "xcSetVideoRect",
+        "xcSetGamepadExclusive",
+        "xcOpenUrl",
+        "xcAfterFrame",
+        "xcEnableDiag",
+        "xcExit",
+    ):
+        assert function in js, f"platform.js missing {function}"
+    for key in ("Return", "Exit", "Info", "ColorF0Red", "ColorF1Green", "ColorF2Yellow", "ColorF3Blue", "MediaPlayPause"):
+        assert key in js, f"platform.js missing Tizen key {key}"
+    assert "registerKeyBatch" in js
+    assert "tvinputdevice" in js
+    assert "xc-video" in js and "canvas" in js
+    assert "10009" in js and "10182" in js and "10252" in js
+    assert "webapis.productinfo" in js
+    for method in ("key:", "gamepad:", "state:", "screenshot:"):
+        assert method in js, f"platform.js debug hook missing {method}"
+    assert "__xcDiag" in js and "xc_tizen_key_event" in js and "xc_tizen_debug_gamepad" in js
+
+
+def main():
+    check_config()
+    check_index_html()
+    check_platform_js()
+    print("tizen packaging checks passed")
+
+
+if __name__ == "__main__":
+    main()

@@ -12,13 +12,14 @@ installed app).
 | plog | MIT | logging in libdatachannel | https://github.com/SergiusTheBest/plog |
 | nlohmann/json | MIT | JSON | https://github.com/nlohmann/json |
 | SS4S | LGPL-3.0 | A/V output (static core + `ss4s-ndl-webos4.so`) | https://github.com/mariotaku/ss4s |
-| SDL2 (webosbrew SDL-webOS) | zlib | window and input, `libSDL2` | https://github.com/webosbrew/SDL-webOS |
+| SDL2 (webosbrew SDL-webOS, Tizen Emscripten port) | zlib | window and input, `libSDL2` | https://github.com/webosbrew/SDL-webOS |
 | Opus | BSD-3-Clause | audio decoding, linked statically | https://opus-codec.org |
 | curl | curl (MIT-style) | HTTPS, `libcurl` | https://curl.se |
 | OpenSSL 3 | Apache-2.0 | TLS, `libssl`/`libcrypto` | https://www.openssl.org |
 | stb_truetype, stb_image | MIT / public domain | text and image rendering | https://github.com/nothings/stb |
 | QR Code generator | MIT | sign-in QR code | https://www.nayuki.io/page/qr-code-generator-library |
 | GCC runtime (libstdc++, libgcc, libatomic) | GPL-3.0 with the GCC Runtime Library Exception | C++ runtime | https://gcc.gnu.org |
+| DejaVu Sans (Tizen WASM bundle) | Bitstream Vera / DejaVu public domain | UI fallback font in the Tizen WGT | https://dejavu-fonts.github.io/ |
 
 **LGPL (SS4S):** the complete source of xbStreamTV and the build scripts are in this
 repository, so the app can be rebuilt against a modified SS4S (`tools/fetch-deps.sh`, then
@@ -27,14 +28,16 @@ builds on it.
 
 **MPL-2.0 (libdatachannel, libjuice):** used unmodified; source at the links above.
 
-**Fonts** are not bundled: the app uses the fonts already installed on the TV.
+**Fonts:** webOS builds use the fonts already installed on the TV. The Tizen WASM bundle
+preloads DejaVu Sans because the Emscripten virtual filesystem has no TV font directory
+(see `licenses/dejavu-fonts.txt`).
 
 ## Acknowledgements
 
 The Xbox sign-in and streaming protocol implementation follows the open-source work of
-[unknownskl](https://github.com/unknownskl) — [Greenlight](https://github.com/unknownskl/greenlight),
+[unknownskl](https://github.com/unknownskl), [Greenlight](https://github.com/unknownskl/greenlight),
 [xbox-xcloud-player](https://github.com/unknownskl/xbox-xcloud-player) and
-[xal-node](https://github.com/unknownskl/xal-node) (MIT) — whose public client ID is used for
+[xal-node](https://github.com/unknownskl/xal-node) (MIT), whose public client ID is used for
 sign-in. Hardware playback on webOS follows [Moonlight for webOS](https://github.com/mariotaku/moonlight-tv).
 
 xbStreamTV is not affiliated with or endorsed by Microsoft. Xbox is a trademark of the

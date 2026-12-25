@@ -1,0 +1,11 @@
+# Tizen-only compatibility fix for libdatachannel v0.25.0 with Samsung Emscripten 1.39.4.7.
+# libc++ 6 selects the initializer_list seed_seq constructor for braced iterator arguments,
+# so use the explicit iterator-range constructor. Applied by tools/build-deps.sh tizen.
+diff --git a/src/impl/utils.cpp b/src/impl/utils.cpp
+index a291bb4..bb1b5e6 100644
+--- a/src/impl/utils.cpp
++++ b/src/impl/utils.cpp
+@@ -141,2 +141,2 @@ std::seed_seq random_seed() {
+-	return {seed.begin(), seed.end()};
++	return std::seed_seq(seed.begin(), seed.end());
+ }

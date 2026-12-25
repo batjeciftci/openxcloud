@@ -105,7 +105,7 @@ OpenXCloud is an independent, non-commercial project.
 | Package size | ~4.5 MB (under the 5 MB target) |
 | Telemetry | 0%: no backend, no analytics, no crash reporting |
 | Storage | App-private `conf/` for tokens, settings and the bounded Home startup snapshot |
-| Targets | LG webOS 5+/11.x verified, webOS 3.5-4.x legacy target (3.9.3 Beanjar-verified, real-TV pending); Samsung Tizen and Android TV planned on shared core |
+| Targets | LG webOS 5+/11.x verified, webOS 3.5-4.x legacy target (3.9.3 Beanjar-verified, real-TV pending); Samsung Tizen 5.5+ WASM signed WGT container-built (real-TV pending); Android TV planned on shared core |
 | Distribution | Stable and Preview Homebrew channels, installable side by side |
 
 ## Install in Two Minutes
@@ -144,7 +144,7 @@ it through Homebrew Channel, webOS Dev Manager or `luna-send`.
 |---|---|---|
 | LG webOS 3.5-4.x (ARMv7) | Legacy target (720p30, NDL v1) | Container-verified on webOS 3.9.3 (`ndl-webos4` video/audio and live cloud stream in Beanjar); real-TV verification pending, webOS 3.5 hardware untested. In-app Bluetooth2 pairing on webOS 4.x only; 2017 `m16p` SoC direct NDL audio is disabled by SS4S (use `m16plite` or later) |
 | LG webOS 5+ / 11.x | Verified on LG OLED65G45LW (webOS 11.2.0) | `ndl-webos5`, up to 1080p60, cloud game active hint on webOS 8.3+ |
-| Samsung Tizen | Planned | Shared core; platform media/input adapters needed |
+| Samsung Tizen 5.5+ | WASM target (container-built WGT) | `xc-tizen-build:latest` builds a signed `.wgt` with the EMSS low-latency media sink, IDBFS storage and Tizen input mapping; host-tested policies, real Tizen TV verification pending |
 | Android TV / Android | Planned | Shared core; platform media/input adapters needed |
 
 ## Zero Telemetry, Zero Middlemen

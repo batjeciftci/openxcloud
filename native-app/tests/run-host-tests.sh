@@ -83,6 +83,10 @@ compile evdev-lifecycle -I . -I core -pthread \
     webos/adapters/evdev/gamepad_discovery.cpp
 compile webos-release -I . -I core \
     tests/test_webos_release.cpp
+compile tizen -I . -I core \
+    tests/test_tizen.cpp \
+    tizen/adapters/tizen_input_map.cpp \
+    tizen/adapters/tizen_platform_info.cpp
 have_rtp=0
 if [[ -f third_party/install-host/lib/libdatachannel.a ]]; then
     have_rtp=1
@@ -140,6 +144,7 @@ run_test log-queue
 run_test session-teardown
 run_test evdev-lifecycle
 run_test webos-release
+run_test tizen
 run_test input
 [[ $have_rtp == 1 ]] && run_test rtp-recovery
 [[ $have_rtp == 1 ]] && run_test rtp-receive
@@ -148,5 +153,6 @@ if command -v python3 >/dev/null 2>&1; then
     python3 tests/test_diagnostics_cli.py
     python3 tests/test_e2e_beanjar.py
     python3 tests/test_preview_packaging.py
+    python3 tests/test_tizen_packaging.py
     python3 tests/test_release_tools.py
 fi

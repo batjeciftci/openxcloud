@@ -110,6 +110,8 @@ public:
     diagnostics::DiagnosticImage capture_full_screenshot(std::string &error);
     ports::DiagnosticState build_diagnostics_state();
     bool tick(double t);
+    // Emscripten/browser main loop must return to the JS event loop every frame.
+    void set_nonblocking_wait(bool enabled);
     void set_pointer_logical(int lx, int ly);
     void set_pointer_from_window(int wx, int wy, Uint32 window_id);
     void click_pointer_logical(int lx, int ly);
@@ -359,6 +361,7 @@ private:
     std::string startup_refresh_cached_picture_url_;
     std::atomic<bool> job_finished_{true};
     std::atomic<bool> ui_dirty_{true};
+    bool nonblocking_wait_ = false;
     std::atomic<bool> ui_wake_pending_{false};
     std::thread update_thread_;
     std::thread browser_thread_;
