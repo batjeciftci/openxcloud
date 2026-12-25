@@ -8,6 +8,7 @@
 #include <initializer_list>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
@@ -155,7 +156,7 @@ std::vector<AchievementSummary> parse_achievements_response(const json &body, in
 
             double raw_pct = 0.0;
             if (parse_double_field(*ach, "progressPercentage", raw_pct)) {
-                summary.progress_pct = std::clamp(static_cast<int>(std::lround(raw_pct)), 0, 100);
+                summary.progress_pct = static_cast<int>(std::lround(std::clamp(raw_pct, 0.0, 100.0)));
             } else if (summary.total > 0) {
                 summary.progress_pct =
                     static_cast<int>((static_cast<int64_t>(summary.unlocked) * 100) / summary.total);

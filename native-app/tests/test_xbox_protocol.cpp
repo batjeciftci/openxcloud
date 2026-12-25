@@ -1274,13 +1274,25 @@ static void test_social_achievements_parser() {
                    {{"currentAchievements", -2},
                     {"totalAchievements", 10},
                     {"progressPercentage", -10}}}},
+             json{{"titleId", "1006"},
+                  {"name", "Huge Pct 1e12"},
+                  {"achievement",
+                   {{"currentAchievements", 10},
+                    {"totalAchievements", 10},
+                    {"progressPercentage", 1e12}}}},
+             json{{"titleId", "1007"},
+                  {"name", "Huge Pct 1e300"},
+                  {"achievement",
+                   {{"currentAchievements", 10},
+                    {"totalAchievements", 10},
+                    {"progressPercentage", 1e300}}}},
              json{{"name", "Missing titleId"}},
              42,
-             json{{"titleId", "1006"}, {"name", "Beyond Cap"}},
+             json{{"titleId", "1008"}, {"name", "Beyond Cap"}},
          })}};
 
-    auto items = parse_achievements_response(body, 5);
-    CHECK_EQ(items.size(), 5u);
+    auto items = parse_achievements_response(body, 7);
+    CHECK_EQ(items.size(), 7u);
     CHECK_EQ(items[0].title_id, std::string("1001"));
     CHECK_EQ(items[0].title_name, std::string("Halo Infinite"));
     CHECK_EQ(items[0].unlocked, 40);
@@ -1309,6 +1321,12 @@ static void test_social_achievements_parser() {
     CHECK_EQ(items[4].title_id, std::string("1005"));
     CHECK_EQ(items[4].unlocked, 0);
     CHECK_EQ(items[4].progress_pct, 0);
+
+    CHECK_EQ(items[5].title_id, std::string("1006"));
+    CHECK_EQ(items[5].progress_pct, 100);
+
+    CHECK_EQ(items[6].title_id, std::string("1007"));
+    CHECK_EQ(items[6].progress_pct, 100);
 
     CHECK(parse_achievements_response(body, 0).empty());
     CHECK(parse_achievements_response(body, -1).empty());
@@ -1415,7 +1433,15 @@ static void test_social_client_and_fake() {
     CHECK(!no_provider.fetch_friends().ok());
     CHECK(http.requests.empty());
 
-    // Valid credential sends XBL3.0 header and parses response.
+    // Empty or partial credential fails softly without touching HTTP.
+    XboxSocialClient empty_cred(http, auth, []() -> Result<XblCredential> {
+        return XblCredential{"", "", ""};
+    });
+    CHECK(!empty_cred.fetch_recent_achievements().ok());
+    CHECK(!empty_cred.fetch_friends().ok());
+    CHECK(http.requests.empty());
+
+    // Valid credential sends XBL3.0 header, contract version and parses titlehub/peoplehub.
     XboxSocialClient client(http, auth, []() -> Result<XblCredential> {
         return XblCredential{"2535", "uhs-1", "tok-1"};
     });
@@ -1426,8 +1452,26 @@ static void test_social_client_and_fake() {
     CHECK(ach.ok());
     CHECK_EQ(ach->size(), 1u);
     CHECK_EQ(http.requests.size(), 1u);
-    CHECK(http.requests[0].url.find("titlehub.xboxlive.com/users/xuid(2535)/") != std::string::npos);
+    CHECK_EQ(http.requests[0].url,
+             std::string("https://titlehub.xboxlive.com/users/xuid(2535)/titles/titlehistory/decoration/achievement"));
     CHECK_EQ(http.requests[0].headers.at("Authorization"), std::string("XBL3.0 x=uhs-1;tok-1"));
+    CHECK_EQ(http.requests[0].headers.at("x-xbl-contract-version"), std::string("2"));
+
+    // Empty xuid falls back to "me" and peoplehub uses contract version 5.
+    XboxSocialClient me_client(http, auth, []() -> Result<XblCredential> {
+        return XblCredential{"", "uhs-2", "tok-2"};
+    });
+    http.response = {200,
+                     json{{"people", json::array({json{{"xuid", "9"}, {"gamertag", "Pal"}, {"presenceState", "Online"}}})}}.dump(),
+                     ""};
+    auto friends = me_client.fetch_friends(10);
+    CHECK(friends.ok());
+    CHECK_EQ(friends->size(), 1u);
+    CHECK_EQ(http.requests.size(), 2u);
+    CHECK_EQ(http.requests[1].url,
+             std::string("https://peoplehub.xboxlive.com/users/me/people/social/decoration/presenceDetail,preferredColor"));
+    CHECK_EQ(http.requests[1].headers.at("Authorization"), std::string("XBL3.0 x=uhs-2;tok-2"));
+    CHECK_EQ(http.requests[1].headers.at("x-xbl-contract-version"), std::string("5"));
 
     // Invalid JSON or HTTP error fails softly.
     http.response = {500, "boom", ""};

@@ -3,7 +3,6 @@
 
 #include <cstdint>
 #include <string>
-#include <vector>
 
 namespace xs {
 
@@ -27,12 +26,6 @@ struct FriendPresence {
     bool in_game = false;
     std::string current_title;
     std::string presence_text;
-};
-
-struct SocialSnapshot {
-    int total_gamerscore = 0;
-    std::vector<AchievementSummary> recent_achievements;
-    std::vector<FriendPresence> friends;
 };
 
 }  // namespace xs
