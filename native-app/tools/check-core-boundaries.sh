@@ -13,7 +13,7 @@ adapters="$root/adapters"
 webos_adapters="$root/webos/adapters"
 fail=0
 
-bad_include='(SDL|rtc/|curl/|nlohmann|ss4s|webos|tizen|sys/|unistd|dirent|fcntl|poll\.h|netinet|arpa/|linux/|dlfcn|opus/|openssl|adapters/|app/)'
+bad_include='(SDL|rtc/|curl/|nlohmann|ss4s|webos|tizen|sys/|unistd|dirent|fcntl|poll\.h|pthread\.h|signal\.h|semaphore\.h|netinet|arpa/|linux/|dlfcn|opus/|openssl|adapters/|app/)'
 if grep -rnE "#include[[:space:]]*[<\"].*($bad_include)" "$core" --include='*.hpp' --include='*.cpp'; then
     echo "ERROR: core/ includes a forbidden platform/adapter header" >&2
     fail=1

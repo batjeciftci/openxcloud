@@ -13,10 +13,10 @@
 namespace xs::ports {
 
 struct PlatformCapabilities {
-    bool modern_decoder = true;             // 1080p60/1440p capable (webOS 5+, Tizen 5.5+)
-    bool in_app_bluetooth_pairing = false;  // webOS 4.x only
-    bool list_paired_bluetooth = false;     // webOS 4.x+
-    bool exclusive_gamepad_hint = false;    // webOS >= 8.3
+    bool modern_decoder = true;             // 1080p60/1440p capable platform decoder
+    bool in_app_bluetooth_pairing = false;  // legacy in-app Bluetooth pairing path
+    bool list_paired_bluetooth = false;     // platform can list paired Bluetooth devices
+    bool exclusive_gamepad_hint = false;    // platform supports exclusive gamepad input hint
     bool supports_browser_open = false;
     bool supports_full_screenshot = false;
     bool supports_audio_buffer_query = false;
@@ -39,7 +39,7 @@ public:
         (void)url;
         return false;
     }
-    // Platform-native full-screen capture bytes (PNG on webOS); width/height may be filled or 0.
+    // Platform-native full-screen capture bytes; width/height may be filled or 0.
     virtual bool capture_full_screen(std::vector<uint8_t> &rgba, int &w, int &h, std::string &error) {
         rgba.clear();
         w = 0;
@@ -113,7 +113,7 @@ public:
     virtual void start(EventCallback cb) = 0;
     virtual void stop() = 0;
     virtual void set_deadzone(int percent) { (void)percent; }
-    virtual void poll() {}  // for event-loop driven backends like Tizen/SDL Gamepad API
+    virtual void poll() {}  // for event-loop driven gamepad backends
 };
 
 }  // namespace xs::ports
