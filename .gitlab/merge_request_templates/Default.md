@@ -27,7 +27,7 @@ Low
 
 ## Checklist
 
-- [ ] Targets `preview` branch; focused on one topic
+- [ ] Targets `main` branch; focused on one topic
 - [ ] No tokens, account data, private IPs, raw logs or build outputs
 - [ ] UI strings use `xs::i18n::tr(...)`; remote/controller navigation checked
 - [ ] `CHANGELOG.md` updated under `[Unreleased]` for user-visible changes

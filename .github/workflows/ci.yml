@@ -1,30 +1,104 @@
-# CI: host tests + webOS ARMv7 cross-build on both long-lived branches and pull requests.
-# Toolchain URL/SHA and commands match native-app/tools/.
+# CI: docs-aware change detection, host tests, cached webOS ARMv7 cross-build and the
+# rolling Preview channel published from main. Toolchain URL/SHA and cache keys match
+# release.yml; branch protection checks "Host tests" and "webOS ARMv7 cross-build" stay
+# green on docs-only changes.
 name: CI
 
 on:
   push:
-    branches: [main, preview]
+    branches: [main]
   pull_request:
+    branches: [main]
   workflow_dispatch:
+    inputs:
+      publish_preview:
+        description: Publish the rolling Preview channel after CI passes
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # Pinned openlgtv/buildroot-nc4 toolchain (same values as .github/workflows/release.yml;
-  # re-check URL/SHA when the toolchain release changes). webos-d7ed7ee ships OpenSSL 1.1,
-  # curl 7.x and the NDL_directmedia sysroot stub that the SS4S NDL modules require.
+  # Pinned openlgtv/buildroot-nc4 toolchain (same values as release.yml; re-check URL/SHA
+  # when the toolchain release changes). webos-d7ed7ee ships OpenSSL 1.1, curl 7.x and
+  # the NDL_directmedia sysroot stub that the SS4S NDL modules require.
   TOOLCHAIN_URL: https://github.com/openlgtv/buildroot-nc4/releases/download/webos-d7ed7ee/arm-webos-linux-gnueabi_sdk-buildroot.tar.gz
   TOOLCHAIN_SHA256: 32816626e99fb34922a49d0c639f7c8a30356fffb222372d4823027f1382f640
 
 jobs:
+  changes:
+    name: Changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.filter.outputs.app }}
+      preview: ${{ steps.filter.outputs.preview }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Detect changed paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUBLISH_PREVIEW: ${{ inputs.publish_preview || 'false' }}
+        run: |
+          set -euo pipefail
+          app=true
+          diff_file=$(mktemp)
+          trap 'rm -f "$diff_file"' EXIT
+          if [[ $EVENT_NAME == workflow_dispatch ]]; then
+            app=true
+          else
+            diff_ok=false
+            if [[ $EVENT_NAME == pull_request ]]; then
+              if [[ -n $PR_BASE_SHA && -n $PR_HEAD_SHA ]] &&
+                 git diff --name-only "$PR_BASE_SHA" "$PR_HEAD_SHA" > "$diff_file"; then
+                diff_ok=true
+              fi
+            elif [[ -n $BEFORE_SHA && $BEFORE_SHA != 0000000000000000000000000000000000000000 ]] &&
+                 git diff --name-only "$BEFORE_SHA" "$HEAD_SHA" > "$diff_file"; then
+              diff_ok=true
+            fi
+            if [[ $diff_ok == true ]]; then
+              app=false
+              while IFS= read -r file; do
+                [[ -z $file ]] && continue
+                case "$file" in
+                  *.md|docs/*|LICENSE|.github/pull_request_template.md) ;;
+                  *) app=true ;;
+                esac
+              done < "$diff_file"
+            else
+              app=true
+            fi
+          fi
+          preview=false
+          if [[ $app == true ]]; then
+            if [[ $EVENT_NAME == push && $REF == refs/heads/main ]]; then
+              preview=true
+            fi
+            if [[ $EVENT_NAME == workflow_dispatch && $PUBLISH_PREVIEW == true ]]; then
+              preview=true
+            fi
+          fi
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+          echo "preview=$preview" >> "$GITHUB_OUTPUT"
+          echo "Changed paths: app=$app preview=$preview"
+
   host-tests:
     name: Host tests
+    needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     defaults:
@@ -32,15 +106,97 @@ jobs:
         working-directory: native-app
     steps:
       - uses: actions/checkout@v4
+      - name: Docs-only skip
+        if: needs.changes.outputs.app != 'true'
+        run: echo "Docs-only change; skipping host tests"
       - name: Toolchain (host)
+        if: needs.changes.outputs.app == 'true'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq clang cmake ninja-build
       - name: Fetch third-party sources (host header deps)
+        if: needs.changes.outputs.app == 'true'
         run: tools/fetch-deps.sh
       - name: Run host tests
+        if: needs.changes.outputs.app == 'true'
         run: CXX=clang++ tests/run-host-tests.sh
 
   cross-build:
     name: webOS ARMv7 cross-build
+    needs: changes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: native-app
+    steps:
+      - uses: actions/checkout@v4
+      - name: Docs-only skip
+        if: needs.changes.outputs.app != 'true'
+        run: echo "Docs-only change; skipping ARMv7 cross-build"
+      - name: Tools
+        if: needs.changes.outputs.app == 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build cmake python3
+      - name: Cache webOS SDK
+        if: needs.changes.outputs.app == 'true'
+        id: cache-sdk
+        uses: actions/cache@v4
+        with:
+          path: /tmp/webos-sdk
+          key: webos-sdk-${{ env.TOOLCHAIN_SHA256 }}
+      - name: Install webOS SDK
+        if: needs.changes.outputs.app == 'true' && steps.cache-sdk.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/webos-sdk
+          mkdir -p /tmp/webos-sdk
+          cd /tmp/webos-sdk
+          curl -sSLf -o sdk.tar.gz "$TOOLCHAIN_URL"
+          echo "$TOOLCHAIN_SHA256  sdk.tar.gz" | sha256sum -c -
+          tar xzf sdk.tar.gz && rm sdk.tar.gz
+          arm-webos-linux-gnueabi_sdk-buildroot/relocate-sdk.sh
+          test -f arm-webos-linux-gnueabi_sdk-buildroot/arm-webos-linux-gnueabi/sysroot/usr/share/pkgconfig/NDL_directmedia.pc
+      - name: Expose webOS toolchain
+        if: needs.changes.outputs.app == 'true'
+        run: echo "WEBOS_TOOLCHAIN=/tmp/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot" >> "$GITHUB_ENV"
+      - name: Cache webOS dependencies
+        if: needs.changes.outputs.app == 'true'
+        id: cache-deps
+        uses: actions/cache@v4
+        with:
+          path: native-app/third_party
+          key: webos-deps-${{ env.TOOLCHAIN_SHA256 }}-${{ hashFiles('native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh') }}
+      - name: Dependencies (fetch + build for webOS)
+        if: needs.changes.outputs.app == 'true'
+        run: |
+          set -euo pipefail
+          need_build=0
+          if [[ "${{ steps.cache-deps.outputs.cache-hit }}" != "true" ]]; then need_build=1; fi
+          if [[ ! -f third_party/install-webos/lib/libdatachannel.a || ! -f third_party/install-webos/lib/libopus.a ]]; then need_build=1; fi
+          if [[ "$(cat third_party/install-webos/.xc-deps-flags 2>/dev/null || true)" != "-O2 -DNDEBUG" ]]; then need_build=1; fi
+          if [[ $need_build == 1 ]]; then
+            tools/fetch-deps.sh
+            tools/build-deps.sh webos
+          else
+            echo "Using cached webOS dependencies"
+          fi
+      - name: Cross-build IPK + Homebrew manifest
+        if: needs.changes.outputs.app == 'true'
+        run: |
+          version=$(cat ../VERSION 2>/dev/null || echo 0.0.0-dev)
+          tools/build-webos.sh "$version"
+      - uses: actions/upload-artifact@v4
+        if: needs.changes.outputs.app == 'true'
+        with:
+          name: ipk
+          path: |
+            native-app/dist/*.ipk
+            native-app/dist/apps.json
+            native-app/dist/*.manifest.json
+            native-app/dist/full_description.html
+
+  preview-build:
+    name: Build preview IPK + channel manifest
+    needs: [changes, host-tests, cross-build]
+    if: needs.changes.outputs.preview == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -50,30 +206,138 @@ jobs:
       - uses: actions/checkout@v4
       - name: Tools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build cmake python3
-      - name: webOS toolchain
+      - name: Cache webOS SDK
+        id: cache-sdk
+        uses: actions/cache@v4
+        with:
+          path: /tmp/webos-sdk
+          key: webos-sdk-${{ env.TOOLCHAIN_SHA256 }}
+      - name: Install webOS SDK
+        if: steps.cache-sdk.outputs.cache-hit != 'true'
         run: |
-          mkdir -p "$RUNNER_TEMP/toolchain" && cd "$RUNNER_TEMP/toolchain"
+          set -euo pipefail
+          rm -rf /tmp/webos-sdk
+          mkdir -p /tmp/webos-sdk
+          cd /tmp/webos-sdk
           curl -sSLf -o sdk.tar.gz "$TOOLCHAIN_URL"
           echo "$TOOLCHAIN_SHA256  sdk.tar.gz" | sha256sum -c -
           tar xzf sdk.tar.gz && rm sdk.tar.gz
           arm-webos-linux-gnueabi_sdk-buildroot/relocate-sdk.sh
           test -f arm-webos-linux-gnueabi_sdk-buildroot/arm-webos-linux-gnueabi/sysroot/usr/share/pkgconfig/NDL_directmedia.pc
-          echo "WEBOS_TOOLCHAIN=$PWD/arm-webos-linux-gnueabi_sdk-buildroot" >> "$GITHUB_ENV"
+      - name: Expose webOS toolchain
+        run: echo "WEBOS_TOOLCHAIN=/tmp/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot" >> "$GITHUB_ENV"
+      - name: Cache webOS dependencies
+        id: cache-deps
+        uses: actions/cache@v4
+        with:
+          path: native-app/third_party
+          key: webos-deps-${{ env.TOOLCHAIN_SHA256 }}-${{ hashFiles('native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh') }}
       - name: Dependencies (fetch + build for webOS)
         run: |
-          tools/fetch-deps.sh
-          tools/build-deps.sh webos
-      - name: Cross-build IPK + Homebrew manifest
+          set -euo pipefail
+          need_build=0
+          if [[ "${{ steps.cache-deps.outputs.cache-hit }}" != "true" ]]; then need_build=1; fi
+          if [[ ! -f third_party/install-webos/lib/libdatachannel.a || ! -f third_party/install-webos/lib/libopus.a ]]; then need_build=1; fi
+          if [[ "$(cat third_party/install-webos/.xc-deps-flags 2>/dev/null || true)" != "-O2 -DNDEBUG" ]]; then need_build=1; fi
+          if [[ $need_build == 1 ]]; then
+            tools/fetch-deps.sh
+            tools/build-deps.sh webos
+          else
+            echo "Using cached webOS dependencies"
+          fi
+      - name: Build preview IPK and preview manifest
         run: |
-          version=$(cat ../VERSION 2>/dev/null || echo 0.0.0-dev)
-          tools/build-webos.sh "$version"
+          set -euo pipefail
+          IFS=. read -r major minor _patch < ../VERSION
+          if [[ ! $major =~ ^[0-9]+$ || ! $minor =~ ^[0-9]+$ ]]; then
+            echo "Cannot derive preview version from numeric repository VERSION" >&2
+            exit 1
+          fi
+          # CI-only numeric preview line: next minor ahead of VERSION plus the run number, so it
+          # sorts above local next-patch previews and updates monotonically in Homebrew while
+          # never modifying VERSION or appinfo.json in the repository.
+          preview_version="${major}.$((10#$minor + 1)).${GITHUB_RUN_NUMBER}"
+          preview_suffix="preview-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
+          PREVIEW_SUFFIX="$preview_suffix" tools/build-webos.sh --preview "$preview_version"
+
+          shopt -s nullglob
+          ipks=(dist/io.github.batjeciftci.openxcloud.preview_*_arm.ipk)
+          if ((${#ipks[@]} != 1)); then
+            echo "Expected one preview IPK, found ${#ipks[@]}" >&2
+            exit 1
+          fi
+          ipk=${ipks[0]}
+          channel=dist/preview-channel
+          rm -rf "$channel"
+          mkdir -p "$channel"
+          tools/make-homebrew.sh --preview "$ipk" "$channel/apps.json" \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/preview"
+          description=../homebrew/preview_full_description.html
+          if [[ ! -f $description ]]; then
+            echo "Missing preview description asset $description" >&2
+            exit 1
+          fi
+          cp "$description" "$channel/preview_full_description.html"
+          cp "$ipk" "$channel/"
+          echo "Preview version: $preview_version ($ipk)"
       - uses: actions/upload-artifact@v4
         with:
-          name: ipk
-          path: |
-            native-app/dist/*.ipk
-            native-app/dist/apps.json
-            native-app/dist/*.manifest.json
-            native-app/dist/full_description.html
-            native-app/homebrew/apps.json
-            native-app/homebrew/*.manifest.json
+          name: preview-channel
+          path: native-app/dist/preview-channel/
+          retention-days: 7
+
+  publish-preview:
+    name: Publish rolling preview prerelease
+    needs: [changes, host-tests, cross-build, preview-build]
+    if: needs.changes.outputs.preview == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: preview-channel
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: preview-channel
+          path: preview-channel
+      - name: Publish preview assets and prune old IPKs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mapfile -t ipks < <(find preview-channel -type f -name 'io.github.batjeciftci.openxcloud.preview_*_arm.ipk')
+          apps=$(find preview-channel -type f -name 'apps.json' | head -n 1)
+          single=$(find preview-channel -type f -name 'io.github.batjeciftci.openxcloud.preview.manifest.json' | head -n 1)
+          description=$(find preview-channel -type f -name 'preview_full_description.html' | head -n 1)
+          if ((${#ipks[@]} != 1)) || [[ -z $apps || -z $single || -z $description ]]; then
+            echo "Incomplete preview artifact" >&2
+            find preview-channel -type f >&2
+            exit 1
+          fi
+          notes="Rolling automated preview builds from main. Install side by side with OpenXCloud through the Homebrew Channel custom repo https://github.com/${GITHUB_REPOSITORY}/releases/download/preview/apps.json. Preview builds carry the PREVIEW ribbon and stay off release tags and manifests."
+          if ! gh release view preview --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create preview --repo "$GITHUB_REPOSITORY" \
+              --prerelease --target "$GITHUB_SHA" \
+              --title "OpenXCloud Preview" --notes "$notes"
+          else
+            gh release edit preview --repo "$GITHUB_REPOSITORY" \
+              --title "OpenXCloud Preview" --notes "$notes"
+          fi
+          # Publish the IPK and description before the manifest so it never points at a missing asset.
+          gh release upload preview --repo "$GITHUB_REPOSITORY" "${ipks[@]}" "$description" --clobber
+          gh release upload preview --repo "$GITHUB_REPOSITORY" "$apps" "$single" --clobber
+          new_ipk=$(basename "${ipks[0]}")
+          mapfile -t existing < <(gh release view preview --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+          for asset in "${existing[@]}"; do
+            case "$asset" in
+              io.github.batjeciftci.openxcloud.preview_*_arm.ipk)
+                if [[ $asset != "$new_ipk" ]]; then
+                  echo "Deleting orphaned preview IPK $asset"
+                  gh release delete-asset preview "$asset" --repo "$GITHUB_REPOSITORY" --yes
+                fi
+                ;;
+            esac
+          done
+          echo "Published preview channel from ${GITHUB_SHA}"
