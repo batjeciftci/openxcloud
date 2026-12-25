@@ -111,6 +111,11 @@ Result<void> StreamSessionAdapter::stop(const SessionId &) {
     return Result<void>{};
 }
 
+void StreamSessionAdapter::set_rumble_callback(RumbleCallback cb) {
+    options_.on_rumble = cb;
+    if (stream_) stream_->set_rumble_callback(std::move(cb));
+}
+
 Result<std::string> StreamSessionAdapter::exchange_offer(const SessionId &, const std::string &) {
     return Result<std::string>::failure({"session.signaling_internal", "session.signaling_internal"});
 }

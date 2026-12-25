@@ -80,6 +80,8 @@ struct StreamOptions {
     // Thread-safe event-only wake for session-visible state changes (ended, idle warning).
     // Never called per frame or per input sample.
     std::function<void()> on_wake;
+    // Optional callback invoked when the remote peer sends a gamepad rumble report.
+    std::function<void(int gamepad_index, const RumbleState &)> on_rumble;
 };
 
 class Stream : public ports::GamepadInputPort {
@@ -135,6 +137,7 @@ public:
     // Single input update path from the controller router to the negotiated input transport.
     // The router already gates paused/menu/PiP states to neutral and resumes live state directly.
     void set_input_state(const GamepadState pads[4], uint8_t mask) override;
+    void set_rumble_callback(std::function<void(int gamepad_index, const RumbleState &)> cb);
 
     StreamStats stats() const;
     const RecoveryStats *recovery_stats() const;
@@ -346,6 +349,8 @@ private:
     FeedTimingCounter h264_inspect_timing_;
     mutable std::mutex input_stats_mutex_;
     InputMetrics input_stats_;
+    mutable std::mutex rumble_mutex_;
+    std::function<void(int gamepad_index, const RumbleState &)> rumble_cb_;
     bool auth_pinned_ = false;
 };
 

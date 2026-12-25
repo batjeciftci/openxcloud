@@ -18,6 +18,7 @@ public:
         });
     }
     void stop() override { pad_.stop(); }
+    void set_rumble(int index, const RumbleState &rumble) override { pad_.set_rumble(index, rumble); }
 
 private:
     EvdevGamepad pad_;

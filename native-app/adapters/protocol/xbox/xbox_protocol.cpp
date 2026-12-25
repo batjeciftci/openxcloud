@@ -118,7 +118,301 @@ std::string ascii_lower(std::string s) {
     return s;
 }
 
+std::string trim_clean_text(std::string_view raw, size_t max_bytes) {
+    std::string out;
+    out.reserve(std::min(raw.size(), max_bytes));
+    bool prev_space = true;
+    for (unsigned char c : raw) {
+        if (c == ' ' || c == '\t' || c == '\r' || c == '\n') {
+            if (!prev_space) {
+                out.push_back(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+        out.push_back(static_cast<char>(c));
+        prev_space = false;
+    }
+    while (!out.empty() && out.back() == ' ') out.pop_back();
+    if (out.size() > max_bytes) {
+        size_t cut = max_bytes;
+        // Never slice mid-UTF-8 continuation sequence.
+        while (cut > 0 && (static_cast<unsigned char>(out[cut]) & 0xC0u) == 0x80u) cut--;
+        out.resize(cut);
+        while (!out.empty() && out.back() == ' ') out.pop_back();
+    }
+    return out;
+}
+
+bool parse_fixed_digits(std::string_view s, size_t &pos, size_t count, int &out) {
+    if (pos + count > s.size()) return false;
+    int value = 0;
+    for (size_t i = 0; i < count; i++) {
+        const char c = s[pos + i];
+        if (c < '0' || c > '9') return false;
+        value = value * 10 + (c - '0');
+    }
+    pos += count;
+    out = value;
+    return true;
+}
+
+bool is_leap_year(int year) {
+    return (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
+}
+
+int days_in_month(int year, int month) {
+    static constexpr int kDays[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    if (month < 1 || month > 12) return 0;
+    if (month == 2 && is_leap_year(year)) return 29;
+    return kDays[month - 1];
+}
+
+int64_t days_from_civil(int y, unsigned m, unsigned d) {
+    y -= m <= 2;
+    const int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const uint64_t yoe = static_cast<uint64_t>(y - era * 400);
+    const uint64_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const uint64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + static_cast<int64_t>(doe) - 719468;
+}
+
+std::string format_content_rating(const json &rating) {
+    if (!rating.is_object()) return "";
+    std::string system = trim_clean_text(string_field(rating, "RatingSystem"), 32);
+    std::string id = trim_clean_text(string_field(rating, "RatingId"), 64);
+    if (id.empty()) return "";
+    if (!system.empty()) {
+        const std::string sys_lower = ascii_lower(system);
+        const std::string id_lower = ascii_lower(id);
+        if (id_lower.rfind(sys_lower + ":", 0) == 0 || id_lower.rfind(sys_lower + "_", 0) == 0 ||
+            id_lower.rfind(sys_lower + " ", 0) == 0) {
+            id = id.substr(system.size() + 1);
+        }
+    }
+    for (char &c : id) {
+        if (c == ':' || c == '_') c = ' ';
+    }
+    id = trim_clean_text(id, 32);
+    if (id.empty()) return "";
+    return system.empty() ? id : (system + " " + id);
+}
+
+std::string extract_content_rating(const json &product) {
+    auto pick_from = [](const json &ratings) -> std::string {
+        if (!ratings.is_array()) return "";
+        std::string first;
+        std::string esrb;
+        for (const auto &entry : ratings) {
+            std::string formatted = format_content_rating(entry);
+            if (formatted.empty()) continue;
+            const std::string lower = ascii_lower(formatted);
+            if (lower.rfind("pegi ", 0) == 0) return formatted;
+            if (esrb.empty() && lower.rfind("esrb ", 0) == 0) esrb = formatted;
+            if (first.empty()) first = std::move(formatted);
+        }
+        return !esrb.empty() ? esrb : first;
+    };
+    auto mp = product.find("MarketProperties");
+    if (mp != product.end() && mp->is_array() && !mp->empty() && (*mp)[0].is_object()) {
+        auto cr = (*mp)[0].find("ContentRatings");
+        if (cr != (*mp)[0].end()) {
+            std::string picked = pick_from(*cr);
+            if (!picked.empty()) return picked;
+        }
+    }
+    if (const json *props = child_object(product, "Properties")) {
+        auto cr = props->find("ContentRatings");
+        if (cr != props->end()) {
+            std::string picked = pick_from(*cr);
+            if (!picked.empty()) return picked;
+        }
+    }
+    return "";
+}
+
+void apply_capability_token(const std::string &token, GameCapabilities &caps) {
+    const std::string lower = ascii_lower(token);
+    if (lower.find("gen9optimized") != std::string::npos ||
+        lower.find("seriesxsoptimized") != std::string::npos ||
+        lower.find("xboxonexenhanced") != std::string::npos ||
+        lower.find("capabilityxboxenhanced") != std::string::npos ||
+        lower.find("optimizednextgen") != std::string::npos) {
+        caps.optimized_nextgen = true;
+    }
+    if (lower.find("smartdelivery") != std::string::npos ||
+        lower.find("consolecrossgen") != std::string::npos) {
+        caps.smart_delivery = true;
+    }
+    if (lower.find("achievement") != std::string::npos) {
+        caps.achievements = true;
+    }
+    if (lower.find("cloudsave") != std::string::npos ||
+        lower.find("cloud_save") != std::string::npos) {
+        caps.cloud_saves = true;
+    }
+    if ((lower.find("keyboard") != std::string::npos && lower.find("mouse") != std::string::npos) ||
+        lower.find("m&k") != std::string::npos) {
+        caps.mouse_keyboard = true;
+    }
+    if (lower.find("touchcontrol") != std::string::npos ||
+        lower.find("directtouch") != std::string::npos ||
+        lower.find("touch_control") != std::string::npos) {
+        caps.touch_controls = true;
+    }
+}
+
+void apply_capabilities_array(const json &arr, GameCapabilities &caps) {
+    if (!arr.is_array()) return;
+    for (const auto &item : arr) {
+        if (item.is_string()) {
+            apply_capability_token(item.get<std::string>(), caps);
+        } else if (item.is_object()) {
+            std::string name = string_field(item, "Name");
+            if (name.empty()) name = string_field(item, "name");
+            if (!name.empty()) apply_capability_token(name, caps);
+        }
+    }
+}
+
+void apply_capabilities_object(const json &obj, GameCapabilities &caps) {
+    if (!obj.is_object()) return;
+    for (auto it = obj.begin(); it != obj.end(); ++it) {
+        bool enabled = false;
+        if (it.value().is_boolean()) enabled = it.value().get<bool>();
+        else if (it.value().is_number_integer()) enabled = it.value().get<long long>() != 0;
+        if (enabled) apply_capability_token(it.key(), caps);
+    }
+}
+
+int64_t parse_timestamp_field(const json &obj) {
+    for (const char *key : {"lastPlayed", "lastPlayedDateTime", "lastPlayedTime"}) {
+        std::string raw = string_field(obj, key);
+        if (!raw.empty()) {
+            const int64_t epoch = parse_iso8601_utc_epoch(raw);
+            if (epoch > 0) return epoch;
+        }
+    }
+    return 0;
+}
+
 }  // namespace
+
+int64_t parse_iso8601_utc_epoch(std::string_view text) {
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.front()))) text.remove_prefix(1);
+    while (!text.empty() && std::isspace(static_cast<unsigned char>(text.back()))) text.remove_suffix(1);
+    if (text.size() < 19) return 0;
+    size_t pos = 0;
+    int year = 0, month = 0, day = 0, hour = 0, minute = 0, second = 0;
+    if (!parse_fixed_digits(text, pos, 4, year)) return 0;
+    if (pos >= text.size() || text[pos++] != '-') return 0;
+    if (!parse_fixed_digits(text, pos, 2, month)) return 0;
+    if (pos >= text.size() || text[pos++] != '-') return 0;
+    if (!parse_fixed_digits(text, pos, 2, day)) return 0;
+    if (pos >= text.size() || (text[pos] != 'T' && text[pos] != 't' && text[pos] != ' ')) return 0;
+    pos++;
+    if (!parse_fixed_digits(text, pos, 2, hour)) return 0;
+    if (pos >= text.size() || text[pos++] != ':') return 0;
+    if (!parse_fixed_digits(text, pos, 2, minute)) return 0;
+    if (pos >= text.size() || text[pos++] != ':') return 0;
+    if (!parse_fixed_digits(text, pos, 2, second)) return 0;
+    if (year < 1970 || year > 9999) return 0;
+    if (month < 1 || month > 12) return 0;
+    if (day < 1 || day > days_in_month(year, month)) return 0;
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59 || second < 0 || second > 59) return 0;
+
+    // Optional fractional seconds (e.g. .1234567).
+    if (pos < text.size() && text[pos] == '.') {
+        pos++;
+        size_t frac_start = pos;
+        while (pos < text.size() && text[pos] >= '0' && text[pos] <= '9') pos++;
+        if (pos == frac_start) return 0;
+    }
+
+    int64_t tz_offset_sec = 0;
+    if (pos < text.size()) {
+        const char tz = text[pos];
+        if (tz == 'Z' || tz == 'z') {
+            pos++;
+        } else if (tz == '+' || tz == '-') {
+            const int64_t sign = (tz == '+') ? 1 : -1;
+            pos++;
+            int tz_h = 0, tz_m = 0;
+            if (!parse_fixed_digits(text, pos, 2, tz_h)) return 0;
+            if (pos < text.size() && text[pos] == ':') pos++;
+            if (!parse_fixed_digits(text, pos, 2, tz_m)) return 0;
+            if (tz_h > 23 || tz_m > 59) return 0;
+            tz_offset_sec = sign * (static_cast<int64_t>(tz_h) * 3600 + static_cast<int64_t>(tz_m) * 60);
+        } else {
+            return 0;
+        }
+    }
+    if (pos != text.size()) return 0;
+
+    const int64_t days = days_from_civil(year, static_cast<unsigned>(month), static_cast<unsigned>(day));
+    const int64_t epoch = days * 86400 + static_cast<int64_t>(hour) * 3600 +
+                          static_cast<int64_t>(minute) * 60 + static_cast<int64_t>(second) - tz_offset_sec;
+    return epoch > 0 ? epoch : 0;
+}
+
+RecentlyPlayed parse_recently_played(const json &body) {
+    RecentlyPlayed out;
+    const json *list = nullptr;
+    if (body.is_array()) list = &body;
+    else if (body.is_object() && body.contains("results") && body["results"].is_array()) list = &body["results"];
+    if (!list) return out;
+    int rank = 0;
+    for (const auto &item : *list) {
+        if (!item.is_object()) continue;
+        std::string id = string_field(item, "titleId");
+        int64_t ts = parse_timestamp_field(item);
+        if (const json *details = child_object(item, "details")) {
+            if (id.empty()) id = string_field(*details, "titleId");
+            if (ts == 0) ts = parse_timestamp_field(*details);
+        }
+        if (!id.empty()) out.entries.push_back({std::move(id), rank++, ts});
+    }
+    return out;
+}
+
+void apply_display_catalog_metadata(const json &product, Game &game) {
+    if (!product.is_object()) return;
+    auto lp = product.find("LocalizedProperties");
+    if (lp != product.end() && lp->is_array() && !lp->empty() && (*lp)[0].is_object()) {
+        const json &localized = (*lp)[0];
+        if (game.publisher.empty())
+            game.publisher = trim_clean_text(string_field(localized, "PublisherName"), 128);
+        if (game.description.empty()) {
+            std::string desc = string_field(localized, "ShortDescription");
+            if (desc.empty()) desc = string_field(localized, "Description");
+            game.description = trim_clean_text(desc, 512);
+        }
+        auto langs = localized.find("Languages");
+        if (langs != localized.end() && langs->is_array()) {
+            const int count = static_cast<int>(langs->size());
+            if (count > game.supported_language_count) game.supported_language_count = count;
+        }
+    }
+    if (const json *props = child_object(product, "Properties")) {
+        if (game.genre.empty())
+            game.genre = trim_clean_text(string_field(*props, "Category"), 64);
+        if (game.supported_language_count == 0) {
+            auto langs = props->find("Languages");
+            if (langs != props->end() && langs->is_array())
+                game.supported_language_count = static_cast<int>(langs->size());
+        }
+        auto attrs = props->find("Attributes");
+        if (attrs != props->end()) apply_capabilities_array(*attrs, game.capabilities);
+        auto caps = props->find("Capabilities");
+        if (caps != props->end()) {
+            if (caps->is_array()) apply_capabilities_array(*caps, game.capabilities);
+            else if (caps->is_object()) apply_capabilities_object(*caps, game.capabilities);
+        }
+    }
+    if (game.age_rating.empty()) {
+        game.age_rating = extract_content_rating(product);
+    }
+}
 
 uint64_t parse_xsts_xerr(const json &body) {
     if (!body.is_object()) return 0;
@@ -232,6 +526,7 @@ std::vector<Game> parse_titles(const json &body) {
         };
         apply_cloud_availability(item);
         if (user_programs_grant_cloud_access(item)) account_cloud_program = true;
+        t.last_played_epoch = parse_timestamp_field(item);
         append_strings(item, "programs", t.programs);
         append_strings(item, "userSubscriptions", t.programs);
         {
@@ -247,6 +542,7 @@ std::vector<Game> parse_titles(const json &body) {
             if (name.empty()) name = string_field(*details, "titleName");
             if (name.empty()) name = string_field(*details, "shortName");
             if (!name.empty()) t.name = name;
+            if (t.last_played_epoch == 0) t.last_played_epoch = parse_timestamp_field(*details);
             apply_cloud_availability(*details);
             if (user_programs_grant_cloud_access(*details)) account_cloud_program = true;
             if (bool_field(*details, "hasEntitlement", has_entitlement)) {

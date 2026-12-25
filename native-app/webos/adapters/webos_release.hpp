@@ -30,4 +30,9 @@ inline bool webos_bluetooth2_pairing_supported(const std::vector<int> &version) 
     return !version.empty() && version[0] == 4;
 }
 
+// Smooth UI motion/animations follow the modern decoder tier (webOS 5+); legacy 3.5-4.x disable it.
+inline bool webos_fluid_motion_supported(const std::vector<int> &version) {
+    return !version.empty() && version[0] >= 5;
+}
+
 }  // namespace xs

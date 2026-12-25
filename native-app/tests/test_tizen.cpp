@@ -381,22 +381,32 @@ static void test_platform_info() {
 
     auto c55 = tizen_capabilities({5, 5});
     CHECK(c55.modern_decoder);
+    CHECK(c55.supports_fluid_motion);
+    CHECK(c55.supports_rumble);
     CHECK(!c55.exclusive_gamepad_hint);
     CHECK(!c55.in_app_bluetooth_pairing);
     CHECK(!c55.list_paired_bluetooth);
     CHECK(c55.supports_remote_exit_menu);
     auto c64 = tizen_capabilities({6, 4});
     CHECK(c64.modern_decoder);
+    CHECK(c64.supports_fluid_motion);
+    CHECK(c64.supports_rumble);
     CHECK(!c64.exclusive_gamepad_hint);
     auto c65 = tizen_capabilities({6, 5});
     CHECK(c65.modern_decoder);
+    CHECK(c65.supports_fluid_motion);
+    CHECK(c65.supports_rumble);
     CHECK(c65.exclusive_gamepad_hint);
     auto c80 = tizen_capabilities({8, 0});
     CHECK(c80.modern_decoder);
+    CHECK(c80.supports_fluid_motion);
+    CHECK(c80.supports_rumble);
     CHECK(c80.exclusive_gamepad_hint);
     CHECK(!c80.in_app_bluetooth_pairing);
     auto c54 = tizen_capabilities({5, 4});
     CHECK(!c54.modern_decoder);
+    CHECK(!c54.supports_fluid_motion);
+    CHECK(!c54.supports_rumble);
     CHECK(!c54.exclusive_gamepad_hint);
 
     auto parsed = parse_tizen_capabilities("Tizen 6.5");

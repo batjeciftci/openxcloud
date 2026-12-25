@@ -6,6 +6,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "adapters/protocol/xbox/xbox_protocol.hpp"
 #include "core/ports/log_port.hpp"
 
 namespace xs {
@@ -70,6 +71,14 @@ Result<std::vector<ports::ArtworkMeta>> XboxArtworkClient::fetch_meta(const std:
                                            {"SuperHeroArt", "BrandedKeyArt", "TitledHeroArt"}, 1280, 720);
             }
         }
+        Game rich;
+        apply_display_catalog_metadata(product, rich);
+        meta.publisher = std::move(rich.publisher);
+        meta.description = std::move(rich.description);
+        meta.genre = std::move(rich.genre);
+        meta.age_rating = std::move(rich.age_rating);
+        meta.supported_language_count = rich.supported_language_count;
+        meta.capabilities = rich.capabilities;
         if (!meta.name.empty() || !meta.tile_url.empty()) out.push_back(std::move(meta));
     }
     LOGD("art", "Metadata batch: %zu products, %zu updated", ids.size(), out.size());

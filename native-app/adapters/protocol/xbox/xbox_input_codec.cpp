@@ -1,5 +1,6 @@
 #include "adapters/protocol/xbox/xbox_protocol.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -155,6 +156,39 @@ bool parse_modern_input_ack(const uint8_t *data, size_t size, uint32_t &frame_id
     if (!(flags & (1u << 10))) return false;
     frame_id = static_cast<uint32_t>(data[2]) | (static_cast<uint32_t>(data[3]) << 8) |
                (static_cast<uint32_t>(data[4]) << 16) | (static_cast<uint32_t>(data[5]) << 24);
+    return true;
+}
+
+bool parse_input_rumble(const uint8_t *data, size_t size, int version, DecodedRumble &out) {
+    out = {};
+    if (!data || size == 0) return false;
+    const bool wide_flags = version >= 8;
+    const size_t flag_bytes = wide_flags ? 2u : 1u;
+    if (size < flag_bytes) return false;
+    const uint16_t flags = wide_flags ? (static_cast<uint16_t>(data[0]) | (static_cast<uint16_t>(data[1]) << 8))
+                                      : static_cast<uint16_t>(data[0]);
+    if (!(flags & 0x80u)) return false;
+    size_t offset = flag_bytes;
+    if (flags & 0x10u) {  // ServerMetadata precedes rumble when both flags appear in one frame
+        if (size < offset + 8u) return false;
+        offset += 8u;
+    }
+    static constexpr size_t kRumblePayloadBytes = 11u;
+    if (size < offset + kRumblePayloadBytes) return false;
+    const uint8_t rumble_type = data[offset + 0];
+    const uint8_t gamepad_index = data[offset + 1];
+    if (gamepad_index >= 4) return false;
+    out.rumble_type = rumble_type;
+    out.gamepad_index = gamepad_index;
+    out.state.left_motor = std::min<uint8_t>(data[offset + 2], 100);
+    out.state.right_motor = std::min<uint8_t>(data[offset + 3], 100);
+    out.state.left_trigger = std::min<uint8_t>(data[offset + 4], 100);
+    out.state.right_trigger = std::min<uint8_t>(data[offset + 5], 100);
+    out.state.duration_ms = static_cast<uint16_t>(data[offset + 6]) |
+                            (static_cast<uint16_t>(data[offset + 7]) << 8);
+    out.state.delay_ms = static_cast<uint16_t>(data[offset + 8]) |
+                         (static_cast<uint16_t>(data[offset + 9]) << 8);
+    out.state.repeat = data[offset + 10];
     return true;
 }
 

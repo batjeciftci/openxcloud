@@ -21,6 +21,8 @@ struct PlatformCapabilities {
     bool supports_full_screenshot = false;
     bool supports_audio_buffer_query = false;
     bool supports_remote_exit_menu = true;
+    bool supports_fluid_motion = true;      // smooth animations/transitions on capable hardware
+    bool supports_rumble = false;           // controller haptic/rumble output backend
 };
 
 struct BluetoothDevice {
@@ -113,6 +115,10 @@ public:
     virtual void start(EventCallback cb) = 0;
     virtual void stop() = 0;
     virtual void set_deadzone(int percent) { (void)percent; }
+    virtual void set_rumble(int index, const RumbleState &rumble) {
+        (void)index;
+        (void)rumble;
+    }
     virtual void poll() {}  // for event-loop driven gamepad backends
 };
 

@@ -26,6 +26,8 @@ public:
     // input/discovery callback is unsupported because the worker cannot join itself.
     void start(Callback cb);
     void stop();
+    // Triggers FF_RUMBLE on controller slot index (0..3); silently no-ops when read-only or unsupported.
+    void set_rumble(int index, const RumbleState &rumble);
 
     // Exposed for tests / diagnostics.
     static std::string find_gamepad_event(std::string *name_out = nullptr);

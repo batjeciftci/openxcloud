@@ -44,6 +44,12 @@ int main() {
     CHECK(!webos_bluetooth2_pairing_supported({5, 0, 0}));
     CHECK(!webos_bluetooth2_pairing_supported({11, 2, 0}));
     CHECK(!webos_bluetooth2_pairing_supported({}));
+    CHECK(!webos_fluid_motion_supported({3, 5, 0}));
+    CHECK(!webos_fluid_motion_supported({3, 9, 3}));
+    CHECK(!webos_fluid_motion_supported({4, 10, 2}));
+    CHECK(webos_fluid_motion_supported({5, 0, 0}));
+    CHECK(webos_fluid_motion_supported({11, 2, 0}));
+    CHECK(!webos_fluid_motion_supported({}));
     printf("webos-release: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

@@ -15,6 +15,12 @@ struct ArtworkMeta {
     std::string name;
     std::string tile_url;
     std::string hero_url;
+    std::string publisher;
+    std::string description;
+    std::string genre;
+    std::string age_rating;
+    int supported_language_count = 0;
+    GameCapabilities capabilities;
 };
 
 struct ImageBytes {

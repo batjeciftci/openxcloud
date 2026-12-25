@@ -40,6 +40,7 @@ public:
     Result<void> authorize_transfer(const SessionId &id, const AuthToken &transfer_token) override;
     Result<void> keep_alive(const SessionId &id) override;
     Result<void> stop(const SessionId &id) override;
+    void set_rumble_callback(RumbleCallback cb) override;
 
     // SignalingPort (the Stream owns the HTTP signaling exchange internally).
     Result<std::string> exchange_offer(const SessionId &id, const std::string &sdp_offer) override;
