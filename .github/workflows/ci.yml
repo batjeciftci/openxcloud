@@ -88,7 +88,7 @@ jobs:
             if [[ $EVENT_NAME == push && $REF == refs/heads/main ]]; then
               preview=true
             fi
-            if [[ $EVENT_NAME == workflow_dispatch && $PUBLISH_PREVIEW == true ]]; then
+            if [[ $EVENT_NAME == workflow_dispatch && $REF == refs/heads/main && $PUBLISH_PREVIEW == true ]]; then
               preview=true
             fi
           fi
@@ -196,7 +196,7 @@ jobs:
   preview-build:
     name: Build preview IPK + channel manifest
     needs: [changes, host-tests, cross-build]
-    if: needs.changes.outputs.preview == 'true'
+    if: github.ref == 'refs/heads/main' && needs.changes.outputs.preview == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -286,7 +286,7 @@ jobs:
   publish-preview:
     name: Publish rolling preview prerelease
     needs: [changes, host-tests, cross-build, preview-build]
-    if: needs.changes.outputs.preview == 'true'
+    if: github.ref == 'refs/heads/main' && needs.changes.outputs.preview == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

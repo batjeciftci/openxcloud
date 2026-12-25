@@ -64,7 +64,16 @@ fi
 here=$(cd "$(dirname "$0")/.." && pwd)
 repo=$(cd "$here/.." && pwd)
 
-python3 - "$repo" "$version" "$release_date" <<'PY'
+render="$here/tools/render-homebrew-description.py"
+if [[ ! -f $render ]]; then
+    echo "Missing Homebrew description renderer: $render" >&2
+    exit 1
+fi
+stage=$(mktemp -d "${TMPDIR:-/tmp}/xc-prepare-release.XXXXXX")
+cleanup() { rm -rf "$stage"; }
+trap cleanup EXIT
+
+python3 - "$repo" "$version" "$release_date" "$stage" <<'PY'
 import datetime
 import json
 import re
@@ -74,6 +83,7 @@ from pathlib import Path
 repo = Path(sys.argv[1])
 new_version = sys.argv[2]
 release_date = sys.argv[3]
+stage = Path(sys.argv[4])
 
 
 def fail(message):
@@ -179,20 +189,21 @@ else:
 if "\u2014" in updated_changelog:
     fail("CHANGELOG.md contains a U+2014 em dash")
 
-version_path.write_text(new_version + "\n", encoding="utf-8")
-appinfo_path.write_text(updated_appinfo, encoding="utf-8")
-changelog_path.write_text(updated_changelog, encoding="utf-8")
+(stage / "VERSION").write_text(new_version + "\n", encoding="utf-8")
+(stage / "appinfo.json").write_text(updated_appinfo, encoding="utf-8")
+(stage / "CHANGELOG.md").write_text(updated_changelog, encoding="utf-8")
 PY
 
-render="$here/tools/render-homebrew-description.py"
-if [[ ! -f $render ]]; then
-    echo "Missing Homebrew description renderer: $render" >&2
-    exit 1
-fi
-python3 "$render" --release "$version" --changelog "$repo/CHANGELOG.md" \
-    --out "$repo/homebrew/full_description.html"
-python3 "$render" --preview --changelog "$repo/CHANGELOG.md" --base-version "$version" \
-    --out "$repo/homebrew/preview_full_description.html"
+python3 "$render" --release "$version" --changelog "$stage/CHANGELOG.md" \
+    --out "$stage/full_description.html"
+python3 "$render" --preview --changelog "$stage/CHANGELOG.md" --base-version "$version" \
+    --out "$stage/preview_full_description.html"
+mkdir -p "$repo/homebrew"
+mv "$stage/VERSION" "$repo/VERSION"
+mv "$stage/appinfo.json" "$repo/native-app/webos/app/appinfo.json"
+mv "$stage/CHANGELOG.md" "$repo/CHANGELOG.md"
+mv "$stage/full_description.html" "$repo/homebrew/full_description.html"
+mv "$stage/preview_full_description.html" "$repo/homebrew/preview_full_description.html"
 
 cat <<EOF
 Prepared release v$version ($release_date).

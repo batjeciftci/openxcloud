@@ -2,6 +2,7 @@
 """Release tool tests: prepare-release.sh and extract-release-notes.py."""
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -49,12 +50,13 @@ def write_repo(root, version="0.4.1", changelog=None):
     return root
 
 
-def run_prepare(root, *args):
+def run_prepare(root, *args, env=None):
     script = root / "native-app" / "tools" / "prepare-release.sh"
     return subprocess.run(
         [str(script), *args],
         capture_output=True,
         text=True,
+        env=env,
     )
 
 
@@ -152,6 +154,40 @@ def check_prepare_rejections(td):
         assert result.returncode != 0, bad_version
         assert "invalid version" in result.stderr.lower(), (bad_version, result.stderr)
         assert (invalid / "VERSION").read_bytes() == version_before
+
+
+def check_prepare_renderer_failures(td):
+    for name, break_renderer in (
+        ("missing-renderer", lambda path: path.unlink()),
+        (
+            "failing-renderer",
+            lambda path: (
+                path.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8"),
+                path.chmod(0o755),
+            ),
+        ),
+    ):
+        root = write_repo(td / name)
+        render = root / "native-app" / "tools" / "render-homebrew-description.py"
+        break_renderer(render)
+        before = {
+            path: path.read_bytes()
+            for path in (
+                root / "VERSION",
+                root / "CHANGELOG.md",
+                root / "native-app" / "webos" / "app" / "appinfo.json",
+            )
+        }
+        tmp_root = td / f"{name}-tmp"
+        tmp_root.mkdir()
+        env = os.environ.copy()
+        env["TMPDIR"] = str(tmp_root)
+        result = run_prepare(root, "0.5.0", "--date", "2026-12-26", env=env)
+        assert result.returncode != 0, (name, result.stdout, result.stderr)
+        for path, data in before.items():
+            assert path.read_bytes() == data, (name, path)
+        assert not (root / "homebrew").exists(), name
+        assert not list(tmp_root.iterdir()), (name, list(tmp_root.iterdir()))
 
 
 def write_release_fixture(td, version="0.5.0"):
@@ -422,6 +458,7 @@ def main():
         td = Path(tmp)
         check_prepare_happy_path(td)
         check_prepare_rejections(td)
+        check_prepare_renderer_failures(td)
         check_extract_release_notes(td)
         check_render_release_html(td)
         check_render_preview_html(td)
