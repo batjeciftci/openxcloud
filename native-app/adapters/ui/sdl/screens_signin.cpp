@@ -1,6 +1,7 @@
 // screens_signin
 #include "adapters/ui/sdl/screens_internal.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -150,6 +151,25 @@ void log_panel(Ui &ui, const std::vector<std::string> &lines, int x, int y, int 
     }
 }
 
+namespace {
+float cloud_fill_progress(double t) {
+    // Sweep across the logo's visible vertical span (y=50..202 in 256px) so no time is spent
+    // inside transparent padding.
+    constexpr float kMarkBottom = 54.0f / 256.0f;
+    constexpr float kMarkSpan = 152.0f / 256.0f;
+    constexpr double kPeriod = 2.2;
+    const double p = std::fmod(std::max(0.0, t), kPeriod) / kPeriod;
+    auto ease_cubic = [](double u) {
+        return u < 0.5 ? 4.0 * u * u * u : 1.0 - std::pow(-2.0 * u + 2.0, 3.0) / 2.0;
+    };
+    double phase = 0.0;
+    if (p < 0.62) phase = ease_cubic(p / 0.62);
+    else if (p < 0.80) phase = 1.0;
+    else phase = 1.0 - ease_cubic((p - 0.80) / 0.20);
+    return kMarkBottom + kMarkSpan * static_cast<float>(phase);
+}
+}  // namespace
+
 void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
           const std::vector<std::string> &log_lines) {
     const int W = ui.width(), CX = W / 2, M = kMargin;
@@ -157,10 +177,17 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
     brand_mark(ui, M, scaled(26), scaled(34));
     const bool logs = !log_lines.empty();
     const char *head = title.empty() ? T("One moment") : T(title.c_str());
+    constexpr Color kCloudBase{244, 247, 251};
 
     if (logs) {
         const int cy = scaled(176);
-        ui.spinner(CX, cy, scaled(38), t, kAccent);
+        if (g_logo) {
+            const int mark = scaled(108);
+            ui.image_vertical_fill(g_logo, CX - mark / 2, cy - mark / 2, mark, mark,
+                                   cloud_fill_progress(t), kCloudBase, kAccent);
+        } else {
+            ui.spinner(CX, cy, scaled(38), t, kAccent);
+        }
         fit_text(ui, head, CX, cy + scaled(72), scaled(42), scaled(28), W - 2 * M - scaled(140), kText,
                  Weight::Bold, Align::Center);
         if (!detail.empty())
@@ -170,7 +197,13 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
         log_panel(ui, log_lines, (CX - lw / 2), scaled(430), lw, 8);
     } else {
         const int cy = scaled(356);
-        ui.spinner(CX, cy, scaled(42), t, kAccent);
+        if (g_logo) {
+            const int mark = scaled(136);
+            ui.image_vertical_fill(g_logo, CX - mark / 2, cy - mark / 2, mark, mark,
+                                   cloud_fill_progress(t), kCloudBase, kAccent);
+        } else {
+            ui.spinner(CX, cy, scaled(42), t, kAccent);
+        }
         fit_text(ui, head, CX, cy + scaled(86), scaled(44), scaled(30), W - 2 * M - scaled(140), kText,
                  Weight::Bold, Align::Center);
         if (!detail.empty())

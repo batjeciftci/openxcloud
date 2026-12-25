@@ -1,24 +1,24 @@
-// Xbox Cloud Gaming dark design tokens (play.xbox.com preview assets): neutral surface ramp,
-// ink scale, Signal Lime accent limited to active/selected/Play, radii, spacing and type scale.
-// All pixel metrics flow through one central UI scale (~1.15x) so screens never mix base sizes.
+// OpenXCloud OLED dark design tokens: pitch-black #000000 stage/base ramp, elevated neutral
+// surfaces for separation, Signal Lime accent limited to active/selected/Play, radii, spacing
+// and type scale. All pixel metrics flow through one central UI scale (~1.15x).
 #pragma once
 
 #include "adapters/ui/sdl/ui.hpp"
 
 namespace xs::ui::tok {
 
-// Surface ramp (standard dark): #060709 stage, #1a1b1e base, #25282c raised, #2d3036 high.
-constexpr Color kStage{6, 7, 9};
-constexpr Color kBase{26, 27, 30};
-constexpr Color kBaseDeep{16, 17, 19};
-constexpr Color kSurface{31, 33, 35};
-constexpr Color kSurfaceRaised{37, 40, 44};
-constexpr Color kSurfaceHigh{45, 48, 54};
-constexpr Color kSidebar{17, 18, 19};
-constexpr Color kCard{30, 32, 36};
-constexpr Color kOverlay{37, 40, 45};
-constexpr Color kOverlayBar{26, 27, 32};
-constexpr Color kField{17, 18, 19};
+// Surface ramp (OLED dark): #000000 stage/base, elevated dark neutrals for cards and panels.
+constexpr Color kStage{0, 0, 0};
+constexpr Color kBase{0, 0, 0};
+constexpr Color kBaseDeep{0, 0, 0};
+constexpr Color kSurface{20, 22, 26};
+constexpr Color kSurfaceRaised{28, 31, 36};
+constexpr Color kSurfaceHigh{38, 42, 49};
+constexpr Color kSidebar{12, 13, 15};
+constexpr Color kCard{18, 20, 23};
+constexpr Color kOverlay{22, 24, 28};
+constexpr Color kOverlayBar{14, 16, 19};
+constexpr Color kField{14, 15, 18};
 constexpr Color kPill{50, 53, 59};
 constexpr Color kPillHover{40, 43, 49};
 constexpr Color kRowHighlight{52, 55, 61};
@@ -33,7 +33,7 @@ constexpr Color kTextDim{107, 117, 132};
 
 // OpenXCloud Signal Lime stays on Xbox's green-accent roles: Play/primary, On, Online.
 constexpr Color kAccent{124, 242, 90};
-constexpr Color kAccentInk{11, 17, 21};
+constexpr Color kAccentInk{0, 0, 0};
 constexpr Color kAccentGlow{124, 242, 90, 38};
 constexpr Color kOnline{124, 242, 90};
 
@@ -42,9 +42,9 @@ constexpr Color kDangerInk{255, 255, 255};
 constexpr Color kDangerText{255, 137, 155};
 constexpr Color kWarning{255, 185, 0};
 constexpr Color kInfo{36, 154, 211};
-constexpr Color kScrim{6, 7, 9, 178};
-constexpr Color kScrimHeavy{6, 7, 9, 216};
-constexpr Color kScrimLight{6, 7, 9, 106};
+constexpr Color kScrim{0, 0, 0, 184};
+constexpr Color kScrimHeavy{0, 0, 0, 224};
+constexpr Color kScrimLight{0, 0, 0, 116};
 constexpr Color kShade{0, 0, 0, 255};
 
 // Central UI scale: every px token and screen literal derives from this one helper.

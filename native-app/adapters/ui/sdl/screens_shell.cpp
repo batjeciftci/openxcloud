@@ -122,7 +122,7 @@ void status_dot(Ui &ui, Color c, int cx, int cy, int r) {
 
 void draw_guide_overlay(Ui &ui, const Shell &sh) {
     const int W = ui.width(), H = ui.height();
-    ui.fill(0, 0, W, H, Color{6, 7, 9, 168});
+    ui.fill(0, 0, W, H, alpha(kStage, 168));
     const int px = kGuideX, py = kGuideY, pw = kGuideW, ph = kGuideH;
     const int pad = kGuidePad;
     soft_shadow(ui, px, py, pw, ph, 170);
@@ -258,7 +258,7 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive) {
                             kProfileHeaderH + visible * row_h + (visible - 1) * row_gap + pad);
     if (interactive) ui.hover(hit::kProfileDismiss, 0, 0, W, H);
     soft_shadow(ui, px, py, pw, ph, 150);
-    ui.rounded(px, py, pw, ph, scaled(18), kBase);
+    ui.rounded(px, py, pw, ph, scaled(18), kOverlay);
     if (interactive) ui.hover(hit::kProfilePanel, px, py, pw, ph);
 
     // Account header. Reserve space for the online chip and close pill before fitting names.
@@ -279,7 +279,7 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive) {
         ui.text(std::string(1, ch), ax + av / 2, vcenter(ui, ay, av, scaled(20), Weight::Bold), scaled(20), kText,
                 Weight::Bold, Align::Center);
     }
-    ui.rounded(ax + av - scaled(16), ay + av - scaled(16), scaled(16), scaled(16), scaled(8), kBase);
+    ui.rounded(ax + av - scaled(16), ay + av - scaled(16), scaled(16), scaled(16), scaled(8), kOverlay);
     ui.rounded(ax + av - scaled(12), ay + av - scaled(12), scaled(8), scaled(8), scaled(4), kOnline);
     fit_optional(ui, sh.gamertag, "Player", tx, ay, scaled(23), scaled(17), text_w, kText, Weight::Bold);
     const std::string sub = sh.display_name.empty() ? online : sh.display_name;

@@ -6,12 +6,14 @@ Platform trees adapt sizes and packaging only.
 
 ## Files
 
-- `openxcloud-mark.svg`: Ink (`#0B1115`) Arched Cloud X mark.
+- `openxcloud-mark.svg`: OLED Black (`#000000`) Arched Cloud X mark.
 - `openxcloud-mark-lime.svg`: Signal Lime (`#7CF25A`) Arched Cloud X mark.
 - `openxcloud-mark-white.svg`: Monochrome white (`#FFFFFF`) Arched Cloud X mark.
-- `openxcloud-app-icon.svg`, `openxcloud-app-icon-512.png`: Rounded Ink tile (`rx="56"`,
-  subtle radial highlight `#14232B` to `#0B1115`) with Signal Lime mark.
-- `openxcloud-splash.svg`: 1920x1080 splash source with the `CLOUD GAMING, NATIVELY` tagline.
+- `openxcloud-app-icon.svg`, `openxcloud-app-icon-512.png`: Solid OLED Black rounded tile
+  (`rx="56"`) with Signal Lime mark.
+- `openxcloud-splash.svg`: Minimal 1920x1080 pure `#000000` OLED splash with the Signal Lime
+  Arched Cloud X mark above an ExtraBold/Black geometric vector `OPENXCLOUD` wordmark (no
+  `<text>` elements, no external font dependency, no tagline).
 - `../native-app/webos/app/`: release webOS icon (80x80), large icon (130x130), logo
   (256x256) and RGB splash (1920x1080).
 - `../native-app/tizen/app/`: release Tizen icon (512x512, copy of
@@ -23,9 +25,8 @@ Platform trees adapt sizes and packaging only.
 
 - **Minimum size**: 16 px height for standalone marks.
 - **Clear space**: keep at least 1/4 of the mark height clear on all sides.
-- **Palette tokens**: Ink `#0B1115`, Tile highlight `#14232B`, Signal Lime `#7CF25A`,
-  Paper `#F4F7FB`, Slate `#9BA6AD`, White `#FFFFFF`. Splash vignette: `#101A20` to
-  `#0B1115` to `#06090B`. Preview ribbon: `#1668F0`.
+- **Palette tokens**: OLED Black `#000000`, Signal Lime `#7CF25A`, Paper `#F4F7FB`,
+  Slate `#9BA6AD`, Preview ribbon `#1668F0`.
 
 ## Regenerating assets
 
@@ -42,7 +43,7 @@ from PIL import Image
 p = "native-app/webos/app/splash.png"
 im = Image.open(p)
 if im.mode != "RGB":
-    bg = Image.new("RGB", im.size, (0x0B, 0x11, 0x15))
+    bg = Image.new("RGB", im.size, (0, 0, 0))
     bg.paste(im.convert("RGBA"), mask=im.convert("RGBA").getchannel("A"))
     bg.save(p, optimize=True)
 '

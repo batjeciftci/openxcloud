@@ -29,6 +29,11 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 - Replaced the brand mark with the Arched Cloud X mark across brand masters (including new
   white mark master), webOS and Tizen release icons/logos, splash screen, and preview-ribbon
   assets.
+- Switched brand masters, splash, webOS `iconColor`, Tizen boot background, and shared SDL
+  UI stage/base/scrim tokens to pitch-black OLED (`#000000`) with elevated dark panels,
+  replaced the splash with the minimal geometric `OPENXCLOUD` vector wordmark, added an
+  animated OLED boot intro on Samsung Tizen, and added a vertical cloud-fill loader on the
+  shared busy screen.
 
 ## [0.4.2] - 2026-12-25
 

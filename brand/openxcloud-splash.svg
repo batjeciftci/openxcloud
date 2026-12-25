@@ -1,20 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080">
-  <defs>
-    <radialGradient id="bg" cx="50%" cy="42%" r="75%">
-      <stop offset="0" stop-color="#101A20"/>
-      <stop offset="0.55" stop-color="#0B1115"/>
-      <stop offset="1" stop-color="#06090B"/>
-    </radialGradient>
-  </defs>
-  <rect width="1920" height="1080" fill="url(#bg)"/>
-  <g transform="translate(652.5 182) scale(2.4)" fill="#7CF25A">
+<svg xmlns="http://www.w3.org/2000/svg" width="1920" height="1080" viewBox="0 0 1920 1080" role="img" aria-label="OpenXCloud splash">
+  <title>OpenXCloud splash</title>
+  <rect width="1920" height="1080" fill="#000000"/>
+  <g transform="translate(768 296) scale(1.50)" fill="#7CF25A">
     <path d="M 75.43 79.60 A 58.00 58.00 0 0 1 176.70 79.83 Q 151.57 95.03 128.18 112.88 Q 102.72 94.53 75.43 79.60 Z"/>
     <path d="M 43.51 192.63 A 48.00 48.00 0 0 1 85.11 107.83 Q 98.08 116.94 110.45 127.00 Q 74.85 156.56 43.51 192.63 Z"/>
     <path d="M 177.19 102.23 A 50.00 50.00 0 0 1 214.17 190.28 Q 182.19 154.90 146.40 126.64 Q 161.32 113.80 177.19 102.23 Z"/>
     <path d="M 184.31 202.00 L 75.22 202.00 Q 100.05 169.80 128.69 142.64 Q 158.32 169.39 184.31 202.00 Z"/>
   </g>
-  <text x="960" y="862" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, sans-serif"
-        font-size="92" font-weight="700" letter-spacing="14" fill="#F4F7FB">OPEN<tspan fill="#7CF25A">X</tspan>CLOUD</text>
-  <text x="960" y="930" text-anchor="middle" font-family="Liberation Sans, DejaVu Sans, sans-serif"
-        font-size="25" font-weight="600" letter-spacing="7" fill="#9BA6AD">CLOUD GAMING, NATIVELY</text>
+  <svg x="480" y="714" width="960" height="85" viewBox="0 0 860 76">
+    <g transform="translate(18 0)" fill="#F4F7FB" fill-rule="evenodd">
+      <path d="M 50 4.5 A 34 33.5 0 1 0 50 71.5 A 34 33.5 0 1 0 50 4.5 Z M 50 18.5 A 18 19.5 0 1 1 50 57.5 A 18 19.5 0 1 1 50 18.5 Z"/>
+      <path d="M 106 6 H 141 A 21 21 0 0 1 141 48 H 122 V 70 H 106 Z M 122 18.5 V 35.5 H 139.5 A 8.5 8.5 0 0 0 139.5 18.5 Z"/>
+      <path d="M 182 6 H 234 V 19 H 198 V 31.5 H 229 V 44 H 198 V 57 H 235 V 70 H 182 Z"/>
+      <path d="M 256 6 H 272.5 L 300.5 46.5 V 6 H 316 V 70 H 299.5 L 271.5 29.5 V 70 H 256 Z"/>
+      <path d="M 337 6 H 356.5 L 370 26.5 L 383.5 6 H 403 L 380.5 38 L 404 70 H 384.5 L 370 49 L 355.5 70 H 336 L 359.5 38 Z"/>
+      <path d="M 484.5 16.5 A 34 33.5 0 1 0 484.5 59.5 L 472.5 49.5 A 18 19.5 0 1 1 472.5 26.5 Z"/>
+      <path d="M 506 6 H 522 V 56.5 H 554 V 70 H 506 Z"/>
+      <path d="M 604 4.5 A 34 33.5 0 1 0 604 71.5 A 34 33.5 0 1 0 604 4.5 Z M 604 18.5 A 18 19.5 0 1 1 604 57.5 A 18 19.5 0 1 1 604 18.5 Z"/>
+      <path d="M 660 6 H 676 V 41.5 A 15 16 0 0 0 706 41.5 V 6 H 722 V 41.5 A 31 30 0 0 1 660 41.5 Z"/>
+      <path d="M 746 6 H 776 A 32 32 0 0 1 776 70 H 746 Z M 762 19 V 57 H 775 A 19 19 0 0 0 775 19 Z"/>
+    </g>
+  </svg>
 </svg>

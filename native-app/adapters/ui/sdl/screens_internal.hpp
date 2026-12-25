@@ -37,6 +37,8 @@ struct PowerInfo {
 
 using WrappedLines = std::shared_ptr<const std::vector<std::string>>;
 
+extern SDL_Texture *g_logo;
+
 const char *T(const char *english);
 std::string ellipsize(Ui &ui, std::string text, int size, Weight w, int max_w);
 int fit_text(Ui &ui, const std::string &s, int x, int y, int size, int min_size, int max_w, Color c, Weight w,

@@ -675,6 +675,44 @@ void Ui::image_fit(SDL_Texture *tex, int x, int y, int w, int h) {
     image(tex, x + (w - dw) / 2, y + (h - dh) / 2, dw, dh);
 }
 
+void Ui::image_vertical_fill(SDL_Texture *tex, int x, int y, int w, int h, float fill_fraction,
+                             Color base_tint, Color fill_tint) {
+    if (!tex || w <= 0 || h <= 0) return;
+    int tw = 0, th = 0;
+    if (SDL_QueryTexture(tex, nullptr, nullptr, &tw, &th) != 0 || tw <= 0 || th <= 0) return;
+    const double s = std::min(static_cast<double>(w) / tw, static_cast<double>(h) / th);
+    const int dw = static_cast<int>(std::lround(tw * s));
+    const int dh = static_cast<int>(std::lround(th * s));
+    const int dx = x + (w - dw) / 2;
+    const int dy = y + (h - dh) / 2;
+
+    SDL_SetTextureColorMod(tex, base_tint.r, base_tint.g, base_tint.b);
+    SDL_SetTextureAlphaMod(tex, base_tint.a);
+    SDL_FRect full_dst = snap(dx, dy, dw, dh);
+    SDL_RenderCopyF(ren_, tex, nullptr, &full_dst);
+    ++draw_calls_;
+
+    const float f = std::clamp(fill_fraction, 0.0f, 1.0f);
+    if (f > 0.0f) {
+        const int src_h = std::clamp(static_cast<int>(std::lround(th * f)), 0, th);
+        if (src_h > 0) {
+            const int src_y = th - src_h;
+            const float ratio = static_cast<float>(src_h) / static_cast<float>(th);
+            const float dst_h = static_cast<float>(dh) * ratio;
+            const float dst_y = static_cast<float>(dy + dh) - dst_h;
+            SDL_Rect src{0, src_y, tw, src_h};
+            SDL_FRect dst = snap(static_cast<float>(dx), dst_y, static_cast<float>(dw), dst_h);
+            SDL_SetTextureColorMod(tex, fill_tint.r, fill_tint.g, fill_tint.b);
+            SDL_SetTextureAlphaMod(tex, fill_tint.a);
+            SDL_RenderCopyF(ren_, tex, &src, &dst);
+            ++draw_calls_;
+        }
+    }
+
+    SDL_SetTextureColorMod(tex, 255, 255, 255);
+    SDL_SetTextureAlphaMod(tex, 255);
+}
+
 void Ui::mask_corners(int x, int y, int w, int h, int r, Color bg) {
     if (r <= 0 || w <= 0 || h <= 0) return;
     r = std::min(r, std::min(w, h) / 2);

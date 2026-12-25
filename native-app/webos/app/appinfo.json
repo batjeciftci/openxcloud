@@ -7,7 +7,7 @@
     "title": "OpenXCloud",
     "icon": "icon.png",
     "largeIcon": "icon_large.png",
-    "iconColor": "#0B1115",
+    "iconColor": "#000000",
     "appDescription": "Open-source native cloud gaming and Remote Play for webOS. No Chromium.",
     "supportTouchMode": "none",
     "splashBackground": "splash.png"

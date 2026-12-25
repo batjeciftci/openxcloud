@@ -62,7 +62,7 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
     soft_shadow(ui, x, y, w, h, 170);
 
     // Outer + left sidebar with a straight split.
-    ui.rounded(x, y, w, h, kRadiusPanel, kBase);
+    ui.rounded(x, y, w, h, kRadiusPanel, kOverlay);
     ui.rounded(x, y, lw, h, kRadiusPanel, kSidebar);
     ui.fill(x + lw - kRadiusPanel, y, kRadiusPanel, h, kSidebar);
 
@@ -298,7 +298,7 @@ void settings(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &
     } else {
         stage_bg(ui);
     }
-    ui.fill(0, 0, W, H, Color{6, 7, 9, 150});
+    ui.fill(0, 0, W, H, alpha(kStage, 150));
 
     ui.set_hover_enabled(!modal);
     settings_window(ui, rows, v, !modal);
