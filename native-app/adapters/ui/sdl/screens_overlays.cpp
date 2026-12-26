@@ -70,25 +70,27 @@ void controller_preflight_modal(Ui &ui, int focus, bool hint_pad) {
     draw_text_lines(ui, body_lines, W / 2, body_y, kTypeBody, title_gap, muted_color(ui), Weight::Regular,
                     Align::Center);
 
-    const int bw = std::max(kDialogButtonW, scaled_even(270));
+    const int bw = std::max(kDialogButtonW, 270);
     const int bgap = kDialogButtonGap;
     const int bx1 = W / 2 - bgap / 2 - bw;
     const int bx2 = W / 2 + bgap / 2;
     const int by = y + h - bottom_pad - bh;
     const bool f_connect = focus == 0;
     const bool hov_connect = ui.hover(hit::kPreflightConnect, bx1, by, bw, bh);
-    if (f_connect) ui.rounded(bx1, by, bw, bh, kRadiusPill, kAccent);
-    else ui.rounded(bx1, by, bw, bh, kRadiusPill, hov_connect ? kButtonHover : kButton);
-    fit_text_raw(ui, primary, bx1 + bw / 2, vcenter(ui, by, bh, kTypeCard, Weight::Bold), kTypeCard,
-                 scaled(15), bw - scaled(28), f_connect ? kAccentInk : kText, Weight::Bold, Align::Center);
+    if (f_connect) {
+        ui.rounded(bx1, by, bw, bh, kRadiusCard, kAccentCtaHover);
+        ds::focus_ring(ui, bx1, by, bw, bh, kRadiusCard, 1.0f, kFocusRing);
+    } else {
+        ds::glass_surface(ui, bx1, by, bw, bh, kRadiusCard, false, hov_connect);
+    }
+    fit_text_raw(ui, primary, bx1 + bw / 2, vcenter(ui, by, bh, kTypeTitle, Weight::Bold), kTypeTitle,
+                 18, bw - 28, kAccentCtaInk, Weight::Bold, Align::Center);
 
     const bool f_cont = focus == 1;
     const bool hov_cont = ui.hover(hit::kPreflightContinue, bx2, by, bw, bh);
-    if (f_cont) ui.rounded(bx2, by, bw, bh, kRadiusPill, kText);
-    else ui.rounded(bx2, by, bw, bh, kRadiusPill, hov_cont ? kButtonHover : kButton);
-    fit_text_raw(ui, secondary, bx2 + bw / 2, vcenter(ui, by, bh, kTypeCard, Weight::Bold), kTypeCard,
-                 scaled(15), bw - scaled(28), f_cont ? Color{17, 18, 19} : kText, Weight::Bold,
-                 Align::Center);
+    ds::glass_surface(ui, bx2, by, bw, bh, kRadiusCard, f_cont, hov_cont);
+    fit_text_raw(ui, secondary, bx2 + bw / 2, vcenter(ui, by, bh, kTypeTitle, Weight::Bold), kTypeTitle,
+                 18, bw - 28, kText, Weight::Bold, Align::Center);
 
     const char *ok = hint_pad ? "A" : "OK";
     const char *back = hint_pad ? "B" : "BACK";
@@ -128,13 +130,14 @@ void controller_disconnected_overlay(Ui &ui, bool hint_pad) {
     draw_text_lines(ui, body_lines, W / 2, body_y, kTypeBody, title_gap, muted_color(ui), Weight::Regular,
                     Align::Center);
 
-    const int bw = std::max(kDialogButtonW, scaled_even(270));
+    const int bw = std::max(kDialogButtonW, 270);
     const int bx = W / 2 - bw / 2;
     const int by = y + h - bottom_pad - bh;
     const bool hov = ui.hover(hit::kStreamPadLostContinue, bx, by, bw, bh);
-    ui.rounded(bx, by, bw, bh, kRadiusPill, hov ? kAccent : kAccent);
-    fit_text_raw(ui, action, bx + bw / 2, vcenter(ui, by, bh, kTypeCard, Weight::Bold), kTypeCard,
-                 scaled(15), bw - scaled(28), kAccentInk, Weight::Bold, Align::Center);
+    ui.rounded(bx, by, bw, bh, kRadiusCard, hov ? kAccentCtaHover : kAccentCta);
+    ds::focus_ring(ui, bx, by, bw, bh, kRadiusCard, 1.0f, kFocusRing);
+    fit_text_raw(ui, action, bx + bw / 2, vcenter(ui, by, bh, kTypeTitle, Weight::Bold), kTypeTitle,
+                 18, bw - 28, kAccentCtaInk, Weight::Bold, Align::Center);
 
     const char *ok = hint_pad ? "A" : "OK";
     const char *back = hint_pad ? "B" : "BACK";
@@ -153,80 +156,73 @@ void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_o
     ui.fill(0, 0, W, H, alpha(kStage, 100));
     ui.gradient(0, 0, W, H, alpha(kStage, 196), alpha(kStage, 0), true);
 
-    const int px = kGuideX, py = kGuideY, pw = kGuideW, ph = kGuideH;
+    const int px = kGuideX, py = kGuideY, pw = kGuideW, ph = H;
     const int pad = kGuidePad;
-    ds::sheet_panel(ui, px, py, pw, ph, kRadiusSheet, kOverlay, 160);
+    const int card_w = pw - 2 * pad;  // 447px
+    ui.fill(px, py, pw, ph, kOverlay);
+    ui.fill(px + pw - 1, py, 1, ph, border_color(ui));
 
-    // Header brand row.
-    const int mark_sz = scaled(30);
-    const int mark_x = px + pad + scaled(4), mark_y = py + pad + scaled(2);
-    brand_mark(ui, mark_x, mark_y, mark_sz);
-    ui.text(T("Guide"), mark_x + mark_sz + scaled(10), vcenter(ui, mark_y, mark_sz, scaled(22), Weight::Bold),
-            scaled(22), kText, Weight::Bold);
+    // Unified top icon-rail tab bar (y=16, 65x65 radius=12 + Close 63x63).
+    const int card_x = px + pad;
+    const bool tab_bar_focused = social && social->tab_bar_focused;
+    draw_guide_tabs(ui, card_x, py + kGuideRailY, card_w, active_tab, tab_bar_focused, "Session",
+                    hit::kStreamTabBase, true, 0, 0);
 
-    // Running game card at top.
-    const int card_x = px + pad, card_w = pw - 2 * pad;
-    const int card_y = py + scaled(64);
+    // Running game card (447x132, radius=12, rgba(255,255,255,0.03)).
+    const int card_y = py + kGuideCardY;
+    const int card_h = kGuideCardH;
     const bool has_ach = game_achievement != nullptr && game_achievement->total > 0;
-    const int card_h = has_ach ? scaled(136) : scaled(98);
-    ui.rounded(card_x - 1, card_y - 1, card_w + 2, card_h + 2, kRadiusTile + 1, border_color(ui));
-    ui.rounded(card_x, card_y, card_w, card_h, kRadiusTile, kOverlayBar);
+    ui.rounded(card_x, card_y, card_w, card_h, kRadiusWide, Color{255, 255, 255, 8});
+    ui.rounded_outline(card_x, card_y, card_w, card_h, kRadiusWide, 1, kOverlayBorder);
 
-    const int cx0 = card_x + scaled(14), cy0 = card_y + scaled(12);
+    const int cx0 = card_x + 16, cy0 = card_y + 16;
     const std::string mode_label = T(cloud ? "Cloud gaming" : "Remote play");
-    int bx = cx0 + ds::pill_badge(ui, mode_label, cx0, cy0, scaled(24), alpha(kSurfaceHigh, 235), kTextSoft,
-                                  kTypeBadge, scaled(10), Weight::Bold);
+    int bx = cx0 + ds::pill_badge(ui, mode_label, cx0, cy0, 26, alpha(kSurfaceHigh, 235), kTextSoft,
+                                  kTypeBadge, 10, Weight::Bold);
     const std::string rem_label = cloud ? format_remaining_ui(remaining_playtime_seconds) : std::string();
     if (!rem_label.empty()) {
-        bx += scaled(8);
-        ds::pill_badge(ui, rem_label, bx, cy0, scaled(24), alpha(kWarning, 44), kWarning, kTypeBadge,
-                       scaled(10), Weight::Bold);
+        bx += 8;
+        ds::pill_badge(ui, rem_label, bx, cy0, 26, alpha(kWarning, 44), kWarning, kTypeBadge,
+                       10, Weight::Bold);
     }
-    // Live green indicator dot + title.
-    const int title_y = card_y + scaled(44);
-    status_dot(ui, kOnline, cx0 + scaled(5), title_y + ui.line_height(scaled(22), Weight::Bold) / 2, scaled(5));
-    fit_text_raw(ui, title.empty() ? std::string(T("Session")) : title, cx0 + scaled(18), title_y, scaled(22),
-                 scaled(15), card_w - scaled(44), kText, Weight::Bold);
+    const int title_y = card_y + 52;
+    status_dot(ui, kOnline, cx0 + 5, title_y + ui.line_height(kTypeTitle, Weight::Bold) / 2, 5);
+    fit_text_raw(ui, title.empty() ? std::string(T("Session")) : title, cx0 + 18, title_y, kTypeTitle,
+                 18, card_w - 50, kText, Weight::Bold);
 
     if (has_ach) {
         const int pct = std::clamp(game_achievement->progress_pct, 0, 100);
         char ach_buf[64];
-        snprintf(ach_buf, sizeof ach_buf, "%d / %d  (%d%%)", game_achievement->unlocked,
+        snprintf(ach_buf, sizeof ach_buf, "%d / %d (%d%%)", game_achievement->unlocked,
                  game_achievement->total, pct);
-        const int ach_y = card_y + scaled(82);
-        ui.text(T("Achievements"), cx0, ach_y, scaled(14), muted_color(ui), Weight::Regular);
-        ui.text_raw(ach_buf, card_x + card_w - scaled(14), ach_y, scaled(14), kAccent, Weight::Bold,
+        const int ach_y = card_y + 88;
+        ui.text(T("Achievements"), cx0, ach_y, kTypeBadge, muted_color(ui), Weight::Regular);
+        ui.text_raw(ach_buf, card_x + card_w - 16, ach_y, kTypeBadge, kBrandLime, Weight::Bold,
                     Align::Right);
-        const int tr_y = card_y + card_h - scaled(18);
-        const int tr_w = card_w - scaled(28);
-        const int tr_h = scaled(5);
+        const int tr_y = card_y + card_h - 16;
+        const int tr_w = card_w - 32;
+        const int tr_h = 5;
         ui.rounded(cx0, tr_y, tr_w, tr_h, tr_h / 2, Color{255, 255, 255, 24});
         if (pct > 0)
-            ui.rounded(cx0, tr_y, std::max(tr_h, tr_w * pct / 100), tr_h, tr_h / 2, kAccent);
+            ui.rounded(cx0, tr_y, std::max(tr_h, tr_w * pct / 100), tr_h, tr_h / 2, kBrandLime);
     }
 
-    // Unified 3-tab switcher (Session, Achievements, Friends).
-    const int tab_y = card_y + card_h + scaled(14);
-    const bool tab_bar_focused = social && social->tab_bar_focused;
-    draw_guide_tabs(ui, card_x, tab_y, card_w, active_tab, tab_bar_focused, "Session", hit::kStreamTabBase);
-
-    const int content_y = tab_y + scaled(58);
+    const int content_y = kGuideCardY + kGuideCardH + 24;  // 261
     if (active_tab == guide_tab::kAchievements && social) {
         draw_achievements_list(ui, *social, card_x, content_y, card_w, (py + ph - pad) - content_y);
     } else if (active_tab == guide_tab::kFriends && social) {
         draw_friends_list(ui, *social, card_x, content_y, card_w, (py + ph - pad) - content_y);
     } else {
-        // Reordered action list: Resume, prominent End session near the top, then toggles and system actions.
         static const char *const items[] = {"Resume", "End session", "Browse while playing", "Performance HUD",
                                             "Session logs", "Local co-op", "Restart Xbox", "Quit app"};
         static const Icon icons[] = {Icon::Play, Icon::Power, Icon::PictureInPicture, Icon::Gauge, Icon::Info,
                                      Icon::Controller, Icon::Reset, Icon::Exit};
         const int count = cloud ? 7 : 8;
         auto item_at = [cloud](int i) { return cloud && i >= 6 ? i + 1 : i; };
-        const int ix = px + pad, iw = pw - 2 * pad;
-        const int ih = scaled(58), igap = scaled(6);
+        const int ix = card_x, iw = card_w;
+        const int ih = kGuideRowH;
+        const int igap = count <= 7 ? kGuideRowGap : 12;
         const int iy0 = content_y;
-        const int item_fs = scaled(20);
         for (int i = 0; i < count; i++) {
             const int k = item_at(i);
             const int iy = iy0 + i * (ih + igap);
@@ -234,31 +230,30 @@ void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_o
             const bool hov = ui.hover(hit::kStreamItemBase + i, ix, iy, iw, ih);
             const bool danger = k == 1 || k == 6 || k == 7;
             const bool toggle_row = k == 3 || k == 4 || k == 5;
-            if (f || hov) ui.rounded(ix, iy, iw, ih, kRadiusMd, f ? kPill : kPillHover);
-            const int icon = scaled(22), icon_x = ix + scaled(28), text_x = ix + scaled(58);
-            ui.icon(icons[k], icon_x, iy + ih / 2, icon,
+            ds::action_row(ui, ix, iy, iw, ih, kRadiusCard, f, hov);
+            const int icon_x = ix + 16 + 14, text_x = ix + 16 + 44;
+            ui.icon(icons[k], icon_x, iy + ih / 2, 24,
                     danger ? kDangerText : (f || hov ? kText : kTextSoft));
-            fit_text(ui, T(items[k]), text_x, vcenter(ui, iy, ih, item_fs, f ? Weight::Bold : Weight::Regular),
-                     item_fs, scaled(15), iw - scaled(58) - (toggle_row ? scaled(128) : scaled(20)),
+            fit_text(ui, T(items[k]), text_x, vcenter(ui, iy, ih, kTypeTitle, f ? Weight::Bold : Weight::Regular),
+                     kTypeTitle, 18, iw - 60 - (toggle_row ? 116 : 16),
                      danger ? kDangerText : (f || hov ? kText : kTextSoft), f ? Weight::Bold : Weight::Regular);
             if (toggle_row) {
                 const bool on = k == 3 ? hud_on : k == 4 ? logs_on : local_coop_on;
-                const int sw = scaled(48), sh = scaled(28);
-                const int toggle_x = ix + iw - scaled(20) - sw;
+                const int sw = kSettingsToggleW, sh = kSettingsToggleH;
+                const int toggle_x = ix + iw - 16 - sw;
                 draw_toggle(ui, toggle_x, iy + (ih - sh) / 2, on);
                 const char *st = T(on ? "On" : "Off");
-                const int st_fs = scaled(16);
-                const int sw_w = ui.measure(st, st_fs, Weight::Regular);
-                ui.text(st, toggle_x - scaled(10) - sw_w, vcenter(ui, iy, ih, st_fs, Weight::Regular), st_fs,
-                        on ? kTextSoft : muted_color(ui), Weight::Regular);
+                const int sw_w = ui.measure(st, kTypeCaption, Weight::Regular);
+                ui.text(st, toggle_x - 10 - sw_w, vcenter(ui, iy, ih, kTypeCaption, Weight::Regular),
+                        kTypeCaption, on ? kTextSoft : muted_color(ui), Weight::Regular);
             }
         }
 
         if (!modal) {
             const char *note = local_coop_pending ? T("Restart the session to apply Local co-op.")
                                                   : T("Local co-op applies on the next session.");
-            const int note_y = iy0 + count * (ih + igap) + scaled(6);
-            fit_text(ui, note, px + pad, note_y, scaled(15), scaled(12), iw,
+            const int note_y = iy0 + count * (ih + igap) + 12;
+            fit_text(ui, note, card_x, note_y, kTypeCaption, 14, iw,
                      local_coop_pending ? kWarning : muted_color(ui), Weight::Regular);
         }
     }

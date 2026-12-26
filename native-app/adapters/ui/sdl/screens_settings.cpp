@@ -23,12 +23,12 @@ const char *setting_group_label(int group) {
 
 
 void draw_toggle(Ui &ui, int x, int y, bool on) {
-    const int sw = scaled(48), sh = scaled(28);
-    ui.rounded(x, y, sw, sh, sh / 2, on ? kAccent : kButton);
-    const int knob = scaled(22);
-    const int margin = (sh - knob) / 2;
+    const int sw = kSettingsToggleW, sh = kSettingsToggleH;
+    ui.rounded(x, y, sw, sh, sh / 2, on ? kBrandLime : kGlassButton);
+    const int knob = sh - 6;
+    const int margin = 3;
     const int kx = on ? x + sw - knob - margin : x + margin;
-    ui.rounded(kx, y + margin, knob, knob, knob / 2, kText);
+    ui.rounded(kx, y + margin, knob, knob, knob / 2, on ? Color{0, 0, 0} : kText);
 }
 
 struct SettingRowLayout {
@@ -85,10 +85,15 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
         const bool selected = v.category == g;
         const bool focused = v.category_focus && selected;
         const bool hov = interactive && ui.hover(hit::kSettingCategoryBase + g, rx, ry, rw, cat_row_h);
-        if (focused) ui.rounded(rx, ry, rw, cat_row_h, kRadiusSm + 2, kText);
-        else if (selected) ui.rounded(rx, ry, rw, cat_row_h, kRadiusSm + 2, kPill);
-        else if (hov) ui.rounded(rx, ry, rw, cat_row_h, kRadiusSm + 2, kPillHover);
-        const Color tc = focused ? Color{17, 18, 19} : (selected || hov ? kText : kTextSoft);
+        if (focused) {
+            ui.rounded(rx, ry, rw, cat_row_h, kRadiusCard, kGlassButtonFocus);
+            ds::focus_ring(ui, rx, ry, rw, cat_row_h, kRadiusCard, 1.0f, kFocusRing);
+        } else if (selected) {
+            ui.rounded(rx, ry, rw, cat_row_h, kRadiusCard, Color{255, 255, 255, 24});
+        } else if (hov) {
+            ui.rounded(rx, ry, rw, cat_row_h, kRadiusCard, kGlassButtonHover);
+        }
+        const Color tc = (focused || selected || hov) ? kText : kTextSoft;
         const Weight cat_weight = selected ? Weight::Bold : Weight::Regular;
         const auto cat_lines =
             wrap_lines(ui, setting_group_label(g), kTypeCard, rw - 2 * cat_text_pad, cat_weight);
@@ -158,8 +163,10 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
         const SettingRow &row = rows[static_cast<size_t>(item.index)];
         const bool focused = !v.category_focus && v.focus == item.index;
         const bool hov = interactive && ui.hover(hit::kSettingRowBase + item.index, list_x, item.y, list_w, item.h);
-        if (focused || hov)
-            ui.rounded(list_x, item.y, list_w, item.h, kRadiusSm, focused ? kRowHighlight : kPillHover);
+        if (focused || hov) {
+            ui.rounded(list_x, item.y, list_w, item.h, kRadiusCard, focused ? kGlassButtonFocus : kGlassButtonHover);
+            if (focused) ds::focus_ring(ui, list_x, item.y, list_w, item.h, kRadiusCard, 1.0f, kFocusRing);
+        }
         const bool danger = row.label == "Sign out";
         const Weight label_weight = focused ? Weight::Bold : Weight::Regular;
         const Color label_color = focused || hov ? (danger ? kDangerText : kText) : kTextSoft;

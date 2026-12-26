@@ -29,7 +29,7 @@ enum class Icon {
     Home, Cloud, Console, XboxSeriesX, XboxSeriesS, XboxOne, Search, Settings, Play, Controller, Audio,
     Display, Signal, Gauge, Layout, Target, Reset, SignOut, Warning, Info, Pause, PictureInPicture, Check,
     Power, Exit, ChevronRight, ChevronLeft, User, Globe,
-    Brand, ChevronUp, ChevronDown, Keyboard, Bluetooth, Library, Clock, Close
+    Brand, ChevronUp, ChevronDown, Keyboard, Bluetooth, Library, Clock, Close, Trophy, Users
 };
 
 struct DecodedImage {
@@ -80,6 +80,8 @@ public:
     void clear(Color c);
     void fill(int x, int y, int w, int h, Color c);
     void rounded(int x, int y, int w, int h, int radius, Color c);
+    // Anti-aliased hollow rounded border (used for glass borders and exact-radius XDS focus rings).
+    void rounded_outline(int x, int y, int w, int h, int radius, int thickness, Color c);
     // Anti-aliased gamepad face-button glyph centred at (cx, cy), fitting a size x size box.
     void glyph(Glyph g, int cx, int cy, int size, Color c);
     // Cached vector icon centred at (cx, cy), fitting a size x size box.
@@ -162,6 +164,10 @@ private:
         SDL_Texture *tex[4] = {nullptr, nullptr, nullptr, nullptr};
         std::list<int>::iterator lru;
     };
+    struct CornerRingEntry {
+        SDL_Texture *tex[4] = {nullptr, nullptr, nullptr, nullptr};
+        std::list<uint64_t>::iterator lru;
+    };
     struct GradKey {
         uint32_t a = 0, b = 0;
         bool horizontal = false;
@@ -185,6 +191,7 @@ private:
     void fill_px(int px, int py, int pw, int ph, Color c);
     MaskEntry *rounded_mask_entry(int pw, int ph, int pr, double radius_px);
     CornerEntry *corner_entry(double radius_px, int extent);
+    CornerRingEntry *corner_ring_entry(double radius_px, int extent, double thickness_px);
     SDL_Texture *corner_mask(int which);
     SDL_Texture *icon_texture(Icon ic);
     SDL_Texture *glow_texture();
@@ -196,6 +203,8 @@ private:
     BoundedLru<uint64_t> mask_lru_{kRoundedMaskMax, kRoundedMaskMaxBytes};
     std::unordered_map<int, CornerEntry> corners_;
     std::list<int> corner_lru_;
+    std::unordered_map<uint64_t, CornerRingEntry> corner_rings_;
+    std::list<uint64_t> corner_ring_lru_;
     std::unordered_map<int, SDL_Texture *> glyphs_;
     std::unordered_map<int, SDL_Texture *> icons_;
     std::unordered_map<GradKey, SDL_Texture *, GradHash> gradients_;

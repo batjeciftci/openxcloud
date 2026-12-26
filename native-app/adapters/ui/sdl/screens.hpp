@@ -37,8 +37,8 @@ void preview_watermark(ui::Ui &ui);
 // glyphs and L1/R1 labels; layout_swaps mirrors the controller_layout remap bits.
 void set_controller_hints(bool playstation, int layout_swaps);
 
-constexpr int kJumpPerPage = ui::tok::kHomeColumns;          // five full cards per page
-constexpr int kLowerPerPage = ui::tok::kHomeColumns - 1;     // one double-width card plus three singles
+constexpr int kJumpPerPage = ui::tok::kHomeColumns;          // six square 280x280 cards per page
+constexpr int kLowerPerPage = 3;                             // wide 724x407 16:9 shelf (3 cards across)
 constexpr int kConsolesPerPage = ui::tok::kConsolesColumns;  // 3-column Remote Play grid
 constexpr int kLibraryColumns = ui::tok::kLibraryColumns;    // shared grid; continuous vertical scroll
 constexpr int kSettingCategories = 4;
@@ -143,11 +143,12 @@ struct SocialListView {
 namespace shell_focus {
 constexpr int kGuide = 0;
 constexpr int kHome = 1;
-constexpr int kConsoles = 2;
-constexpr int kLibrary = 3;
-constexpr int kControllers = 4;
-constexpr int kProfile = 5;
-constexpr int kCount = 6;
+constexpr int kLibrary = 2;
+constexpr int kSearch = 3;
+constexpr int kConsoles = 4;
+constexpr int kControllers = 5;
+constexpr int kProfile = 6;
+constexpr int kCount = 7;
 }  // namespace shell_focus
 
 namespace guide_focus {
@@ -158,10 +159,11 @@ constexpr int kLibrary = 3;
 constexpr int kConsoles = 4;
 constexpr int kRecent = 5;
 constexpr int kSearch = 6;
-constexpr int kBottomConsoles = 7;
-constexpr int kControllers = 8;
-constexpr int kSettings = 9;
-constexpr int kCount = 10;
+constexpr int kControllers = 7;
+constexpr int kSettings = 8;
+constexpr int kSignOut = 9;
+constexpr int kQuit = 10;
+constexpr int kCount = 11;
 }  // namespace guide_focus
 
 namespace profile_focus {
@@ -362,6 +364,7 @@ constexpr int kHeaderConsoles = 322;
 constexpr int kHeaderLibrary = 323;
 constexpr int kHeaderControllers = 324;
 constexpr int kHeaderProfile = 325;
+constexpr int kHeaderSearch = 326;
 constexpr int kProfileRowBase = 330;      // + profile row (330..334)
 constexpr int kGuideProfile = 340;
 constexpr int kGuidePlay = 341;
@@ -370,6 +373,9 @@ constexpr int kGuideConsolesBottom = 360;
 constexpr int kGuideControllers = 361;
 constexpr int kGuideSettings = 362;
 constexpr int kGuideClose = 363;
+constexpr int kGuideSignOut = 364;
+constexpr int kGuideQuit = 365;
+constexpr int kGuideTabProfile = 366;
 constexpr int kSearchField = 370;
 constexpr int kSearchClear = 371;
 // Overlay-only targets stay outside row, header and Guide ranges.
@@ -412,6 +418,8 @@ static_assert(kDialogConfirm < kTitleBase && kDialogCancel < kTitleBase,
               "dialog targets must stay outside the title/console ranges");
 static_assert(kSettingClose >= kSettingRowBase + 32,
               "settings close must stay outside the dispatched setting row range");
+static_assert(kHeaderSearch < kProfileRowBase, "header search must not alias profile rows");
+static_assert(kGuideTabProfile < kSearchField, "guide utility/tab hits must not alias search field");
 static_assert(kGuideClose < kGuideRowBase || kGuideClose >= kGuideRowBase + 5,
               "guide close must not alias a Guide row hit");
 static_assert(kSettingClose < kSettingCategoryBase ||

@@ -1,7 +1,11 @@
-// screens_home
-#include "adapters/ui/sdl/screens_internal.hpp"
+// 1:1 Xbox TV (XDS) OLED Home screen: full-bleed hero backdrop fading into #000000, upper-left
+// hero headline, 6-column 280x280 "Jump back in" square grid (x=80..1840), and wide 724x407
+// 16:9 landscape lower shelf with smooth vertical focus reveal.
 #include "adapters/ui/sdl/design_system.hpp"
+#include "adapters/ui/sdl/screens_internal.hpp"
+
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <vector>
 
@@ -10,16 +14,12 @@ namespace xs::screens {
 using namespace ui;
 using namespace ui::tok;
 
-// ---------------------------------------------------------------------------------------------
-// Home: full-bleed hero, "Jump back in" portrait cards, lower landscape tiles
-// ---------------------------------------------------------------------------------------------
 int hero_index(const Home &h) {
     const int n = static_cast<int>(h.titles.size());
     if (n > 0) {
         if (h.focus >= 1 && h.focus <= n) return h.focus - 1;
         if (h.focus == -4 && h.consoles.empty() && !h.featured.empty()) return -1;
-        int idx = std::clamp(h.saved_jump_focus - 1, 0, n - 1);
-        return idx;
+        return std::clamp(h.saved_jump_focus - 1, 0, n - 1);
     }
     return -1;
 }
@@ -28,125 +28,142 @@ const TitleTile *hero_tile(const Home &h) {
     if (h.focus == -4 && h.consoles.empty() && !h.featured.empty())
         return &h.featured[static_cast<size_t>(std::clamp(h.lower_focus, 0,
                                                            static_cast<int>(h.featured.size()) - 1))];
-    int idx = hero_index(h);
+    const int idx = hero_index(h);
     if (idx >= 0 && idx < static_cast<int>(h.titles.size())) return &h.titles[static_cast<size_t>(idx)];
     return nullptr;
 }
 
-void home_status_icon(Ui &ui, int right_x, int bottom_y, bool cloud_playable) {
-    const int s = scaled(22);
-    const int x = right_x - s, y = bottom_y - s;
-    ui.rounded(x, y, s, s, s / 2, Color{0, 0, 0, 118});
-    ui.icon(cloud_playable ? Icon::Controller : Icon::Warning, x + s / 2, y + s / 2, scaled(12),
-            Color{255, 255, 255, 228});
-}
-
+// Square 280x280 XDS card (radius 16px, #1E2023 base) with inside-bottom scrim, 26px Bold title,
+// relative last-played subtitle, top-left micro-pill badge, and crisp 3px #FFFFFF outer focus ring.
 void home_jump_card(Ui &ui, const TitleTile &t, int x, int y, int w, int h, bool focused, bool hovered,
                     Color base_bg, MotionState *motion, double time_s) {
+    home_jump_card_meta(ui, t, x, y, w, h, focused, hovered, base_bg, 0, motion, time_s);
+}
+
+void home_jump_card_meta(Ui &ui, const TitleTile &t, int x, int y, int w, int h, bool focused, bool hovered,
+                         Color base_bg, int64_t now_epoch, MotionState *motion, double time_s) {
     const bool fluid = motion && motion->is_fluid(time_s);
     const float fp = focused ? (fluid ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
-    const Color ring = t.badges.cloud_playable ? kAccent : kText;
     const ds::FocusBox fb =
-        ds::focus_frame(ui, x, y, w, h, kHomeCardRadius, fp, ring, fluid, hovered, base_bg);
+        ds::focus_frame(ui, x, y, w, h, kRadiusCard, fp, kFocusRing, fluid, hovered, base_bg);
     const int cx = fb.x, cy = fb.y, cw = fb.w, ch = fb.h, r = fb.radius;
+
+    ui.rounded(cx, cy, cw, ch, r, kCard);
     art_rounded(ui, t.art, cx, cy, cw, ch, r, base_bg, Icon::Cloud, motion, time_s);
-    const int pad = scaled(12);
-    const int badge_h = scaled(24);
-    draw_tile_badge(ui, t.badges, cx + pad, cy + ch - pad - badge_h, badge_h);
-    home_status_icon(ui, cx + cw - pad, cy + ch - pad, t.badges.cloud_playable);
-    if (focused && t.badges.cloud_playable) play_chip(ui, cx + pad, cy + pad, scaled(34));
-}
 
-void console_tile(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool focused, bool hovered,
-                  Color base_bg, MotionState *motion, double time_s) {
-    const bool fluid = motion && motion->is_fluid(time_s);
-    const float fp = focused ? (fluid ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
-    const ds::FocusBox fb =
-        ds::focus_frame(ui, x, y, w, h, kHomeCardRadius, fp, kAccent, fluid, hovered, base_bg);
-    const int cx = fb.x, cy = fb.y, cw = fb.w, ch = fb.h, r = fb.radius;
-    const int art_h = std::max(scaled(40), ch - kLowerFooterH);
-    ui.rounded(cx, cy, cw, ch, r, kSurface);
-    ui.gradient(cx, cy, cw, art_h, Color{48, 52, 59, 255}, Color{27, 29, 34, 255}, false);
-    const int icon_sz = w > kJumpCardW + scaled(40) ? scaled(148) : scaled(88);
-    ui.icon(console_type_icon(c.type), cx + cw / 2, cy + art_h / 2, icon_sz, focused ? kText : kTextSoft);
-    const int footer_y = cy + art_h;
-    ui.fill(cx, footer_y, cw, ch - art_h, kSurfaceRaised);
-    const PowerInfo pi = pretty_power(ui, c.status);
-    status_dot(ui, pi.color, cx + cw - scaled(20), footer_y + scaled(24), scaled(4));
-    fit_optional(ui, c.name, "Xbox console", cx + scaled(16), footer_y + scaled(10), scaled(19), scaled(14),
-                 cw - scaled(48), kText, Weight::Bold);
-    fit_text(ui, console_type_label(c.type), cx + scaled(16), footer_y + scaled(38), scaled(16), scaled(12),
-             cw - scaled(32), muted_color(ui), Weight::Regular);
-    ui.mask_corners(cx, cy, cw, ch, r, base_bg);
-    if (focused) play_chip(ui, cx + scaled(12), cy + scaled(12), scaled(34));
-}
+    // Rich bottom gradient scrim (0 -> 220 alpha) for crisp white text contrast over any art.
+    const int scrim_h = ch * 58 / 100;
+    ui.gradient(cx, cy + ch - scrim_h, cw, scrim_h, Color{0, 0, 0, 0}, Color{0, 0, 0, 224}, false);
 
-void featured_tile(Ui &ui, const TitleTile &t, int x, int y, int w, int h, bool focused, bool hovered,
-                   Color base_bg, MotionState *motion, double time_s) {
-    const bool fluid = motion && motion->is_fluid(time_s);
-    const float fp = focused ? (fluid ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
-    const Color ring = t.badges.cloud_playable ? kAccent : kText;
-    const ds::FocusBox fb =
-        ds::focus_frame(ui, x, y, w, h, kHomeCardRadius, fp, ring, fluid, hovered, base_bg);
-    const int cx = fb.x, cy = fb.y, cw = fb.w, ch = fb.h, r = fb.radius;
-    const int art_h = std::max(scaled(40), ch - kLowerFooterH);
-    ui.rounded(cx, cy, cw, ch, r, kSurface);
-    if (t.hero_art) {
-        const float ha =
-            fluid ? motion->art_fades.sample(reinterpret_cast<uintptr_t>(t.hero_art), time_s, motion->tier)
-                  : 1.0f;
-        const uint8_t alpha_u8 = static_cast<uint8_t>(std::lround(motion::clamp01(ha) * 255.0f));
-        if (alpha_u8 < 255) ds::shimmer_tile(ui, cx, cy, cw, art_h, 0, time_s, fluid, base_bg);
-        ui.image_cover_alpha(t.hero_art, cx, cy, cw, art_h, alpha_u8);
-    } else {
-        ds::shimmer_tile(ui, cx, cy, cw, art_h, 0, time_s, fluid, base_bg);
-        if (t.art) {
-            const int th = std::max(scaled(40), art_h - scaled(28));
-            const int tw = std::min(th * 2 / 3, cw - scaled(40));
-            const int ax = cx + (cw - tw) / 2, ay = cy + (art_h - th) / 2;
-            const int fp_pad = scaled(6);
-            ui.rounded(ax - fp_pad, ay - fp_pad, tw + 2 * fp_pad, th + 2 * fp_pad, kRadiusSm,
-                       kSurfaceRaised);
-            art_rounded(ui, t.art, ax, ay, tw, th, kRadiusXs, kSurfaceRaised, Icon::Cloud, motion, time_s);
-        } else {
-            ui.icon(Icon::Cloud, cx + cw / 2, cy + art_h / 2, std::min(cw, art_h) * 26 / 100, muted_color(ui));
-        }
+    const int pad = 16;
+    const std::string rel = now_epoch > 0 ? format_relative_played_ui(t.last_played_epoch, now_epoch)
+                                          : std::string();
+    const int sub_h = rel.empty() ? 0 : (ui.line_height(kTypeMeta, Weight::Regular) + 2);
+    const std::string name = t.name.empty() ? std::string(T("Cloud game")) : t.name;
+    const int text_w = cw - 2 * pad;
+    auto lines = wrap_lines(ui, name, kTypeTitle, text_w, Weight::Bold);
+    const int shown_lines = std::min<int>(2, lines ? static_cast<int>(lines->size()) : 1);
+    const int title_lh = ui.line_height(kTypeTitle, Weight::Bold);
+    const int title_block_h = shown_lines * title_lh + std::max(0, shown_lines - 1) * 2;
+    const int bottom_y = cy + ch - pad;
+    const int title_y = bottom_y - sub_h - title_block_h;
+    draw_wrapped(ui, name, cx + pad, title_y, kTypeTitle, text_w, 2, kText, Weight::Bold, Align::Left, 2);
+    if (!rel.empty()) {
+        fit_text_raw(ui, rel, cx + pad, bottom_y - ui.line_height(kTypeMeta, Weight::Regular),
+                     kTypeMeta, 14, text_w, muted_color(ui), Weight::Regular);
     }
-    const int pad = scaled(12);
-    const int badge_h = scaled(24);
-    draw_tile_badge(ui, t.badges, cx + pad, cy + art_h - pad - badge_h, badge_h);
-    home_status_icon(ui, cx + cw - pad, cy + art_h - pad, t.badges.cloud_playable);
-    const int footer_y = cy + art_h;
-    ui.fill(cx, footer_y, cw, ch - art_h, kSurfaceRaised);
-    fit_optional(ui, t.name, "Cloud game", cx + scaled(16),
-                 vcenter(ui, footer_y, ch - art_h, scaled(19), Weight::Bold), scaled(19), scaled(14),
-                 cw - scaled(32), kText, Weight::Bold);
+
+    // Compact entitlement micro-pill in top-left corner when applicable.
+    if (t.badges.game_pass || t.badges.ea_play || t.badges.ubisoft_plus || !t.badges.cloud_playable) {
+        draw_tile_badge(ui, t.badges, cx + pad, cy + pad, 24);
+    }
+
+    // Re-mask rounded corners after scrim, then draw crisp 3px #FFFFFF outer focus outline.
     ui.mask_corners(cx, cy, cw, ch, r, base_bg);
-    if (focused && t.badges.cloud_playable) play_chip(ui, cx + pad, cy + pad, scaled(34));
+    if (focused) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
 }
+
+namespace {
+void wide_console_tile(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool focused, bool hovered,
+                       Color base_bg, MotionState *motion, double time_s) {
+    const bool fluid = motion && motion->is_fluid(time_s);
+    const float fp = focused ? (fluid ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
+    const ds::FocusBox fb =
+        ds::focus_frame(ui, x, y, w, h, kLowerCardRadius, fp, kFocusRing, fluid, hovered, base_bg);
+    const int cx = fb.x, cy = fb.y, cw = fb.w, ch = fb.h, r = fb.radius;
+
+    ui.rounded(cx, cy, cw, ch, r, kCard);
+    ui.gradient(cx, cy, cw, ch, Color{42, 46, 54, 255}, Color{20, 22, 26, 255}, false);
+    ui.icon(console_type_icon(c.type), cx + cw * 62 / 100, cy + ch * 44 / 100, 176,
+            focused ? kText : Color{255, 255, 255, 190});
+    ui.gradient(cx, cy + ch / 3, cw, ch - ch / 3, Color{0, 0, 0, 0}, Color{0, 0, 0, 230}, false);
+
+    const PowerInfo pi = pretty_power(ui, c.status);
+    const int pill_h = 30;
+    const int pill_w = 28 + ui.measure(pi.label, kTypeMeta, Weight::Bold) + 18;
+    ui.rounded(cx + 28, cy + 24, pill_w, pill_h, kRadiusPill, Color{0, 0, 0, 165});
+    status_dot(ui, pi.color, cx + 28 + 16, cy + 24 + pill_h / 2, 5);
+    ui.text(pi.label, cx + 28 + 30, vcenter(ui, cy + 24, pill_h, kTypeMeta, Weight::Bold), kTypeMeta,
+            pi.color, Weight::Bold);
+
+    fit_optional(ui, c.name, "Xbox console", cx + 28, cy + ch - 96, kTypeSection, 22, cw - 56, kText,
+                 Weight::Bold);
+    fit_text(ui, console_type_label(c.type) + std::string("  \xC2\xB7  ") + T("Remote play"), cx + 28,
+             cy + ch - 52, kTypeMeta, 16, cw - 56, muted_color(ui), Weight::Regular);
+    ui.mask_corners(cx, cy, cw, ch, r, base_bg);
+    if (focused) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
+}
+
+void wide_featured_tile(Ui &ui, const TitleTile &t, int x, int y, int w, int h, bool focused, bool hovered,
+                        Color base_bg, MotionState *motion, double time_s) {
+    const bool fluid = motion && motion->is_fluid(time_s);
+    const float fp = focused ? (fluid ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
+    const ds::FocusBox fb =
+        ds::focus_frame(ui, x, y, w, h, kLowerCardRadius, fp, kFocusRing, fluid, hovered, base_bg);
+    const int cx = fb.x, cy = fb.y, cw = fb.w, ch = fb.h, r = fb.radius;
+
+    ui.rounded(cx, cy, cw, ch, r, kCard);
+    SDL_Texture *art = t.hero_art ? t.hero_art : t.art;
+    if (art) {
+        const float ha =
+            fluid ? motion->art_fades.sample(reinterpret_cast<uintptr_t>(art), time_s, motion->tier) : 1.0f;
+        const uint8_t alpha_u8 = static_cast<uint8_t>(std::lround(motion::clamp01(ha) * 255.0f));
+        if (alpha_u8 < 255) ds::shimmer_tile(ui, cx, cy, cw, ch, r, time_s, fluid, base_bg);
+        ui.image_cover_alpha(art, cx, cy, cw, ch, alpha_u8);
+    } else {
+        ds::shimmer_tile(ui, cx, cy, cw, ch, r, time_s, fluid, base_bg);
+        ui.icon(Icon::Cloud, cx + cw / 2, cy + ch / 2, 96, muted_color(ui));
+    }
+    ui.gradient(cx, cy + ch / 3, cw, ch - ch / 3, Color{0, 0, 0, 0}, Color{0, 0, 0, 230}, false);
+    draw_tile_badge(ui, t.badges, cx + 28, cy + 24, 26);
+    fit_optional(ui, t.name, "Cloud game", cx + 28, cy + ch - 96, kTypeSection, 22, cw - 56, kText,
+                 Weight::Bold);
+    const std::string sub = !t.publisher.empty() ? t.publisher : std::string(T("Cloud Gaming"));
+    fit_text_raw(ui, sub, cx + 28, cy + ch - 52, kTypeMeta, 16, cw - 56, muted_color(ui), Weight::Regular);
+    ui.mask_corners(cx, cy, cw, ch, r, base_bg);
+    if (focused) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
+}
+}  // namespace
 
 void empty_panel(Ui &ui, Icon icon, const char *title, const char *line, int x, int y, int w, int h) {
     if (w <= 0 || h <= 0) return;
-    ds::sheet_panel(ui, x, y, w, h, kRadiusPanel, alpha(kSurface, 210), 0);
+    ds::sheet_panel(ui, x, y, w, h, kRadiusCard, kCard, 0);
     const int cy = y + h / 2;
-    ui.icon(icon, x + w / 2, cy - scaled(56), scaled(44), muted_color(ui));
-    fit_text(ui, T(title), x + w / 2, cy - scaled(14), kTypeSection, scaled(20), w - scaled(100), kText,
-             Weight::Bold, Align::Center);
-    draw_wrapped(ui, T(line), x + w / 2, cy + scaled(30), scaled(19), std::min(w - scaled(140), scaled(820)),
-                 scaled(4), muted_color(ui), Weight::Regular, Align::Center, 2);
+    ui.icon(icon, x + w / 2, cy - 52, 44, muted_color(ui));
+    fit_text(ui, T(title), x + w / 2, cy - 10, kTypeSection, 22, w - 80, kText, Weight::Bold, Align::Center);
+    draw_wrapped(ui, T(line), x + w / 2, cy + 34, kTypeMeta, std::min(w - 120, 820), 4, muted_color(ui),
+                 Weight::Regular, Align::Center, 2);
 }
 
 void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
                    MotionState *motion, double t) {
-    (void)draw_hints;  // Reference Home is an uncluttered canvas; overlays keep their own hints.
     const int W = ui.width(), H = ui.height();
     const int M = kHomeMargin;
     const int cw = W - 2 * M;
 
-    // Backdrop: full-bleed 16:9 hero with smooth alpha crossfade (full-opacity prev under fading cur).
+    // Dramatic full-bleed hero backdrop fading cleanly into pure #000000 OLED.
     const TitleTile *hero = hero_tile(h);
     SDL_Texture *bg_art = hero ? hero->hero_art : nullptr;
-    const int hero_fade_y = kJumpHeadingY + scaled(22);
     const float hb = motion::clamp01(h.hero_blend);
     const bool allow_crossfade = motion != nullptr && motion->is_fluid(t);
     const bool crossfading =
@@ -159,13 +176,13 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
         } else {
             ui.image_cover(bg_art, 0, 0, W, H);
         }
-        ui.gradient(0, scaled(140), W, hero_fade_y - scaled(140), alpha(kBase, 0), kBase, false);
-        ui.fill(0, hero_fade_y, W, H - hero_fade_y, kBase);
+        // Left + bottom dramatic scrims melting seamlessly into pure OLED #000000.
+        ui.gradient(0, 0, W * 58 / 100, H, alpha(kStage, 232), alpha(kStage, 0), true);
+        ui.gradient(0, 260, W, 380, alpha(kStage, 0), kStage, false);
+        ui.fill(0, 640, W, H - 640, kStage);
     } else {
-        ui.clear(kBase);
+        ui.clear(kStage);
     }
-
-    draw_header(ui, sh, 1);
 
     const int titles_n = static_cast<int>(h.titles.size());
     const bool has_consoles = !h.consoles.empty();
@@ -176,26 +193,46 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
     const int saved_idx = std::clamp(std::max(1, h.saved_jump_focus) - 1, 0, std::max(0, titles_n - 1));
     const int page = (jump_focus_idx >= 0 ? jump_focus_idx : saved_idx) / kJumpPerPage;
 
+    // Smooth vertical shelf offset when Row 2 is focused so 724x407 cards sit unclipped in view.
+    const bool lower_focused = h.focus == -4 && lower_n > 0;
+    const int row1_shift = lower_focused ? 320 : 0;
+    const int row2_y = lower_focused ? 568 : kLowerTilesY;
+
+    // Upper-left hero focus metadata (x=80, y=160..390) when Row 1 or Header is active.
+    if (!lower_focused && hero) {
+        const std::string hero_name = hero->name.empty() ? std::string(T("Cloud game")) : hero->name;
+        const int hero_after = fit_text_raw(ui, hero_name, M, 174, kTypeHero, 36, std::min(cw, 980),
+                                            kText, Weight::Bold);
+        (void)hero_after;
+        int bx = M;
+        const int badge_y = 250;
+        const int bw = draw_tile_badge(ui, hero->badges, bx, badge_y, 28);
+        if (bw > 0) bx += bw + 14;
+        if (h.now_epoch > 0) {
+            const std::string rel = format_relative_played_ui(hero->last_played_epoch, h.now_epoch);
+            if (!rel.empty()) {
+                ui.text_raw(rel, bx, vcenter(ui, badge_y, 28, kTypeMeta, Weight::Regular), kTypeMeta,
+                            muted_color(ui), Weight::Regular);
+            }
+        }
+        const std::string hint = sh.hint_pad ? (std::string("A: ") + T("Details") + "  \xC2\xB7  X: " + T("Play"))
+                                             : (std::string("OK: ") + T("Details") + "  \xC2\xB7  PLAY: " + T("Play"));
+        ui.text_raw(hint, M, 294, kTypeCaption, muted_color(ui), Weight::Regular);
+    }
+
     if (titles_n == 0 && lower_n == 0) {
+        draw_header(ui, sh, 1);
         empty_panel(ui, Icon::Cloud, "Nothing here yet", "Cloud games and consoles will appear here.", M,
                     kJumpCardsY, cw, kJumpCardH);
         return;
     }
 
-    // Jump back in: square art-only cards in the shared five-column grid with symmetric gutters.
-    const int jhw = ui.text(T("Jump back in"), M, kJumpHeadingY, kTypeHeading, kText, Weight::Bold);
-    if (jump_focus_idx >= 0 && jump_focus_idx < titles_n && h.now_epoch > 0) {
-        const auto &ft = h.titles[static_cast<size_t>(jump_focus_idx)];
-        const std::string rel = format_relative_played_ui(ft.last_played_epoch, h.now_epoch);
-        if (!rel.empty()) {
-            const std::string meta = (ft.name.empty() ? std::string() : ft.name + " \xC2\xB7 ") + rel;
-            const int hy = vcenter(ui, kJumpHeadingY, ui.line_height(kTypeHeading, Weight::Bold),
-                                   kTypeSmall, Weight::Regular);
-            fit_text_raw(ui, meta, M + jhw + scaled(18), hy, kTypeSmall, scaled(13),
-                         std::max(scaled(120), cw - jhw - scaled(24)), muted_color(ui), Weight::Regular);
-        }
+    // Row 1: "Jump back in" (heading x=80, y=432, 6 square 280x280 cards at y=496, gap=16).
+    const int row1_head_y = kJumpHeadingY - row1_shift;
+    const int card_y = kJumpCardsY - row1_shift;
+    if (!lower_focused) {
+        ui.text(T("Jump back in"), M, row1_head_y, kTypeSection, kText, Weight::Bold);
     }
-    const int card_y = kJumpCardsY;
     if (titles_n == 0) {
         empty_panel(ui, Icon::Cloud, "No recently played games", "Play a cloud game and it will appear here.", M,
                     card_y, cw, kJumpCardH);
@@ -212,70 +249,69 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
                 continue;
             }
             const bool hov = ui.hover(hit::kTitleBase + i, x, card_y, kJumpCardW, kJumpCardH);
-            home_jump_card(ui, h.titles[static_cast<size_t>(i)], x, card_y, kJumpCardW, kJumpCardH, false, hov,
-                           kBase, motion, t);
+            home_jump_card_meta(ui, h.titles[static_cast<size_t>(i)], x, card_y, kJumpCardW, kJumpCardH,
+                                false, hov, kStage, h.now_epoch, motion, t);
         }
         if (focus_local >= 0) {
             const int i = start + focus_local;
             const int x = M + focus_local * (kJumpCardW + kJumpGap);
             ui.hover(hit::kTitleBase + i, x, card_y, kJumpCardW, kJumpCardH);
-            home_jump_card(ui, h.titles[static_cast<size_t>(i)], x, card_y, kJumpCardW, kJumpCardH, true, false,
-                           kBase, motion, t);
+            home_jump_card_meta(ui, h.titles[static_cast<size_t>(i)], x, card_y, kJumpCardW, kJumpCardH,
+                                true, false, kStage, h.now_epoch, motion, t);
         }
     }
 
-    if (lower_n <= 0) return;
-
-    // Lower row: one double-width primary card plus up to three single cards in the same grid.
-    ui.text(has_consoles ? T("Your consoles") : T("Play with Game Pass"), M, kLowerHeadingY, kTypeHeading, kText,
-            Weight::Bold);
-    const int tile_y = kLowerTilesY;
-    const int lp = std::max(0, h.lower_focus) / kLowerPerPage;
-    const int lstart = lp * kLowerPerPage;
-    const int lend = std::min(lower_n, lstart + kLowerPerPage);
-    int focus_local = -1;
-    for (int i = lstart; i < lend; i++) {
-        const int local = i - lstart;
-        const int col = local == 0 ? 0 : local + 1;
-        const int w = local == 0 ? (kJumpCardW * 2 + kJumpGap) : kJumpCardW;
-        const int x = M + col * (kJumpCardW + kJumpGap);
-        const bool focused = h.focus == -4 && h.lower_focus == i;
-        if (focused) {
-            focus_local = local;
-            continue;
-        }
-        const bool hov = ui.hover(hit::kConsoleCardBase + i, x, tile_y, w, kLowerTileH);
-        if (has_consoles)
-            console_tile(ui, h.consoles[static_cast<size_t>(i)], x, tile_y, w, kLowerTileH, false, hov, kBase,
-                         motion, t);
-        else
-            featured_tile(ui, h.featured[static_cast<size_t>(i)], x, tile_y, w, kLowerTileH, false, hov, kBase,
-                          motion, t);
-    }
-    if (focus_local >= 0) {
-        const int i = lstart + focus_local;
-        const int col = focus_local == 0 ? 0 : focus_local + 1;
-        const int w = focus_local == 0 ? (kJumpCardW * 2 + kJumpGap) : kJumpCardW;
-        const int x = M + col * (kJumpCardW + kJumpGap);
-        ui.hover(hit::kConsoleCardBase + i, x, tile_y, w, kLowerTileH);
-        if (has_consoles)
-            console_tile(ui, h.consoles[static_cast<size_t>(i)], x, tile_y, w, kLowerTileH, true, false, kBase,
-                         motion, t);
-        else
-            featured_tile(ui, h.featured[static_cast<size_t>(i)], x, tile_y, w, kLowerTileH, true, false, kBase,
-                          motion, t);
+    // Smoothly dim scrolled Row 1 behind the header with zero horizontal seam.
+    if (lower_focused) {
+        ui.gradient(0, 0, W, 500, alpha(kStage, 235), alpha(kStage, 0), false);
     }
 
-    if (draw_hints) {
-        const bool card_focused =
-            !sh.header_focused && ((h.focus >= 1 && h.focus <= titles_n) ||
-                                   (h.focus == -4 && !has_consoles && has_featured));
-        if (card_focused) {
-            const char *ok = sh.hint_pad ? "A" : "OK";
-            const char *quick = sh.hint_pad ? "X" : "PLAY";
-            const Hint hints[] = {{ok, "Details"}, {quick, "Quick play"}};
-            footer_hints(ui, hints, 2, true);
+    // Row 2: Wide 16:9 landscape shelf (724x407, gap=16, x=80, 820, 1560, y=812 at rest).
+    if (lower_n > 0) {
+        const int tile_y = row2_y;
+        if (lower_focused) {
+            ui.text(has_consoles ? T("Your consoles") : T("Play with Game Pass"), M, tile_y - 52,
+                    kTypeSection, kText, Weight::Bold);
         }
+        const int lp = std::max(0, h.lower_focus) / kLowerPerPage;
+        const int lstart = lp * kLowerPerPage;
+        const int lend = std::min(lower_n, lstart + kLowerPerPage);
+        int focus_local = -1;
+        for (int i = lstart; i < lend; i++) {
+            const int local = i - lstart;
+            const int x = M + local * (kLowerCardW + kLowerGap);
+            const bool focused = h.focus == -4 && h.lower_focus == i;
+            if (focused) {
+                focus_local = local;
+                continue;
+            }
+            const bool hov = ui.hover(hit::kConsoleCardBase + i, x, tile_y, kLowerCardW, kLowerCardH);
+            if (has_consoles)
+                wide_console_tile(ui, h.consoles[static_cast<size_t>(i)], x, tile_y, kLowerCardW,
+                                  kLowerCardH, false, hov, kStage, motion, t);
+            else
+                wide_featured_tile(ui, h.featured[static_cast<size_t>(i)], x, tile_y, kLowerCardW,
+                                   kLowerCardH, false, hov, kStage, motion, t);
+        }
+        if (focus_local >= 0) {
+            const int i = lstart + focus_local;
+            const int x = M + focus_local * (kLowerCardW + kLowerGap);
+            ui.hover(hit::kConsoleCardBase + i, x, tile_y, kLowerCardW, kLowerCardH);
+            if (has_consoles)
+                wide_console_tile(ui, h.consoles[static_cast<size_t>(i)], x, tile_y, kLowerCardW,
+                                  kLowerCardH, true, false, kStage, motion, t);
+            else
+                wide_featured_tile(ui, h.featured[static_cast<size_t>(i)], x, tile_y, kLowerCardW,
+                                   kLowerCardH, true, false, kStage, motion, t);
+        }
+    }
+
+    draw_header(ui, sh, 1);
+
+    if (draw_hints && lower_focused) {
+        const char *ok = sh.hint_pad ? "A" : "OK";
+        const Hint hints[] = {{ok, has_consoles ? "Play" : "Details"}, {"UP", "Jump back in"}};
+        footer_hints(ui, hints, 2, true);
     }
 }
 

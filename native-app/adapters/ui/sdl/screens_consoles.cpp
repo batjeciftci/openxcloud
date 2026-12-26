@@ -1,7 +1,10 @@
-// screens_consoles
-#include "adapters/ui/sdl/screens_internal.hpp"
+// 1:1 Xbox TV (XDS) OLED Remote Play (Consoles) screen: 80px margins, 32px Bold heading,
+// 3-column 576x416 (radius 16px, #1E2023) console cards, and clean 3-step onboarding with
+// #008746 h=64 r=16 Refresh CTA and 3px #FFFFFF outer focus ring.
 #include "adapters/ui/sdl/design_system.hpp"
+#include "adapters/ui/sdl/screens_internal.hpp"
 #include "core/application/shell_focus.hpp"
+
 #include <algorithm>
 #include <cstdio>
 #include <string>
@@ -12,56 +15,46 @@ namespace xs::screens {
 using namespace ui;
 using namespace ui::tok;
 
-// ---------------------------------------------------------------------------------------------
-// Consoles: wide Remote Play cards
-// ---------------------------------------------------------------------------------------------
 void console_card(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool focused, bool hovered,
                   Color base_bg, MotionState *motion, double time_s) {
     const bool fluid = motion && motion->is_fluid(time_s);
     const float fp = focused ? (fluid ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
     const ds::FocusBox fb =
-        ds::focus_frame(ui, x, y, w, h, kRadiusPanel, fp, kAccent, fluid, hovered, base_bg, false);
+        ds::focus_frame(ui, x, y, w, h, kRadiusCard, fp, kFocusRing, fluid, hovered, base_bg, false);
     const int cx = fb.x, cy = fb.y, cw = fb.w, ch = fb.h, r = fb.radius;
-    ui.rounded(cx, cy, cw, ch, r, focused ? kPill : kSurface);
-    ui.gradient(cx, cy, cw, ch, Color{255, 255, 255, 10}, alpha(kShade, 0), false);
-    if (!focused) ui.mask_corners(cx, cy, cw, ch, r, base_bg);
 
-    const int art_h = scaled(186);
-    const int pad = scaled(20);
-    const int ax = cx + pad, ay = cy + pad, aw = cw - 2 * pad;
-    ui.rounded(ax, ay, aw, art_h, kRadiusTile, alpha(kBaseDeep, 235));
-    ui.glow(ax + aw / 2, ay + art_h / 2, aw * 30 / 100, art_h * 46 / 100, Color{255, 255, 255, 16});
-    ui.icon(console_type_icon(c.type), ax + aw / 2, ay + art_h / 2, scaled(92), focused ? kText : kTextSoft);
+    ui.rounded(cx, cy, cw, ch, r, kCard);
+    const int art_h = 264;
+    ui.gradient(cx, cy, cw, art_h, Color{42, 46, 54, 255}, Color{20, 22, 26, 255}, false);
+    ui.icon(console_type_icon(c.type), cx + cw / 2, cy + art_h / 2, 120,
+            focused ? kText : Color{255, 255, 255, 200});
 
     const PowerInfo pi = pretty_power(ui, c.status);
-    const int pill_h = scaled(32), pill_pad = scaled(14), pill_dot = scaled(8), pill_gap = scaled(8);
-    const int pill_fs = kTypeCaption;
-    const int pill_w = 2 * pill_pad + pill_dot + pill_gap + ui.measure(pi.label, pill_fs, Weight::Regular);
-    const int pill_x = ax + scaled(14), pill_y = ay + scaled(14);
-    ui.rounded(pill_x, pill_y, pill_w, pill_h, pill_h / 2, alpha(kBase, 210));
-    ui.rounded(pill_x + pill_pad, pill_y + (pill_h - pill_dot) / 2, pill_dot, pill_dot, pill_dot / 2, pi.color);
-    ui.text(pi.label, pill_x + pill_pad + pill_dot + pill_gap, vcenter(ui, pill_y, pill_h, pill_fs, Weight::Regular),
-            pill_fs, pi.color, Weight::Regular);
+    const int pill_h = 32, pill_pad = 14, pill_dot = 8, pill_gap = 8;
+    const int pill_w = 2 * pill_pad + pill_dot + pill_gap + ui.measure(pi.label, kTypeMeta, Weight::Bold);
+    ui.rounded(cx + 20, cy + 20, pill_w, pill_h, kRadiusPill, alpha(kStage, 180));
+    status_dot(ui, pi.color, cx + 20 + pill_pad + pill_dot / 2, cy + 20 + pill_h / 2, pill_dot / 2);
+    ui.text(pi.label, cx + 20 + pill_pad + pill_dot + pill_gap,
+            vcenter(ui, cy + 20, pill_h, kTypeMeta, Weight::Bold), kTypeMeta, pi.color, Weight::Bold);
 
-    const int tx = cx + scaled(24);
-    fit_optional(ui, c.name, "Xbox console", tx, ay + art_h + scaled(16), scaled(28), scaled(19),
-                 cw - scaled(48), kText, Weight::Bold);
-    fit_text(ui, console_type_label(c.type), tx, ay + art_h + scaled(54), scaled(18), scaled(14), cw - scaled(48),
+    const int tx = cx + 24;
+    fit_optional(ui, c.name, "Xbox console", tx, cy + art_h + 18, kTypeSection, 22, cw - 48, kText,
+                 Weight::Bold);
+    fit_text(ui, console_type_label(c.type), tx, cy + art_h + 60, kTypeMeta, 14, cw - 200,
              muted_color(ui), Weight::Regular);
 
-    const int bh = scaled(48), bw = scaled(132), bx = cx + cw - scaled(24) - bw, by = cy + ch - scaled(22) - bh;
-    const int label_fs = scaled(16);
-    fit_text(ui, T("Remote play"), tx, vcenter(ui, by, bh, label_fs), label_fs, scaled(12),
-             std::max(scaled(60), bx - scaled(16) - tx), muted_color(ui), Weight::Regular);
-    ui.rounded(bx, by, bw, bh, bh / 2, focused ? kAccent : kButton);
+    const int bh = 56, bw = 152, bx = cx + cw - 24 - bw, by = cy + ch - 20 - bh;
+    ui.rounded(bx, by, bw, bh, kRadiusCard, focused ? kAccentCtaHover : kAccentCta);
     const char *play = T("Play");
-    const int play_fs = scaled(19);
-    const int plw = ui.measure(play, play_fs, Weight::Bold);
-    const int icon = scaled(14), gap = scaled(6);
+    const int plw = ui.measure(play, kTypeTitle, Weight::Bold);
+    const int icon = 18, gap = 8;
     const int start = bx + (bw - (icon + gap + plw)) / 2;
-    ui.icon(Icon::Play, start + icon / 2, by + bh / 2, icon, focused ? kAccentInk : kText);
-    ui.text(play, start + icon + gap, vcenter(ui, by, bh, play_fs, Weight::Regular), play_fs,
-            focused ? kAccentInk : kText, focused ? Weight::Bold : Weight::Regular);
+    ui.icon(Icon::Play, start + icon / 2, by + bh / 2, icon, kAccentCtaInk);
+    ui.text(play, start + icon + gap, vcenter(ui, by, bh, kTypeTitle, Weight::Bold), kTypeTitle,
+            kAccentCtaInk, Weight::Bold);
+
+    ui.mask_corners(cx, cy, cw, ch, r, base_bg);
+    if (focused) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
 }
 
 void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool draw_hints,
@@ -69,67 +62,65 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
     const int W = ui.width();
     const int M = kMargin, right = W - M, cw = right - M;
     stage_bg(ui);
-    draw_header(ui, sh, 2);
 
-    ui.text(T("Consoles"), M, kPageTitleY, kTypeTitle, kText, Weight::Bold);
-    ui.text(T("Play from your Xbox console on this TV."), M, kPageSubtitleY, scaled(20), muted_color(ui),
+    ui.text(T("Consoles"), M, kPageTitleY, kTypeSection, kText, Weight::Bold);
+    ui.text(T("Play from your Xbox console on this TV."), M, kPageSubtitleY, kTypeMeta, muted_color(ui),
             Weight::Regular);
     {
         char meta[64];
         snprintf(meta, sizeof meta, "%d %s", static_cast<int>(c.consoles.size()), T("Consoles"));
-        ui.text(meta, right,
-                vcenter(ui, kPageTitleY, ui.line_height(kTypeTitle, Weight::Bold), kTypeSmall, Weight::Regular),
-                kTypeSmall, muted_color(ui), Weight::Regular, Align::Right);
+        ui.text(meta, right, vcenter(ui, kPageTitleY, ui.line_height(kTypeSection, Weight::Bold), kTypeMeta),
+                kTypeMeta, muted_color(ui), Weight::Regular, Align::Right);
     }
 
     const int n = static_cast<int>(c.consoles.size());
     if (n == 0) {
-        const int card_h = scaled(470);
+        const int card_h = 520;
         const int card_y = kConsolesTop;
-        const int card_w = std::min(cw, scaled_even(1080));
+        const int card_w = std::min(cw, 1140);
         const int card_x = M + (cw - card_w) / 2;
-        ds::sheet_panel(ui, card_x, card_y, card_w, card_h, kRadiusSheet, kSurface, 120);
-        const int cx = card_x + scaled(44);
-        const int content_w = card_w - scaled(88);
-        int cy = card_y + scaled(34);
-        ui.icon(Icon::Console, cx + scaled(22), cy + scaled(22), scaled(40), kAccent);
-        ui.text(T("Set up Remote Play"), cx + scaled(58), cy + scaled(2), kTypeHeading, kText, Weight::Bold);
-        cy += scaled(68);
+        ds::sheet_panel(ui, card_x, card_y, card_w, card_h, kRadiusCard, kOverlay, 120, kOverlayBorder);
+        const int cx = card_x + 48;
+        const int content_w = card_w - 96;
+        int cy = card_y + 40;
+        ui.icon(Icon::Console, cx + 22, cy + 22, 40, kBrandLime);
+        ui.text(T("Set up Remote Play"), cx + 60, cy + 2, kTypeSection, kText, Weight::Bold);
+        cy += 76;
         const char *steps[3] = {
             "On your Xbox, open Settings > Devices & connections > Remote features.",
             "Turn on Enable remote features and set Power options to Sleep.",
             "Press Refresh below to find your console.",
         };
         for (int i = 0; i < 3; i++) {
-            const int step_h = scaled(66);
-            ui.rounded(cx - 1, cy - 1, content_w + 2, step_h + 2, kRadiusMd + 1, border_color(ui));
-            ui.rounded(cx, cy, content_w, step_h, kRadiusMd, kOverlayBar);
-            const int badge_s = scaled(34);
-            const int bx = cx + scaled(16);
+            const int step_h = 72;
+            ui.rounded(cx, cy, content_w, step_h, kRadiusCard, kCard);
+            ui.rounded_outline(cx, cy, content_w, step_h, kRadiusCard, 1, kOverlayBorder);
+            const int badge_s = 36;
+            const int bx = cx + 18;
             const int by = cy + (step_h - badge_s) / 2;
-            ui.rounded(bx, by, badge_s, badge_s, badge_s / 2, kAccent);
+            ui.rounded(bx, by, badge_s, badge_s, badge_s / 2, kBrandLime);
             ui.text_raw(std::to_string(i + 1), bx + badge_s / 2,
-                        vcenter(ui, by, badge_s, scaled(18), Weight::Bold), scaled(18), kAccentInk,
+                        vcenter(ui, by, badge_s, kTypeMeta, Weight::Bold), kTypeMeta, kAccentInk,
                         Weight::Bold, Align::Center);
-            fit_text(ui, T(steps[i]), bx + badge_s + scaled(16),
-                     vcenter(ui, cy, step_h, kTypeBody, Weight::Regular), kTypeBody, scaled(14),
-                     content_w - badge_s - scaled(48), kTextSoft, Weight::Regular);
-            cy += step_h + scaled(12);
+            fit_text(ui, T(steps[i]), bx + badge_s + 18,
+                     vcenter(ui, cy, step_h, kTypeBody, Weight::Regular), kTypeBody, 16,
+                     content_w - badge_s - 56, kTextSoft, Weight::Regular);
+            cy += step_h + 14;
         }
-        const int bw = scaled(220), bh = scaled(54);
+        const int bw = 280, bh = 64;
         const int rbx = card_x + (card_w - bw) / 2;
-        const int rby = card_y + card_h - scaled(32) - bh;
+        const int rby = card_y + card_h - 36 - bh;
         const bool hov = ui.hover(hit::kConsolesRefresh, rbx, rby, bw, bh);
         const bool focused = !sh.header_focused && c.focus == application::kConsolesFocusRefresh;
-        ui.rounded(rbx, rby, bw, bh, kRadiusPill, focused ? kAccent : (hov ? kButtonHover : kButton));
-        const Color fg = focused ? kAccentInk : kText;
+        ui.rounded(rbx, rby, bw, bh, kRadiusCard, focused || hov ? kAccentCtaHover : kAccentCta);
+        if (focused) ds::focus_ring(ui, rbx, rby, bw, bh, kRadiusCard, 1.0f, kFocusRing);
         const std::string lbl = T("Refresh");
-        const int icon_s = scaled(18), gap = scaled(8);
-        const int lw = ui.measure_raw(lbl, kTypeCard, Weight::Bold);
+        const int icon_s = 22, gap = 10;
+        const int lw = ui.measure_raw(lbl, kTypeTitle, Weight::Bold);
         const int sx = rbx + (bw - (icon_s + gap + lw)) / 2;
-        ui.icon(Icon::Reset, sx + icon_s / 2, rby + bh / 2, icon_s, fg);
-        ui.text_raw(lbl, sx + icon_s + gap, vcenter(ui, rby, bh, kTypeCard, Weight::Bold), kTypeCard, fg,
-                    Weight::Bold);
+        ui.icon(Icon::Reset, sx + icon_s / 2, rby + bh / 2, icon_s, kAccentCtaInk);
+        ui.text_raw(lbl, sx + icon_s + gap, vcenter(ui, rby, bh, kTypeTitle, Weight::Bold), kTypeTitle,
+                    kAccentCtaInk, Weight::Bold);
     } else {
         const int card_w = kConsolesCardW;
         const int card_h = kConsolesCardH;
@@ -149,17 +140,19 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
                 continue;
             }
             const bool hov = ui.hover(hit::kConsoleCardBase + i, x, top, card_w, card_h);
-            console_card(ui, c.consoles[static_cast<size_t>(i)], x, top, card_w, card_h, false, hov, kBase,
+            console_card(ui, c.consoles[static_cast<size_t>(i)], x, top, card_w, card_h, false, hov, kStage,
                          motion, t);
         }
         if (focus_local >= 0) {
             const int i = start + focus_local;
             const int x = M + focus_local * (card_w + kConsolesGap);
             ui.hover(hit::kConsoleCardBase + i, x, top, card_w, card_h);
-            console_card(ui, c.consoles[static_cast<size_t>(i)], x, top, card_w, card_h, true, false, kBase,
+            console_card(ui, c.consoles[static_cast<size_t>(i)], x, top, card_w, card_h, true, false, kStage,
                          motion, t);
         }
     }
+
+    draw_header(ui, sh, 2);
 
     if (draw_hints) {
         Hint hints[5];

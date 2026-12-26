@@ -78,8 +78,9 @@ ports::DiagnosticState App::build_diagnostics_state() {
         switch (cursor) {
             case screens::shell_focus::kGuide: return "nav:guide";
             case screens::shell_focus::kHome: return "nav:home";
-            case screens::shell_focus::kConsoles: return "nav:consoles";
             case screens::shell_focus::kLibrary: return "nav:library";
+            case screens::shell_focus::kSearch: return "nav:search";
+            case screens::shell_focus::kConsoles: return "nav:consoles";
             case screens::shell_focus::kControllers: return "nav:controllers";
             default: return "nav:profile";
         }
@@ -88,8 +89,9 @@ ports::DiagnosticState App::build_diagnostics_state() {
         switch (cursor) {
             case screens::shell_focus::kGuide: return i18n::tr("Guide");
             case screens::shell_focus::kHome: return i18n::tr("Home");
-            case screens::shell_focus::kConsoles: return i18n::tr("Consoles");
             case screens::shell_focus::kLibrary: return i18n::tr("Library");
+            case screens::shell_focus::kSearch: return i18n::tr("Search");
+            case screens::shell_focus::kConsoles: return i18n::tr("Consoles");
             case screens::shell_focus::kControllers: return i18n::tr("Controllers");
             default: return i18n::tr("Profile");
         }
@@ -99,10 +101,12 @@ ports::DiagnosticState App::build_diagnostics_state() {
                    shell_.header_focused && shell_.header_cursor == screens::shell_focus::kGuide);
         add_action("nav:home", i18n::tr("Home"), "nav", screen_ == Screen::Home,
                    shell_.header_focused && shell_.header_cursor == screens::shell_focus::kHome);
-        add_action("nav:consoles", i18n::tr("Consoles"), "nav", screen_ == Screen::Consoles,
-                   shell_.header_focused && shell_.header_cursor == screens::shell_focus::kConsoles);
         add_action("nav:library", i18n::tr("Library"), "nav", screen_ == Screen::Library,
                    shell_.header_focused && shell_.header_cursor == screens::shell_focus::kLibrary);
+        add_action("nav:search", i18n::tr("Search"), "search", false,
+                   shell_.header_focused && shell_.header_cursor == screens::shell_focus::kSearch);
+        add_action("nav:consoles", i18n::tr("Consoles"), "nav", screen_ == Screen::Consoles,
+                   shell_.header_focused && shell_.header_cursor == screens::shell_focus::kConsoles);
         add_action("nav:controllers", i18n::tr("Controllers"), "nav", false,
                    shell_.header_focused && shell_.header_cursor == screens::shell_focus::kControllers);
         add_action("nav:profile", i18n::tr("Profile"), "nav", shell_.overlay == screens::Overlay::Profile,
@@ -163,18 +167,21 @@ ports::DiagnosticState App::build_diagnostics_state() {
                        shell_.overlay_focus == screens::guide_focus::kRecent);
             add_action("guide:search", i18n::tr("Search"), "search", false,
                        shell_.overlay_focus == screens::guide_focus::kSearch);
-            add_action("guide:bottom_consoles", i18n::tr("Consoles"), "nav", false,
-                       shell_.overlay_focus == screens::guide_focus::kBottomConsoles);
             add_action("guide:controllers", i18n::tr("Controllers"), "nav", false,
                        shell_.overlay_focus == screens::guide_focus::kControllers);
             add_action("guide:settings", i18n::tr("Settings"), "nav", false,
                        shell_.overlay_focus == screens::guide_focus::kSettings);
+            add_action("guide:sign_out", i18n::tr("Sign out"), "action", false,
+                       shell_.overlay_focus == screens::guide_focus::kSignOut);
+            add_action("guide:quit", i18n::tr("Quit"), "action", false,
+                       shell_.overlay_focus == screens::guide_focus::kQuit);
             static const char *const ids[screens::guide_focus::kCount] = {
                 "guide:profile", "guide:play", "guide:home", "guide:library", "guide:consoles",
-                "guide:recent", "guide:search", "guide:bottom_consoles", "guide:controllers", "guide:settings"};
+                "guide:recent", "guide:search", "guide:controllers", "guide:settings", "guide:sign_out",
+                "guide:quit"};
             static const char *const labels[screens::guide_focus::kCount] = {
                 "Profile", "Play", "Home", "Library", "My consoles", "Recently played", "Search",
-                "Consoles", "Controllers", "Settings"};
+                "Controllers", "Settings", "Sign out", "Quit"};
             const int f = std::clamp(shell_.overlay_focus, 0, screens::guide_focus::kCount - 1);
             st.focus.kind = "guide";
             st.focus.id = ids[f];

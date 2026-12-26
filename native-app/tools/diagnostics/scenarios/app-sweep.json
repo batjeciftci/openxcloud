@@ -65,7 +65,7 @@
     {"act": "back"},
     {"wait_state": {"modal": "none"}},
 
-    {"act": "pointer_click", "x": 1809, "y": 55},
+    {"act": "pointer_click", "x": 1799, "y": 64},
     {"wait_state": {"screen": "home", "modal": "profile"}},
     {"expect": {"modal": "profile", "focus.kind": "profile", "focus.id": "profile:consoles"}},
     {"checkpoint": "06-profile"},

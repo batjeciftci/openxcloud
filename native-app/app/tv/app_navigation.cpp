@@ -21,6 +21,9 @@ void App::activate_header_locked(int cursor, std::unique_lock<std::mutex> &lock)
         case screens::shell_focus::kLibrary:
             open_library_locked();
             break;
+        case screens::shell_focus::kSearch:
+            open_library_search_locked();
+            break;
         case screens::shell_focus::kControllers:
             shell_.header_focused = false;
             lock.unlock();
@@ -58,7 +61,6 @@ void App::activate_guide_locked(int f, std::unique_lock<std::mutex> &lock) {
             open_library_locked();
             break;
         case screens::guide_focus::kConsoles:
-        case screens::guide_focus::kBottomConsoles:
             shell_.overlay = screens::Overlay::None;
             open_consoles_locked();
             break;
@@ -85,6 +87,16 @@ void App::activate_guide_locked(int f, std::unique_lock<std::mutex> &lock) {
         case screens::guide_focus::kSettings:
             shell_.overlay = screens::Overlay::None;
             open_settings_locked();
+            break;
+        case screens::guide_focus::kSignOut:
+            shell_.confirm = screens::kConfirmSignOut;
+            shell_.confirm_session = false;
+            shell_.dialog_focus = 1;
+            break;
+        case screens::guide_focus::kQuit:
+            shell_.confirm = screens::kConfirmQuit;
+            shell_.confirm_session = session_overlay_ && stream_ != nullptr;
+            shell_.dialog_focus = 1;
             break;
         default:
             break;
