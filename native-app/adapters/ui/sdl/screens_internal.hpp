@@ -67,8 +67,8 @@ std::string badge_label(const Badges &b);
 enum class BadgeStyle { Neutral, GamePass, EaPlay, UbisoftPlus, Cloud, Unavailable };
 BadgeStyle primary_badge_style(const Badges &b);
 int draw_styled_badge(Ui &ui, BadgeStyle style, const std::string &label, int x, int y,
-                      int h = scaled(24), int font_size = kTypeBadge);
-int draw_tile_badge(Ui &ui, const Badges &b, int x, int y, int h = scaled(24));
+                      int h = scaled(24), int font_size = kTypeBadge, bool dark_tag = false);
+int draw_tile_badge(Ui &ui, const Badges &b, int x, int y, int h = scaled(24), bool dark_tag = false);
 std::string format_relative_played_ui(int64_t played_epoch, int64_t now_epoch);
 std::string format_total_playtime_ui(int minutes);
 std::string format_remaining_ui(int seconds);
