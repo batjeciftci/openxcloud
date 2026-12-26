@@ -105,7 +105,7 @@ void App::capture_pending_ui_screenshot(App::Screen screen) {
     }
     std::string note = "SDL UI readback (NDL video plane not included; transparent PiP hole is intentional)";
     const bool shell_screen = screen == Screen::Home || screen == Screen::Library ||
-                              screen == Screen::Consoles;
+                              screen == Screen::Consoles || screen == Screen::GameDetail;
     if (shell_screen || screen == Screen::Settings) {
 #if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
         note += "; preview placeholder text identity unmasked (avatar retained)";

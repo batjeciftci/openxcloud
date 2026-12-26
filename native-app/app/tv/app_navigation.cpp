@@ -747,9 +747,13 @@ void App::detail_key(UiAction k) {
         if (shell_modal_key_locked(k, lock)) return;
     }
     if (k == UiAction::Left || k == UiAction::Up) {
-        detail_.focus = screens::detail_layout::move_focus(detail_.focus, -1);
+        detail_.focus = detail_game_.cloud_playable
+                            ? screens::detail_focus::kPlay
+                            : screens::detail_layout::move_focus(detail_.focus, -1);
     } else if (k == UiAction::Right || k == UiAction::Down) {
-        detail_.focus = screens::detail_layout::move_focus(detail_.focus, 1);
+        detail_.focus = detail_game_.cloud_playable
+                            ? screens::detail_focus::kPlay
+                            : screens::detail_layout::move_focus(detail_.focus, 1);
     } else if (k == UiAction::Back || k == UiAction::Exit) {
         close_game_detail_locked();
     } else if (k == UiAction::Confirm) {

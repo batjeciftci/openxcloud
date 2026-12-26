@@ -1,6 +1,6 @@
-// 1:1 Xbox TV (XDS) OLED Remote Play (Consoles) screen: 80px margins, 32px Bold heading,
-// 3-column 576x416 (radius 16px, #1E2023) console cards, and clean 3-step onboarding with
-// #008746 h=64 r=16 Refresh CTA and 3px #FFFFFF outer focus ring.
+// 1:1 Xbox TV (XDS) OLED Remote Play screen: 80px margins, 48px Bold heading at y=172
+// ("Play your console remotely"), exact 280x391 (radius 12px, #1E2023) portrait console cards
+// at y=292 (gap=16) with 280x280 artwork top, plus "Connect a console" card and 3-step onboarding.
 #include "adapters/ui/sdl/design_system.hpp"
 #include "adapters/ui/sdl/screens_internal.hpp"
 #include "core/application/shell_focus.hpp"
@@ -40,35 +40,21 @@ void console_card(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool
         ds::focus_frame(ui, x, y, w, h, kRadiusWide, fp, kFocusRing, fluid, hovered, base_bg, false);
     const int cx = fb.x, cy = fb.y, cw = fb.w, ch = fb.h, r = fb.radius;
 
-    const int art_h = 228;
+    // Exact play.xbox.com/en-us/remoteplay 280x391 card: 280x280 top artwork panel + clean text below.
+    const int art_h = std::min(cw, ch - 111);
     console_card_backdrop(ui, c, cx, cy, cw, art_h, r, 118,
-                          focused ? kText : Color{255, 255, 255, 220});
+                          focused ? kText : Color{255, 255, 255, 224});
     ui.fill(cx, cy + art_h - r, cw, ch - (art_h - r), kCard);
-    ui.gradient(cx, cy + art_h - 48, cw, 48, Color{30, 32, 35, 0}, kCard, false);
 
-    const PowerInfo pi = pretty_power(ui, c.status);
-    const int pill_h = 28, pill_pad = 12, pill_dot = 8, pill_gap = 7;
-    const int pill_w = 2 * pill_pad + pill_dot + pill_gap + ui.measure(pi.label, kTypeBadge, Weight::Bold);
-    ui.rounded(cx + 16, cy + 16, pill_w, pill_h, kRadiusPill, alpha(kStage, 188));
-    status_dot(ui, pi.color, cx + 16 + pill_pad + pill_dot / 2, cy + 16 + pill_h / 2, pill_dot / 2);
-    ui.text(pi.label, cx + 16 + pill_pad + pill_dot + pill_gap,
-            vcenter(ui, cy + 16, pill_h, kTypeBadge, Weight::Bold), kTypeBadge, pi.color, Weight::Bold);
-
-    const int tx = cx + 20;
-    const int tw = cw - 40;
-    fit_optional(ui, c.name, "Xbox console", tx, cy + art_h + 14, kTypeTitle, 20, tw, kText, Weight::Bold);
-    fit_text(ui, console_type_label(c.type), tx, cy + art_h + 50, kTypeMeta, 14, tw, muted_color(ui),
-             Weight::Regular);
-
-    const int bh = 48, bx = tx, bw = tw, by = cy + ch - 20 - bh;
-    ui.rounded(bx, by, bw, bh, kRadiusIcon, focused ? kAccentCtaHover : kAccentCta);
-    const char *play = T("Play");
-    const int plw = ui.measure(play, kTypeMeta, Weight::Bold);
-    const int icon = 16, gap = 8;
-    const int start = bx + (bw - (icon + gap + plw)) / 2;
-    ui.icon(Icon::Play, start + icon / 2, by + bh / 2, icon, kAccentCtaInk);
-    ui.text(play, start + icon + gap, vcenter(ui, by, bh, kTypeMeta, Weight::Bold), kTypeMeta,
-            kAccentCtaInk, Weight::Bold);
+    const int tx = cx + 31;
+    const int tw = cw - 62;
+    fit_optional(ui, c.name, "Xbox console", tx, cy + art_h + 16, kTypeTitle, 18, tw, kText, Weight::Bold);
+    const char *status_copy = c.status == ConsoleStatus::Online
+                                  ? T("Online")
+                                  : (c.status == ConsoleStatus::Standby ? T("Available: Connected Standby")
+                                                                        : T("Offline"));
+    draw_wrapped(ui, status_copy, tx, cy + art_h + 48, kTypeMeta, tw, 2, muted_color(ui), Weight::Regular,
+                 Align::Left, 2);
 
     ui.mask_corners(cx, cy, cw, ch, r, base_bg);
     if (focused) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
@@ -76,20 +62,13 @@ void console_card(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool
 
 void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool draw_hints,
                        MotionState *motion, double t) {
+    (void)draw_hints;
     const int W = ui.width();
     const int M = kMargin, right = W - M, cw = right - M;
     stage_bg(ui);
 
-    ui.text(T("Remote Play"), M, kPageTitleY, kTypeSection, kText, Weight::Bold);
-    ui.text(T("Play your console remotely"), M, kPageSubtitleY, kTypeMeta, muted_color(ui),
-            Weight::Regular);
-    {
-        char meta[64];
-        snprintf(meta, sizeof meta, "%d %s", static_cast<int>(c.consoles.size()),
-                 T(c.consoles.size() == 1 ? "Console" : "Consoles"));
-        ui.text(meta, right, vcenter(ui, kPageTitleY, ui.line_height(kTypeSection, Weight::Bold), kTypeMeta),
-                kTypeMeta, muted_color(ui), Weight::Regular, Align::Right);
-    }
+    // Exact play.xbox.com/en-us/remoteplay heading: [80, 172], 48px Bold, no extra subtitle or counter.
+    ui.text(T("Play your console remotely"), M, 172, 48, kText, Weight::Bold);
 
     const int n = static_cast<int>(c.consoles.size());
     if (n == 0) {
@@ -168,34 +147,26 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
             console_card(ui, c.consoles[static_cast<size_t>(i)], x, top, card_w, card_h, true, false, kStage,
                          motion, t);
         }
+        // Exact play.xbox.com "Connect a console" card beside the console list (triggers Refresh).
+        const int shown = end - start;
+        if (shown < kConsolesPerPage) {
+            const int ax = M + shown * (card_w + kConsolesGap);
+            const bool hov_add = ui.hover(hit::kConsolesRefresh, ax, top, card_w, card_h);
+            ui.rounded(ax, top, card_w, card_h, kRadiusWide, hov_add ? kSurfaceRaised : kCard);
+            const int art_h = std::min(card_w, card_h - 111);
+            ui.rounded(ax, top, card_w, art_h, kRadiusWide, Color{24, 26, 30, 255});
+            ui.fill(ax, top + art_h - kRadiusWide, card_w, kRadiusWide, Color{24, 26, 30, 255});
+            ui.icon(Icon::Console, ax + card_w / 2, top + art_h / 2, 92, Color{255, 255, 255, 165});
+            fit_text_raw(ui, T("Connect a console"), ax + 31, top + art_h + 16, kTypeTitle, 16,
+                         card_w - 62, kText, Weight::Bold);
+            draw_wrapped(ui, T("Enable remote features on your console to connect"), ax + 31,
+                         top + art_h + 48, kTypeCaption, card_w - 62, 2, muted_color(ui), Weight::Regular,
+                         Align::Left, 2);
+            ui.mask_corners(ax, top, card_w, card_h, kRadiusWide, kStage);
+        }
     }
 
     draw_header(ui, sh, 2);
-
-    if (draw_hints) {
-        Hint hints[5];
-        int hn = 0;
-        const char *ok = sh.hint_pad ? "A" : "OK";
-        const char *back = sh.hint_pad ? "B" : "BACK";
-        const char *tab_key = sh.hint_pad ? "LB / RB" : "CH+ / CH-";
-        if (sh.header_focused) {
-            hints[hn++] = {ok, "Select"};
-            hints[hn++] = {"LEFT / RIGHT", "Switch"};
-            hints[hn++] = {"DOWN", n > 0 ? "Consoles" : "Refresh"};
-            hints[hn++] = {back, "Back"};
-        } else if (n == 0) {
-            hints[hn++] = {ok, "Refresh"};
-            hints[hn++] = {"UP", "Header"};
-            hints[hn++] = {back, "Back"};
-        } else {
-            hints[hn++] = {ok, "Play"};
-            hints[hn++] = {"LEFT / RIGHT", "Console"};
-            hints[hn++] = {"UP", "Header"};
-            hints[hn++] = {tab_key, "Tabs"};
-            hints[hn++] = {back, "Back"};
-        }
-        footer_hints(ui, hints, hn);
-    }
 }
 
 uint64_t consoles_backdrop_key(Ui &ui, const ConsolesState &c, const Shell &sh) {

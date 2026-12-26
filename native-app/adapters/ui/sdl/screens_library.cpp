@@ -113,6 +113,7 @@ void draw_keyboard_panel(Ui &ui, int key_focus, int x, int y, int w, int h) {
 void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_hints,
                       MotionState *motion, double t) {
     const int W = ui.width(), H = ui.height();
+    (void)draw_hints;
     const int M = kMargin;
     const int right = W - M;
     const int cw = right - M;
@@ -262,15 +263,6 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
             const auto &tile = l.titles[static_cast<size_t>(i)];
             home_jump_card_meta(ui, tile, x, y, kLibraryCardW, kLibraryCardH, false, hov, kStage,
                                 show_recency ? l.now_epoch : 0, motion, t);
-            if (show_recency) {
-                const char *bucket = recency_bucket_label(tile.last_played_epoch, l.now_epoch);
-                if (bucket && *bucket) {
-                    const int bh = 24;
-                    const int bw = ui.measure_raw(bucket, kTypeBadge, Weight::Bold) + 18;
-                    ds::pill_badge(ui, bucket, x + kLibraryCardW - 12 - bw, y + 12, bh,
-                                   alpha(kOverlay, 224), kTextSoft, kTypeBadge, 9, Weight::Bold);
-                }
-            }
         }
         if (focus_local >= 0) {
             const int row = focus_local / kLibraryColumns;
@@ -281,15 +273,6 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
             const auto &tile = l.titles[static_cast<size_t>(focus_local)];
             home_jump_card_meta(ui, tile, x, y, kLibraryCardW, kLibraryCardH, true, false, kStage,
                                 show_recency ? l.now_epoch : 0, motion, t);
-            if (show_recency) {
-                const char *bucket = recency_bucket_label(tile.last_played_epoch, l.now_epoch);
-                if (bucket && *bucket) {
-                    const int bh = 24;
-                    const int bw = ui.measure_raw(bucket, kTypeBadge, Weight::Bold) + 18;
-                    ds::pill_badge(ui, bucket, x + kLibraryCardW - 12 - bw, y + 12, bh,
-                                   alpha(kOverlay, 232), kBrandLime, kTypeBadge, 9, Weight::Bold);
-                }
-            }
         }
     }
 
@@ -323,44 +306,6 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
             }
         }
         draw_keyboard_panel(ui, l.key_focus, M, ky, cw, kh);
-    }
-
-    if (draw_hints) {
-        Hint hints[7];
-        int hn = 0;
-        const char *ok = sh.hint_pad ? "A" : "OK";
-        const char *back = sh.hint_pad ? "B" : "BACK";
-        const char *tab_key = sh.hint_pad ? "LB / RB" : "CH+ / CH-";
-        if (sh.header_focused) {
-            hints[hn++] = {ok, "Select"};
-            hints[hn++] = {"LEFT / RIGHT", "Switch"};
-            hints[hn++] = {"DOWN", "Search"};
-            hints[hn++] = {back, "Back"};
-        } else if (l.keyboard_open) {
-            hints[hn++] = {ok, "Type"};
-            hints[hn++] = {"LEFT / RIGHT", "Move"};
-            hints[hn++] = {"UP / DOWN", "Move"};
-            hints[hn++] = {back, "Close"};
-        } else if (l.focus == kLibraryFocusSearch) {
-            hints[hn++] = {ok, "Type"};
-            hints[hn++] = {"DOWN", "Filters"};
-            hints[hn++] = {tab_key, "Tabs"};
-            hints[hn++] = {back, l.query.empty() ? "Back" : "Clear"};
-        } else if (l.focus == kLibraryFocusFilters) {
-            hints[hn++] = {ok, "Confirm"};
-            hints[hn++] = {"LEFT / RIGHT", "Filter"};
-            hints[hn++] = {"DOWN", "Games"};
-            hints[hn++] = {tab_key, "Tabs"};
-            hints[hn++] = {back, "Back"};
-        } else {
-            hints[hn++] = {ok, "Details"};
-            hints[hn++] = {sh.hint_pad ? "X" : "PLAY", "Quick play"};
-            hints[hn++] = {"UP / DOWN", "Scroll"};
-            hints[hn++] = {"LEFT / RIGHT", "Browse"};
-            hints[hn++] = {sh.hint_pad ? "LB / RB" : "PAGE UP / PAGE DOWN", "Page"};
-            hints[hn++] = {back, "Back"};
-        }
-        footer_hints(ui, hints, hn);
     }
 }
 

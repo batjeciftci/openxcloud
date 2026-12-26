@@ -383,12 +383,11 @@ void draw_friends_list(Ui &ui, const SocialListView &social, int x, int y, int w
 void draw_guide_overlay(Ui &ui, const Shell &sh, float progress = 1.0f) {
     const float p = motion::clamp01(progress);
     ds::sheet_scrim(ui, p, 178);
-    const int slide_x = -static_cast<int>(std::lround((1.0f - p) * static_cast<float>(kGuideW)));
-    const int px = kGuideX + slide_x, py = kGuideY, pw = kGuideW, ph = ui.height();
+    const int slide_x = -static_cast<int>(std::lround((1.0f - p) * static_cast<float>(kGuideW + kGuideX)));
+    const int px = kGuideX + slide_x, py = kGuideY, pw = kGuideW, ph = ui.height() - 2 * kGuideY;
     const int pad = kGuidePad;
-    const int inner_w = pw - 2 * pad;  // 447px
-    ui.fill(px, py, pw, ph, kOverlay);
-    ui.fill(px + pw - 1, py, 1, ph, border_color(ui));
+    const int inner_w = pw - 2 * pad;  // 456px
+    ds::sheet_panel(ui, px, py, pw, ph, kGuideRadius, kOverlay, 190, kOverlayBorder);
 
     // Top icon-rail tab bar (y=16, 4x 65x65 radius=12 + Close 63x63).
     draw_guide_tabs(ui, px + pad, py + kGuideRailY, inner_w, sh.guide_tab, sh.social.tab_bar_focused,
@@ -496,7 +495,7 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, float progress = 1.0f) {
         {Icon::SignOut, guide_focus::kSignOut, hit::kGuideSignOut},
         {Icon::Exit, guide_focus::kQuit, hit::kGuideQuit},
     };
-    const int by = std::min(kGuideBottomBarY, ph - pad - kGuideUtilBtn);
+    const int by = std::min(py + ph - pad - kGuideUtilBtn, kGuideBottomBarY);
     const int ubtn = kGuideUtilBtn;
     const int ugap = (inner_w - 4 * ubtn) / 3;
     ui.fill(rx, by - 18, inner_w, 1, kOverlayBorder);
@@ -534,7 +533,7 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progr
     const int ph = std::min(H - py - pad,
                             kProfileHeaderH + visible * row_h + (visible - 1) * row_gap + pad);
     if (interactive) ui.hover(hit::kProfileDismiss, 0, 0, W, H);
-    ds::sheet_panel(ui, px, py, pw, ph, scaled(18), kOverlay, 150);
+    ds::sheet_panel(ui, px, py, pw, ph, kRadiusDialog, kOverlay, 160, kOverlayBorder);
     if (interactive) ui.hover(hit::kProfilePanel, px, py, pw, ph);
 
     // Account header. Reserve space for the online chip and close pill before fitting names.
@@ -630,17 +629,10 @@ void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progres
         footer_hints(ui, hints, 3, false);
         return;
     }
-    const char *ok = sh.hint_pad ? "A" : "OK";
-    const char *back = sh.hint_pad ? "B" : "BACK";
     if (sh.overlay == Overlay::Guide) {
         draw_guide_overlay(ui, sh, overlay_progress);
-        const char *tab_key = sh.hint_pad ? "LB / RB" : "CH+ / CH-";
-        const Hint hints[] = {{tab_key, "Tabs"}, {ok, "Select"}, {back, "Close"}};
-        footer_hints(ui, hints, 3, false);
     } else if (sh.overlay == Overlay::Profile) {
         draw_profile_overlay(ui, sh, true, overlay_progress);
-        const Hint hints[] = {{ok, "Select"}, {back, "Close"}};
-        footer_hints(ui, hints, 2, false);
     }
 }
 
@@ -648,12 +640,16 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
     const int W = ui.width();
     ui.gradient(0, 0, W, kHeaderGradientH, alpha(kStage, 185), alpha(kStage, 0), false);
 
-    // Left (x=80, y=32, 64x64 circle): icon-only brand mark matching Xbox's clean top-left button.
+    // Left (x=80, y=32, h=65): 1:1 Xbox Guide pill (65px circle or 123px pill with online friends count).
     const int hy = kHeaderY;
     const int hbtn = kHeaderBtnSize;
     const int gx = kHeaderGuideX;
-    const int gw = kHeaderGuideW;
-    const int mark = 34;
+    int online_friends = 0;
+    for (const auto &fr : sh.social.friends)
+        if (fr.online) online_friends++;
+    const bool show_friends_count = online_friends > 0;
+    const int gw = show_friends_count ? 123 : kHeaderGuideW;
+    const int mark = kBrandMark;
     const bool f_guide = sh.header_focused && sh.header_cursor == shell_focus::kGuide;
     const bool hov_guide = ui.hover(hit::kHeaderGuide, gx, hy, gw, hbtn);
     if (f_guide) {
@@ -664,7 +660,14 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
     } else if (sh.overlay == Overlay::Guide) {
         ui.rounded(gx, hy, gw, hbtn, kRadiusPill, Color{255, 255, 255, 26});
     }
-    brand_mark(ui, gx + (gw - mark) / 2, hy + (hbtn - mark) / 2, mark);
+    if (show_friends_count) {
+        brand_mark(ui, gx + 17, hy + (hbtn - mark) / 2, mark);
+        ui.icon(Icon::Users, gx + 65 + 13, hy + hbtn / 2, 24, kText);
+        ui.text_raw(std::to_string(online_friends), gx + 99,
+                    vcenter(ui, hy, hbtn, kTypeMeta, Weight::Regular), kTypeMeta, kText, Weight::Regular);
+    } else {
+        brand_mark(ui, gx + (gw - mark) / 2, hy + (hbtn - mark) / 2, mark);
+    }
 
     // Center: 3 circular 64x64 icon buttons (Home x=830, Library x=927, Search x=1025).
     struct NavItem {
@@ -728,21 +731,17 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
     } else if (hov_profile || sh.overlay == Overlay::Profile) {
         ui.rounded(ax, hy, hbtn, hbtn, kRadiusPill, kGlassButtonHover);
     }
-    // 1:1 Xbox header profile avatar: crisp 36x36 circle centered inside the 64x64 header button.
-    const int av_sz = 36;
+    // 1:1 Xbox header profile avatar: 32x32 pre-masked circle at (1783, 49) inside 65x65 button.
+    const int av_sz = 32;
     const int av_x = ax + (hbtn - av_sz) / 2;
     const int av_y = hy + (hbtn - av_sz) / 2;
     if (sh.avatar) {
         ui.image_cover(sh.avatar, av_x, av_y, av_sz, av_sz);
-        ui.mask_corners(av_x, av_y, av_sz, av_sz, av_sz / 2,
-                        f_profile ? kGlassButtonFocus
-                                  : ((hov_profile || sh.overlay == Overlay::Profile) ? kGlassButtonHover
-                                                                                     : kStage));
     } else {
         ui.rounded(av_x, av_y, av_sz, av_sz, av_sz / 2, kSurfaceHigh);
         char ch = sh.gamertag.empty() ? 'P' : sh.gamertag[0];
         if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
-        ui.text(std::string(1, ch), ax + hbtn / 2, vcenter(ui, av_y, av_sz, 18, Weight::Bold), 18, kText,
+        ui.text(std::string(1, ch), ax + hbtn / 2, vcenter(ui, av_y, av_sz, 16, Weight::Bold), 16, kText,
                 Weight::Bold, Align::Center);
     }
     if (f_profile) {

@@ -2,6 +2,7 @@
 // 6-column 280x280 "Jump back in" square grid (x=80..1840), and wide 724x407 16:9 landscape
 // lower shelf with smooth vertical focus reveal.
 #include "adapters/ui/sdl/design_system.hpp"
+#include "adapters/ui/sdl/i18n.hpp"
 #include "adapters/ui/sdl/screens_internal.hpp"
 
 #include <algorithm>
@@ -54,65 +55,59 @@ void home_jump_card_meta(Ui &ui, const TitleTile &t, int x, int y, int w, int h,
 
     const std::string rel = now_epoch > 0 ? format_relative_played_ui(t.last_played_epoch, now_epoch)
                                           : std::string();
+    const std::string played_line = rel.empty() ? std::string() : i18n::tr_replace(T("Played {time}"), "{time}", rel);
     const int pad = 16;
     const bool has_badge =
         t.badges.game_pass || t.badges.ea_play || t.badges.ubisoft_plus || !t.badges.cloud_playable;
     if (t.art) {
-        // Edge-to-edge box art: no scrim or white title over the game's own cover logo.
-        const int edge = scaled(12);
-        const int tag_h = scaled(24);
-        const int tag_y = cy + ch - edge - tag_h;
-        int badge_right = 0;
-        if (has_badge) {
-            const int bx = cx + edge;
-            badge_right = bx + draw_tile_badge(ui, t.badges, bx, tag_y, tag_h, true);
-        }
-        if (!rel.empty()) {
-            const int pad_x = scaled(9);
-            const int right = cx + cw - edge;
-            const int max_w = right - (has_badge ? badge_right + scaled(8) : cx + edge);
-            if (max_w >= scaled(44)) {
-                const int pw = std::min(ui.measure_raw(rel, kTypeBadge, Weight::Bold) + 2 * pad_x, max_w);
-                const int px = right - pw;
-                ui.rounded(px, tag_y, pw, tag_h, tag_h / 2, alpha(kStage, 210));
-                fit_text_raw(ui, rel, px + pw / 2, vcenter(ui, tag_y, tag_h, kTypeBadge, Weight::Bold),
-                             kTypeBadge, scaled(11), pw - 2 * pad_x, kTextSoft, Weight::Bold, Align::Center);
+        // Exact play.xbox.com Jump back in card: subtle bottom gradient (60% -> 85%) with clean
+        // bottom-left subscription sticker at rest; title + "Played X ago" fades in on focus.
+        const int grad_top = cy + ch * (focused ? 40 : 60) / 100;
+        const int grad_h = cy + ch - grad_top;
+        ui.gradient(cx, grad_top, cw, grad_h, Color{0, 0, 0, 0}, alpha(kStage, focused ? 216 : 166), false);
+        if (focused) {
+            const std::string name = t.name.empty() ? std::string(T("Cloud game")) : t.name;
+            const int text_w = cw - 2 * pad;
+            const bool show_sub = !played_line.empty();
+            const int sub_h = show_sub ? ui.line_height(kTypeMeta, Weight::Regular) : 0;
+            auto lines = wrap_lines(ui, name, kTypeTitle, text_w, Weight::Bold);
+            const int shown_lines = std::min<int>(2, lines ? static_cast<int>(lines->size()) : 1);
+            const int title_lh = ui.line_height(kTypeTitle, Weight::Bold);
+            const int title_block_h = shown_lines * title_lh + std::max(0, shown_lines - 1) * 2;
+            const int bottom_y = cy + ch - pad;
+            const int title_y = bottom_y - (show_sub ? (sub_h + 2) : 0) - title_block_h;
+            draw_wrapped(ui, name, cx + pad, title_y, kTypeTitle, text_w, 2, kText, Weight::Bold, Align::Left, 2);
+            if (show_sub) {
+                fit_text_raw(ui, played_line, cx + pad, bottom_y - sub_h, kTypeMeta, 14, text_w,
+                             muted_color(ui), Weight::Regular);
             }
+        } else if (has_badge) {
+            const int tag_h = scaled(26);
+            const int tag_y = cy + ch - pad - tag_h;
+            draw_tile_badge(ui, t.badges, cx + pad, tag_y, tag_h, false);
         }
     } else {
-        // Placeholder fallback: dark card surface with readable title and consistent dark bottom-left badge.
+        // Placeholder fallback: dark card surface with readable title and subscription badge.
         const int scrim_h = ch * 58 / 100;
         ui.gradient(cx, cy + ch - scrim_h, cw, scrim_h, Color{0, 0, 0, 0}, Color{0, 0, 0, 224}, false);
-        const int edge = scaled(12);
-        const int tag_h = scaled(24);
-        const int tag_y = cy + ch - edge - tag_h;
-        const bool has_footer_row = has_badge || !rel.empty();
-        int badge_right = 0;
-        if (has_badge) {
-            const int bx = cx + edge;
-            badge_right = bx + draw_tile_badge(ui, t.badges, bx, tag_y, tag_h, true);
-        }
-        if (!rel.empty()) {
-            const int pad_x = scaled(9);
-            const int right = cx + cw - edge;
-            const int max_w = right - (has_badge ? badge_right + scaled(8) : cx + edge);
-            if (max_w >= scaled(44)) {
-                const int pw = std::min(ui.measure_raw(rel, kTypeBadge, Weight::Bold) + 2 * pad_x, max_w);
-                const int px = right - pw;
-                ui.rounded(px, tag_y, pw, tag_h, tag_h / 2, alpha(kStage, 210));
-                fit_text_raw(ui, rel, px + pw / 2, vcenter(ui, tag_y, tag_h, kTypeBadge, Weight::Bold),
-                             kTypeBadge, scaled(11), pw - 2 * pad_x, kTextSoft, Weight::Bold, Align::Center);
-            }
-        }
+        const int tag_h = scaled(26);
+        const int tag_y = cy + ch - pad - tag_h;
+        if (has_badge && !focused) draw_tile_badge(ui, t.badges, cx + pad, tag_y, tag_h, false);
         const std::string name = t.name.empty() ? std::string(T("Cloud game")) : t.name;
         const int text_w = cw - 2 * pad;
+        const bool show_sub = focused && !played_line.empty();
+        const int sub_h = show_sub ? ui.line_height(kTypeMeta, Weight::Regular) : 0;
         auto lines = wrap_lines(ui, name, kTypeTitle, text_w, Weight::Bold);
         const int shown_lines = std::min<int>(2, lines ? static_cast<int>(lines->size()) : 1);
         const int title_lh = ui.line_height(kTypeTitle, Weight::Bold);
         const int title_block_h = shown_lines * title_lh + std::max(0, shown_lines - 1) * 2;
-        const int bottom_y = has_footer_row ? (tag_y - scaled(8)) : (cy + ch - pad);
-        const int title_y = bottom_y - title_block_h;
+        const int bottom_y = (has_badge && !focused) ? (tag_y - scaled(8)) : (cy + ch - pad);
+        const int title_y = bottom_y - (show_sub ? (sub_h + 2) : 0) - title_block_h;
         draw_wrapped(ui, name, cx + pad, title_y, kTypeTitle, text_w, 2, kText, Weight::Bold, Align::Left, 2);
+        if (show_sub) {
+            fit_text_raw(ui, played_line, cx + pad, bottom_y - sub_h, kTypeMeta, 14, text_w,
+                         muted_color(ui), Weight::Regular);
+        }
     }
 
     // Re-mask rounded corners after scrim, then draw crisp 3px #FFFFFF outer focus outline.
@@ -131,21 +126,14 @@ void wide_console_tile(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h,
 
     console_card_backdrop(ui, c, cx, cy, cw, ch, r, 164,
                           focused ? kText : Color{255, 255, 255, 205});
-    ui.gradient(cx, cy + ch * 36 / 100, cw, ch - ch * 36 / 100, Color{0, 0, 0, 0}, Color{0, 0, 0, 215},
+    ui.gradient(cx, cy + ch * 36 / 100, cw, ch - ch * 36 / 100, Color{0, 0, 0, 0}, Color{0, 0, 0, 204},
                 false);
 
     const PowerInfo pi = pretty_power(ui, c.status);
-    const int pill_h = 30;
-    const int pill_w = 28 + ui.measure(pi.label, kTypeMeta, Weight::Bold) + 18;
-    ui.rounded(cx + 28, cy + 24, pill_w, pill_h, kRadiusPill, Color{0, 0, 0, 165});
-    status_dot(ui, pi.color, cx + 28 + 16, cy + 24 + pill_h / 2, 5);
-    ui.text(pi.label, cx + 28 + 30, vcenter(ui, cy + 24, pill_h, kTypeMeta, Weight::Bold), kTypeMeta,
-            pi.color, Weight::Bold);
-
-    fit_optional(ui, c.name, "Xbox console", cx + 28, cy + ch - 96, kTypeSection, 22, cw - 56, kText,
+    fit_optional(ui, c.name, "Xbox console", cx + 31, cy + ch - 111, kTypeSection, 22, cw - 62, kText,
                  Weight::Bold);
-    fit_text(ui, console_type_label(c.type) + std::string("  \xC2\xB7  ") + T("Remote play"), cx + 28,
-             cy + ch - 52, kTypeMeta, 16, cw - 56, muted_color(ui), Weight::Regular);
+    fit_text(ui, std::string(pi.label) + std::string("  \xC2\xB7  ") + console_type_label(c.type), cx + 31,
+             cy + ch - 71, kTypeBody, 18, cw - 62, muted_color(ui), Weight::Regular);
     ui.mask_corners(cx, cy, cw, ch, r, base_bg);
     if (focused) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
 }
@@ -333,17 +321,7 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
     }
 
     draw_header(ui, sh, 1);
-
-    if (draw_hints && lower_focused) {
-        const char *ok = sh.hint_pad ? "A" : "OK";
-        const Hint hints[] = {{ok, has_consoles ? "Play" : "Details"}, {"UP", "Jump back in"}};
-        footer_hints(ui, hints, 2, true);
-    } else if (draw_hints && titles_n > 0 && h.focus >= 1) {
-        const char *ok = sh.hint_pad ? "A" : "OK";
-        const char *play = sh.hint_pad ? "X" : "PLAY";
-        const Hint hints[] = {{ok, "Details"}, {play, "Play"}};
-        footer_hints(ui, hints, 2, true);
-    }
+    (void)draw_hints;
 }
 
 uint64_t home_backdrop_key(Ui &ui, const Home &h, const Shell &sh) {

@@ -39,7 +39,7 @@ void set_controller_hints(bool playstation, int layout_swaps);
 
 constexpr int kJumpPerPage = ui::tok::kHomeColumns;          // six square 280x280 cards per page
 constexpr int kLowerPerPage = 3;                             // wide 724x407 16:9 shelf (3 cards across)
-constexpr int kConsolesPerPage = ui::tok::kConsolesColumns;  // 3-column Remote Play grid
+constexpr int kConsolesPerPage = ui::tok::kConsolesColumns;  // 6-column 280x391 Remote Play grid
 constexpr int kLibraryColumns = ui::tok::kLibraryColumns;    // shared grid; continuous vertical scroll
 constexpr int kSettingCategories = 4;
 
@@ -92,7 +92,9 @@ struct GameDetailState {
     int total_playtime_minutes = 0;
     int64_t now_epoch = 0;
 };
-void game_detail(ui::Ui &ui, const GameDetailState &d, ui::MotionState *motion = nullptr, double t = 0.0);
+struct Shell;
+void game_detail(ui::Ui &ui, const GameDetailState &d, ui::MotionState *motion = nullptr, double t = 0.0,
+                 const Shell *shell = nullptr);
 
 struct ConsoleTile {
     std::string name, type;

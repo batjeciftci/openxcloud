@@ -44,41 +44,29 @@ struct SettingRowLayout {
 
 void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &v, bool interactive,
                      float progress = 1.0f) {
+    // Exact play.xbox.com full-screen two-pane Settings (456px left rail + OLED right content pane).
     const int W = ui.width(), H = ui.height();
-    const int w = kSettingsW, h = kSettingsH;
-    int x = (W - w) / 2;
-    int y = (H - h) / 2;
-    // With a live PiP window, center the Settings window in the space left of the dock so
-    // neither the panel nor its help copy sits under the floating video.
-    if (v.pip) {
-        const int clear_left = pip_left(W);
-        if (clear_left > w) x = (clear_left - w) / 2;
-    }
-    // When a toast is visible, lift the window clear of the stacked toast above the footer hints.
-    if (v.toast_height > 0) {
-        const int toast_bottom = H - kHintBottom - kHintKeyH - kToastBottomGap;
-        const int toast_top = toast_bottom - v.toast_height;
-        const int limit_y = toast_top - kSpace3 - h;
-        y = std::max(scaled(12), std::min(y, limit_y));
-    }
+    const int x = 0;
+    const int w = v.pip ? std::max(960, pip_left(W) - 16) : W;
+    const int y = 0;
+    const int h = H;
     const float p = motion::clamp01(progress);
-    y += static_cast<int>(std::lround((1.0f - p) * static_cast<float>(scaled(28))));
-    const int lw = kSettingsLeftW;
+    const int slide_y = static_cast<int>(std::lround((1.0f - p) * 28.0f));
+    const int lw = std::min(kSettingsLeftW, w * 30 / 100);
     const int pad = kSettingsPad;
-    ds::sheet_panel(ui, x, y, w, h, kRadiusPanel, kOverlay, 170);
 
-    // Left sidebar clipped neatly inside the outer 1px hairline.
-    ui.rounded(x, y, lw, h, kRadiusPanel, kSidebar);
-    ui.fill(x + lw - kRadiusPanel, y, kRadiusPanel, h, kSidebar);
+    ui.fill(x, y, w, h, kStage);
+    ui.fill(x, y + slide_y, lw, h, kSidebar);
+    ui.fill(x + lw, y + slide_y, 1, h, border_color(ui));
 
-    // Left: heading + categories. Full labels wrap onto a second line instead of truncating.
-    const int heading_y = y + scaled(26);
-    ui.text(T("Settings"), x + pad, heading_y, kTypePanel, kText, Weight::Bold);
-    const int cat_inset = scaled(16);
-    const int cat_y = y + scaled(84);
-    const int cat_row_h = scaled(46), cat_gap = scaled(4);
-    const int cat_text_pad = scaled(14);
-    const int cat_lines_gap = scaled(3);
+    // Left rail: "Settings" heading + category buttons.
+    const int heading_y = y + slide_y + 44;
+    ui.text(T("Settings"), x + pad, heading_y, kTypeSection, kText, Weight::Bold);
+    const int cat_inset = 24;
+    const int cat_y = y + slide_y + 116;
+    const int cat_row_h = 64, cat_gap = 8;
+    const int cat_text_pad = 20;
+    const int cat_lines_gap = 3;
     for (int g = 0; g < kSettingCategories; g++) {
         const int ry = cat_y + g * (cat_row_h + cat_gap);
         const int rx = x + cat_inset, rw = lw - 2 * cat_inset;
@@ -86,42 +74,44 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
         const bool focused = v.category_focus && selected;
         const bool hov = interactive && ui.hover(hit::kSettingCategoryBase + g, rx, ry, rw, cat_row_h);
         if (focused) {
-            ui.rounded(rx, ry, rw, cat_row_h, kRadiusMd, Color{255, 255, 255, 18});
-            ds::focus_ring(ui, rx, ry, rw, cat_row_h, kRadiusMd, 1.0f, kFocusRing);
+            ui.rounded(rx, ry, rw, cat_row_h, kRadiusCard, kGlassButtonFocus);
+            ds::focus_ring(ui, rx, ry, rw, cat_row_h, kRadiusCard, 1.0f, kFocusRing);
         } else if (selected) {
-            ui.rounded(rx, ry, rw, cat_row_h, kRadiusMd, Color{255, 255, 255, 18});
+            ui.rounded(rx, ry, rw, cat_row_h, kRadiusCard, Color{255, 255, 255, 18});
         } else if (hov) {
-            ui.rounded(rx, ry, rw, cat_row_h, kRadiusMd, Color{255, 255, 255, 10});
+            ui.rounded(rx, ry, rw, cat_row_h, kRadiusCard, Color{255, 255, 255, 10});
         }
         const Color tc = (focused || selected || hov) ? kText : kTextSoft;
         const Weight cat_weight = selected ? Weight::Bold : Weight::Regular;
         const auto cat_lines =
-            wrap_lines(ui, setting_group_label(g), kTypeCard, rw - 2 * cat_text_pad, cat_weight);
-        const int cat_h = wrap_height(ui, cat_lines, kTypeCard, cat_lines_gap, cat_weight);
-        draw_text_lines(ui, cat_lines, rx + cat_text_pad, ry + (cat_row_h - cat_h) / 2, kTypeCard, cat_lines_gap,
-                        tc, cat_weight);
+            wrap_lines(ui, setting_group_label(g), kTypeTitle, rw - 2 * cat_text_pad, cat_weight);
+        const int cat_h = wrap_height(ui, cat_lines, kTypeTitle, cat_lines_gap, cat_weight);
+        draw_text_lines(ui, cat_lines, rx + cat_text_pad, ry + (cat_row_h - cat_h) / 2, kTypeTitle,
+                        cat_lines_gap, tc, cat_weight);
     }
 
-    // Right pane heading + close pill.
+    // Right pane heading + 63x63 r=12 Close button.
     const int rx0 = x + lw;
     const int rw = w - lw;
-    const int close_s = scaled(46), close_x = x + w - pad - close_s, close_y = y + scaled(18);
+    const int right_pad = 56;
+    const int close_s = 63, close_x = x + w - right_pad - close_s, close_y = y + slide_y + 32;
     const bool hov_close = interactive && ui.hover(hit::kSettingClose, close_x, close_y, close_s, close_s);
-    ui.rounded(close_x, close_y, close_s, close_s, kRadiusMd, hov_close ? kButtonHover : kButton);
-    ui.icon(Icon::Close, close_x + close_s / 2, close_y + close_s / 2, scaled(17), kText);
+    ui.rounded(close_x, close_y, close_s, close_s, kRadiusIcon,
+               hov_close ? kGlassButtonHover : Color{255, 255, 255, 10});
+    ui.icon(Icon::Close, close_x + close_s / 2, close_y + close_s / 2, 22, kText);
 
-    const int list_x = rx0 + pad, list_w = rw - 2 * pad;
-    const int heading_max = list_w - close_s - scaled(16);
+    const int list_x = rx0 + right_pad, list_w = rw - 2 * right_pad;
+    const int heading_max = list_w - close_s - 16;
     const auto heading_lines =
-        wrap_lines(ui, setting_group_label(v.category), kTypePanel, heading_max, Weight::Bold);
-    const int heading_gap = scaled(3);
-    draw_text_lines(ui, heading_lines, rx0 + pad, heading_y, kTypePanel, heading_gap, kText, Weight::Bold);
+        wrap_lines(ui, setting_group_label(v.category), kTypeSection, heading_max, Weight::Bold);
+    const int heading_gap = 3;
+    draw_text_lines(ui, heading_lines, list_x, heading_y, kTypeSection, heading_gap, kText, Weight::Bold);
 
     // Rows for the active category use fixed shared columns: every slider track shares one x and
     // width, every readout right-aligns in the fixed value column, and labels wrap inside the
     // remaining label column. Row heights grow for wrapped text instead of truncating or shrinking.
     const int lx0 = list_x + kSettingsRowPadX, lx1 = list_x + list_w - kSettingsRowPadX;
-    const int list_y = y + scaled(96);
+    const int list_y = y + slide_y + 116;
     const int row_gap = kSettingRowGap;
     const int label_fs = kTypeCard;
     const int value_fs = kTypeValue;
@@ -209,12 +199,13 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
     // Open contextual help under a single hairline at the bottom of the right pane.
     const int sel = std::clamp(v.focus, 0, std::max(0, static_cast<int>(rows.size()) - 1));
     if (!rows.empty()) {
-        const int help_pad = scaled(20), help_gap = scaled(5), help_gap_top = scaled(18);
+        const int help_pad = 20, help_gap = 5, help_gap_top = 18;
         const auto help_lines = wrap_lines(ui, T(rows[static_cast<size_t>(sel)].help.c_str()), kTypeSmall,
                                            list_w - 2 * help_pad, Weight::Regular);
         if (help_lines && !help_lines->empty()) {
             const int help_h = wrap_height(ui, help_lines, kTypeSmall, help_gap, Weight::Regular);
-            const int hy = y + h - scaled(22) - help_h;
+            const int bottom_clear = v.toast_height > 0 ? (v.toast_height + 48) : 44;
+            const int hy = y + h - bottom_clear - help_h;
             ui.fill(list_x, hy - help_gap_top, list_w, 1, border_color(ui));
             draw_text_lines(ui, help_lines, list_x + help_pad, hy, kTypeSmall, help_gap, muted_color(ui),
                             Weight::Regular);
@@ -346,37 +337,6 @@ void settings(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &
         const int focus = update_dialog::two_buttons(v.update_dialog) ? (v.update_dialog_focus == 1 ? 1 : 0) : 0;
         draw_modal_dialog(ui, spec, focus, t);
     }
-
-    Hint hints[5];
-    int hn = 0;
-    const char *ok = v.hint_pad ? "A" : "OK";
-    const char *back = v.hint_pad ? "B" : "BACK";
-    const char *tab_key = v.hint_pad ? "LB / RB" : "CH+ / CH-";
-    if (confirm) {
-        hints[hn++] = {"LEFT / RIGHT", "Choose"};
-        hints[hn++] = {ok, "Confirm"};
-        hints[hn++] = {back, "Cancel"};
-    } else if (update_modal) {
-        if (update_dialog::two_buttons(v.update_dialog)) {
-            hints[hn++] = {"LEFT / RIGHT", "Choose"};
-            hints[hn++] = {ok, "Confirm"};
-            hints[hn++] = {back, "Close"};
-        } else {
-            hints[hn++] = {ok, "Close"};
-            hints[hn++] = {back, "Back"};
-        }
-    } else if (v.category_focus) {
-        hints[hn++] = {"UP / DOWN", "Category"};
-        hints[hn++] = {ok, "Open"};
-        hints[hn++] = {back, "Back"};
-    } else {
-        hints[hn++] = {ok, "Select"};
-        hints[hn++] = {"LEFT / RIGHT", "Change"};
-        hints[hn++] = {"UP / DOWN", "Move"};
-        hints[hn++] = {tab_key, "Category"};
-        hints[hn++] = {back, "Back"};
-    }
-    footer_hints(ui, hints, hn, false);
 }
 
 }  // namespace xs::screens

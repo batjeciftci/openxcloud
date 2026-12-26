@@ -415,7 +415,7 @@ void App::draw(App::Screen screen, double t) {
             detail_.pad_name = shell_.pad_name;
             detail_.hint_pad = shell_.hint_pad;
             detail_.suppress_hints = preflight_state_.open;
-            screens::game_detail(ui_, detail_, &motion_, t);
+            screens::game_detail(ui_, detail_, &motion_, t, &shell_);
             motion_.had_active = motion_.active(t);
             break;
         }

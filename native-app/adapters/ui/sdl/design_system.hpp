@@ -56,16 +56,29 @@ struct FocusBox {
     int radius = 0;
 };
 
-// Crisp 3px solid #FFFFFF outer focus outline (4px in High Contrast) matching the control radius.
+// Exact XDS focus outline: soft outer white glow halo + crisp 3px solid #FFFFFF ring (4px HC)
+// with outer radius r + ring (20px on 16px cards, pill on pills) matching .foc-item-density-low.
 inline void focus_ring(Ui &ui, int x, int y, int w, int h, int radius, float progress = 1.0f,
                        Color color = tok::kFocusRing) {
     const float p = motion::clamp01(progress);
     if (p <= 0.001f || w <= 0 || h <= 0) return;
     const int ring = tok::focus_ring_width(ui);
-    const int r = radius >= tok::kRadiusPill / 2 ? tok::kRadiusPill : radius;
+    const bool pill = radius >= tok::kRadiusPill / 2;
+    const int outer_r = pill ? tok::kRadiusPill : (radius + ring);
     const uint8_t a = static_cast<uint8_t>(std::lround(255.0f * p));
-    ui.rounded_outline(x - ring, y - ring, w + 2 * ring, h + 2 * ring,
-                       r >= tok::kRadiusPill / 2 ? tok::kRadiusPill : (r + ring), ring,
+    const uint8_t glow1 = static_cast<uint8_t>(std::lround(46.0f * p));
+    const uint8_t glow2 = static_cast<uint8_t>(std::lround(20.0f * p));
+    if (glow2 > 0) {
+        const int g2 = ring + 4;
+        ui.rounded_outline(x - g2, y - g2, w + 2 * g2, h + 2 * g2,
+                           pill ? tok::kRadiusPill : (radius + g2), 2, tok::alpha(color, glow2));
+    }
+    if (glow1 > 0) {
+        const int g1 = ring + 2;
+        ui.rounded_outline(x - g1, y - g1, w + 2 * g1, h + 2 * g1,
+                           pill ? tok::kRadiusPill : (radius + g1), 2, tok::alpha(color, glow1));
+    }
+    ui.rounded_outline(x - ring, y - ring, w + 2 * ring, h + 2 * ring, outer_r, ring,
                        tok::alpha(color, a));
 }
 

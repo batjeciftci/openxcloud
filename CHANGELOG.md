@@ -12,10 +12,11 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 - 1:1 Xbox TV Cloud Gaming and Remote Play launch screens: full-bleed hero OLED scrims,
   animated console silhouettes and pulse rings, Signal Lime determinate loading bar with
-  specular sweep, live queue ETA pill, controller/remote cancel hints, and 9-language step
-  progress. Rich status-tinted console cards (Online/Standby/Offline), upgraded Console,
-  Series X, Series S, Xbox One and Remote Play SDF icons, and a 1:1 Xbox "Get ready"
-  controller pre-flight modal with status bar and vertically stacked CTAs.
+  specular sweep, live queue ETA pill, and controller/remote cancel hints. Portrait Remote
+  Play console cards matching play.xbox.com (280x391, Connect a console card), upgraded
+  Console, Series X, Series S, Xbox One and Remote Play SDF icons, and a 1:1 Xbox
+  "Let's get ready" controller pre-flight modal (780x740 r=32 sheet, status bar, and
+  bottom-docked CTAs).
 - Real Xbox Live recency and total playtime enrichment from title history and userstats,
   persisted rich game metadata and recency in the warm-start cache, lazy Home recency
   refresh, and polish fixes: masked preview friends, trimmed trailing colons in friend
@@ -57,14 +58,14 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Changed
 
-- 1:1 Xbox Bayside/Edgewater visual parity polish: edge-to-edge square game cards with
-  bottom-left obsidian entitlement tags and bottom-right relative play time pills, an
-  unobstructed full-bleed Home hero, an icon-only floating Guide header button with borderless
-  active nav tabs and a compact 36px header avatar, a vivid logo-free full-bleed hero Cloud
-  Launch screen, portrait Remote Play console cards with exact "Remote Play" / "Play your
-  console remotely" and "Get ready" modal copy, 2-line 96px Game Detail headings with dark
-  obsidian tags, and a sleeker Settings dialog with emerald On toggles, emerald slider tracks,
-  unified focus rings, tighter category rows and a hairline contextual help divider.
+- 1:1 Xbox Bayside/Edgewater visual parity polish: exact play.xbox.com 1920x1080 coordinates,
+  tokens, and copy across all screens on pure OLED `#000000`: soft-glow white focus rings
+  (`r+4` outer halo), frameless UI without extra bottom hint bars, 65px header buttons with
+  32px icons/avatar and dynamic Guide friend-count pill, edge-to-edge 280x280 cards with
+  unfocused bottom gradient + clean badge and focused title + "Played X ago" reveal, Game
+  Detail with top header, 2-line 96px H1, capsule badges, and 458x95 Play CTA, full-bleed
+  logo-free Cloud Launch hero screen, floating 520px r=32 Guide drawer, and full-screen
+  two-pane 456px Settings layout with emerald toggles and sliders.
 - Replaced the brand mark with the Arched Cloud X mark across brand masters (including new
   white mark master), webOS and Tizen release icons/logos, splash screen, and preview-ribbon
   assets.
