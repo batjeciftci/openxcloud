@@ -57,11 +57,11 @@ void console_card(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool
     const int tx = cx + 24;
     fit_optional(ui, c.name, "Xbox console", tx, cy + art_h + 18, kTypeSection, 22, cw - 48, kText,
                  Weight::Bold);
-    const std::string model = console_type_label(c.type) + std::string("  \xC2\xB7  ") + T("Remote play");
-    fit_text(ui, model, tx, cy + art_h + 60, kTypeMeta, 14, cw - 48,
-             muted_color(ui), Weight::Regular);
-
     const int bh = 56, bw = 152, bx = cx + cw - 24 - bw, by = cy + ch - 20 - bh;
+    const int subtitle_max_w = std::max(scaled(80), bx - tx - 16);
+    const std::string model = console_type_label(c.type) + std::string("  \xC2\xB7  ") + T("Remote play");
+    fit_text(ui, model, tx, cy + art_h + 60, kTypeMeta, 14, subtitle_max_w, muted_color(ui),
+             Weight::Regular);
     ui.rounded(bx, by, bw, bh, kRadiusCard, focused ? kAccentCtaHover : kAccentCta);
     const char *play = T("Play");
     const int plw = ui.measure(play, kTypeTitle, Weight::Bold);

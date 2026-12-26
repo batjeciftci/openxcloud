@@ -564,6 +564,7 @@ static void test_update_translations() {
         "Reconnect your controller to resume playing",
         "Finding a cloud console",
         "Waiting in queue\xE2\x80\xA6",
+        "Waiting for a cloud server",
         "Waking console",
         "Connecting stream",
         "Provisioning your cloud session",

@@ -554,6 +554,20 @@ static void test_detail_and_launch_guards() {
         CHECK(cloud2.progress > 0.27f && cloud2.progress < 0.29f);
         CHECK(cloud2.is_queued);
 
+        // Session status "Waiting for a cloud server" (and its compound queue detail) is queued.
+        auto cloud_queue_status = evaluate_launch_progress(false, "Waiting for a cloud server", "", "");
+        CHECK_EQ(cloud_queue_status.step_count, 5);
+        CHECK_EQ(cloud_queue_status.step_index, 2);
+        CHECK(cloud_queue_status.progress > 0.27f && cloud_queue_status.progress < 0.29f);
+        CHECK(cloud_queue_status.is_queued);
+        auto cloud_queue_compound = evaluate_launch_progress(
+            false, "Waiting for a cloud server \xC2\xB7 Estimated wait: ~2 min", "",
+            "Estimated wait: ~2 min");
+        CHECK_EQ(cloud_queue_compound.step_count, 5);
+        CHECK_EQ(cloud_queue_compound.step_index, 2);
+        CHECK(cloud_queue_compound.progress > 0.27f && cloud_queue_compound.progress < 0.29f);
+        CHECK(cloud_queue_compound.is_queued);
+
         auto cloud3 = evaluate_launch_progress(false, "Starting cloud session", "Provisioning your cloud session", "");
         CHECK_EQ(cloud3.step_index, 3);
         CHECK(cloud3.progress > 0.47f && cloud3.progress < 0.49f);

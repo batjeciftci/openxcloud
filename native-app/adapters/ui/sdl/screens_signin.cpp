@@ -331,9 +331,9 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
 
     const int badge_h = logs ? scaled(30) : scaled(36);
     const int badge_y = logs ? scaled(46) : scaled(196);
-    const int icon_cy = logs ? scaled(130) : (remote ? scaled(314) : scaled(334));
-    const int icon_size = logs ? scaled(92) : scaled(148);
-    const int title_y = logs ? scaled(190) : scaled(416);
+    const int icon_size = logs ? scaled(remote ? 80 : 92) : scaled(148);
+    const int icon_cy = logs ? (remote ? scaled(142) : scaled(130)) : (remote ? scaled(314) : scaled(334));
+    const int title_y = logs ? (remote ? scaled(204) : scaled(190)) : scaled(416);
     const int title_fs = logs ? scaled(34) : 44;
 
     if (remote) {
@@ -389,20 +389,33 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
                      W - 2 * M - scaled(180), muted_color(ui), Weight::Regular, Align::Center);
     }
 
-    const int bar_y = logs ? scaled(310) : scaled(606);
+    int bar_y = scaled(606);
+    if (logs) {
+        const int head_bottom = status_y + ui.line_height(head_fs, Weight::Regular);
+        const int content_bottom =
+            sub_text.empty() ? head_bottom : (sub_y + ui.line_height(scaled(19), Weight::Regular));
+        bar_y = content_bottom + scaled(16);
+    }
     const int bar_w = logs ? std::min(scaled(520), W - 2 * M) : scaled(640);
     launch_bar(ui, CX - bar_w / 2, bar_y, bar_w, 8, progress.progress, true, fluid, t);
 
     const std::string step_text = launch_step_label(progress);
+    const int step_fs = logs ? scaled(16) : scaled(18);
     if (!step_text.empty()) {
-        const int step_fs = logs ? scaled(16) : scaled(18);
         fit_text_raw(ui, step_text, CX, bar_y + scaled(18), step_fs, scaled(12), W - 2 * M - scaled(180),
                      muted_color(ui), Weight::Regular, Align::Center);
     }
 
     if (logs) {
         const int lw = std::min(scaled_even(1260), W - 2 * M);
-        log_panel(ui, log_lines, (CX - lw / 2), scaled(440), lw, 8);
+        const int step_bottom = step_text.empty()
+                                    ? bar_y + 8
+                                    : bar_y + scaled(18) + ui.line_height(step_fs, Weight::Regular);
+        const int panel_y = step_bottom + scaled(16);
+        const int footer_top = H - kFooterScrimH - scaled(8);
+        const int available_h = std::max(0, footer_top - panel_y);
+        const int max_lines = std::clamp((available_h - scaled(60)) / scaled(29), 1, 8);
+        log_panel(ui, log_lines, (CX - lw / 2), panel_y, lw, max_lines);
     }
     const Hint hints[] = {{"BACK", "Cancel"}};
     footer_hints(ui, hints, 1);

@@ -825,9 +825,18 @@ StreamOptions App::make_stream_options(bool console) {
     opts.receive_buffer_kib = static_cast<uint32_t>(std::max(0, platform_.receive_buffer_kib()));
     opts.on_status = [this](const std::string &text) {
         std::lock_guard<std::mutex> lock(m_);
-        busy_title_ = text.empty() ? "Connecting stream" : text;
         busy_detail_.clear();
         busy_meta_.queue_detail.clear();
+        const std::string queue_prefix = "Waiting for a cloud server";
+        if (text.rfind(queue_prefix, 0) == 0) {
+            busy_title_ = "Waiting in queue\xE2\x80\xA6";
+            const std::string separator = " \xC2\xB7 ";
+            const size_t pos = text.find(separator);
+            if (pos != std::string::npos && pos + separator.size() < text.size())
+                busy_meta_.queue_detail = text.substr(pos + separator.size());
+        } else {
+            busy_title_ = text.empty() ? "Connecting stream" : text;
+        }
     };
     opts.on_wake = [this] { on_session_wake(); };
     return opts;
