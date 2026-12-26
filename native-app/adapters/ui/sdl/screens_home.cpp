@@ -71,12 +71,12 @@ void console_tile(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool
     ui.icon(console_type_icon(c.type), cx + cw / 2, cy + art_h / 2, icon_sz, focused ? kText : kTextSoft);
     const int footer_y = cy + art_h;
     ui.fill(cx, footer_y, cw, ch - art_h, kSurfaceRaised);
-    const PowerInfo pi = pretty_power(c.status);
+    const PowerInfo pi = pretty_power(ui, c.status);
     status_dot(ui, pi.color, cx + cw - scaled(20), footer_y + scaled(24), scaled(4));
     fit_optional(ui, c.name, "Xbox console", cx + scaled(16), footer_y + scaled(10), scaled(19), scaled(14),
                  cw - scaled(48), kText, Weight::Bold);
     fit_text(ui, console_type_label(c.type), cx + scaled(16), footer_y + scaled(38), scaled(16), scaled(12),
-             cw - scaled(32), kTextMuted, Weight::Regular);
+             cw - scaled(32), muted_color(ui), Weight::Regular);
     ui.mask_corners(cx, cy, cw, ch, r, base_bg);
     if (focused) play_chip(ui, cx + scaled(12), cy + scaled(12), scaled(34));
 }
@@ -109,7 +109,7 @@ void featured_tile(Ui &ui, const TitleTile &t, int x, int y, int w, int h, bool 
                        kSurfaceRaised);
             art_rounded(ui, t.art, ax, ay, tw, th, kRadiusXs, kSurfaceRaised, Icon::Cloud, motion, time_s);
         } else {
-            ui.icon(Icon::Cloud, cx + cw / 2, cy + art_h / 2, std::min(cw, art_h) * 26 / 100, kTextMuted);
+            ui.icon(Icon::Cloud, cx + cw / 2, cy + art_h / 2, std::min(cw, art_h) * 26 / 100, muted_color(ui));
         }
     }
     const int pad = scaled(12);
@@ -129,11 +129,11 @@ void empty_panel(Ui &ui, Icon icon, const char *title, const char *line, int x, 
     if (w <= 0 || h <= 0) return;
     ds::sheet_panel(ui, x, y, w, h, kRadiusPanel, alpha(kSurface, 210), 0);
     const int cy = y + h / 2;
-    ui.icon(icon, x + w / 2, cy - scaled(56), scaled(44), kTextMuted);
+    ui.icon(icon, x + w / 2, cy - scaled(56), scaled(44), muted_color(ui));
     fit_text(ui, T(title), x + w / 2, cy - scaled(14), kTypeSection, scaled(20), w - scaled(100), kText,
              Weight::Bold, Align::Center);
     draw_wrapped(ui, T(line), x + w / 2, cy + scaled(30), scaled(19), std::min(w - scaled(140), scaled(820)),
-                 scaled(4), kTextMuted, Weight::Regular, Align::Center, 2);
+                 scaled(4), muted_color(ui), Weight::Regular, Align::Center, 2);
 }
 
 void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,

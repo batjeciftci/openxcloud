@@ -27,7 +27,7 @@ const char *library_facet_slug(int facet) {
 
 const char *library_facet_name(int facet) {
     static const char *const names[] = {"Recently played", "All games", "Game Pass", "Cloud gaming",
-                                        "Free to play", "Owned"};
+                                        "Free to play", "Owned (BYOG)"};
     return names[std::clamp(facet, 0, 5)];
 }
 
@@ -55,6 +55,8 @@ std::string setting_slug(const std::string &label) {
     if (label == "Controller layout") return "controller_layout";
     if (label == "Controller deadzone") return "controller_deadzone";
     if (label == "Check for updates") return "check_for_updates";
+    if (label == "High contrast") return "high_contrast";
+    if (label == "Text size") return "text_size";
     if (label == "Restore defaults") return "restore_defaults";
     if (label == "Sign out") return "sign_out";
     std::string out;

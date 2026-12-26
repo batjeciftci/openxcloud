@@ -124,7 +124,7 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
         snprintf(meta, sizeof meta, "%d %s", n, T("Games"));
         ui.text(meta, right,
                 vcenter(ui, kPageTitleY, ui.line_height(kTypeTitle, Weight::Bold), kTypeSmall, Weight::Regular),
-                kTypeSmall, kTextMuted, Weight::Regular, Align::Right);
+                kTypeSmall, muted_color(ui), Weight::Regular, Align::Right);
     }
 
     // Inline search field (query retained across screen changes; keyboard opens as an overlay).
@@ -133,16 +133,16 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
     const bool search_active = !sh.header_focused && (l.focus == kLibraryFocusSearch || l.keyboard_open);
     const bool hov_search = ui.hover(hit::kSearchField, M, sy, sw, shh);
     ui.rounded(M, sy, sw, shh, kRadiusPill, search_active ? kText : (hov_search ? kPill : kSurfaceRaised));
-    const Color sicon = search_active ? Color{17, 18, 19} : kTextMuted;
+    const Color sicon = search_active ? Color{17, 18, 19} : muted_color(ui);
     ui.icon(Icon::Search, M + scaled(30), sy + shh / 2, scaled(23), sicon);
     const int qx = M + scaled(62);
     const int clear_s = scaled(34), clear_x = M + sw - scaled(14) - clear_s, clear_y = sy + (shh - clear_s) / 2;
     const int qmax = std::max(scaled(80), clear_x - scaled(12) - qx);
     const int cursor_y = sy + scaled(17), cursor_h = shh - 2 * scaled(17);
-    const Color qc = search_active ? Color{17, 18, 19} : (l.query.empty() ? kTextMuted : kText);
+    const Color qc = search_active ? Color{17, 18, 19} : (l.query.empty() ? muted_color(ui) : kText);
     if (l.query.empty()) {
         ui.text(T("Search games"), qx, vcenter(ui, sy, shh, scaled(24), Weight::Regular), scaled(24),
-                search_active ? Color{17, 18, 19, 145} : kTextMuted, Weight::Regular);
+                search_active ? Color{17, 18, 19, 145} : muted_color(ui), Weight::Regular);
         if (search_active) ui.fill(qx, cursor_y, 2, cursor_h, qc);
     } else {
         const int qw = fit_text(ui, l.query, qx, vcenter(ui, sy, shh, kTypeSearch, Weight::Regular), kTypeSearch,
@@ -183,7 +183,7 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
                 sel ? Weight::Bold : Weight::Regular);
         if (count[0]) {
             ui.text(count, fx + w - fpad, vcenter(ui, fy, fh, count_fs, Weight::Regular), count_fs,
-                    sel ? Color{17, 18, 19, 160} : (focused ? kTextSoft : kTextMuted), Weight::Regular,
+                    sel ? Color{17, 18, 19, 160} : (focused ? kTextSoft : muted_color(ui)), Weight::Regular,
                     Align::Right);
         }
         fx += w + fgap;
@@ -332,6 +332,7 @@ uint64_t library_backdrop_key(Ui &ui, const LibraryState &l, const Shell &sh) {
     hash_mix(k, l.keyboard_open ? 1u : 0u);
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.key_focus)));
     hash_mix(k, static_cast<uint64_t>(l.filters));
+    hash_mix(k, static_cast<uint64_t>(l.now_epoch / 60));
     hash_mix(k, static_cast<uint64_t>(n));
     for (int i = 0; i < 6; i++)
         hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.facet_counts[i])));

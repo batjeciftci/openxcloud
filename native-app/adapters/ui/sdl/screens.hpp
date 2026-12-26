@@ -46,6 +46,8 @@ constexpr int kSettingCategories = 4;
 // Number of complete 5-column card rows that fit between the pinned search/filter header and
 // the footer hints (or the keyboard overlay while it is open).
 int library_visible_rows(int screen_h, bool keyboard_open);
+// Number of complete Achievement cards or Friend rows visible in the Home or In-Stream Guide.
+int guide_social_visible_rows(int tab, int screen_h, bool in_stream);
 
 struct Badges {
     bool game_pass = false;

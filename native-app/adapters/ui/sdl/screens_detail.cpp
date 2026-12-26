@@ -43,7 +43,7 @@ void draw_detail_button(Ui &ui, const detail_layout::Rect &r, int hit_id, const 
     (void)time_s;
     const bool hov = ui.hover(hit_id, r.x, r.y, r.w, r.h);
     const int rad = kRadiusPill;
-    const Color ring = disabled ? kTextMuted : (primary ? kAccent : kText);
+    const Color ring = disabled ? muted_color(ui) : (primary ? kAccent : kText);
     const ds::FocusBox fb =
         ds::focus_frame(ui, r.x, r.y, r.w, r.h, rad, focused ? focus_p : 0.0f, ring, fluid, hov,
                         kStage, false);
@@ -51,7 +51,7 @@ void draw_detail_button(Ui &ui, const detail_layout::Rect &r, int hit_id, const 
     Color fg = kText;
     if (disabled) {
         bg = focused ? kSurfaceHigh : kSurfaceRaised;
-        fg = kTextMuted;
+        fg = muted_color(ui);
     } else if (primary) {
         bg = kAccent;
         fg = kAccentInk;
@@ -117,9 +117,9 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         const int px = W - M - pw, py = mark_y + (mark_sz - h) / 2;
         ui.rounded(px, py, pw, h, h / 2, alpha(kSurfaceRaised, 220));
         ui.icon(Icon::Controller, px + pad + icon / 2, py + h / 2, icon,
-                d.pad_present ? kAccent : kTextMuted);
+                d.pad_present ? kAccent : muted_color(ui));
         fit_text_raw(ui, label, px + pad + icon + gap, vcenter(ui, py, h, scaled(16), Weight::Regular),
-                     scaled(16), scaled(13), lw, d.pad_present ? kTextSoft : kTextMuted, Weight::Regular,
+                     scaled(16), scaled(13), lw, d.pad_present ? kTextSoft : muted_color(ui), Weight::Regular,
                      Align::Left);
     }
 

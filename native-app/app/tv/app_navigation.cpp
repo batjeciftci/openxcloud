@@ -206,14 +206,20 @@ bool App::shell_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock)
             return true;
         }
         if (shell_.guide_tab != screens::guide_tab::kPrimary) {
-            const size_t total = shell_.guide_tab == screens::guide_tab::kAchievements
-                                     ? shell_.social.achievements.size()
-                                     : shell_.social.friends.size();
+            const int total = static_cast<int>(
+                shell_.guide_tab == screens::guide_tab::kAchievements
+                    ? shell_.social.achievements.size()
+                    : shell_.social.friends.size());
+            const int visible = screens::guide_social_visible_rows(shell_.guide_tab, ui_.height(), false);
             if (k == UiAction::Up) {
-                if (shell_.social.scroll > 0) shell_.social.scroll--;
-                else shell_.social.tab_bar_focused = true;
-            } else if (k == UiAction::Down && shell_.social.scroll + 1 < static_cast<int>(total)) {
-                shell_.social.scroll++;
+                if (shell_.social.scroll > 0)
+                    shell_.social.scroll =
+                        application::clamp_social_scroll(shell_.social.scroll - 1, total, visible);
+                else
+                    shell_.social.tab_bar_focused = true;
+            } else if (k == UiAction::Down) {
+                shell_.social.scroll =
+                    application::clamp_social_scroll(shell_.social.scroll + 1, total, visible);
             }
             return true;
         }
@@ -618,6 +624,9 @@ void App::consoles_key(UiAction k) {
         if (n > 0) {
             shell_.header_focused = false;
             c.focus = std::clamp(c.saved_focus, 0, n - 1);
+        } else {
+            shell_.header_focused = false;
+            c.focus = application::kConsolesFocusRefresh;
         }
         return;
     }
@@ -637,13 +646,16 @@ void App::consoles_key(UiAction k) {
         return;
     }
     if (n == 0) {
-        if (k == UiAction::Confirm) {
+        if (k == UiAction::Confirm && c.focus == application::kConsolesFocusRefresh) {
             lock.unlock();
             request_refresh();
             return;
         }
-        shell_.header_focused = true;
-        shell_.header_cursor = screens::shell_focus::kConsoles;
+        if (k == UiAction::Up) {
+            c.focus = 0;
+            shell_.header_focused = true;
+            shell_.header_cursor = screens::shell_focus::kConsoles;
+        }
         return;
     }
     c.focus = std::clamp(c.focus, 0, n - 1);

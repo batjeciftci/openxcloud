@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 #include "adapters/ui/sdl/i18n.hpp"
+#include "core/application/update_check.hpp"
 
 namespace xs::screens {
 
@@ -168,9 +169,9 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
         const int value_h = wrap_height(ui, item.value_lines, value_fs, lines_gap, Weight::Regular);
         const int value_y = item.y + (item.h - value_h) / 2;
         const Color value_color =
-            item.toggle ? (focused || hov ? kTextSoft : kTextMuted)
+            item.toggle ? (focused || hov ? kTextSoft : muted_color(ui))
                         : (item.slider ? (focused || hov ? kText : kTextSoft)
-                                       : (focused || hov ? (danger ? kDangerText : kText) : kTextMuted));
+                                       : (focused || hov ? (danger ? kDangerText : kText) : muted_color(ui)));
         draw_text_lines(ui, item.value_lines, item.cols.value_right, value_y, value_fs, lines_gap, value_color,
                         Weight::Regular, Align::Right);
         const int cy = item.y + item.h / 2;
@@ -248,7 +249,8 @@ ModalDialogSpec update_dialog_spec(const SettingsState &v) {
             spec.body = i18n::tr_format("Update {version} available", version);
             spec.icon = Icon::Info;
             spec.icon_color = kAccent;
-            spec.qr_url = v.update_dialog_url;
+            if (application::is_release_page_url(v.update_dialog_url))
+                spec.qr_url = v.update_dialog_url;
             spec.qr_note = T(v.supports_store_update
                                  ? "Scan the QR code or open Homebrew Channel to update."
                                  : "Scan the QR code or install the new .wgt from your PC.");
@@ -270,7 +272,8 @@ ModalDialogSpec update_dialog_spec(const SettingsState &v) {
             spec.body = T("Update through Homebrew Channel on your TV instead.");
             spec.icon = Icon::Warning;
             spec.icon_color = kWarning;
-            spec.qr_url = v.update_dialog_url;
+            if (application::is_release_page_url(v.update_dialog_url))
+                spec.qr_url = v.update_dialog_url;
             spec.qr_note = T(v.supports_store_update
                                  ? "Scan the QR code or open Homebrew Channel to update."
                                  : "Scan the QR code or install the new .wgt from your PC.");

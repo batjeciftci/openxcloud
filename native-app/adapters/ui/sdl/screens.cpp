@@ -439,17 +439,6 @@ int draw_styled_badge(Ui &ui, BadgeStyle style, const std::string &label, int x,
     return w;
 }
 
-int badge_chip(Ui &ui, const std::string &label, int x, int y, int h) {
-    if (label.empty()) return 0;
-    if (label == "GAME PASS" || label == "Game Pass")
-        return draw_styled_badge(ui, BadgeStyle::GamePass, "GAME PASS", x, y, h);
-    if (label == "EA PLAY" || label == "EA Play")
-        return draw_styled_badge(ui, BadgeStyle::EaPlay, "EA PLAY", x, y, h);
-    if (label == "UBISOFT+" || label == "Ubisoft+")
-        return draw_styled_badge(ui, BadgeStyle::UbisoftPlus, "UBISOFT+", x, y, h);
-    return draw_styled_badge(ui, BadgeStyle::Neutral, label, x, y, h);
-}
-
 int draw_tile_badge(Ui &ui, const Badges &b, int x, int y, int h) {
     const std::string label = badge_label(b);
     if (label.empty()) return 0;

@@ -373,6 +373,8 @@ void App::dispatch_pointer(int hit_id) {
         }
         if (cur == Screen::Consoles) {
             if (hit_id == kConsolesRefresh) {
+                consoles_view_.focus = application::kConsolesFocusRefresh;
+                shell_.header_focused = false;
                 lock.unlock();
                 request_refresh();
                 return;

@@ -665,7 +665,7 @@ bool App::process_shell_frame(double t, bool toast_due) {
     if (housekeeping_due) {
         last_shell_housekeeping_ms_ = now_ms;
         if (pip_active) service_stream_events();
-        if (screen == Screen::Home && bg_allowed) maybe_refresh();
+        if ((screen == Screen::Home || screen == Screen::Consoles) && bg_allowed) maybe_refresh();
         if (bg_allowed) update_art();
         if (screen == Screen::Home && bg_allowed) maybe_auto_update_check();
     } else if ((art_pending || dirty) && bg_allowed) {
@@ -970,7 +970,10 @@ void App::service_deferred_background_work() {
     if (started_ui) mark_ui_dirty();
 }
 
-void App::request_refresh() { last_refresh_ms_ = clock_.monotonic_ms() - 60000; }
+void App::request_refresh() {
+    last_refresh_ms_ = clock_.monotonic_ms() - 60000;
+    wake_ui();
+}
 
 application::ControllerInputUpdate App::update_pad_input(int index, const GamepadState &raw, bool present,
                                                         const std::string &name, bool playstation) {
@@ -1345,14 +1348,20 @@ void App::on_key(UiAction k) {
             }
             if (stream_menu_tab_ != screens::guide_tab::kPrimary) {
                 std::lock_guard<std::mutex> lock(m_);
-                const size_t total = stream_menu_tab_ == screens::guide_tab::kAchievements
-                                         ? stream_social_view_.achievements.size()
-                                         : stream_social_view_.friends.size();
+                const int total = static_cast<int>(
+                    stream_menu_tab_ == screens::guide_tab::kAchievements
+                        ? stream_social_view_.achievements.size()
+                        : stream_social_view_.friends.size());
+                const int visible = screens::guide_social_visible_rows(stream_menu_tab_, ui_.height(), true);
                 if (k == UiAction::Up) {
-                    if (stream_social_view_.scroll > 0) stream_social_view_.scroll--;
-                    else stream_social_view_.tab_bar_focused = true;
-                } else if (k == UiAction::Down && stream_social_view_.scroll + 1 < static_cast<int>(total)) {
-                    stream_social_view_.scroll++;
+                    if (stream_social_view_.scroll > 0)
+                        stream_social_view_.scroll =
+                            application::clamp_social_scroll(stream_social_view_.scroll - 1, total, visible);
+                    else
+                        stream_social_view_.tab_bar_focused = true;
+                } else if (k == UiAction::Down) {
+                    stream_social_view_.scroll =
+                        application::clamp_social_scroll(stream_social_view_.scroll + 1, total, visible);
                 }
                 mark_stream_dirty();
                 break;
@@ -1551,8 +1560,8 @@ void App::maybe_refresh() {
             std::lock_guard<std::mutex> lock(m_);
             if (!startup_background_cancelled(epoch) &&
                 !application::session_is_active(session_activity_locked())) {
-                if (screen_ == Screen::Home) {
-                    if (cloud_available && catalog_error.empty()) set_titles(titles);
+                if (screen_ == Screen::Home || screen_ == Screen::Consoles) {
+                    if (screen_ == Screen::Home && cloud_available && catalog_error.empty()) set_titles(titles);
                     if (consoles_ok) set_consoles(consoles);
                 }
             }

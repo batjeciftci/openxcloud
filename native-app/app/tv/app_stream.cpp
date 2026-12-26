@@ -252,6 +252,7 @@ void App::sign_out() {
 }
 
 void App::clear_account_state_locked() {
+    social_cancel_.store(true, std::memory_order_release);
     social_epoch_.fetch_add(1, std::memory_order_acq_rel);
     {
         std::lock_guard<std::mutex> slock(social_mutex_);
@@ -1517,6 +1518,10 @@ void App::start_social_worker_locked() {
                 social_jobs_.pop_front();
             }
             if (job.epoch != social_epoch_.load(std::memory_order_acquire)) continue;
+            http::CancelScope cancel_scope([this, epoch = job.epoch] {
+                return social_cancel_.load(std::memory_order_acquire) ||
+                       epoch != social_epoch_.load(std::memory_order_acquire);
+            });
             if (job.kind == SocialJobKind::Achievements) {
                 auto res = social_->fetch_recent_achievements(25);
                 std::lock_guard<std::mutex> lock(m_);
@@ -1576,6 +1581,7 @@ void App::start_social_worker_locked() {
 }
 
 void App::stop_social_worker() {
+    social_cancel_.store(true, std::memory_order_release);
     social_epoch_.fetch_add(1, std::memory_order_acq_rel);
     {
         std::lock_guard<std::mutex> slock(social_mutex_);
@@ -1604,6 +1610,8 @@ void App::maybe_fetch_achievements_locked() {
     const uint32_t epoch = social_epoch_.load(std::memory_order_acquire);
     {
         std::lock_guard<std::mutex> slock(social_mutex_);
+        if (social_stop_) return;
+        social_cancel_.store(false, std::memory_order_release);
         social_jobs_.push_back({SocialJobKind::Achievements, epoch, {}});
     }
     start_social_worker_locked();
@@ -1628,6 +1636,8 @@ void App::maybe_fetch_friends_locked() {
     const uint32_t epoch = social_epoch_.load(std::memory_order_acquire);
     {
         std::lock_guard<std::mutex> slock(social_mutex_);
+        if (social_stop_) return;
+        social_cancel_.store(false, std::memory_order_release);
         social_jobs_.push_back({SocialJobKind::Friends, epoch, {}});
     }
     start_social_worker_locked();
@@ -1642,6 +1652,8 @@ void App::maybe_fetch_playtime_locked(const std::string &title_id) {
     const uint32_t epoch = social_epoch_.load(std::memory_order_acquire);
     {
         std::lock_guard<std::mutex> slock(social_mutex_);
+        if (social_stop_) return;
+        social_cancel_.store(false, std::memory_order_release);
         social_jobs_.push_back({SocialJobKind::Playtime, epoch, title_id});
     }
     start_social_worker_locked();

@@ -11,7 +11,7 @@
     {"wait_state": {"stream.menu_open": true, "focus.id": "menu:resume"}},
     {"checkpoint": "01-stream-menu"},
     {"act": "down"},
-    {"wait_state": {"focus.id": "menu:pip"}},
+    {"wait_state": {"focus.id": "menu:end_session"}},
     {"act": "back"},
     {"wait_state": {"stream.menu_open": false}}
   ]

@@ -746,11 +746,21 @@ const char *tr(const char *english) {
 }
 
 std::string tr_replace(const char *english, const char *token, const std::string &value) {
-    std::string out = tr(english);
-    if (!token || !*token) return out;
+    const std::string src = tr(english);
+    if (!token || !*token) return src;
     const std::string tok(token);
-    for (size_t pos = 0; (pos = out.find(tok, pos)) != std::string::npos; pos += value.size()) {
-        out.replace(pos, tok.size(), value);
+    std::string out;
+    out.reserve(src.size());
+    size_t pos = 0;
+    while (pos < src.size()) {
+        const size_t found = src.find(tok, pos);
+        if (found == std::string::npos) {
+            out.append(src, pos, std::string::npos);
+            break;
+        }
+        out.append(src, pos, found - pos);
+        out.append(value);
+        pos = found + tok.size();
     }
     return out;
 }

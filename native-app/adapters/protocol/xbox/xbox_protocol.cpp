@@ -708,7 +708,10 @@ int parse_remaining_playtime_seconds(const json &state) {
         } else {
             continue;
         }
-        if (std::isfinite(v) && v > 0.0) return static_cast<int>(v);
+        if (std::isfinite(v) && v > 0.0) {
+            const double max_i = static_cast<double>(std::numeric_limits<int>::max());
+            return static_cast<int>(v >= max_i ? max_i : v);
+        }
     }
     return 0;
 }

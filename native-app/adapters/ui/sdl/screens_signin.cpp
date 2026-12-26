@@ -35,7 +35,7 @@ void sign_in(Ui &ui, const SignIn &s, double t) {
     fit_text(ui, T("Link your TV."), M, scaled(180), kTypeHero, scaled(40), left_max, kText, Weight::Bold,
              Align::Left);
     fit_text(ui, T("Sign in with your Microsoft account to start streaming."), M, scaled(276), scaled(23),
-             scaled(17), left_max, kTextMuted, Weight::Regular, Align::Left);
+             scaled(17), left_max, muted_color(ui), Weight::Regular, Align::Left);
 
     const std::string base_uri = s.uri.empty() ? "https://www.microsoft.com/link" : s.uri;
     const std::string url = display_uri(base_uri);
@@ -107,7 +107,7 @@ void sign_in(Ui &ui, const SignIn &s, double t) {
     } else {
         ui.spinner(M + scaled(16), status_y + scaled(28), scaled(15), t, kAccent);
         ui.text(T("Preparing your sign-in code\xE2\x80\xA6"), M + scaled(44), status_y + scaled(12), status_fs,
-                kTextMuted, Weight::Regular);
+                muted_color(ui), Weight::Regular);
     }
 
     // QR card.
@@ -119,7 +119,7 @@ void sign_in(Ui &ui, const SignIn &s, double t) {
     if (!s.code.empty()) {
         if (!ui.qr(signin_qr_url(base_uri, s.code), qr_x, qr_y, qr_size)) {
             ui.rounded(qr_x, qr_y, qr_size, qr_size, kRadiusTile, kBase);
-            ui.text(T("QR unavailable"), qx + qw / 2, qr_y + qr_size / 2 - scaled(12), scaled(22), kTextMuted,
+            ui.text(T("QR unavailable"), qx + qw / 2, qr_y + qr_size / 2 - scaled(12), scaled(22), muted_color(ui),
                     Weight::Regular, Align::Center);
         }
     } else {
@@ -142,7 +142,7 @@ void log_panel(Ui &ui, const std::vector<std::string> &lines, int x, int y, int 
     const int h = scaled(46) + n * lh + scaled(14);
     const int pad_x = scaled(20);
     ui.rounded(x, y, w, h, kRadiusTile, kSurface);
-    ui.text(T("Activity"), x + pad_x, y + scaled(12), scaled(16), kTextMuted, Weight::Bold);
+    ui.text(T("Activity"), x + pad_x, y + scaled(12), scaled(16), muted_color(ui), Weight::Bold);
     int ly = y + scaled(46);
     for (int i = static_cast<int>(lines.size()) - n; i < static_cast<int>(lines.size()); i++) {
         fit_text(ui, lines[static_cast<size_t>(i)], x + pad_x, ly, scaled(17), scaled(13), w - 2 * pad_x,
@@ -208,7 +208,7 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
                  Weight::Bold, Align::Center);
         if (!sub_detail.empty())
             fit_text_raw(ui, sub_detail, CX, ty + scaled(54), scaled(22), scaled(15),
-                         W - 2 * M - scaled(180), kTextMuted, Weight::Regular, Align::Center);
+                         W - 2 * M - scaled(180), muted_color(ui), Weight::Regular, Align::Center);
         const int lw = std::min(scaled_even(1260), W - 2 * M);
         log_panel(ui, log_lines, (CX - lw / 2), scaled(440), lw, 8);
     } else {
@@ -253,7 +253,7 @@ void error(Ui &ui, const std::string &title, const std::string &message,
              W - 2 * M - scaled(140), kText, Weight::Bold, Align::Center);
     const int msg_y = title_y + ui.line_height(title_fs, Weight::Bold) + scaled(12);
     const int msg_fs = scaled(22);
-    const int after = draw_wrapped(ui, T(message.c_str()), CX, msg_y, msg_fs, scaled(1040), scaled(6), kTextMuted,
+    const int after = draw_wrapped(ui, T(message.c_str()), CX, msg_y, msg_fs, scaled(1040), scaled(6), muted_color(ui),
                                    Weight::Regular, Align::Center, logs ? 2 : 4);
     int content_bottom = after;
     if (logs) {

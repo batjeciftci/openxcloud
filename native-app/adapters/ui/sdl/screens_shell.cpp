@@ -1,6 +1,7 @@
 // screens_shell
 #include "adapters/ui/sdl/screens_internal.hpp"
 #include "adapters/ui/sdl/design_system.hpp"
+#include "core/application/shell_focus.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -146,10 +147,30 @@ Icon console_type_icon(const std::string &type) {
 }
 
 
-PowerInfo pretty_power(ConsoleStatus status) {
+PowerInfo pretty_power(const Ui &ui, ConsoleStatus status) {
     if (status == ConsoleStatus::Online) return {T("Online"), kOnline};
     if (status == ConsoleStatus::Standby) return {T("Standby"), kWarning};
-    return {T("Offline"), kTextMuted};
+    return {T("Offline"), muted_color(ui)};
+}
+
+namespace {
+constexpr int kGuideAchCardH = scaled(98);
+constexpr int kGuideAchGap = scaled(10);
+constexpr int kGuideFriendRowH = scaled(74);
+constexpr int kGuideFriendGap = scaled(8);
+}  // namespace
+
+int guide_social_visible_rows(int tab, int screen_h, bool in_stream) {
+    (void)screen_h;
+    const int content_offset = in_stream
+                                   ? (scaled(64) + scaled(136) + scaled(14) + scaled(58))
+                                   : (scaled(86) + scaled(60));
+    const int list_h = kGuideH - kGuidePad - content_offset;
+    if (tab == guide_tab::kAchievements)
+        return application::social_visible_rows(list_h, kGuideAchCardH, kGuideAchGap);
+    if (tab == guide_tab::kFriends)
+        return application::social_visible_rows(list_h, kGuideFriendRowH, kGuideFriendGap);
+    return 1;
 }
 
 void status_dot(Ui &ui, Color c, int cx, int cy, int r) {
@@ -202,12 +223,12 @@ void draw_achievements_list(Ui &ui, const SocialListView &social, int x, int y, 
                      w - scaled(32), scaled(4), muted_color(ui), Weight::Regular, Align::Center, 2);
         return;
     }
-    const int card_h = scaled(98);
-    const int gap = scaled(10);
-    const int visible = std::max(1, (h + gap) / (card_h + gap));
+    const int card_h = kGuideAchCardH;
+    const int gap = kGuideAchGap;
+    const int visible = application::social_visible_rows(h, card_h, gap);
     const int n = static_cast<int>(social.achievements.size());
     const int max_scroll = std::max(0, n - visible);
-    const int start = std::clamp(social.scroll, 0, max_scroll);
+    const int start = application::clamp_social_scroll(social.scroll, n, visible);
     const int end = std::min(n, start + visible);
     const int bar_room = n > visible ? scaled(10) : 0;
     const int cw = w - bar_room;
@@ -271,12 +292,12 @@ void draw_friends_list(Ui &ui, const SocialListView &social, int x, int y, int w
                      w - scaled(32), scaled(4), muted_color(ui), Weight::Regular, Align::Center, 2);
         return;
     }
-    const int row_h = scaled(74);
-    const int gap = scaled(8);
-    const int visible = std::max(1, (h + gap) / (row_h + gap));
+    const int row_h = kGuideFriendRowH;
+    const int gap = kGuideFriendGap;
+    const int visible = application::social_visible_rows(h, row_h, gap);
     const int n = static_cast<int>(social.friends.size());
     const int max_scroll = std::max(0, n - visible);
-    const int start = std::clamp(social.scroll, 0, max_scroll);
+    const int start = application::clamp_social_scroll(social.scroll, n, visible);
     const int end = std::min(n, start + visible);
     const int bar_room = n > visible ? scaled(10) : 0;
     const int cw = w - bar_room;
@@ -299,7 +320,7 @@ void draw_friends_list(Ui &ui, const SocialListView &social, int x, int y, int w
                    fr.online ? kOnline : kTextDim);
         const int tx = ax + av + scaled(12);
         const int tw = std::max(scaled(60), cw - (tx - x) - scaled(14));
-        fit_text_raw(ui, name.empty() ? std::string("Player") : name, tx, ry + scaled(13), scaled(19),
+        fit_text_raw(ui, name.empty() ? std::string(T("Player")) : name, tx, ry + scaled(13), scaled(19),
                      scaled(14), tw, fr.online ? kText : kTextSoft, Weight::Bold);
         std::string sub;
         Color sub_c = muted_color(ui);
@@ -509,7 +530,7 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progr
     ui.rounded(ax + av - scaled(12), ay + av - scaled(12), scaled(8), scaled(8), scaled(4), kOnline);
     fit_optional(ui, sh.gamertag, "Player", tx, ay, scaled(23), scaled(17), text_w, kText, Weight::Bold);
     const std::string sub = sh.display_name.empty() ? online : sh.display_name;
-    fit_text(ui, sub, tx, ay + scaled(32), scaled(17), scaled(13), text_w, kTextMuted, Weight::Regular);
+    fit_text(ui, sub, tx, ay + scaled(32), scaled(17), scaled(13), text_w, muted_color(ui), Weight::Regular);
     ui.rounded(ox, oy, ow, chip_h, chip_h / 2, kSurfaceRaised);
     ui.rounded(ox + chip_pad, oy + (chip_h - chip_dot) / 2, chip_dot, chip_dot, chip_dot / 2, kOnline);
     ui.text(online, ox + chip_pad + chip_dot + chip_gap, vcenter(ui, oy, chip_h, scaled(14), Weight::Bold),
@@ -550,7 +571,7 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progr
         const int max_start = profile_focus::kCount - visible;
         const int thumb_y = rows_y + (track_h - thumb_h) * start / std::max(1, max_start);
         ui.rounded(track_x, rows_y, sw, track_h, sw / 2, alpha(kSurfaceHigh, 200));
-        ui.rounded(track_x, thumb_y, sw, thumb_h, sw / 2, kTextMuted);
+        ui.rounded(track_x, thumb_y, sw, thumb_h, sw / 2, muted_color(ui));
     }
 }
 

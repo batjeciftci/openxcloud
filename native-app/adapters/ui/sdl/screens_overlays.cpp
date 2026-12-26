@@ -24,7 +24,7 @@ void idle_warning(Ui &ui, int seconds) {
     fit_text(ui, T("Still playing?"), x + scaled(92), y + scaled(20), scaled(29), scaled(21), w - scaled(92) - scaled(150),
              kText, Weight::Bold, Align::Left);
     fit_text(ui, T("Press any button to keep playing"), x + scaled(92), y + scaled(64), scaled(20), scaled(15),
-             w - scaled(92) - scaled(30), kTextMuted, Weight::Regular, Align::Left);
+             w - scaled(92) - scaled(30), muted_color(ui), Weight::Regular, Align::Left);
     const int secs = std::max(0, seconds);
     char time[32];
     snprintf(time, sizeof time, "%d:%02d", secs / 60, secs % 60);
@@ -67,7 +67,7 @@ void controller_preflight_modal(Ui &ui, int focus, bool hint_pad) {
     draw_text_lines(ui, title_lines, W / 2, title_y, kTypeModal, title_gap, kText, Weight::Bold,
                     Align::Center);
     const int body_y = title_y + title_h + scaled(10);
-    draw_text_lines(ui, body_lines, W / 2, body_y, kTypeBody, title_gap, kTextMuted, Weight::Regular,
+    draw_text_lines(ui, body_lines, W / 2, body_y, kTypeBody, title_gap, muted_color(ui), Weight::Regular,
                     Align::Center);
 
     const int bw = std::max(kDialogButtonW, scaled_even(270));
@@ -125,7 +125,7 @@ void controller_disconnected_overlay(Ui &ui, bool hint_pad) {
     draw_text_lines(ui, title_lines, W / 2, title_y, kTypeModal, title_gap, kText, Weight::Bold,
                     Align::Center);
     const int body_y = title_y + title_h + scaled(8);
-    draw_text_lines(ui, body_lines, W / 2, body_y, kTypeBody, title_gap, kTextMuted, Weight::Regular,
+    draw_text_lines(ui, body_lines, W / 2, body_y, kTypeBody, title_gap, muted_color(ui), Weight::Regular,
                     Align::Center);
 
     const int bw = std::max(kDialogButtonW, scaled_even(270));
@@ -299,7 +299,7 @@ void stream_hint(Ui &ui, const std::string &text) {
     const int h = scaled_even(50), x = (W - w) / 2, y = H - scaled(96);
     soft_shadow(ui, x, y, w, h, 100);
     ui.rounded(x, y, w, h, kRadiusPill, alpha(kOverlay, 238));
-    ui.icon(Icon::Controller, x + pad + icon / 2, y + h / 2, icon, kTextMuted);
+    ui.icon(Icon::Controller, x + pad + icon / 2, y + h / 2, icon, muted_color(ui));
     fit_text(ui, text, x + pad + icon + gap, vcenter(ui, y, h, fs, Weight::Regular), fs, scaled(15),
              w - 2 * pad - icon - gap, kText, Weight::Regular, Align::Left);
 }
@@ -339,7 +339,7 @@ void log_overlay(Ui &ui, const std::vector<std::string> &lines) {
     const int y = H - scaled(24) - h;
     const int pad_x = scaled(20);
     ds::sheet_panel(ui, x, y, w, h, kRadiusTile, alpha(kOverlay, 238), 0);
-    ui.text(T("Session log"), x + pad_x, y + scaled(8), fs, kTextMuted, Weight::Bold);
+    ui.text(T("Session log"), x + pad_x, y + scaled(8), fs, muted_color(ui), Weight::Bold);
     int ly = y + scaled(42);
     for (int i = static_cast<int>(lines.size()) - n; i < static_cast<int>(lines.size()); i++) {
         fit_text_raw(ui, lines[static_cast<size_t>(i)], x + pad_x, ly, fs, scaled(13), w - 2 * pad_x, kTextSoft,

@@ -555,6 +555,7 @@ private:
     std::condition_variable social_cv_;
     std::deque<SocialJob> social_jobs_;
     bool social_stop_ = false;
+    std::atomic<bool> social_cancel_{false};
     std::atomic<uint32_t> social_epoch_{0};
     int64_t achievements_fetched_ms_ = 0;
     int64_t friends_fetched_ms_ = 0;

@@ -709,6 +709,9 @@ static void test_time_format_and_badge_hash() {
     auto w = format_relative_played(kNow - 15 * kSecondsPerDay, kNow);
     CHECK(w.kind == RelativePlayedKind::WeeksAgo);
     CHECK_EQ(w.value, 2);
+    auto sat = format_relative_played(1, std::numeric_limits<int64_t>::max());
+    CHECK(sat.kind == RelativePlayedKind::WeeksAgo);
+    CHECK_EQ(sat.value, std::numeric_limits<int>::max());
 
     CHECK(classify_recency_bucket(0, kNow) == RecencyBucket::None);
     CHECK(classify_recency_bucket(kNow + 1, kNow) == RecencyBucket::None);

@@ -17,6 +17,7 @@
 #include "adapters/ui/sdl/screens.hpp"
 #include "core/application/hud_format.hpp"
 #include "core/application/preview_identity.hpp"
+#include "core/application/shell_focus.hpp"
 
 using namespace xs;
 
@@ -224,6 +225,12 @@ int main(int argc, char *argv[]) {
             {"Check for updates", screens::app_version(),
              "Checks the latest Homebrew release. OpenXCloud only notifies you and never downloads or installs updates.",
              true, ui::Icon::Info, screens::kGroupAccount, -1, 0},
+            {"High contrast", "Off",
+             "Increases border, muted text and focus ring contrast.",
+             false, ui::Icon::Display, screens::kGroupAccount, -1, 0, true},
+            {"Text size", "Normal",
+             "Increases UI text size for easier reading from the couch.",
+             false, ui::Icon::Display, screens::kGroupAccount, 0, 2},
             {"Restore defaults", "Reset", "Reset all settings to their recommended values.", true, ui::Icon::Reset,
              screens::kGroupAccount, -1, 0},
             {"Sign out", "Sign out", "Remove your Microsoft account from this TV.", true, ui::Icon::SignOut,
@@ -900,13 +907,6 @@ int main(int argc, char *argv[]) {
                            1);
         }});
         shots.push_back({"idle", [&] { screens::idle_warning(ui, 117); }});
-        settings_rows.push_back({"High contrast", "Off",
-                                 "Increases border, muted text and focus ring contrast.",
-                                 false, ui::Icon::Display, screens::kGroupAccount, -1, 0, true});
-        settings_rows.push_back({"Text size", "Normal",
-                                 "Increases UI text size for easier reading from the couch.",
-                                 false, ui::Icon::Display, screens::kGroupAccount, 0, 2});
-
         screens::SocialListView base_social;
         base_social.achievements_loaded = true;
         base_social.friends_loaded = true;
@@ -958,6 +958,7 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"consoles-empty-onboarding", [&] {
             screens::ConsolesState c;
+            c.focus = application::kConsolesFocusRefresh;
             screens::Shell sh = base_shell;
             sh.header_cursor = screens::shell_focus::kConsoles;
             screens::consoles(ui, c, sh);

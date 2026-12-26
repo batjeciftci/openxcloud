@@ -64,7 +64,6 @@ void stage_bg(Ui &ui);
 void brand_mark(Ui &ui, int x, int y, int size);
 void footer_hints(Ui &ui, const Hint *hints, int n, bool scrim = true);
 std::string badge_label(const Badges &b);
-int badge_chip(Ui &ui, const std::string &label, int x, int y, int h = scaled(24));
 enum class BadgeStyle { Neutral, GamePass, EaPlay, UbisoftPlus, Cloud, Unavailable };
 BadgeStyle primary_badge_style(const Badges &b);
 int draw_styled_badge(Ui &ui, BadgeStyle style, const std::string &label, int x, int y,
@@ -88,7 +87,7 @@ void draw_confirm_modal(Ui &ui, const char *title, const std::string &body, cons
                         Icon icon, bool danger);
 std::string console_type_label(const std::string &type);
 Icon console_type_icon(const std::string &type);
-PowerInfo pretty_power(ConsoleStatus status);
+PowerInfo pretty_power(const Ui &ui, ConsoleStatus status);
 void status_dot(Ui &ui, Color c, int cx, int cy, int r = scaled(4));
 void draw_header(Ui &ui, const Shell &sh, int active_nav);
 void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progress = 1.0f);
