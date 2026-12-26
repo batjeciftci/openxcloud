@@ -509,16 +509,18 @@ int main(int argc, char *argv[]) {
         }});
         shots.push_back({"library-search", [&] {
             auto l = base_library;
+            l.search_mode = true;
             l.query = "sea";
             l.titles.assign(all_tiles.begin(), all_tiles.begin() + 6);
             refresh_facet_counts(l);
             l.focus = screens::kLibraryFocusSearch;
             screens::Shell sh = base_shell;
-            sh.header_cursor = screens::shell_focus::kLibrary;
+            sh.header_cursor = screens::shell_focus::kSearch;
             screens::library(ui, l, sh);
         }});
         shots.push_back({"library-search-keyboard", [&] {
             auto l = base_library;
+            l.search_mode = true;
             l.query = "halo";
             l.titles.assign(all_tiles.begin(), all_tiles.begin() + 7);
             refresh_facet_counts(l);

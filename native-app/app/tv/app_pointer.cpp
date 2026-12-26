@@ -174,7 +174,8 @@ void App::dispatch_pointer(int hit_id) {
         if (hit_id == kHeaderGuide) {
             std::unique_lock<std::mutex> lock(m_);
             const Screen cur = screen_;
-            if (cur == Screen::Home || cur == Screen::Library || cur == Screen::Consoles) {
+            if (cur == Screen::Home || cur == Screen::Library || cur == Screen::Consoles ||
+                cur == Screen::GameDetail) {
                 if (shell_.overlay == screens::Overlay::Guide) {
                     shell_.overlay = screens::Overlay::None;
                     normalize_shell_focus_locked();
@@ -206,7 +207,8 @@ void App::dispatch_pointer(int hit_id) {
         if (hit_id == kHeaderProfile) {
             std::unique_lock<std::mutex> lock(m_);
             const Screen cur = screen_;
-            if (cur == Screen::Home || cur == Screen::Library || cur == Screen::Consoles) {
+            if (cur == Screen::Home || cur == Screen::Library || cur == Screen::Consoles ||
+                cur == Screen::GameDetail) {
                 if (shell_.overlay == screens::Overlay::Profile) {
                     shell_.overlay = screens::Overlay::None;
                     normalize_shell_focus_locked();
@@ -229,26 +231,11 @@ void App::dispatch_pointer(int hit_id) {
             } else if (hit_id == kPreflightContinue) {
                 preflight_state_.focus = 1;
                 shell_modal_key_locked(UiAction::Confirm, lock);
+            } else if (hit_id == kPreflightClose) {
+                shell_modal_key_locked(UiAction::Back, lock);
             }
             return;
         }
-        if (cur == Screen::GameDetail) {
-            if (hit_id == kDetailPlay) {
-                detail_.focus = screens::detail_focus::kPlay;
-                if (detail_game_.cloud_playable) {
-                    Game t = detail_game_;
-                    lock.unlock();
-                    connect_cloud(t);
-                }
-            } else if (hit_id == kDetailBack) {
-                detail_.focus = screens::detail_focus::kBack;
-                close_game_detail_locked();
-            }
-            return;
-        }
-    }
-    if (cur == Screen::Home || cur == Screen::Library || cur == Screen::Consoles) {
-        std::unique_lock<std::mutex> lock(m_);
         if (shell_.confirm != screens::kConfirmNone) {
             if (hit_id == kDialogConfirm) {
                 const int c = shell_.confirm;
@@ -305,8 +292,34 @@ void App::dispatch_pointer(int hit_id) {
             }
             return;
         }
+        if (cur == Screen::GameDetail) {
+            if (hit_id == kDetailPlay) {
+                shell_.header_focused = false;
+                detail_.focus = screens::detail_focus::kPlay;
+                if (detail_game_.cloud_playable) {
+                    Game t = detail_game_;
+                    lock.unlock();
+                    connect_cloud(t);
+                }
+            } else if (hit_id == kDetailBack) {
+                shell_.header_focused = false;
+                detail_.focus = screens::detail_focus::kBack;
+                close_game_detail_locked();
+            }
+            return;
+        }
         if (cur == Screen::Home) {
-            if (hit_id >= kTitleBase && hit_id < kTitleBase + screens::hit::kTitleCapacity) {
+            if (hit_id == kHomeRecentlyPlayed) {
+                library_.search_mode = false;
+                library_.filters = catalog_filter::kRecent;
+                library_.saved_focus = 1;
+                apply_filter_locked();
+                open_library_locked();
+                if (!library_titles_.empty()) {
+                    library_.focus = 1;
+                    library_.saved_focus = 1;
+                }
+            } else if (hit_id >= kTitleBase && hit_id < kTitleBase + screens::hit::kTitleCapacity) {
                 const int i = hit_id - kTitleBase;
                 if (i >= 0 && i < static_cast<int>(recent_titles_.size())) {
                     home_.focus = i + 1;
@@ -318,19 +331,18 @@ void App::dispatch_pointer(int hit_id) {
             } else if (hit_id >= kConsoleCardBase &&
                        hit_id < kConsoleCardBase + screens::hit::kConsoleCardCapacity) {
                 const int i = hit_id - kConsoleCardBase;
-                if (!home_.consoles.empty()) {
-                    if (i >= 0 && i < static_cast<int>(consoles_.size())) {
-                        home_.focus = -4;
-                        home_.lower_focus = i;
-                        Console c = consoles_[static_cast<size_t>(i)];
-                        lock.unlock();
-                        connect_console(c);
-                    }
-                } else if (i >= 0 && i < static_cast<int>(home_.featured.size())) {
+                const int cn = static_cast<int>(consoles_.size());
+                if (i >= 0 && i < cn) {
+                    home_.focus = -4;
+                    home_.lower_focus = i;
+                    Console c = consoles_[static_cast<size_t>(i)];
+                    lock.unlock();
+                    connect_console(c);
+                } else if (i >= cn && i - cn < static_cast<int>(home_.featured.size())) {
                     home_.focus = -4;
                     home_.lower_focus = i;
                     const Game *g = find_game_by_id_locked(
-                        home_.featured[static_cast<size_t>(i)].game_id);
+                        home_.featured[static_cast<size_t>(i - cn)].game_id);
                     if (g) {
                         Game t = *g;
                         lock.unlock();
@@ -513,6 +525,11 @@ void App::dispatch_pointer(int hit_id) {
                     stream_confirm_ = 0;
                     stream_dialog_focus_ = 1;
                 }
+                return;
+            }
+            if (hit_id == kGuideClose) {
+                lock.unlock();
+                on_key(UiAction::Back);
                 return;
             }
             if (hit_id >= kStreamTabBase && hit_id < kStreamTabBase + screens::guide_tab::kCount) {

@@ -26,8 +26,8 @@ const char *library_facet_slug(int facet) {
 }
 
 const char *library_facet_name(int facet) {
-    static const char *const names[] = {"Recently played", "All games", "Game Pass", "Cloud gaming",
-                                        "Free to play", "Owned (BYOG)"};
+    static const char *const names[] = {"Recently played", "My games", "Game Pass", "Cloud gaming",
+                                        "Free to play", "Owned"};
     return names[std::clamp(facet, 0, 5)];
 }
 

@@ -141,7 +141,7 @@ struct ControllerPreflightState {
     enum class TargetKind { None, Cloud, Console };
 
     bool open = false;
-    int focus = 0;  // 0 = Connect controller, 1 = Continue anyway
+    int focus = 0;  // 0 = Connect controller, 1 = Connect later, 2 = Close (X)
     TargetKind target_kind = TargetKind::None;
 
     // Returns true when the modal opened (launch deferred); false when launch can proceed now.
@@ -165,8 +165,14 @@ struct ControllerPreflightState {
     }
 
     void move_focus(int dir) {
-        if (!open) return;
-        if (dir != 0) focus ^= 1;
+        if (!open || dir == 0) return;
+        if (dir > 0) {
+            if (focus == 2) focus = 0;
+            else focus = 1;
+        } else {
+            if (focus == 1) focus = 0;
+            else focus = 2;
+        }
     }
 
     void close() {

@@ -12,6 +12,13 @@ void App::request_ui_screenshot(std::function<void(diagnostics::DiagnosticImage,
     wake_ui();
 }
 
+namespace {
+bool is_shell_account_screen(App::Screen s) {
+    return s == App::Screen::Home || s == App::Screen::Library || s == App::Screen::Consoles ||
+           s == App::Screen::GameDetail;
+}
+}  // namespace
+
 // Full TV/NDL composite capture via webOS executeOneShot when available. Refuses screens
 // that can expose credentials, account chips, device addresses or raw log panels.
 diagnostics::DiagnosticImage App::capture_full_screenshot(std::string &error) {
@@ -26,7 +33,7 @@ diagnostics::DiagnosticImage App::capture_full_screenshot(std::string &error) {
         error = "sign-in screen contains a device code/QR and is not capturable; use sanitized state/logs";
         return {};
     }
-    if (cur == Screen::Home || cur == Screen::Library || cur == Screen::Consoles) {
+    if (is_shell_account_screen(cur)) {
         error = "This screen shows the account avatar; use UI readback (account chip masked) or capture Streaming";
         return {};
     }
@@ -104,8 +111,7 @@ void App::capture_pending_ui_screenshot(App::Screen screen) {
         return;
     }
     std::string note = "SDL UI readback (NDL video plane not included; transparent PiP hole is intentional)";
-    const bool shell_screen = screen == Screen::Home || screen == Screen::Library ||
-                              screen == Screen::Consoles;
+    const bool shell_screen = is_shell_account_screen(screen);
     if (shell_screen || screen == Screen::Settings) {
 #if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
         note += "; preview placeholder text identity unmasked (avatar retained)";

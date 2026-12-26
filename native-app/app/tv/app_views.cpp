@@ -167,13 +167,13 @@ void App::normalize_shell_focus_locked() {
     f.consoles_header_cursor = screens::shell_focus::kConsoles;
     f.home_focus = home_.focus;
     f.home_saved_focus = home_.saved_jump_focus;
-    f.home_jump_count = static_cast<int>(home_.titles.size());
-    f.home_lower_count = static_cast<int>(home_.consoles.empty() ? home_.featured.size()
-                                                                : home_.consoles.size());
+    f.home_jump_count = home_.titles.size() > 5 ? 6 : static_cast<int>(home_.titles.size());
+    f.home_lower_count = static_cast<int>(home_.consoles.size()) + static_cast<int>(home_.featured.size());
     f.home_lower_focus = home_.lower_focus;
     f.consoles_focus = consoles_view_.focus;
     f.consoles_saved_focus = consoles_view_.saved_focus;
     f.consoles_count = static_cast<int>(consoles_.size());
+    f.consoles_per_page = screens::kConsolesPerPage;
     application::normalize_shell_focus(f);
     shell_.header_focused = f.header_focused;
     shell_.header_cursor = f.header_cursor;
@@ -204,22 +204,22 @@ void App::rebuild_home_tiles_locked() {
             if (t.cloud_playable && home_.featured.size() < static_cast<size_t>(screens::kLowerPerPage))
                 home_.featured.push_back(make_tile(t));
     }
-    const int lower_n = home_.consoles.empty() ? static_cast<int>(home_.featured.size())
-                                               : static_cast<int>(home_.consoles.size());
+    const int lower_n = static_cast<int>(home_.consoles.size()) + static_cast<int>(home_.featured.size());
+    const int jump_slots = home_.titles.size() > 5 ? 6 : static_cast<int>(home_.titles.size());
     if (home_.lower_focus < 0) home_.lower_focus = 0;
     if (lower_n > 0 && home_.lower_focus >= lower_n) home_.lower_focus = lower_n - 1;
     if (home_.focus >= 1) {
-        if (home_.titles.empty()) {
+        if (jump_slots == 0) {
             home_.focus = lower_n > 0 ? -4 : -2;
             home_.saved_jump_focus = 1;
         } else {
-            home_.focus = std::clamp(home_.focus, 1, static_cast<int>(home_.titles.size()));
+            home_.focus = std::clamp(home_.focus, 1, jump_slots);
         }
     }
     if (home_.focus == -4 && lower_n == 0)
-        home_.focus = home_.titles.empty() ? -2 : 1;
-    if (!home_.titles.empty())
-        home_.saved_jump_focus = std::clamp(home_.saved_jump_focus, 1, static_cast<int>(home_.titles.size()));
+        home_.focus = jump_slots == 0 ? -2 : 1;
+    if (jump_slots > 0)
+        home_.saved_jump_focus = std::clamp(home_.saved_jump_focus, 1, jump_slots);
     refresh_shell_locked();
     normalize_shell_focus_locked();
 }
@@ -303,15 +303,20 @@ void App::set_consoles(const std::vector<Console> &consoles) {
     if (n == 0) {
         consoles_view_.focus = 0;
         consoles_view_.saved_focus = 0;
+    } else if (consoles_view_.focus == application::kConsolesFocusRefresh &&
+               application::consoles_page_window(n, application::kConsolesFocusRefresh, n - 1,
+                                                 screens::kConsolesPerPage)
+                   .connect_card_visible) {
+        consoles_view_.saved_focus = n - 1;
     } else {
         consoles_view_.focus = std::clamp(consoles_view_.focus, 0, n - 1);
         consoles_view_.saved_focus = std::clamp(consoles_view_.saved_focus, 0, n - 1);
     }
-    const int lower_n = home_.consoles.empty() ? static_cast<int>(home_.featured.size()) : n;
+    const int lower_n = n + static_cast<int>(home_.featured.size());
     if (home_.lower_focus >= lower_n) home_.lower_focus = std::max(0, lower_n - 1);
     if (home_.focus == -4 && lower_n == 0) {
-        home_.focus = home_.titles.empty() ? -2 : std::clamp(home_.saved_jump_focus, 1,
-                                                             static_cast<int>(home_.titles.size()));
+        const int jump_slots = home_.titles.size() > 5 ? 6 : static_cast<int>(home_.titles.size());
+        home_.focus = jump_slots == 0 ? -2 : std::clamp(home_.saved_jump_focus, 1, jump_slots);
     }
     shell_.console_count = n;
     refresh_art_pointers_locked();
@@ -346,10 +351,11 @@ void App::open_home_locked() {
 
 void App::open_library_locked(bool search_ready) {
     screen_ = Screen::Library;
+    library_.search_mode = search_ready;
     shell_.overlay = screens::Overlay::None;
     shell_.confirm = screens::kConfirmNone;
     shell_.header_focused = false;
-    shell_.header_cursor = screens::shell_focus::kLibrary;
+    shell_.header_cursor = search_ready ? screens::shell_focus::kSearch : screens::shell_focus::kLibrary;
     const int n = static_cast<int>(library_titles_.size());
     if (search_ready) {
         library_.focus = screens::kLibraryFocusSearch;
@@ -422,6 +428,7 @@ void App::close_settings_locked() {
 
 void App::toggle_library_facet_locked(int facet) {
     facet = std::clamp(facet, 0, 5);
+    library_.search_mode = false;
     if (facet == 1) {
         library_.filters = catalog_filter::kAll;
     } else {

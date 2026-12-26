@@ -1,6 +1,7 @@
 // Pure artwork visibility gating and upload policy shared by the webOS App loop (no SDL).
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <set>
 #include <string>
@@ -8,6 +9,70 @@
 namespace xs::tv::art {
 
 constexpr uint64_t kLibraryDirtyFlag = 1ull << 63;
+// First 5 Home Jump Back In cards + up to 4 thumbnails for the 6th "Recently played" 2x2 collage.
+constexpr int kHomeCollageTileLimit = 9;
+
+struct HomeHeroTarget {
+    bool from_featured = false;
+    int index = -1;
+};
+
+struct HomeFeaturedRange {
+    int start = 0;
+    int end = 0;
+};
+
+inline int home_jump_tile_count(int title_count) {
+    return std::min(std::max(0, title_count), kHomeCollageTileLimit);
+}
+
+inline HomeHeroTarget home_hero_target(int focus, int saved_jump_focus, int title_count, int console_count,
+                                       int featured_count, int lower_focus) {
+    if (focus == -4) {
+        const int fi = lower_focus - std::max(0, console_count);
+        if (fi >= 0 && fi < featured_count) return {true, fi};
+    }
+    if (title_count > 0) {
+        const int game_slots = title_count > 5 ? 5 : title_count;
+        if (focus >= 1 && focus <= game_slots) return {false, focus - 1};
+        if (focus == 6 && title_count > 5) return {false, 0};
+        return {false, std::clamp(std::max(1, saved_jump_focus) - 1, 0, game_slots - 1)};
+    }
+    return {};
+}
+
+// Computes the [start, end) featured indices intersecting [0, screen_w) in the combined
+// consoles + featured Home lower shelf, matching screens_home.cpp scroll geometry.
+inline HomeFeaturedRange home_visible_featured_range(int focus, int lower_focus, int console_count,
+                                                     int featured_count, int screen_w, int margin,
+                                                     int card_w, int gap) {
+    const int cn = std::max(0, console_count);
+    const int fn = std::max(0, featured_count);
+    if (fn == 0 || card_w <= 0) return {};
+    const int w = screen_w > 0 ? screen_w : 1920;
+    const int lower_n = cn + fn;
+    const int pitch = card_w + gap;
+    const int viewport_w = std::max(card_w, w - 2 * margin);
+    const int total_w = lower_n * card_w + (lower_n - 1) * gap;
+    const int max_scroll = std::max(0, total_w - viewport_w);
+    int scroll_x = 0;
+    if (focus == -4) {
+        const int fi = std::clamp(lower_focus, 0, lower_n - 1);
+        const int card_right = fi * pitch + card_w;
+        if (card_right > viewport_w) scroll_x = std::clamp(card_right - viewport_w, 0, max_scroll);
+    }
+    int start = fn;
+    int end = 0;
+    for (int i = cn; i < lower_n; i++) {
+        const int x = margin + i * pitch - scroll_x;
+        if (x + card_w <= 0 || x >= w) continue;
+        const int fi = i - cn;
+        start = std::min(start, fi);
+        end = std::max(end, fi + 1);
+    }
+    if (start >= end) return {};
+    return {start, end};
+}
 
 struct ViewState {
     int screen = 0;

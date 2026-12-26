@@ -160,7 +160,7 @@ void App::connect_cloud(const Game &t, bool bypass_preflight) {
     meta.is_remote_play = false;
     set_failure_title("Couldn\xE2\x80\x99t start cloud session");
     quiesce_shell_background_for_session();
-    run([this, t] { job_connect_cloud(t); }, "Finding a cloud console", true, false, &meta);
+    run([this, t] { job_connect_cloud(t); }, "Finding a cloud console", true, false, &meta, true);
     on_error_ok_ = [this, t] { connect_cloud(t); };
     on_error_back_ = [this] { set_screen(Screen::Home); };
 }
@@ -185,7 +185,7 @@ void App::connect_console(const Console &c, bool bypass_preflight) {
     meta.console_type = c.type;
     set_failure_title("Couldn\xE2\x80\x99t start Remote Play");
     quiesce_shell_background_for_session();
-    run([this, c] { job_connect_console(c); }, "Waking console", true, true, &meta);
+    run([this, c] { job_connect_console(c); }, "Waking console", true, false, &meta, true);
     on_error_ok_ = [this, c] { connect_console(c); };
     on_error_back_ = [this] { set_screen(Screen::Home); };
 }

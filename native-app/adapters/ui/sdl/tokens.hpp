@@ -15,7 +15,7 @@ constexpr Color kBaseDeep{0, 0, 0};
 constexpr Color kSurface{30, 32, 35};                  // #1E2023
 constexpr Color kSurfaceRaised{38, 41, 46};
 constexpr Color kSurfaceHigh{50, 54, 60};
-constexpr Color kSidebar{16, 18, 22};
+constexpr Color kSidebar{18, 20, 23};                    // #121417 Settings left rail
 constexpr Color kCard{30, 32, 35};                     // #1E2023
 constexpr Color kOverlay{20, 22, 26};                  // #14161A (Guide / Sheet / Modal)
 constexpr Color kOverlayBar{28, 30, 35};
@@ -25,7 +25,8 @@ constexpr Color kHairlineHighContrast{255, 255, 255, 110};
 constexpr Color kShimmerBase{22, 24, 28};
 constexpr Color kShimmerBand{36, 40, 46};
 constexpr Color kShimmerStatic{26, 28, 32};
-constexpr Color kField{20, 22, 26};
+constexpr Color kField{21, 23, 25, 140};               // rgba(21,23,25,0.55) Search/status pill
+constexpr Color kTabActiveBg{255, 255, 255, 18};       // XDS subtle translucent active tab pill
 constexpr Color kPill{64, 69, 77, 191};                // focused glass fill rgba(64,69,77,0.75)
 constexpr Color kPillHover{82, 88, 98, 180};           // hover glass fill
 constexpr Color kRowHighlight{64, 69, 77, 191};
@@ -58,6 +59,7 @@ inline int focus_ring_width(const Ui &ui) { return ui.high_contrast() ? 4 : 3; }
 
 // Brand & action accents.
 constexpr Color kAccentCta{0, 135, 70};                // #008746 Xbox Play primary green
+constexpr Color kAccentCtaRest{0, 119, 56};            // #007738 Xbox modal primary green
 constexpr Color kAccentCtaHover{0, 158, 82};           // #009E52 focused/hover Play green
 constexpr Color kAccentCtaInk{255, 255, 255};          // #FFFFFF
 constexpr Color kBrandLime{124, 242, 90};              // #7CF25A OpenXCloud brand / live dot / progress
@@ -91,6 +93,7 @@ constexpr int kRadiusCard = 16;
 constexpr int kRadiusTile = 16;
 constexpr int kRadiusPanel = 16;
 constexpr int kRadiusSheet = 16;
+constexpr int kRadiusDialog = 32;
 constexpr int kRadiusPill = 9999;
 
 // Spacing scale (4 px base).
@@ -129,24 +132,24 @@ constexpr int kTypeKey = 16;
 constexpr int kMargin = 80;
 constexpr int kHomeMargin = kMargin;
 constexpr int kHeaderY = 32;
-constexpr int kHeaderBtnSize = 64;
+constexpr int kHeaderBtnSize = 65;
 constexpr int kHeaderCenterY = kHeaderY + kHeaderBtnSize / 2;  // 64
 constexpr int kHeaderMargin = kMargin;
 constexpr int kHeaderGradientH = 148;
 constexpr int kHeaderGuideX = 80;
-constexpr int kHeaderGuideW = 64;
+constexpr int kHeaderGuideW = 65;
 constexpr int kHeaderHomeX = 830;
 constexpr int kHeaderLibraryX = 927;
 constexpr int kHeaderSearchX = 1025;
 constexpr int kHeaderConsolesX = 1620;
 constexpr int kHeaderControllersX = 1693;
 constexpr int kHeaderProfileX = 1767;
-constexpr int kBrandMark = 28;
+constexpr int kBrandMark = 32;
 constexpr int kNavButton = kHeaderBtnSize;
-constexpr int kNavIcon = 28;
+constexpr int kNavIcon = 32;
 constexpr int kAvatar = kHeaderBtnSize;
 constexpr int kHeaderController = kHeaderBtnSize;
-constexpr int kHeaderControllerIcon = 28;
+constexpr int kHeaderControllerIcon = 32;
 constexpr int kHintHeight = 32;
 constexpr int kHintBottom = 24;
 constexpr int kHintKeyH = 32;
@@ -173,12 +176,12 @@ constexpr int kLowerTileH = kLowerCardH;
 constexpr int kLowerCardRadius = kRadiusWide;
 constexpr int kLowerFooterH = 76;
 
-// Remote Play consoles grid: 3 wide 16:9-art cards spanning 80..1840 (576px each, gap 16px).
-constexpr int kConsolesColumns = 3;
+// Remote Play consoles grid: exact play.xbox.com/en-us/remoteplay 280x391 cards at y=292, gap=16.
+constexpr int kConsolesColumns = 6;
 constexpr int kConsolesGap = 16;
-constexpr int kConsolesCardW = (1920 - 2 * kMargin - (kConsolesColumns - 1) * kConsolesGap) / kConsolesColumns;
-constexpr int kConsolesCardH = 416;
-constexpr int kConsolesTop = 216;
+constexpr int kConsolesCardW = 280;
+constexpr int kConsolesCardH = 391;
+constexpr int kConsolesTop = 292;
 
 // Shared page header (Library, Consoles, Controllers).
 constexpr int kPageTitleY = 128;
@@ -193,9 +196,12 @@ constexpr int kLibraryGapY = 16;
 constexpr int kLibraryRowPitch = kLibraryCardH + kLibraryGapY;  // 296
 constexpr int kLibraryTabsY = 140;
 constexpr int kLibraryTabsH = 63;
-constexpr int kLibrarySearchY = kLibraryTabsY;
-constexpr int kLibrarySearchH = kLibraryTabsH;
-constexpr int kLibrarySearchW = 540;
+constexpr int kLibrarySearchY = 129;
+constexpr int kLibrarySearchH = 65;
+constexpr int kLibrarySearchW = 960;
+constexpr int kLibrarySearchX = 480;
+constexpr int kSearchHeadingY = 220;
+constexpr int kSearchGridY = 292;
 constexpr int kLibraryFilterY = 259;
 constexpr int kLibraryFilterH = 63;
 constexpr int kLibrarySectionY = 355;
@@ -207,13 +213,14 @@ constexpr int kKeyboardKeyH = 54;
 constexpr int kLibraryKeyboardH = 4 * kKeyboardKeyH + 3 * kKeyboardGap + 2 * kKeyboardPad;
 constexpr int kLibraryKeyboardGap = 8;
 
-// Unified Guide drawer (Home & In-Stream): left edge 511x1080 OLED sheet, 32px pad -> 447px inner.
-constexpr int kGuideX = 0;
-constexpr int kGuideY = 0;
-constexpr int kGuideW = 511;
-constexpr int kGuideH = 1080;
+// Unified Guide drawer (Home & In-Stream): floating rounded 520x1048 (r=32) OLED sheet.
+constexpr int kGuideX = 16;
+constexpr int kGuideY = 16;
+constexpr int kGuideW = 520;
+constexpr int kGuideH = 1048;
+constexpr int kGuideRadius = 32;
 constexpr int kGuidePad = 32;
-constexpr int kGuideInnerW = kGuideW - 2 * kGuidePad;  // 447
+constexpr int kGuideInnerW = kGuideW - 2 * kGuidePad;  // 456
 constexpr int kGuideRailY = 16;
 constexpr int kGuideTabBtn = 65;
 constexpr int kGuideCloseBtn = 63;
@@ -221,28 +228,28 @@ constexpr int kGuideCardY = 105;
 constexpr int kGuideCardH = 132;
 constexpr int kGuideRowH = 64;
 constexpr int kGuideRowGap = 16;
-constexpr int kGuideBottomBarY = 968;
+constexpr int kGuideBottomBarY = 952;
 constexpr int kGuideUtilBtn = 63;
-constexpr int kGuideMaskH = 110;
+constexpr int kGuideMaskH = 260;
 
-// Profile menu (top-right floating sheet; right edge aligns with 80px margin).
-constexpr int kProfileW = 447;
-constexpr int kProfileRight = kMargin;
-constexpr int kProfileTop = 112;
+// Profile menu (top-right floating rounded sheet; exact play.xbox.com 480px r=32).
+constexpr int kProfileW = 480;
+constexpr int kProfileRight = 12;
+constexpr int kProfileTop = 113;
 constexpr int kProfilePad = 24;
-constexpr int kProfileHeaderH = 104;
-constexpr int kProfileRowH = 64;
+constexpr int kProfileHeaderH = 136;
+constexpr int kProfileRowH = 62;
 constexpr int kProfileRowGap = 8;
 constexpr int kProfileRowInset = 16;
 constexpr int kProfileMaskH = kProfileHeaderH;
 
-// Settings floating window (centered, roomy for 26px/20px XDS type ramp).
-constexpr int kSettingsW = 1320;
-constexpr int kSettingsH = 820;
-constexpr int kSettingsLeftW = 340;
-constexpr int kSettingsPad = 32;
-constexpr int kSettingsRowH = 72;
-constexpr int kSettingRowGap = 6;
+// Settings full-screen two-pane OLED sheet (exact play.xbox.com 456px left rail + right pane).
+constexpr int kSettingsW = 1920;
+constexpr int kSettingsH = 1080;
+constexpr int kSettingsLeftW = 456;
+constexpr int kSettingsPad = 40;
+constexpr int kSettingsRowH = 74;
+constexpr int kSettingRowGap = 8;
 
 // Settings row grid: fixed shared columns for clean alignment across rows.
 constexpr int kSettingsRowPadX = 20;

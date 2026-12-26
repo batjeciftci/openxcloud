@@ -293,6 +293,61 @@ static void test_art_visibility() {
     CHECK(should_refilter_library(true, true));
     CHECK(!should_refilter_library(false, true));
     CHECK(!should_refilter_library(true, false));
+
+    // Home collage tile count (5 Jump Back In + up to 4 collage slots = 9 max).
+    CHECK_EQ(home_jump_tile_count(0), 0);
+    CHECK_EQ(home_jump_tile_count(5), 5);
+    CHECK_EQ(home_jump_tile_count(8), 8);
+    CHECK_EQ(home_jump_tile_count(9), 9);
+    CHECK_EQ(home_jump_tile_count(15), 9);
+
+    // Home hero selection: focus 6 ("Recently played" collage) uses titles[0], and lower-shelf
+    // featured cards take hero focus even when consoles occupy leading slots.
+    {
+        const auto h1 = home_hero_target(3, 1, 10, 2, 4, 0);
+        CHECK(!h1.from_featured);
+        CHECK_EQ(h1.index, 2);
+
+        const auto h_collage = home_hero_target(6, 4, 10, 2, 4, 0);
+        CHECK(!h_collage.from_featured);
+        CHECK_EQ(h_collage.index, 0);
+
+        const auto h_console = home_hero_target(-4, 4, 10, 2, 4, 1);
+        CHECK(!h_console.from_featured);
+        CHECK_EQ(h_console.index, 3);
+
+        const auto h_feat = home_hero_target(-4, 4, 10, 2, 4, 2);
+        CHECK(h_feat.from_featured);
+        CHECK_EQ(h_feat.index, 0);
+
+        const auto h_feat_last = home_hero_target(-4, 4, 10, 2, 4, 5);
+        CHECK(h_feat_last.from_featured);
+        CHECK_EQ(h_feat_last.index, 3);
+    }
+
+    // Home lower-shelf visible featured range matches 1920x1080 scroll geometry (margin=80,
+    // card_w=724, gap=16) both with consoles present and when scrolled across featured cards.
+    {
+        const auto r1 = home_visible_featured_range(1, 0, 1, 6, 1920, 80, 724, 16);
+        CHECK_EQ(r1.start, 0);
+        CHECK_EQ(r1.end, 2);
+
+        const auto r2 = home_visible_featured_range(1, 0, 2, 6, 1920, 80, 724, 16);
+        CHECK_EQ(r2.start, 0);
+        CHECK_EQ(r2.end, 1);
+
+        const auto r3_rest = home_visible_featured_range(1, 0, 3, 6, 1920, 80, 724, 16);
+        CHECK_EQ(r3_rest.start, 0);
+        CHECK_EQ(r3_rest.end, 0);
+
+        const auto r3_scroll = home_visible_featured_range(-4, 3, 3, 6, 1920, 80, 724, 16);
+        CHECK_EQ(r3_scroll.start, 0);
+        CHECK_EQ(r3_scroll.end, 2);
+
+        const auto r_mid = home_visible_featured_range(-4, 4, 2, 6, 1920, 80, 724, 16);
+        CHECK_EQ(r_mid.start, 0);
+        CHECK_EQ(r_mid.end, 4);
+    }
 }
 
 static void test_motion_engine() {
@@ -470,6 +525,10 @@ static void test_detail_and_launch_guards() {
     pf.move_focus(1);
     CHECK_EQ(pf.focus, 1);
     pf.move_focus(-1);
+    CHECK_EQ(pf.focus, 0);
+    pf.move_focus(-1);
+    CHECK_EQ(pf.focus, 2);  // Close (X) button focusable via Up
+    pf.move_focus(1);
     CHECK_EQ(pf.focus, 0);
     CHECK(!pf.on_pad_activity(false));
     CHECK(pf.open);
@@ -835,6 +894,7 @@ static void test_time_format_and_badge_hash() {
     CHECK(classify_recency_bucket(0, kNow) == RecencyBucket::None);
     CHECK(classify_recency_bucket(kNow + 1, kNow) == RecencyBucket::None);
     CHECK(classify_recency_bucket(kNow - 3600, kNow) == RecencyBucket::Today);
+    CHECK(classify_recency_bucket(kNow - 30 * 3600, kNow) == RecencyBucket::Yesterday);
     CHECK(classify_recency_bucket(kNow - 2 * kSecondsPerDay, kNow) == RecencyBucket::PastWeek);
     CHECK(classify_recency_bucket(kNow - 14 * kSecondsPerDay, kNow) == RecencyBucket::PastMonth);
     CHECK(classify_recency_bucket(kNow - 45 * kSecondsPerDay, kNow) == RecencyBucket::Older);

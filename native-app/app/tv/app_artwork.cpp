@@ -72,17 +72,12 @@ SDL_Texture *App::art_texture(const std::string &product_id, bool hero) const {
 }
 
 std::string App::home_hero_product_id_locked() const {
-    if (home_.focus == -4 && home_.consoles.empty() && !home_.featured.empty()) {
-        const int idx = std::clamp(home_.lower_focus, 0, static_cast<int>(home_.featured.size()) - 1);
-        return home_.featured[static_cast<size_t>(idx)].product_id;
-    }
-    if (!home_.titles.empty()) {
-        const int n = static_cast<int>(home_.titles.size());
-        const int idx = (home_.focus >= 1 && home_.focus <= n)
-                            ? home_.focus - 1
-                            : std::clamp(std::max(1, home_.saved_jump_focus) - 1, 0, n - 1);
-        return home_.titles[static_cast<size_t>(idx)].product_id;
-    }
+    const auto target = art::home_hero_target(
+        home_.focus, home_.saved_jump_focus, static_cast<int>(home_.titles.size()),
+        static_cast<int>(home_.consoles.size()), static_cast<int>(home_.featured.size()),
+        home_.lower_focus);
+    if (target.from_featured) return home_.featured[static_cast<size_t>(target.index)].product_id;
+    if (target.index >= 0) return home_.titles[static_cast<size_t>(target.index)].product_id;
     return "";
 }
 
@@ -102,27 +97,23 @@ std::vector<App::ArtNeed> App::collect_art_needs_locked() const {
     // The Guide card is the only shell surface that draws last-played artwork.
     if (shell_.overlay == screens::Overlay::Guide && shell_.has_last_played)
         add(shell_.last_played.product_id, false);
+    if (want_home) add(home_hero_product_id_locked(), true);
     if (want_home && !home_.titles.empty()) {
-        const int n = static_cast<int>(home_.titles.size());
-        const int focus_idx = (home_.focus >= 1 && home_.focus <= n)
-                                  ? home_.focus - 1
-                                  : std::clamp(std::max(1, home_.saved_jump_focus) - 1, 0, n - 1);
-        const int page = focus_idx / screens::kJumpPerPage;
-        for (int i = page * screens::kJumpPerPage;
-             i < n && i < (page + 1) * screens::kJumpPerPage; i++)
+        const int limit = art::home_jump_tile_count(static_cast<int>(home_.titles.size()));
+        for (int i = 0; i < limit; i++)
             add(home_.titles[static_cast<size_t>(i)].product_id, false);
     }
-    if (want_home && home_.consoles.empty() && !home_.featured.empty()) {
-        const int n = static_cast<int>(home_.featured.size());
-        const int page = std::clamp(home_.lower_focus, 0, n - 1) / screens::kLowerPerPage;
-        for (int i = page * screens::kLowerPerPage;
-             i < n && i < (page + 1) * screens::kLowerPerPage; i++) {
-            const std::string &pid = home_.featured[static_cast<size_t>(i)].product_id;
-            add(pid, false);
-            add(pid, true);
-        }
+    art::HomeFeaturedRange lower_vis{};
+    if (want_home && !home_.featured.empty()) {
+        lower_vis = art::home_visible_featured_range(
+            home_.focus, home_.lower_focus, static_cast<int>(home_.consoles.size()),
+            static_cast<int>(home_.featured.size()), ui_.width(), ui::tok::kHomeMargin,
+            ui::tok::kLowerCardW, ui::tok::kLowerGap);
+        for (int i = lower_vis.start; i < lower_vis.end; i++)
+            add(home_.featured[static_cast<size_t>(i)].product_id, true);
+        for (int i = lower_vis.start; i < lower_vis.end; i++)
+            add(home_.featured[static_cast<size_t>(i)].product_id, false);
     }
-    if (want_home) add(home_hero_product_id_locked(), true);
     if (screen_ == Screen::GameDetail && !detail_.tile.product_id.empty()) {
         add(detail_.tile.product_id, true);
         add(detail_.tile.product_id, false);
@@ -151,29 +142,12 @@ std::vector<App::ArtNeed> App::collect_art_needs_locked() const {
         if (needs.size() >= max_textures) return;
         add(pid, hero);
     };
-    // Home Jump back in: prefetch next page thumbnails and the next card hero near the row end.
-    if (want_home && home_.focus >= 1 && home_.focus <= static_cast<int>(home_.titles.size())) {
-        const int focus = home_.focus - 1;
-        const int n = static_cast<int>(home_.titles.size());
-        const auto win = application::lookahead_window(focus, n, screens::kJumpPerPage, 2, 4);
-        if (win.prefetch_next) {
-            for (int i = win.next_start; i < win.next_start + win.next_count; i++)
-                add_lookahead(home_.titles[static_cast<size_t>(i)].product_id, false);
-            add_lookahead(home_.titles[static_cast<size_t>(win.next_start)].product_id, true);
-        }
-    }
-    // Home featured lower row: prefetch next page tile + hero pairs near the row end.
-    if (want_home && home_.focus == -4 && home_.consoles.empty() && !home_.featured.empty()) {
-        const int n = static_cast<int>(home_.featured.size());
-        const int focus = std::clamp(home_.lower_focus, 0, n - 1);
-        const auto win = application::lookahead_window(focus, n, screens::kLowerPerPage, 2, 2);
-        if (win.prefetch_next) {
-            for (int i = win.next_start; i < win.next_start + win.next_count; i++) {
-                const std::string &pid = home_.featured[static_cast<size_t>(i)].product_id;
-                add_lookahead(pid, false);
-                add_lookahead(pid, true);
-            }
-        }
+    // Home lower shelf: prefetch the next featured card when scrolling across consoles + featured.
+    if (want_home && home_.focus == -4 && !home_.featured.empty() &&
+        lower_vis.end < static_cast<int>(home_.featured.size())) {
+        const std::string &pid = home_.featured[static_cast<size_t>(lower_vis.end)].product_id;
+        add_lookahead(pid, true);
+        add_lookahead(pid, false);
     }
     // Library vertical grid: next-row thumbnails when focus nears the bottom visible row.
     if (screen_ == Screen::Library && !library_.keyboard_open && !library_.titles.empty()) {
@@ -203,32 +177,29 @@ void App::refresh_art_pointers_locked() {
     const bool want_home = screen_ == Screen::Home || screen_ == Screen::Settings;
     if (want_home) {
         const int n = static_cast<int>(home_.titles.size());
-        if (n > 0) {
-            const int focus_idx = (home_.focus >= 1 && home_.focus <= n) ? home_.focus - 1 : -1;
-            const int saved = std::clamp(std::max(1, home_.saved_jump_focus) - 1, 0, n - 1);
-            const int page = (focus_idx >= 0 ? focus_idx : saved) / screens::kJumpPerPage;
-            const int start = page * screens::kJumpPerPage;
-            const int end = std::min(n, start + screens::kJumpPerPage);
-            for (int i = start; i < end; i++) {
-                auto &t = home_.titles[static_cast<size_t>(i)];
-                t.art = art_texture(t.product_id, false);
-                t.hero_art = nullptr;
-            }
-            const bool lower_hero = home_.focus == -4 && home_.consoles.empty() && !home_.featured.empty();
-            if (!lower_hero) {
-                auto &hero = home_.titles[static_cast<size_t>(focus_idx >= 0 ? focus_idx : saved)];
-                hero.hero_art = art_texture(hero.product_id, true);
-            }
+        const int cn = static_cast<int>(home_.consoles.size());
+        const int fn = static_cast<int>(home_.featured.size());
+        const int tile_limit = art::home_jump_tile_count(n);
+        const auto hero = art::home_hero_target(home_.focus, home_.saved_jump_focus, n, cn, fn,
+                                                home_.lower_focus);
+        for (int i = 0; i < n; i++) {
+            auto &t = home_.titles[static_cast<size_t>(i)];
+            t.art = i < tile_limit ? art_texture(t.product_id, false) : nullptr;
+            t.hero_art = nullptr;
         }
-        if (home_.consoles.empty() && !home_.featured.empty()) {
-            const int n = static_cast<int>(home_.featured.size());
-            const int page = std::clamp(home_.lower_focus, 0, n - 1) / screens::kLowerPerPage;
-            for (int i = page * screens::kLowerPerPage;
-                 i < n && i < (page + 1) * screens::kLowerPerPage; i++) {
-                auto &tile = home_.featured[static_cast<size_t>(i)];
-                tile.art = art_texture(tile.product_id, false);
-                tile.hero_art = art_texture(tile.product_id, true);
-            }
+        if (!hero.from_featured && hero.index >= 0 && hero.index < n) {
+            auto &ht = home_.titles[static_cast<size_t>(hero.index)];
+            ht.hero_art = art_texture(ht.product_id, true);
+        }
+        const auto lower_vis = art::home_visible_featured_range(
+            home_.focus, home_.lower_focus, cn, fn, ui_.width(), ui::tok::kHomeMargin,
+            ui::tok::kLowerCardW, ui::tok::kLowerGap);
+        for (int i = 0; i < fn; i++) {
+            auto &tile = home_.featured[static_cast<size_t>(i)];
+            const bool want_tile = (i >= lower_vis.start && i < lower_vis.end) ||
+                                   (hero.from_featured && hero.index == i);
+            tile.art = want_tile ? art_texture(tile.product_id, false) : nullptr;
+            tile.hero_art = want_tile ? art_texture(tile.product_id, true) : nullptr;
         }
     }
     if (screen_ == Screen::Library && !library_.titles.empty()) {

@@ -18,12 +18,6 @@ using namespace ui::tok;
 
 namespace {
 
-int pick_hero_size(Ui &ui, const std::string &title, int max_w) {
-    if (ui.measure_raw(title, kTypeDisplay, Weight::Bold) <= max_w) return kTypeDisplay;
-    if (ui.measure_raw(title, 72, Weight::Bold) <= max_w) return 72;
-    return 56;
-}
-
 void draw_detail_button(Ui &ui, const detail_layout::Rect &r, int hit_id, const std::string &label,
                         const std::string &sublabel, Icon icon, bool has_icon, bool focused,
                         bool primary, bool disabled, bool fluid, float focus_p) {
@@ -64,7 +58,7 @@ void draw_detail_button(Ui &ui, const detail_layout::Rect &r, int hit_id, const 
 
 }  // namespace
 
-void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t) {
+void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t, const Shell *shell) {
     const int W = ui.width(), H = ui.height();
     const int M = kMargin;
     const TitleTile &tile = d.tile;
@@ -80,37 +74,40 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         const float art_alpha =
             fluid ? motion->art_fades.sample(reinterpret_cast<uintptr_t>(bg), t, motion->tier) : 1.0f;
         ds::cover_image(ui, bg, 0, 0, W, H, 0, art_alpha, t, fluid, kStage, Icon::Cloud);
-        ui.gradient(0, 0, W * 68 / 100, H, alpha(kStage, 240), alpha(kStage, 0), true);
-        ui.gradient(0, 220, W, 520, alpha(kStage, 0), kStage, false);
+        ui.gradient(0, 0, W * 52 / 100, H, alpha(kStage, 188), alpha(kStage, 0), true);
+        ui.gradient(0, 260, W, 480, alpha(kStage, 0), kStage, false);
         ui.fill(0, 740, W, H - 740, kStage);
-        ui.gradient(0, 0, W, 148, alpha(kStage, 180), alpha(kStage, 0), false);
     }
 
-    // Minimal top chrome.
-    brand_mark(ui, M, 40, 32);
-    if (d.pad_present || !d.pad_name.empty() || d.hint_pad) {
-        const std::string label =
-            d.pad_present ? (d.pad_name.empty() ? std::string(T("Controller")) : d.pad_name)
-                          : std::string(T("Remote"));
-        const int h = 44, pad = 16, icon = 20, gap = 10;
-        const int lw = std::min(ui.measure_raw(label, kTypeMeta, Weight::Regular), 240);
-        const int pw = 2 * pad + icon + gap + lw;
-        const int px = W - M - pw, py = 34;
-        ds::glass_surface(ui, px, py, pw, h, kRadiusPill);
-        ui.icon(Icon::Controller, px + pad + icon / 2, py + h / 2, icon,
-                d.pad_present ? kBrandLime : muted_color(ui));
-        fit_text_raw(ui, label, px + pad + icon + gap, vcenter(ui, py, h, kTypeMeta, Weight::Regular),
-                     kTypeMeta, 14, lw, d.pad_present ? kText : muted_color(ui), Weight::Regular);
+    const bool modal = shell && (shell->overlay != Overlay::None || shell->confirm != kConfirmNone);
+    if (modal) ui.set_hover_enabled(false);
+
+    // Exact play.xbox.com Game Detail top shell header (live focusable + pointer hits).
+    if (shell) {
+        draw_header(ui, *shell, 0);
     }
 
-    // Hero H1 title: x=80, y=342, 96px Bold (auto-steps cleanly to 72 / 56 inside w=1248).
+    // Hero H1 title: exact play.xbox.com [80, 241, 1248, 202] (96px Bold, up to 2 lines).
     const std::string title = tile.name.empty() ? std::string(T("Cloud game")) : tile.name;
-    const int title_fs = pick_hero_size(ui, title, 1248);
+    const int title_w = 1248;
+    int title_fs = kTypeDisplay;
+    auto h1_lines = wrap_lines(ui, title, title_fs, title_w, Weight::Bold);
+    if (h1_lines && h1_lines->size() > 2) {
+        title_fs = 76;
+        h1_lines = wrap_lines(ui, title, title_fs, title_w, Weight::Bold);
+    }
+    if (h1_lines && h1_lines->size() > 2) {
+        title_fs = 64;
+        h1_lines = wrap_lines(ui, title, title_fs, title_w, Weight::Bold);
+    }
+    const int shown_h1 = std::min<int>(2, h1_lines ? static_cast<int>(h1_lines->size()) : 1);
     const int title_lh = ui.line_height(title_fs, Weight::Bold);
-    const int title_y = std::max(176, 444 - title_lh);
-    fit_text_raw(ui, title, M, title_y, title_fs, 48, 1248, kText, Weight::Bold);
+    const int title_gap = 4;
+    const int title_block_h = shown_h1 * title_lh + std::max(0, shown_h1 - 1) * title_gap;
+    const int title_y = std::max(176, 443 - title_block_h);
+    draw_wrapped(ui, title, M, title_y, title_fs, title_w, title_gap, kText, Weight::Bold, Align::Left, 2);
 
-    // Publisher + Subscription badge row: x=80, y=458, 26px Regular.
+    // Publisher + Subscription capsule pills: exact play.xbox.com [80, 458], 26px Regular.
     {
         int mx = M;
         const int my = 458;
@@ -119,22 +116,29 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
                                         Weight::Regular);
             mx += mw + 16;
         }
-        const int bh = 30;
+        const int bh = 26;
         const int by = my + (ui.line_height(kTypeBody, Weight::Regular) - bh) / 2;
         if (tile.badges.game_pass)
-            mx += draw_styled_badge(ui, BadgeStyle::GamePass, "GAME PASS", mx, by, bh) + 10;
+            mx += ds::pill_badge(ui, "GAME PASS", mx, by, bh, Color{255, 255, 255, 26}, kText,
+                                 kTypeBadge, 11, Weight::Bold) + 10;
         if (tile.badges.ea_play)
-            mx += draw_styled_badge(ui, BadgeStyle::EaPlay, "EA PLAY", mx, by, bh) + 10;
+            mx += ds::pill_badge(ui, "EA PLAY", mx, by, bh, Color{255, 255, 255, 26}, kText,
+                                 kTypeBadge, 11, Weight::Bold) + 10;
         if (tile.badges.ubisoft_plus)
-            mx += draw_styled_badge(ui, BadgeStyle::UbisoftPlus, "UBISOFT+", mx, by, bh) + 10;
+            mx += ds::pill_badge(ui, "UBISOFT+", mx, by, bh, Color{255, 255, 255, 26}, kText,
+                                 kTypeBadge, 11, Weight::Bold) + 10;
         if (tile.badges.owned)
-            mx += draw_styled_badge(ui, BadgeStyle::Neutral, T("Owned"), mx, by, bh) + 10;
+            mx += ds::pill_badge(ui, T("Owned"), mx, by, bh, Color{255, 255, 255, 26}, kTextSoft,
+                                 kTypeBadge, 11, Weight::Bold) + 10;
         if (tile.badges.free_to_play)
-            mx += draw_styled_badge(ui, BadgeStyle::Neutral, T("Free to play"), mx, by, bh) + 10;
+            mx += ds::pill_badge(ui, T("Free to play"), mx, by, bh, Color{255, 255, 255, 26}, kTextSoft,
+                                 kTypeBadge, 11, Weight::Bold) + 10;
         if (tile.badges.early_access)
-            mx += draw_styled_badge(ui, BadgeStyle::Neutral, T("Early access"), mx, by, bh) + 10;
+            mx += ds::pill_badge(ui, T("Early access"), mx, by, bh, Color{255, 255, 255, 26}, kTextSoft,
+                                 kTypeBadge, 11, Weight::Bold) + 10;
         if (!tile.badges.cloud_playable)
-            draw_styled_badge(ui, BadgeStyle::Unavailable, T("Unavailable"), mx, by, bh);
+            ds::pill_badge(ui, T("Unavailable"), mx, by, bh, alpha(kDanger, 68), kDangerText,
+                           kTypeBadge, 11, Weight::Bold);
     }
 
     // Capabilities & playtime strip: x=80, y=512, 26px Bold.
@@ -161,41 +165,60 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         }
     }
 
-    // Right-side rating & genre block: x=1538, y=510, w=302. Drawn only when it has content so
-    // no stray caption floats over the hero art.
+    // Right-side frosted rating card: exact play.xbox.com [1419, 478, 421, 191] r=32,
+    // bg=rgba(19,21,22,0.7), border=1px rgba(255,255,255,0.15). Shown only when content exists.
     if (!tile.age_rating.empty() || !tile.genre.empty() || !tile.badges.cloud_playable) {
-        const int rx = 1538, rw = 302;
-        int ry = 510;
-        if (!tile.age_rating.empty()) {
-            const int bw = ds::pill_badge(ui, tile.age_rating, rx, ry, 32, kCard, kText, kTypeMeta, 14,
-                                          Weight::Bold);
-            (void)bw;
-            ry += 42;
+        const int card_x = 1419, card_y_r = 478, card_w_r = 421, card_h_r = 191;
+        ui.rounded(card_x, card_y_r, card_w_r, card_h_r, kRadiusDialog, Color{19, 21, 22, 179});
+        ui.rounded_outline(card_x, card_y_r, card_w_r, card_h_r, kRadiusDialog, 1,
+                           Color{255, 255, 255, 38});
+        const bool has_badge = !tile.age_rating.empty();
+        if (has_badge) {
+            const int bsz = 72;
+            const int bx = card_x + 31;
+            const int by = card_y_r + 31;
+            ui.rounded(bx, by, bsz, bsz, kRadiusIcon, kCard);
+            ui.rounded_outline(bx, by, bsz, bsz, kRadiusIcon, 1, Color{255, 255, 255, 48});
+            fit_text_raw(ui, tile.age_rating, bx + bsz / 2, vcenter(ui, by, bsz, kTypeMeta, Weight::Bold),
+                         kTypeMeta, 13, bsz - 12, kText, Weight::Bold, Align::Center);
+        }
+        const int rx = has_badge ? (card_x + 119) : (card_x + 31);
+        const int rw = (card_x + card_w_r - 31) - rx;
+        int ry = card_y_r + 32;
+        if (has_badge) {
+            fit_text_raw(ui, tile.age_rating, rx, ry, kTypeMeta, 16, rw, kText, Weight::Bold);
+            ry += 40;
         }
         if (!tile.genre.empty()) {
             fit_text_raw(ui, tile.genre, rx, ry, kTypeMeta, 16, rw, kText, Weight::Regular);
-            ry += 30;
+            ry += 40;
         }
         if (!tile.badges.cloud_playable) {
-            fit_text_raw(ui, T("Not on Cloud Gaming"), rx, ry, kTypeCaption, 14, rw, kWarning,
-                         Weight::Regular);
+            draw_wrapped(ui, T("Not on Cloud Gaming"), rx, ry, kTypeCaption, rw, 2, kWarning,
+                         Weight::Regular, Align::Left, 2);
+        } else if (has_badge) {
+            draw_wrapped(ui, T("Parental control information below."), rx, ry, kTypeCaption, rw, 2,
+                         muted_color(ui), Weight::Regular, Align::Left, 2);
         }
     }
 
-    // Action Buttons: y=574, h=96, radius=16, gap=8. Primary Play CTA x=80, w=461 (#008746).
+    // Action Buttons: exact play.xbox.com [80, 574, 458, 95], r=16, #008746. Show Back only if unplayable.
+    const bool header_owns_focus = shell && shell->header_focused;
     const bool playable = tile.badges.cloud_playable;
     const std::string play_label = playable ? std::string(T("Play with cloud")) : std::string(T("Unavailable"));
     const std::string back_label = T("Back");
     const detail_layout::ActionButtons btns =
-        detail_layout::compute_buttons(M, 574, 461, 200, 96, 8);
-    draw_detail_button(ui, btns.play, hit::kDetailPlay, play_label,
-                       playable && d.total_playtime_minutes > 0
-                           ? format_total_playtime_ui(d.total_playtime_minutes)
-                           : std::string(),
+        detail_layout::compute_buttons(M, 574, 458, 200, 95, 8);
+    const bool play_focused = !header_owns_focus && !modal &&
+                              (playable ? true : (d.focus == detail_focus::kPlay));
+    draw_detail_button(ui, btns.play, hit::kDetailPlay, play_label, std::string(),
                        playable ? Icon::Play : Icon::Warning, true,
-                       d.focus == detail_focus::kPlay, playable, !playable, fluid, focus_p);
-    draw_detail_button(ui, btns.back, hit::kDetailBack, back_label, std::string(), Icon::ChevronLeft,
-                       false, d.focus == detail_focus::kBack, false, false, fluid, focus_p);
+                       play_focused, playable, !playable, fluid, focus_p);
+    if (!playable) {
+        draw_detail_button(ui, btns.back, hit::kDetailBack, back_label, std::string(), Icon::ChevronLeft,
+                           false, !header_owns_focus && !modal && d.focus == detail_focus::kBack, false,
+                           false, fluid, focus_p);
+    }
 
     // Lower section ("Overview"): heading x=80, y=734 (32px Bold), cards at y=798 (r=16, #1E2023).
     ui.text(T("Overview"), M, 734, kTypeSection, kText, Weight::Bold);
@@ -224,24 +247,21 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         ui.text(T("Capabilities"), cap_x + 24, card_y + 20, kTypeMeta, muted_color(ui), Weight::Bold);
         int py = card_y + 62;
         for (size_t i = 0; i < caps.size() && i < 4; i++) {
-            ui.icon(Icon::Check, cap_x + 34, py + 14, 18, kBrandLime);
+            ui.icon(Icon::Check, cap_x + 34, py + 14, 18, kAccentCta);
             fit_text_raw(ui, caps[i], cap_x + 54, py, kTypeMeta, 15, cap_w - 74, kText, Weight::Regular);
             py += 32;
         }
     }
 
-    if (!d.suppress_hints) {
-        const char *ok = d.hint_pad ? "A" : "OK";
-        const char *back = d.hint_pad ? "B" : "BACK";
-        const char *ok_action =
-            (d.focus == detail_focus::kPlay && playable) ? "Play" : "Select";
-        const Hint hints[] = {{"LEFT / RIGHT", "Choose"}, {ok, ok_action}, {back, "Back"}};
-        footer_hints(ui, hints, 3);
-    }
-
     if (page_p < 0.999f) {
         const int veil_a = std::clamp(static_cast<int>(std::lround((1.0f - page_p) * 190.0f)), 0, 255);
         if (veil_a > 0) ui.fill(0, 0, W, H, alpha(kStage, veil_a));
+    }
+
+    if (modal) {
+        ui.set_hover_enabled(true);
+        const float op = (motion && shell->confirm == kConfirmNone) ? motion->overlay_progress(t) : 1.0f;
+        draw_shell_overlay(ui, *shell, t, op);
     }
 }
 

@@ -931,10 +931,80 @@ static void test_shell_focus_normalization() {
     consoles.consoles_count = 2;
     consoles.consoles_focus = 5;
     consoles.consoles_saved_focus = 5;
+    consoles.consoles_per_page = 6;
     normalize_shell_focus(consoles);
     CHECK_EQ(consoles.consoles_focus, 1);
     CHECK_EQ(consoles.consoles_saved_focus, 1);
     CHECK(!consoles.header_focused);
+    // Non-empty Consoles keeps kConsolesFocusRefresh for the "Connect a console" card when visible.
+    consoles.consoles_focus = kConsolesFocusRefresh;
+    normalize_shell_focus(consoles);
+    CHECK_EQ(consoles.consoles_focus, kConsolesFocusRefresh);
+    CHECK_EQ(consoles.consoles_saved_focus, 1);
+    CHECK(!consoles.header_focused);
+    // Multi-page Consoles (n=7, per_page=6): page 0 is full [0..6) with no Connect card;
+    // page 1 is partial [6..7) with Connect card reachable via Right from console 6 and Left back.
+    {
+        const auto p0 = consoles_page_window(7, 5, 5, 6);
+        CHECK_EQ(p0.page, 0);
+        CHECK_EQ(p0.start, 0);
+        CHECK_EQ(p0.end, 6);
+        CHECK_EQ(p0.shown, 6);
+        CHECK(!p0.connect_card_visible);
+
+        const auto to_p1 = consoles_step_focus(7, 5, 5, 6, 1);
+        CHECK_EQ(to_p1.focus, 6);
+        CHECK_EQ(to_p1.saved_focus, 6);
+
+        const auto p1 = consoles_page_window(7, to_p1.focus, to_p1.saved_focus, 6);
+        CHECK_EQ(p1.page, 1);
+        CHECK_EQ(p1.start, 6);
+        CHECK_EQ(p1.end, 7);
+        CHECK_EQ(p1.shown, 1);
+        CHECK(p1.connect_card_visible);
+
+        const auto to_connect = consoles_step_focus(7, 6, 6, 6, 1);
+        CHECK_EQ(to_connect.focus, kConsolesFocusRefresh);
+        CHECK_EQ(to_connect.saved_focus, 6);
+
+        const auto p1_connect = consoles_page_window(7, to_connect.focus, to_connect.saved_focus, 6);
+        CHECK_EQ(p1_connect.page, 1);
+        CHECK_EQ(p1_connect.start, 6);
+        CHECK_EQ(p1_connect.end, 7);
+        CHECK(p1_connect.connect_card_visible);
+
+        ShellFocusState multi = consoles;
+        multi.consoles_count = 7;
+        multi.consoles_focus = kConsolesFocusRefresh;
+        multi.consoles_saved_focus = 6;
+        normalize_shell_focus(multi);
+        CHECK_EQ(multi.consoles_focus, kConsolesFocusRefresh);
+        CHECK_EQ(multi.consoles_saved_focus, 6);
+
+        const auto back_last = consoles_step_focus(7, kConsolesFocusRefresh, 6, 6, -1);
+        CHECK_EQ(back_last.focus, 6);
+        CHECK_EQ(back_last.saved_focus, 6);
+
+        const auto back_p0 = consoles_step_focus(7, 6, 6, 6, -1);
+        CHECK_EQ(back_p0.focus, 5);
+        CHECK_EQ(back_p0.saved_focus, 5);
+
+        // Full page (n=6 or n=12): Connect card is not rendered and Right never leaves last console.
+        CHECK(!consoles_page_window(6, 5, 5, 6).connect_card_visible);
+        const auto stay6 = consoles_step_focus(6, 5, 5, 6, 1);
+        CHECK_EQ(stay6.focus, 5);
+        CHECK(!consoles_page_window(12, 11, 11, 6).connect_card_visible);
+        const auto stay12 = consoles_step_focus(12, 11, 11, 6, 1);
+        CHECK_EQ(stay12.focus, 11);
+
+        ShellFocusState full = consoles;
+        full.consoles_count = 6;
+        full.consoles_focus = kConsolesFocusRefresh;
+        full.consoles_saved_focus = 5;
+        normalize_shell_focus(full);
+        CHECK_EQ(full.consoles_focus, 5);
+        CHECK_EQ(full.consoles_saved_focus, 5);
+    }
     // Library focus model is independent of the empty Home/Consoles header rule.
     ShellFocusState library = base();
     library.screen = ShellFocusScreen::Library;

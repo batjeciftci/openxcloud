@@ -25,8 +25,8 @@ int library_visible_rows(int screen_h, bool keyboard_open) {
 }
 
 const char *library_filter_name(int f) {
-    static const char *const names[] = {"Recently played", "All games", "Game Pass", "Cloud gaming",
-                                        "Free to play", "Owned (BYOG)"};
+    static const char *const names[] = {"Recently played", "My games", "Game Pass", "Cloud gaming",
+                                        "Free to play", "Owned"};
     return T(names[std::clamp(f, 0, 5)]);
 }
 
@@ -113,129 +113,132 @@ void draw_keyboard_panel(Ui &ui, int key_focus, int x, int y, int w, int h) {
 void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_hints,
                       MotionState *motion, double t) {
     const int W = ui.width(), H = ui.height();
+    (void)draw_hints;
     const int M = kMargin;
     const int right = W - M;
     const int cw = right - M;
     stage_bg(ui);
 
     const int n = static_cast<int>(l.titles.size());
+    int grid_y = kLibraryGridY;
 
-    // Top pill tabs at y=140, h=63, radius=9999, 26px Bold, pad=15px 31px.
-    const int tab_y = kLibraryTabsY, tab_h = kLibraryTabsH;
-    const int tab_pad_x = 31, tab_gap = 12;
-    const int tab_facets[3] = {0, 1, 5};  // Recently played, All games, Owned (BYOG)
-    int tx = M;
-    for (int i : tab_facets) {
-        const bool sel = library_filter_selected(l, i);
-        const bool focused = !sh.header_focused && l.focus == kLibraryFocusFilters && l.filter_cursor == i;
-        const char *label = library_filter_name(i);
-        const int lw = ui.measure(label, kTypeTitle, Weight::Bold);
-        const int w = lw + 2 * tab_pad_x;
-        const bool hov = ui.hover(hit::kFilterBase + i, tx, tab_y, w, tab_h);
-        if (sel) {
-            ui.rounded(tx, tab_y, w, tab_h, kRadiusPill, kText);
+    if (l.search_mode) {
+        // Exact play.xbox.com/en-us/search layout: centered [480, 129, 960, 65] r=9999 pill
+        // with "Search for games, people, and more" + "Most popular on cloud" at [80, 220].
+        const int sx = kLibrarySearchX;
+        const int sy = kLibrarySearchY;
+        const int sw = kLibrarySearchW;
+        const int shh = kLibrarySearchH;
+        const bool search_active = !sh.header_focused && (l.focus == kLibraryFocusSearch || l.keyboard_open);
+        const bool hov_search = ui.hover(hit::kSearchField, sx, sy, sw, shh);
+        ds::glass_surface(ui, sx, sy, sw, shh, kRadiusPill, search_active, hov_search,
+                          search_active ? kGlassButtonFocus : (hov_search ? kGlassButtonHover : kField));
+        ui.icon(Icon::Search, sx + 32, sy + shh / 2, 24, search_active ? kText : muted_color(ui));
+        const int qx = sx + 66;
+        const int clear_s = 36, clear_x = sx + sw - 16 - clear_s, clear_y = sy + (shh - clear_s) / 2;
+        const int qmax = std::max(120, clear_x - 12 - qx);
+        if (l.query.empty()) {
+            fit_text(ui, T("Search for games, people, and more"), qx,
+                     vcenter(ui, sy, shh, kTypeTitle, Weight::Bold), kTypeTitle, 18, qmax,
+                     search_active ? kTextSoft : muted_color(ui), Weight::Bold);
+            if (search_active) ui.fill(qx, sy + 18, 2, shh - 36, kText);
         } else {
-            ds::glass_surface(ui, tx, tab_y, w, tab_h, kRadiusPill, false, hov);
+            const int qw = fit_text_raw(ui, l.query, qx, vcenter(ui, sy, shh, kTypeTitle, Weight::Bold),
+                                        kTypeTitle, 18, qmax, kText, Weight::Bold);
+            if (search_active) ui.fill(std::min(qx + qw + 6, sx + sw - 64), sy + 18, 2, shh - 36, kText);
         }
-        if (focused) {
-            if (sel) {
-                ui.rounded_outline(tx - 2, tab_y - 2, w + 4, tab_h + 4, kRadiusPill, 2, kStage);
-                ds::focus_ring(ui, tx - 2, tab_y - 2, w + 4, tab_h + 4, kRadiusPill, 1.0f, kFocusRing);
-            } else {
-                ds::focus_ring(ui, tx, tab_y, w, tab_h, kRadiusPill, 1.0f, kFocusRing);
-            }
+        if (!l.query.empty()) {
+            const bool hov_clear = ui.hover(hit::kSearchClear, clear_x, clear_y, clear_s, clear_s);
+            ui.rounded(clear_x, clear_y, clear_s, clear_s, clear_s / 2,
+                       hov_clear ? kGlassButtonHover : Color{255, 255, 255, 24});
+            ui.icon(Icon::Close, clear_x + clear_s / 2, clear_y + clear_s / 2, 16, kText);
         }
-        ui.text(label, tx + w / 2, vcenter(ui, tab_y, tab_h, kTypeTitle, Weight::Bold), kTypeTitle,
-                sel ? Color{0, 0, 0} : kText, Weight::Bold, Align::Center);
-        tx += w + tab_gap;
-    }
 
-    // Inline Search pill right-aligned on the top tabs row (y=140, h=63, radius=9999).
-    const int sw = std::min(kLibrarySearchW, std::max(300, right - tx - 24));
-    const int sx = right - sw;
-    const int sy = tab_y, shh = tab_h;
-    const bool search_active = !sh.header_focused && (l.focus == kLibraryFocusSearch || l.keyboard_open);
-    const bool hov_search = ui.hover(hit::kSearchField, sx, sy, sw, shh);
-    ds::glass_surface(ui, sx, sy, sw, shh, kRadiusPill, search_active, hov_search,
-                      search_active ? kGlassButtonFocus : (hov_search ? kGlassButtonHover : kGlassButton));
-    ui.icon(Icon::Search, sx + 30, sy + shh / 2, 24, search_active ? kText : muted_color(ui));
-    const int qx = sx + 62;
-    const int clear_s = 36, clear_x = sx + sw - 14 - clear_s, clear_y = sy + (shh - clear_s) / 2;
-    const int qmax = std::max(80, clear_x - 10 - qx);
-    if (l.query.empty()) {
-        ui.text(T("Search games"), qx, vcenter(ui, sy, shh, kTypeBody, Weight::Regular), kTypeBody,
-                search_active ? kTextSoft : muted_color(ui), Weight::Regular);
-        if (search_active) ui.fill(qx, sy + 18, 2, shh - 36, kText);
+        const char *sec_title = l.query.empty() ? T("Most popular on cloud") : T("Results");
+        ui.text(sec_title, M, kSearchHeadingY, kTypeSection, kText, Weight::Bold);
+        if (!l.query.empty()) {
+            char count_buf[64];
+            snprintf(count_buf, sizeof count_buf, "%d %s", n, T("games"));
+            ui.text_raw(count_buf, right, kSearchHeadingY + 4, kTypeBody, muted_color(ui),
+                        Weight::Regular, Align::Right);
+        }
+        grid_y = kSearchGridY;
     } else {
-        const int qw = fit_text(ui, l.query, qx, vcenter(ui, sy, shh, kTypeBody, Weight::Regular), kTypeBody,
-                                18, qmax, kText, Weight::Regular);
-        if (search_active) ui.fill(std::min(qx + qw + 5, sx + sw - 64), sy + 18, 2, shh - 36, kText);
-    }
-    if (!l.query.empty()) {
-        const bool hov_clear = ui.hover(hit::kSearchClear, clear_x, clear_y, clear_s, clear_s);
-        ui.rounded(clear_x, clear_y, clear_s, clear_s, clear_s / 2,
-                   hov_clear ? kGlassButtonHover : Color{255, 255, 255, 24});
-        ui.icon(Icon::Close, clear_x + clear_s / 2, clear_y + clear_s / 2, 16, kText);
-    }
-
-    // Filter pills at y=259, h=63, radius=9999, rgba(64,69,77,0.55) + 1px border, 26px Regular.
-    const int fy = kLibraryFilterY, fh = kLibraryFilterH, fgap = 12, fpad = 24;
-    const int filter_facets[3] = {2, 3, 4};  // Game Pass, Cloud gaming, Free to play
-    int fx = M;
-    for (int i : filter_facets) {
-        char count[16] = {};
-        if (l.facet_counts[i] > 0) snprintf(count, sizeof count, "%d", l.facet_counts[i]);
-        const bool sel = library_filter_selected(l, i);
-        const bool focused = !sh.header_focused && l.focus == kLibraryFocusFilters && l.filter_cursor == i;
-        const char *label = library_filter_name(i);
-        const int label_w = ui.measure(label, kTypeBody, sel ? Weight::Bold : Weight::Regular);
-        const int count_w = count[0] ? (10 + ui.measure(count, kTypeMeta, Weight::Regular)) : 0;
-        const int w = fpad + label_w + count_w + fpad;
-        const bool hov = ui.hover(hit::kFilterBase + i, fx, fy, w, fh);
-        if (sel) {
-            ui.rounded(fx, fy, w, fh, kRadiusPill, kText);
-        } else {
-            ds::glass_surface(ui, fx, fy, w, fh, kRadiusPill, false, hov);
-        }
-        if (focused) {
-            if (sel) {
-                ui.rounded_outline(fx - 2, fy - 2, w + 4, fh + 4, kRadiusPill, 2, kStage);
-                ds::focus_ring(ui, fx - 2, fy - 2, w + 4, fh + 4, kRadiusPill, 1.0f, kFocusRing);
-            } else {
-                ds::focus_ring(ui, fx, fy, w, fh, kRadiusPill, 1.0f, kFocusRing);
+        // Exact play.xbox.com/en-us/library top tabs row: subtle dark translucent active tab pill
+        // (bg=rgba(255,255,255,0.07), white text) vs transparent inactive (rgba(255,255,255,0.65)).
+        ui.rounded(M, 124, cw, 95, kRadiusPill, Color{255, 255, 255, 8});
+        const int tab_y = kLibraryTabsY, tab_h = kLibraryTabsH;
+        const int tab_pad_x = 31, tab_gap = 16;
+        const int tab_facets[3] = {0, 1, 5};  // Recently played, My games, Owned
+        int tx = M + 16;
+        for (int i : tab_facets) {
+            const bool sel = library_filter_selected(l, i);
+            const bool focused = !sh.header_focused && l.focus == kLibraryFocusFilters && l.filter_cursor == i;
+            const char *label = library_filter_name(i);
+            const int lw = ui.measure(label, kTypeTitle, Weight::Bold);
+            const int w = lw + 2 * tab_pad_x;
+            const bool hov = ui.hover(hit::kFilterBase + i, tx, tab_y, w, tab_h);
+            if (focused) {
+                ui.rounded(tx, tab_y, w, tab_h, kRadiusPill, kGlassButtonFocus);
+                ds::focus_ring(ui, tx, tab_y, w, tab_h, kRadiusPill, 1.0f, kFocusRing);
+            } else if (sel) {
+                ui.rounded(tx, tab_y, w, tab_h, kRadiusPill, kTabActiveBg);
+            } else if (hov) {
+                ui.rounded(tx, tab_y, w, tab_h, kRadiusPill, kGlassButtonHover);
             }
+            ui.text(label, tx + w / 2, vcenter(ui, tab_y, tab_h, kTypeTitle, Weight::Bold), kTypeTitle,
+                    (sel || focused || hov) ? kText : muted_color(ui), Weight::Bold, Align::Center);
+            tx += w + tab_gap;
         }
-        const Color tc = sel ? Color{0, 0, 0} : kText;
-        ui.text(label, fx + fpad, vcenter(ui, fy, fh, kTypeBody, sel ? Weight::Bold : Weight::Regular),
-                kTypeBody, tc, sel ? Weight::Bold : Weight::Regular);
-        if (count[0]) {
-            ui.text(count, fx + w - fpad, vcenter(ui, fy, fh, kTypeMeta, Weight::Regular), kTypeMeta,
-                    sel ? Color{0, 0, 0, 170} : muted_color(ui), Weight::Regular, Align::Right);
-        }
-        fx += w + fgap;
-    }
 
-    // Chronological section heading at x=80, y=355, 26px Bold rgba(255,255,255,0.65).
-    {
-        std::string heading;
-        if ((l.filters & catalog_filter::kRecent) != 0 && !l.titles.empty() && l.now_epoch > 0) {
-            const char *bucket = recency_bucket_label(l.titles.front().last_played_epoch, l.now_epoch);
-            heading = (bucket && *bucket) ? std::string(bucket) : std::string(T("Recently played"));
-        } else {
-            char buf[64];
-            snprintf(buf, sizeof buf, "%d %s", n, T("Games"));
-            heading = buf;
+        // Exact filter row at y=259: muted label + glass pills (rgba(64,69,77,0.55) + border)
+        // + right-aligned "N games" count at (1840, 275).
+        const int fy = kLibraryFilterY, fh = kLibraryFilterH, fgap = 12, fpad = 23;
+        const bool is_recent = (l.filters & catalog_filter::kRecent) != 0;
+        const char *row_lbl = is_recent ? T("Last played on") : T("Filter");
+        int fx = M;
+        fx += ui.text(row_lbl, fx, vcenter(ui, fy, fh, kTypeBody, Weight::Regular), kTypeBody,
+                      muted_color(ui), Weight::Regular) +
+              16;
+        const int filter_facets[3] = {2, 3, 4};  // Game Pass, Cloud gaming, Free to play
+        for (int i : filter_facets) {
+            const bool sel = library_filter_selected(l, i);
+            const bool focused = !sh.header_focused && l.focus == kLibraryFocusFilters && l.filter_cursor == i;
+            const char *label = library_filter_name(i);
+            const int label_w = ui.measure(label, kTypeBody, sel ? Weight::Bold : Weight::Regular);
+            const int w = fpad + label_w + fpad;
+            const bool hov = ui.hover(hit::kFilterBase + i, fx, fy, w, fh);
+            const Color pill_fill = focused ? kGlassButtonFocus
+                                            : (sel ? Color{255, 255, 255, 42}
+                                                   : (hov ? kGlassButtonHover : kGlassButton));
+            ds::glass_surface(ui, fx, fy, w, fh, kRadiusPill, focused, hov, pill_fill);
+            ui.text(label, fx + w / 2, vcenter(ui, fy, fh, kTypeBody, sel ? Weight::Bold : Weight::Regular),
+                    kTypeBody, kText, sel ? Weight::Bold : Weight::Regular, Align::Center);
+            fx += w + fgap;
         }
-        ui.text_raw(heading, M, kLibrarySectionY, kTypeTitle, muted_color(ui), Weight::Bold);
+        {
+            char count_buf[64];
+            snprintf(count_buf, sizeof count_buf, "%d %s", n, T("games"));
+            ui.text_raw(count_buf, right, vcenter(ui, fy, fh, kTypeBody, Weight::Regular), kTypeBody,
+                        muted_color(ui), Weight::Regular, Align::Right);
+        }
+
+        // Chronological heading at [80, 355] on Recently played (Today / Yesterday / Past week...).
+        if (is_recent && !l.titles.empty() && l.now_epoch > 0) {
+            const char *bucket = recency_bucket_label(l.titles.front().last_played_epoch, l.now_epoch);
+            const std::string heading =
+                (bucket && *bucket) ? std::string(bucket) : std::string(T("Recently played"));
+            ui.text_raw(heading, M, kLibrarySectionY, kTypeTitle, muted_color(ui), Weight::Bold);
+        }
     }
 
     const int focus_idx = (l.focus >= 1 && l.focus <= n) ? l.focus - 1 : -1;
     const int saved = std::clamp(std::max(1, l.saved_focus) - 1, 0, std::max(0, n - 1));
     const int visible_rows = library_visible_rows(H, l.keyboard_open);
     if (n == 0) {
-        const bool searching = !l.query.empty();
+        const bool searching = l.search_mode || !l.query.empty();
         empty_panel(ui, searching ? Icon::Search : Icon::Cloud, searching ? "No matches" : "No games here",
-                    searching ? "Try another search or filter." : "Try another filter.", M, kLibraryGridY, cw,
+                    searching ? "Try another search or filter." : "Try another filter.", M, grid_y, cw,
                     320);
     } else {
         const int scroll_row =
@@ -247,12 +250,12 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
         const int end = std::min(n, start + visible_rows * kLibraryColumns);
         const bool cards_interactive = !l.keyboard_open;
         int focus_local = -1;
-        const bool show_recency = (l.filters & catalog_filter::kRecent) != 0 && l.now_epoch > 0;
+        const bool show_recency = !l.search_mode && (l.filters & catalog_filter::kRecent) != 0 && l.now_epoch > 0;
         for (int i = start; i < end; i++) {
             const int row = i / kLibraryColumns;
             const int col = i % kLibraryColumns;
             const int x = M + col * (kLibraryCardW + kLibraryGapX);
-            const int y = kLibraryGridY + (row - scroll_row) * kLibraryRowPitch;
+            const int y = grid_y + (row - scroll_row) * kLibraryRowPitch;
             const bool focused = focus_idx == i && cards_interactive;
             if (focused) {
                 focus_local = i;
@@ -262,105 +265,27 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
             const auto &tile = l.titles[static_cast<size_t>(i)];
             home_jump_card_meta(ui, tile, x, y, kLibraryCardW, kLibraryCardH, false, hov, kStage,
                                 show_recency ? l.now_epoch : 0, motion, t);
-            if (show_recency) {
-                const char *bucket = recency_bucket_label(tile.last_played_epoch, l.now_epoch);
-                if (bucket && *bucket) {
-                    const int bh = 24;
-                    const int bw = ui.measure_raw(bucket, kTypeBadge, Weight::Bold) + 18;
-                    ds::pill_badge(ui, bucket, x + kLibraryCardW - 12 - bw, y + 12, bh,
-                                   alpha(kOverlay, 224), kTextSoft, kTypeBadge, 9, Weight::Bold);
-                }
-            }
         }
         if (focus_local >= 0) {
             const int row = focus_local / kLibraryColumns;
             const int col = focus_local % kLibraryColumns;
             const int x = M + col * (kLibraryCardW + kLibraryGapX);
-            const int y = kLibraryGridY + (row - scroll_row) * kLibraryRowPitch;
+            const int y = grid_y + (row - scroll_row) * kLibraryRowPitch;
             ui.hover(hit::kTitleBase + focus_local, x, y, kLibraryCardW, kLibraryCardH);
             const auto &tile = l.titles[static_cast<size_t>(focus_local)];
             home_jump_card_meta(ui, tile, x, y, kLibraryCardW, kLibraryCardH, true, false, kStage,
                                 show_recency ? l.now_epoch : 0, motion, t);
-            if (show_recency) {
-                const char *bucket = recency_bucket_label(tile.last_played_epoch, l.now_epoch);
-                if (bucket && *bucket) {
-                    const int bh = 24;
-                    const int bw = ui.measure_raw(bucket, kTypeBadge, Weight::Bold) + 18;
-                    ds::pill_badge(ui, bucket, x + kLibraryCardW - 12 - bw, y + 12, bh,
-                                   alpha(kOverlay, 232), kBrandLime, kTypeBadge, 9, Weight::Bold);
-                }
-            }
         }
     }
 
-    draw_header(ui, sh, 3);
+    draw_header(ui, sh, l.search_mode ? 4 : 3);
 
     if (l.keyboard_open) {
         const int kh = kLibraryKeyboardH;
-        const int ky = H - kHintBottom - kHintKeyH - kLibraryKeyboardGap - kh;
+        const int ky = H - 32 - kh;
         const int fade_top = ky - 64;
         ui.gradient(0, fade_top, W, H - fade_top, alpha(kStage, 0), alpha(kStage, 238), false);
-        if (l.query.empty() && !l.titles.empty()) {
-            const int bar_h = 40;
-            const int bar_y = ky - bar_h - 10;
-            ui.rounded(M, bar_y, cw, bar_h, kRadiusPill, alpha(kOverlay, 236));
-            ui.rounded_outline(M, bar_y, cw, bar_h, kRadiusPill, 1, kOverlayBorder);
-            int dx = M + 18;
-            const int label_w = ui.text(T("Popular & recently played"), dx,
-                                        vcenter(ui, bar_y, bar_h, kTypeBadge, Weight::Bold), kTypeBadge,
-                                        kBrandLime, Weight::Bold);
-            dx += label_w + 16;
-            for (size_t i = 0; i < l.titles.size() && i < 4; i++) {
-                const std::string &name = l.titles[i].name;
-                if (name.empty()) continue;
-                const int pw = std::min(220, ui.measure_raw(name, kTypeBadge, Weight::Regular) + 22);
-                if (dx + pw > M + cw - 14) break;
-                ui.rounded(dx, bar_y + 6, pw, bar_h - 12, kRadiusPill, kSurfaceRaised);
-                fit_text_raw(ui, name, dx + pw / 2,
-                             vcenter(ui, bar_y + 6, bar_h - 12, kTypeBadge, Weight::Regular),
-                             kTypeBadge, 11, pw - 14, kTextSoft, Weight::Regular, Align::Center);
-                dx += pw + 8;
-            }
-        }
         draw_keyboard_panel(ui, l.key_focus, M, ky, cw, kh);
-    }
-
-    if (draw_hints) {
-        Hint hints[7];
-        int hn = 0;
-        const char *ok = sh.hint_pad ? "A" : "OK";
-        const char *back = sh.hint_pad ? "B" : "BACK";
-        const char *tab_key = sh.hint_pad ? "LB / RB" : "CH+ / CH-";
-        if (sh.header_focused) {
-            hints[hn++] = {ok, "Select"};
-            hints[hn++] = {"LEFT / RIGHT", "Switch"};
-            hints[hn++] = {"DOWN", "Search"};
-            hints[hn++] = {back, "Back"};
-        } else if (l.keyboard_open) {
-            hints[hn++] = {ok, "Type"};
-            hints[hn++] = {"LEFT / RIGHT", "Move"};
-            hints[hn++] = {"UP / DOWN", "Move"};
-            hints[hn++] = {back, "Close"};
-        } else if (l.focus == kLibraryFocusSearch) {
-            hints[hn++] = {ok, "Type"};
-            hints[hn++] = {"DOWN", "Filters"};
-            hints[hn++] = {tab_key, "Tabs"};
-            hints[hn++] = {back, l.query.empty() ? "Back" : "Clear"};
-        } else if (l.focus == kLibraryFocusFilters) {
-            hints[hn++] = {ok, "Confirm"};
-            hints[hn++] = {"LEFT / RIGHT", "Filter"};
-            hints[hn++] = {"DOWN", "Games"};
-            hints[hn++] = {tab_key, "Tabs"};
-            hints[hn++] = {back, "Back"};
-        } else {
-            hints[hn++] = {ok, "Details"};
-            hints[hn++] = {sh.hint_pad ? "X" : "PLAY", "Quick play"};
-            hints[hn++] = {"UP / DOWN", "Scroll"};
-            hints[hn++] = {"LEFT / RIGHT", "Browse"};
-            hints[hn++] = {sh.hint_pad ? "LB / RB" : "PAGE UP / PAGE DOWN", "Page"};
-            hints[hn++] = {back, "Back"};
-        }
-        footer_hints(ui, hints, hn);
     }
 }
 
@@ -372,6 +297,7 @@ uint64_t library_backdrop_key(Ui &ui, const LibraryState &l, const Shell &sh) {
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.saved_focus)));
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.scroll_row)));
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.filter_cursor)));
+    hash_mix(k, l.search_mode ? 1u : 0u);
     hash_mix(k, l.keyboard_open ? 1u : 0u);
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.key_focus)));
     hash_mix(k, static_cast<uint64_t>(l.filters));

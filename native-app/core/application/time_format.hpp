@@ -14,7 +14,7 @@ struct RelativePlayed {
     int value = 0;
 };
 
-enum class RecencyBucket { None, Today, PastWeek, PastMonth, Older };
+enum class RecencyBucket { None, Today, Yesterday, PastWeek, PastMonth, Older };
 
 struct RemainingPlaytime {
     bool valid = false;
@@ -52,6 +52,7 @@ inline RecencyBucket classify_recency_bucket(int64_t played_epoch, int64_t now_e
     if (played_epoch <= 0 || now_epoch <= 0 || played_epoch > now_epoch) return RecencyBucket::None;
     const int64_t diff = now_epoch - played_epoch;
     if (diff < kSecondsPerDay) return RecencyBucket::Today;
+    if (diff < 2 * kSecondsPerDay) return RecencyBucket::Yesterday;
     if (diff < kSecondsPerWeek) return RecencyBucket::PastWeek;
     if (diff < kSecondsPerMonth) return RecencyBucket::PastMonth;
     return RecencyBucket::Older;

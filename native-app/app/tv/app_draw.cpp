@@ -377,6 +377,7 @@ void App::draw(App::Screen screen, double t) {
             ctx.is_remote_play = busy_meta_.is_remote_play;
             ctx.console_type = busy_meta_.console_type;
             ctx.fluid = motion_.is_fluid(t);
+            ctx.hint_pad = shell_.hint_pad;
             const ui::LaunchProgress progress =
                 ui::evaluate_launch_progress(ctx.is_remote_play, title, detail, ctx.queue_detail);
             ctx.progress = progress.progress;
@@ -414,7 +415,7 @@ void App::draw(App::Screen screen, double t) {
             detail_.pad_name = shell_.pad_name;
             detail_.hint_pad = shell_.hint_pad;
             detail_.suppress_hints = preflight_state_.open;
-            screens::game_detail(ui_, detail_, &motion_, t);
+            screens::game_detail(ui_, detail_, &motion_, t, &shell_);
             motion_.had_active = motion_.active(t);
             break;
         }
