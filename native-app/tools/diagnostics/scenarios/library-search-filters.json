@@ -14,7 +14,7 @@
     {"checkpoint": "02-multifilter"},
     {"act": "filter", "value": "all"},
     {"wait_state": {"screen": "library", "focus.id": "filter:all"}},
-    {"act": "pointer_click", "x": 500, "y": 190},
+    {"act": "pointer_click", "x": 1570, "y": 171},
     {"wait_state": {"screen": "library", "focus.kind": "key"}},
     {"checkpoint": "03-search-keyboard"},
     {"act": "back"},

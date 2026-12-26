@@ -297,14 +297,17 @@ void error(Ui &ui, const std::string &title, const std::string &message,
     };
     const bool f_ok = focus == 0;
     const bool hov_ok = ui.hover(hit::kErrorOk, bx1, by, bw, bh);
-    if (f_ok) ui.rounded(bx1, by, bw, bh, kRadiusMd, kAccent);
-    else ui.rounded(bx1, by, bw, bh, kRadiusMd, hov_ok ? kButtonHover : kButton);
-    draw_button_label(ok, bx1, f_ok ? kAccentInk : kText);
+    if (f_ok) {
+        ui.rounded(bx1, by, bw, bh, kRadiusCard, kAccentCtaHover);
+        ds::focus_ring(ui, bx1, by, bw, bh, kRadiusCard, 1.0f, kFocusRing);
+    } else {
+        ds::glass_surface(ui, bx1, by, bw, bh, kRadiusCard, false, hov_ok);
+    }
+    draw_button_label(ok, bx1, kAccentCtaInk);
     const bool f_alt = focus == 1;
     const bool hov_alt = ui.hover(hit::kErrorAlt, bx2, by, bw, bh);
-    if (f_alt) ui.rounded(bx2, by, bw, bh, kRadiusMd, kText);
-    else ui.rounded(bx2, by, bw, bh, kRadiusMd, hov_alt ? kButtonHover : kButton);
-    draw_button_label(alt, bx2, f_alt ? Color{17, 18, 19} : kText);
+    ds::glass_surface(ui, bx2, by, bw, bh, kRadiusCard, f_alt, hov_alt);
+    draw_button_label(alt, bx2, kText);
     const char *confirm = f_alt ? T(alt) : T(ok);
     const Hint hints[] = {{"LEFT / RIGHT", "Select"}, {"OK", confirm}, {"BACK", "Back"}};
     footer_hints(ui, hints, 3);

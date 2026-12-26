@@ -221,12 +221,10 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
             danger = d.action == 1;
         }
         if (f) {
-            const ds::FocusBox fb =
-                ds::focus_frame(ui, x, y, w, row_h, kRadiusMd, 1.0f, danger ? kDanger : kAccent, false, hov,
-                                kSidebar, false);
-            ui.rounded(fb.x, fb.y, fb.w, fb.h, fb.radius, kPill);
+            ui.rounded(x, y, w, row_h, kRadiusCard, kGlassButtonFocus);
+            ds::focus_ring(ui, x, y, w, row_h, kRadiusCard, 1.0f, danger ? kDanger : kFocusRing);
         } else {
-            ds::action_row(ui, x, y, w, row_h, kRadiusMd, false, hov, kPill, kPillHover);
+            ds::action_row(ui, x, y, w, row_h, kRadiusCard, false, hov);
         }
         const int tx = x + scaled(20);
         const int chip_right = x + w - scaled(16);
@@ -276,11 +274,11 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
                 fit_text_raw(ui, d.address, tx, y + scaled(42), scaled(14), scaled(12), name_max,
                              muted_color(ui), Weight::Regular);
             }
-            const Color chip_bg = f ? (danger ? kDanger : kAccent) : (hov ? kButtonHover : kButton);
+            const Color chip_bg = f ? (danger ? kDanger : kAccentCtaHover) : (hov ? kGlassButtonHover : kGlassButton);
             ui.rounded(chip_x, chip_y, chip_w, chip_h, chip_radius, chip_bg);
             fit_text_raw(ui, act, chip_x + chip_w / 2, vcenter(ui, chip_y, chip_h, chip_fs, Weight::Bold),
-                         chip_fs, scaled(13), chip_w - scaled(16),
-                         f ? (danger ? kDangerInk : kAccentInk) : (danger ? kDangerText : kText),
+                         chip_fs, 13, chip_w - 16,
+                         f ? kAccentCtaInk : (danger ? kDangerText : kText),
                          Weight::Bold, Align::Center);
         }
     }

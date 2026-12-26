@@ -51,6 +51,26 @@ inline void fill_rounded_corner_mask(uint32_t *px, int extent, double r) {
     }
 }
 
+// Top-left corner stroke coverage mask (outer rounded rect minus inner rounded rect of stroke
+// `thickness` px) for hollow rounded borders and exact-radius focus rings.
+inline void fill_rounded_corner_ring_mask(uint32_t *px, int extent, double r, double thickness) {
+    if (!px || extent <= 0 || thickness <= 0.0) return;
+    for (int y = 0; y < extent; ++y) {
+        const double qy = r - (y + 0.5);
+        for (int x = 0; x < extent; ++x) {
+            const double qx = r - (x + 0.5);
+            const double ox = std::max(qx, 0.0);
+            const double oy = std::max(qy, 0.0);
+            const double d_out = std::hypot(ox, oy) + std::min(std::max(qx, qy), 0.0) - r;
+            const double cov_out = std::clamp(0.5 - d_out, 0.0, 1.0);
+            const double cov_in = std::clamp(0.5 - (d_out + thickness), 0.0, 1.0);
+            const double cov = std::clamp(cov_out - cov_in, 0.0, 1.0);
+            px[static_cast<size_t>(y) * extent + x] =
+                (static_cast<uint32_t>(std::lround(cov * 255.0)) << 24) | 0xFFFFFFu;
+        }
+    }
+}
+
 // Fast full-size mask built from the cached corner coverage: identical pixels to the reference.
 inline void fill_rounded_rect_mask_fast(uint32_t *px, int pw, int ph, int pr) {
     if (!px || pw <= 0 || ph <= 0) return;

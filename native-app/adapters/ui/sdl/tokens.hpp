@@ -1,41 +1,48 @@
-// OpenXCloud OLED dark design tokens: pitch-black #000000 stage/base ramp, elevated neutral
-// surfaces for separation, Signal Lime accent limited to active/selected/Play, radii, spacing
-// and type scale. All pixel metrics flow through one central UI scale (~1.15x).
+// OpenXCloud 1:1 Xbox TV (XDS) OLED design tokens: pure #000000 stage, #1E2023 cards,
+// #14161A sheets, rgba(64,69,77,0.55) glass buttons, #008746 primary Play CTA, #7CF25A brand
+// lime accents, and 3px solid #FFFFFF outer focus rings. All coordinates match the 1920x1080
+// reference 1:1 (scaled proportionally by SDL logical size for 720p).
 #pragma once
 
 #include "adapters/ui/sdl/ui.hpp"
 
 namespace xs::ui::tok {
 
-// Surface ramp (OLED dark): #000000 stage/base, elevated dark neutrals for cards and panels.
+// Surface ramp (measured Xbox TV XDS dark + pure OLED #000000 stage).
 constexpr Color kStage{0, 0, 0};
 constexpr Color kBase{0, 0, 0};
 constexpr Color kBaseDeep{0, 0, 0};
-constexpr Color kSurface{20, 22, 26};
-constexpr Color kSurfaceRaised{28, 31, 36};
-constexpr Color kSurfaceHigh{38, 42, 49};
-constexpr Color kSidebar{12, 13, 15};
-constexpr Color kCard{18, 20, 23};
-constexpr Color kOverlay{22, 24, 28};
-constexpr Color kOverlayBar{14, 16, 19};
-constexpr Color kHairline{42, 49, 57};        // #2A3139 crisp 1px OLED border hairline
-constexpr Color kHairlineHighContrast{78, 90, 104};  // #4E5A68 high-contrast border hairline
-constexpr Color kShimmerBase{16, 19, 23};     // #101317 OLED skeleton tile base
-constexpr Color kShimmerBand{26, 31, 38};     // #1A1F26 OLED skeleton shimmer sweep
-constexpr Color kShimmerStatic{18, 21, 25};   // #121519 OLED static skeleton placeholder
-constexpr Color kField{14, 15, 18};
-constexpr Color kPill{50, 53, 59};
-constexpr Color kPillHover{40, 43, 49};
-constexpr Color kRowHighlight{52, 55, 61};
-constexpr Color kButton{62, 67, 75};
-constexpr Color kButtonHover{78, 80, 83};
+constexpr Color kSurface{30, 32, 35};                  // #1E2023
+constexpr Color kSurfaceRaised{38, 41, 46};
+constexpr Color kSurfaceHigh{50, 54, 60};
+constexpr Color kSidebar{16, 18, 22};
+constexpr Color kCard{30, 32, 35};                     // #1E2023
+constexpr Color kOverlay{20, 22, 26};                  // #14161A (Guide / Sheet / Modal)
+constexpr Color kOverlayBar{28, 30, 35};
+constexpr Color kOverlayBorder{255, 255, 255, 20};     // 1px border for Guide / Sheet / Modal
+constexpr Color kHairline{255, 255, 255, 20};          // crisp 1px OLED border hairline
+constexpr Color kHairlineHighContrast{255, 255, 255, 110};
+constexpr Color kShimmerBase{22, 24, 28};
+constexpr Color kShimmerBand{36, 40, 46};
+constexpr Color kShimmerStatic{26, 28, 32};
+constexpr Color kField{20, 22, 26};
+constexpr Color kPill{64, 69, 77, 191};                // focused glass fill rgba(64,69,77,0.75)
+constexpr Color kPillHover{82, 88, 98, 180};           // hover glass fill
+constexpr Color kRowHighlight{64, 69, 77, 191};
+constexpr Color kGlassButton{64, 69, 77, 140};         // rgba(64,69,77,0.55)
+constexpr Color kGlassButtonBorder{107, 117, 132, 64}; // rgba(107,117,132,0.25)
+constexpr Color kGlassButtonHover{82, 88, 98, 180};
+constexpr Color kGlassButtonFocus{64, 69, 77, 191};
+constexpr Color kButton{64, 69, 77, 140};
+constexpr Color kButtonHover{82, 88, 98, 180};
 
 // Ink scale.
 constexpr Color kText{255, 255, 255};
-constexpr Color kTextSoft{210, 213, 218};
-constexpr Color kTextMuted{137, 145, 159};
-constexpr Color kTextMutedHighContrast{194, 203, 214};  // #C2CBD6 high-contrast muted ink
-constexpr Color kTextDim{107, 117, 132};
+constexpr Color kTextSoft{226, 229, 234};
+constexpr Color kTextMuted{255, 255, 255, 166};        // rgba(255,255,255,0.65)
+constexpr Color kTextMutedHighContrast{255, 255, 255, 215};
+constexpr Color kTextDim{137, 145, 159};
+constexpr Color kFocusRing{255, 255, 255};             // crisp 3px solid #FFFFFF (4px HC)
 
 // Subscription badge accents (trademark-safe typographic pills with 3px left accent bars).
 constexpr Color kBadgeOffWhite{244, 247, 251};     // #F4F7FB
@@ -45,9 +52,14 @@ constexpr Color kBadgeUbisoftBlue{59, 130, 246};   // #3B82F6
 
 inline Color border_color(const Ui &ui) { return ui.high_contrast() ? kHairlineHighContrast : kHairline; }
 inline Color muted_color(const Ui &ui) { return ui.high_contrast() ? kTextMutedHighContrast : kTextMuted; }
+inline int focus_ring_width(const Ui &ui) { return ui.high_contrast() ? 4 : 3; }
 
-// OpenXCloud Signal Lime stays on Xbox's green-accent roles: Play/primary, On, Online.
-constexpr Color kAccent{124, 242, 90};
+// Brand & action accents.
+constexpr Color kAccentCta{0, 135, 70};                // #008746 Xbox Play primary green
+constexpr Color kAccentCtaHover{0, 158, 82};           // #009E52 focused/hover Play green
+constexpr Color kAccentCtaInk{255, 255, 255};          // #FFFFFF
+constexpr Color kBrandLime{124, 242, 90};              // #7CF25A OpenXCloud brand / live dot / progress
+constexpr Color kAccent{124, 242, 90};                 // #7CF25A alias for brand/progress/online roles
 constexpr Color kAccentInk{0, 0, 0};
 constexpr Color kAccentGlow{124, 242, 90, 38};
 constexpr Color kOnline{124, 242, 90};
@@ -62,167 +74,188 @@ constexpr Color kScrimHeavy{0, 0, 0, 224};
 constexpr Color kScrimLight{0, 0, 0, 116};
 constexpr Color kShade{0, 0, 0, 255};
 
-// Central UI scale: every px token and screen literal derives from this one helper.
-constexpr int kUiScalePct = 115;
-constexpr int scaled(int px) { return (px * kUiScalePct + 50) / 100; }
-constexpr int scaled_even(int px) {
-    int v = scaled(px);
-    return v + (v & 1);
-}
+// Exact 1:1 1920x1080 reference scaling (SDL logical size scales cleanly to 1280x720).
+constexpr int kUiScalePct = 100;
+constexpr int scaled(int px) { return px; }
+constexpr int scaled_even(int px) { return px + (px & 1); }
 
-// Radii: Xbox cards 10-14, panels 16-20, floating windows/sheets 20-24, pills full.
-constexpr int kRadiusXs = scaled(6);
-constexpr int kRadiusSm = scaled(10);
-constexpr int kRadiusMd = scaled(12);
-constexpr int kRadiusCard = scaled(14);
-constexpr int kRadiusTile = scaled(16);
-constexpr int kRadiusPanel = scaled(20);
-constexpr int kRadiusSheet = scaled(24);
-constexpr int kRadiusPill = 999;
+// Radii (exact XDS).
+constexpr int kRadiusXs = 6;
+constexpr int kRadiusSm = 10;
+constexpr int kRadiusMd = 12;
+constexpr int kRadiusWide = 12;
+constexpr int kRadiusIcon = 12;
+constexpr int kRadiusCard = 16;
+constexpr int kRadiusTile = 16;
+constexpr int kRadiusPanel = 16;
+constexpr int kRadiusSheet = 16;
+constexpr int kRadiusPill = 9999;
 
 // Spacing scale (4 px base).
-constexpr int kSpace1 = scaled(4);
-constexpr int kSpace2 = scaled(8);
-constexpr int kSpace3 = scaled(12);
-constexpr int kSpace4 = scaled(16);
-constexpr int kSpace5 = scaled(20);
-constexpr int kSpace6 = scaled(24);
-constexpr int kSpace8 = scaled(32);
-constexpr int kSpace10 = scaled(40);
-constexpr int kSpace12 = scaled(48);
-constexpr int kSpace14 = scaled(56);
-constexpr int kSpace16 = scaled(64);
+constexpr int kSpace1 = 4;
+constexpr int kSpace2 = 8;
+constexpr int kSpace3 = 12;
+constexpr int kSpace4 = 16;
+constexpr int kSpace5 = 20;
+constexpr int kSpace6 = 24;
+constexpr int kSpace8 = 32;
+constexpr int kSpace10 = 40;
+constexpr int kSpace12 = 48;
+constexpr int kSpace14 = 56;
+constexpr int kSpace16 = 64;
 
-// Type scale (logical 1920x1080, matching the reference 24 px cap-height section heading).
-constexpr int kTypeDisplay = scaled(56);
-constexpr int kTypeHero = scaled(60);
-constexpr int kTypeTitle = scaled(40);
-constexpr int kTypeHeading = scaled(32);
-constexpr int kTypeModal = scaled(30);
-constexpr int kTypeSection = scaled(28);
-constexpr int kTypePanel = scaled(26);
-constexpr int kTypeSearch = scaled(25);
-constexpr int kTypeCard = scaled(21);
-constexpr int kTypeBody = scaled(21);
-constexpr int kTypeValue = scaled(19);
-constexpr int kTypeSmall = scaled(18);
-constexpr int kTypeCaption = scaled(16);
-constexpr int kTypeBadge = scaled(13);
-constexpr int kTypeHint = scaled(18);
-constexpr int kTypeKey = scaled(15);
+// Exact 1080p typography ramp (text_scale == 1 applies 1.12x boost in Ui::text_px).
+constexpr int kTypeDisplay = 96;   // Bold, Game Detail hero H1
+constexpr int kTypeHero = 56;      // Bold, Home hero headline / Sign-in headline
+constexpr int kTypeSection = 32;   // Bold, section headings & wide card titles
+constexpr int kTypeHeading = 32;
+constexpr int kTypeModal = 32;
+constexpr int kTypeTitle = 26;     // Bold, square card titles, Play CTA, Guide rows, Library tabs
+constexpr int kTypeBody = 26;      // Regular, relative last-played, filter pills, publisher
+constexpr int kTypePanel = 26;
+constexpr int kTypeSearch = 26;
+constexpr int kTypeCard = 26;
+constexpr int kTypeMeta = 20;      // Bold/Regular, PEGI rating, achievement stats, metadata
+constexpr int kTypeValue = 20;
+constexpr int kTypeSmall = 20;
+constexpr int kTypeCaption = 18;   // Regular, captions & footer hints
+constexpr int kTypeHint = 18;
+constexpr int kTypeBadge = 14;     // Compact entitlement micro-pill on cards
+constexpr int kTypeKey = 16;
 
-// Shared shell: symmetric content margin, header navigation and footer hint dock.
-constexpr int kMargin = scaled(64);
+// Shared shell: 80px outer margins (1760px content width), floating circular/pill header at y=32.
+constexpr int kMargin = 80;
 constexpr int kHomeMargin = kMargin;
-constexpr int kHeaderCenterY = scaled(48);
+constexpr int kHeaderY = 32;
+constexpr int kHeaderBtnSize = 64;
+constexpr int kHeaderCenterY = kHeaderY + kHeaderBtnSize / 2;  // 64
 constexpr int kHeaderMargin = kMargin;
-constexpr int kHeaderGradientH = scaled(140);
-constexpr int kBrandMark = scaled(34);
-constexpr int kNavButton = scaled(52);
-constexpr int kNavIcon = scaled(29);
-constexpr int kNavSpacing = scaled(100);
-constexpr int kAvatar = scaled(64);
-constexpr int kHeaderController = scaled(52);
-constexpr int kHeaderControllerIcon = scaled(32);
-constexpr int kHintHeight = scaled(32);
-constexpr int kHintBottom = scaled(24);
-constexpr int kHintKeyH = scaled(32);
-constexpr int kHintKeyText = scaled(15);
-constexpr int kHintKeyGap = scaled(9);
-constexpr int kHintGap = scaled(24);
-constexpr int kFooterScrimH = kHintBottom + kHintKeyH + scaled(14);
+constexpr int kHeaderGradientH = 148;
+constexpr int kHeaderGuideX = 80;
+constexpr int kHeaderGuideW = 123;
+constexpr int kHeaderHomeX = 830;
+constexpr int kHeaderLibraryX = 927;
+constexpr int kHeaderSearchX = 1025;
+constexpr int kHeaderConsolesX = 1620;
+constexpr int kHeaderControllersX = 1693;
+constexpr int kHeaderProfileX = 1767;
+constexpr int kBrandMark = 28;
+constexpr int kNavButton = kHeaderBtnSize;
+constexpr int kNavIcon = 28;
+constexpr int kAvatar = kHeaderBtnSize;
+constexpr int kHeaderController = kHeaderBtnSize;
+constexpr int kHeaderControllerIcon = 28;
+constexpr int kHintHeight = 32;
+constexpr int kHintBottom = 24;
+constexpr int kHintKeyH = 32;
+constexpr int kHintKeyText = 16;
+constexpr int kHintKeyGap = 10;
+constexpr int kHintGap = 24;
+constexpr int kFooterScrimH = kHintBottom + kHintKeyH + 20;
 
-// Shared grid: five columns on Home/Library, three wide cards on Consoles. Equal gutters on
-// both axes and margins chosen so both grids fit 1920px exactly with symmetric outer edges.
-constexpr int kGridGap = kSpace6;
-constexpr int kHomeColumns = 5;
-constexpr int kJumpGap = kGridGap;
-constexpr int kJumpCardW = (1920 - 2 * kMargin - (kHomeColumns - 1) * kGridGap) / kHomeColumns;
-constexpr int kJumpCardH = kJumpCardW;
-constexpr int kHomeCardRadius = scaled(8);
-constexpr int kJumpHeadingY = scaled(212);
-constexpr int kJumpCardsY = kJumpHeadingY + scaled(52);
-constexpr int kLowerHeadingY = kJumpCardsY + kJumpCardH + scaled(32);
-constexpr int kLowerTilesY = kLowerHeadingY + scaled(48);
-constexpr int kLowerTileH = scaled(277);
-constexpr int kLowerFooterH = scaled(68);
+// Home grid: 6 square 280x280 cards (exact 80..1840) + wide 724x407 16:9 lower shelf.
+constexpr int kGridGap = 16;
+constexpr int kHomeColumns = 6;
+constexpr int kJumpGap = 16;
+constexpr int kJumpCardW = 280;
+constexpr int kJumpCardH = 280;
+constexpr int kHomeCardRadius = kRadiusCard;
+constexpr int kJumpHeadingY = 432;
+constexpr int kJumpCardsY = 496;
+constexpr int kLowerHeadingY = 768;
+constexpr int kLowerTilesY = 812;
+constexpr int kLowerCardW = 724;
+constexpr int kLowerCardH = 407;
+constexpr int kLowerGap = 16;
+constexpr int kLowerTileH = kLowerCardH;
+constexpr int kLowerCardRadius = kRadiusWide;
+constexpr int kLowerFooterH = 76;
 
+// Remote Play consoles grid: 3 wide 16:9-art cards spanning 80..1840 (576px each, gap 16px).
 constexpr int kConsolesColumns = 3;
-constexpr int kConsolesGap = kGridGap;
-constexpr int kConsolesCardW =
-    (1920 - 2 * kMargin - (kConsolesColumns - 1) * kGridGap) / kConsolesColumns;
-constexpr int kConsolesCardH = scaled(366);
-constexpr int kConsolesTop = scaled(180);
+constexpr int kConsolesGap = 16;
+constexpr int kConsolesCardW = (1920 - 2 * kMargin - (kConsolesColumns - 1) * kConsolesGap) / kConsolesColumns;
+constexpr int kConsolesCardH = 416;
+constexpr int kConsolesTop = 216;
 
 // Shared page header (Library, Consoles, Controllers).
-constexpr int kPageTitleY = scaled(88);
-constexpr int kPageSubtitleY = kPageTitleY + scaled(48);
+constexpr int kPageTitleY = 128;
+constexpr int kPageSubtitleY = kPageTitleY + 44;
 
-// Library grid: equal horizontal/vertical gutters, continuous vertical scroll. Rows are
-// computed from the viewport height between the pinned search/filter header and the footer.
-constexpr int kLibraryColumns = kHomeColumns;
-constexpr int kLibraryCardW = kJumpCardW;
-constexpr int kLibraryCardH = kJumpCardH;
-constexpr int kLibraryGapX = kGridGap;
-constexpr int kLibraryGapY = kGridGap;
-constexpr int kLibraryRowPitch = kLibraryCardH + kLibraryGapY;
-constexpr int kLibrarySearchY = kPageTitleY + scaled(52);
-constexpr int kLibrarySearchH = scaled(56);
-constexpr int kLibrarySearchW = scaled(980);
-constexpr int kLibraryFilterY = kLibrarySearchY + kLibrarySearchH + scaled(13);
-constexpr int kLibraryFilterH = scaled(44);
-constexpr int kLibraryGridY = kLibraryFilterY + kLibraryFilterH + scaled(14);
-constexpr int kLibraryFooterSafe = 80;   // reserved footer/hint area at the bottom
-constexpr int kKeyboardPad = scaled(20);
-constexpr int kKeyboardGap = scaled(8);
-constexpr int kKeyboardKeyH = scaled(60);
+// Library grid: exact 6-column 280x280 square grid under pill tabs (y=140) and filter pills (y=259).
+constexpr int kLibraryColumns = 6;
+constexpr int kLibraryCardW = 280;
+constexpr int kLibraryCardH = 280;
+constexpr int kLibraryGapX = 16;
+constexpr int kLibraryGapY = 16;
+constexpr int kLibraryRowPitch = kLibraryCardH + kLibraryGapY;  // 296
+constexpr int kLibraryTabsY = 140;
+constexpr int kLibraryTabsH = 63;
+constexpr int kLibrarySearchY = kLibraryTabsY;
+constexpr int kLibrarySearchH = kLibraryTabsH;
+constexpr int kLibrarySearchW = 540;
+constexpr int kLibraryFilterY = 259;
+constexpr int kLibraryFilterH = 63;
+constexpr int kLibrarySectionY = 355;
+constexpr int kLibraryGridY = 400;
+constexpr int kLibraryFooterSafe = 80;
+constexpr int kKeyboardPad = 16;
+constexpr int kKeyboardGap = 8;
+constexpr int kKeyboardKeyH = 54;
 constexpr int kLibraryKeyboardH = 4 * kKeyboardKeyH + 3 * kKeyboardGap + 2 * kKeyboardPad;
-constexpr int kLibraryKeyboardGap = scaled(8);
+constexpr int kLibraryKeyboardGap = 8;
 
-// Floating Guide sidebar and stream menu share one inset, symmetric top/bottom and padding.
-constexpr int kGuideInset = scaled(28);
-constexpr int kGuideX = kGuideInset;
-constexpr int kGuideY = kGuideInset;
-constexpr int kGuideW = scaled_even(478);
-constexpr int kGuideH = 1080 - 2 * kGuideInset;
-constexpr int kGuidePad = scaled(16);
-constexpr int kGuideMaskH = scaled(110);
+// Unified Guide drawer (Home & In-Stream): left edge 511x1080 OLED sheet, 32px pad -> 447px inner.
+constexpr int kGuideX = 0;
+constexpr int kGuideY = 0;
+constexpr int kGuideW = 511;
+constexpr int kGuideH = 1080;
+constexpr int kGuidePad = 32;
+constexpr int kGuideInnerW = kGuideW - 2 * kGuidePad;  // 447
+constexpr int kGuideRailY = 16;
+constexpr int kGuideTabBtn = 65;
+constexpr int kGuideCloseBtn = 63;
+constexpr int kGuideCardY = 105;
+constexpr int kGuideCardH = 132;
+constexpr int kGuideRowH = 64;
+constexpr int kGuideRowGap = 16;
+constexpr int kGuideBottomBarY = 968;
+constexpr int kGuideUtilBtn = 63;
+constexpr int kGuideMaskH = 110;
 
-// Profile menu (top-right floating panel; right edge shares the content margin).
-constexpr int kProfileW = scaled_even(432);
+// Profile menu (top-right floating sheet; right edge aligns with 80px margin).
+constexpr int kProfileW = 447;
 constexpr int kProfileRight = kMargin;
-constexpr int kProfileTop = scaled(112);
-constexpr int kProfilePad = scaled(20);
-constexpr int kProfileHeaderH = scaled(96);
-constexpr int kProfileRowH = scaled(54);
-constexpr int kProfileRowGap = scaled(2);
-constexpr int kProfileRowInset = scaled(12);
+constexpr int kProfileTop = 112;
+constexpr int kProfilePad = 24;
+constexpr int kProfileHeaderH = 104;
+constexpr int kProfileRowH = 64;
+constexpr int kProfileRowGap = 8;
+constexpr int kProfileRowInset = 16;
 constexpr int kProfileMaskH = kProfileHeaderH;
 
-// Settings floating window (centered, even size for symmetric top/bottom/left/right margins).
-constexpr int kSettingsW = scaled_even(1000);
-constexpr int kSettingsH = scaled_even(696);
-constexpr int kSettingsLeftW = scaled(284);
-constexpr int kSettingsPad = scaled(28);
-constexpr int kSettingsRowH = scaled(68);
-constexpr int kSettingRowGap = scaled(2);
+// Settings floating window (centered, roomy for 26px/20px XDS type ramp).
+constexpr int kSettingsW = 1320;
+constexpr int kSettingsH = 820;
+constexpr int kSettingsLeftW = 340;
+constexpr int kSettingsPad = 32;
+constexpr int kSettingsRowH = 72;
+constexpr int kSettingRowGap = 6;
 
-// Settings row grid: a fixed value column fits the longest localized readout and fixed control
-// slots keep every slider track, toggle, action chevron and readout aligned across rows. Row
-// label width derives from these columns, never from a measured value width.
-constexpr int kSettingsRowPadX = scaled(20);
-constexpr int kSettingsRowPadY = scaled(10);
-constexpr int kSettingsColGap = scaled(16);
-constexpr int kSettingsSmallGap = scaled(12);
-constexpr int kSettingsActionGap = scaled(6);
-constexpr int kSettingsValueW = scaled_even(208);  // 240px fits the longest localized value (~225px)
-constexpr int kSettingsSliderW = scaled(140);
-constexpr int kSettingsSliderH = scaled(6);
-constexpr int kSettingsSliderThumb = scaled(18);
-constexpr int kSettingsToggleW = scaled(48);
-constexpr int kSettingsToggleH = scaled(28);
-constexpr int kSettingsActionIcon = scaled(17);
-constexpr int kSettingsLineGap = scaled(3);
+// Settings row grid: fixed shared columns for clean alignment across rows.
+constexpr int kSettingsRowPadX = 20;
+constexpr int kSettingsRowPadY = 12;
+constexpr int kSettingsColGap = 16;
+constexpr int kSettingsSmallGap = 12;
+constexpr int kSettingsActionGap = 8;
+constexpr int kSettingsValueW = 244;
+constexpr int kSettingsSliderW = 160;
+constexpr int kSettingsSliderH = 6;
+constexpr int kSettingsSliderThumb = 18;
+constexpr int kSettingsToggleW = 52;
+constexpr int kSettingsToggleH = 30;
+constexpr int kSettingsActionIcon = 18;
+constexpr int kSettingsLineGap = 4;
 
 struct SettingsRowColumns {
     int label_x = 0;
@@ -234,9 +267,6 @@ struct SettingsRowColumns {
     int control_w = 0;
 };
 
-// Row content spans [lx0, lx1]. Sliders place the fixed track left of the fixed value column;
-// toggles/actions put a fixed trailing control cell at the right edge and right-align their
-// readout in the same fixed-width value column.
 constexpr SettingsRowColumns settings_row_columns(int lx0, int lx1, bool toggle, bool slider) {
     SettingsRowColumns c;
     c.label_x = lx0;
@@ -263,29 +293,29 @@ constexpr SettingsRowColumns settings_row_columns(int lx0, int lx1, bool toggle,
 }
 
 // Centered dialogs and transient overlays.
-constexpr int kDialogW = scaled_even(620);
-constexpr int kDialogPadX = scaled(48);
-constexpr int kDialogButtonW = scaled_even(230);
-constexpr int kDialogButtonH = scaled_even(56);
-constexpr int kDialogButtonGap = scaled_even(20);
-constexpr int kIdleW = scaled_even(900);
-constexpr int kIdleH = scaled_even(132);
+constexpr int kDialogW = 720;
+constexpr int kDialogPadX = 48;
+constexpr int kDialogButtonW = 280;
+constexpr int kDialogButtonH = 64;
+constexpr int kDialogButtonGap = 16;
+constexpr int kIdleW = 960;
+constexpr int kIdleH = 148;
 
-// Floating in-app toast: bottom-center above footer hints, safe symmetric margins, raised card.
-constexpr int kToastMaxW = scaled_even(900);
-constexpr int kToastMinW = scaled(280);
-constexpr int kToastPadX = scaled(20);
-constexpr int kToastPadY = scaled(14);
-constexpr int kToastIcon = scaled(24);
-constexpr int kToastGap = scaled(14);
-constexpr int kToastLineGap = scaled(3);
-constexpr int kToastStackGap = scaled(10);
-constexpr int kToastBottomGap = scaled(12);
-constexpr int kToastPipGap = scaled(16);
+// Floating in-app toast: bottom-center above footer hints.
+constexpr int kToastMaxW = 960;
+constexpr int kToastMinW = 320;
+constexpr int kToastPadX = 24;
+constexpr int kToastPadY = 16;
+constexpr int kToastIcon = 24;
+constexpr int kToastGap = 14;
+constexpr int kToastLineGap = 4;
+constexpr int kToastStackGap = 10;
+constexpr int kToastBottomGap = 12;
+constexpr int kToastPipGap = 16;
 
 // Floating PiP dock: shared width/left so Settings can sit clear of it while a session plays.
-constexpr int kPipMinW = scaled(320);
-constexpr int kPipBaseW = scaled(400);
+constexpr int kPipMinW = 320;
+constexpr int kPipBaseW = 420;
 constexpr int pip_width(int screen_w) {
     const int w = screen_w * kPipBaseW / 1920;
     return w < kPipMinW ? kPipMinW : w;

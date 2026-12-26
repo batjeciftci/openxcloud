@@ -169,6 +169,8 @@ Ui::~Ui() {
     for (auto &[key, m] : rounded_masks_) SDL_DestroyTexture(m.tex);
     for (auto &[key, e] : corners_)
         for (SDL_Texture *t : e.tex) SDL_DestroyTexture(t);
+    for (auto &[key, e] : corner_rings_)
+        for (SDL_Texture *t : e.tex) SDL_DestroyTexture(t);
     for (auto &[key, t] : glyphs_) SDL_DestroyTexture(t);
     for (auto &[key, t] : icons_) SDL_DestroyTexture(t);
     for (auto &[key, t] : gradients_) SDL_DestroyTexture(t);
@@ -397,6 +399,53 @@ Ui::CornerEntry *Ui::corner_entry(double radius_px, int extent) {
     return &stored;
 }
 
+Ui::CornerRingEntry *Ui::corner_ring_entry(double radius_px, int extent, double thickness_px) {
+    const uint64_t key = (static_cast<uint64_t>(std::lround(radius_px * 2.0)) << 32) |
+                         (static_cast<uint64_t>(std::lround(thickness_px * 2.0)) << 16) |
+                         static_cast<uint64_t>(extent & 0xFFFF);
+    if (auto it = corner_rings_.find(key); it != corner_rings_.end()) {
+        corner_ring_lru_.splice(corner_ring_lru_.begin(), corner_ring_lru_, it->second.lru);
+        return &it->second;
+    }
+    if (corner_rings_.size() >= kCornerMax && !corner_ring_lru_.empty()) {
+        auto old = corner_rings_.find(corner_ring_lru_.back());
+        if (old != corner_rings_.end()) {
+            for (SDL_Texture *t : old->second.tex) SDL_DestroyTexture(t);
+            corner_rings_.erase(old);
+        }
+        corner_ring_lru_.pop_back();
+    }
+    const size_t count = static_cast<size_t>(extent) * extent;
+    std::vector<uint32_t> corner(count, 0), px(count, 0);
+    fill_rounded_corner_ring_mask(corner.data(), extent, radius_px, thickness_px);
+    CornerRingEntry entry;
+    bool ok = true;
+    for (int which = 0; which < 4 && ok; which++) {
+        for (int y = 0; y < extent; y++)
+            for (int x = 0; x < extent; x++) {
+                const int sx = (which & 1) ? extent - 1 - x : x;
+                const int sy = (which & 2) ? extent - 1 - y : y;
+                px[static_cast<size_t>(y) * extent + x] = corner[static_cast<size_t>(sy) * extent + sx];
+            }
+        SDL_Texture *t = SDL_CreateTexture(ren_, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, extent, extent);
+        if (!t || SDL_UpdateTexture(t, nullptr, px.data(), extent * 4) != 0) {
+            if (t) SDL_DestroyTexture(t);
+            ok = false;
+            break;
+        }
+        SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+        entry.tex[which] = t;
+    }
+    if (!ok) {
+        for (SDL_Texture *t : entry.tex) SDL_DestroyTexture(t);
+        return nullptr;
+    }
+    corner_ring_lru_.push_front(key);
+    CornerRingEntry &stored = corner_rings_.emplace(key, entry).first->second;
+    stored.lru = corner_ring_lru_.begin();
+    return &stored;
+}
+
 void Ui::draw_shape(SDL_Texture *t, const SDL_FRect &dst, Color c) {
     if (!t) return;
     SDL_SetTextureColorMod(t, c.r, c.g, c.b);
@@ -556,6 +605,52 @@ void Ui::rounded(int x, int y, int w, int h, int r, Color c) {
         fill_px(px0 + pw - extent, py0 + extent, extent, mid_h, c);
     }
     if (mid_w > 0 && mid_h > 0) fill_px(px0 + extent, py0 + extent, mid_w, mid_h, c);
+}
+
+void Ui::rounded_outline(int x, int y, int w, int h, int r, int thickness, Color c) {
+    if (thickness <= 0 || c.a == 0) return;
+    SDL_FRect d = snap(x, y, w, h);
+    float sc = k();
+    const int pw = static_cast<int>(std::lround(d.w * sc)), ph = static_cast<int>(std::lround(d.h * sc));
+    if (pw <= 0 || ph <= 0) return;
+    const int px0 = static_cast<int>(std::lround(d.x * sc)), py0 = static_cast<int>(std::lround(d.y * sc));
+    const int pt = std::max(1, static_cast<int>(std::lround(thickness * sc)));
+    if (pt * 2 >= pw || pt * 2 >= ph) {
+        rounded(x, y, w, h, r, c);
+        return;
+    }
+    const int pr = static_cast<int>(std::lround(r * sc));
+    const double radius = rounded_effective_radius(pw, ph, pr);
+    if (radius <= 0.0) {
+        fill_px(px0, py0, pw, pt, c);
+        fill_px(px0, py0 + ph - pt, pw, pt, c);
+        fill_px(px0, py0 + pt, pt, ph - 2 * pt, c);
+        fill_px(px0 + pw - pt, py0 + pt, pt, ph - 2 * pt, c);
+        return;
+    }
+    const int extent = std::clamp(static_cast<int>(std::ceil(std::max(radius, static_cast<double>(pt)))),
+                                  1, std::min(pw, ph) / 2);
+    CornerRingEntry *entry = corner_ring_entry(radius, extent, static_cast<double>(pt));
+    if (entry) {
+        const float inv = 1.0f / sc;
+        const SDL_FRect tl{px0 * inv, py0 * inv, extent * inv, extent * inv};
+        const SDL_FRect tr{(px0 + pw - extent) * inv, py0 * inv, extent * inv, extent * inv};
+        const SDL_FRect bl{px0 * inv, (py0 + ph - extent) * inv, extent * inv, extent * inv};
+        const SDL_FRect br{(px0 + pw - extent) * inv, (py0 + ph - extent) * inv, extent * inv, extent * inv};
+        draw_shape(entry->tex[0], tl, c);
+        draw_shape(entry->tex[1], tr, c);
+        draw_shape(entry->tex[2], bl, c);
+        draw_shape(entry->tex[3], br, c);
+    }
+    const int mid_w = pw - 2 * extent, mid_h = ph - 2 * extent;
+    if (mid_w > 0) {
+        fill_px(px0 + extent, py0, mid_w, pt, c);
+        fill_px(px0 + extent, py0 + ph - pt, mid_w, pt, c);
+    }
+    if (mid_h > 0) {
+        fill_px(px0, py0 + extent, pt, mid_h, c);
+        fill_px(px0 + pw - pt, py0 + extent, pt, mid_h, c);
+    }
 }
 
 DecodedImage decode_image(const std::string &bytes) {
@@ -1127,6 +1222,22 @@ float icon_sdf(Icon ic, float u, float v) {
             float a = sdf_seg(u, v, -0.52f, -0.52f, 0.52f, 0.52f) - 0.105f;
             float b = sdf_seg(u, v, -0.52f, 0.52f, 0.52f, -0.52f) - 0.105f;
             return std::min(a, b);
+        }
+        case Icon::Trophy: {
+            float cup = std::max(sdf_box(u, v, 0.0f, -0.22f, 0.36f, 0.40f, 0.16f), -0.58f - v);
+            float stem = sdf_box(u, v, 0.0f, 0.32f, 0.08f, 0.22f, 0.02f);
+            float base = sdf_box(u, v, 0.0f, 0.56f, 0.30f, 0.08f, 0.04f);
+            float lh = std::abs(sdf_circle(u, v, -0.40f, -0.28f, 0.18f)) - 0.055f;
+            float rh = std::abs(sdf_circle(u, v, 0.40f, -0.28f, 0.18f)) - 0.055f;
+            float handles = std::max(std::min(lh, rh), std::abs(v + 0.28f) - 0.22f);
+            return std::min({cup, stem, base, handles});
+        }
+        case Icon::Users: {
+            float h1 = sdf_circle(u, v, -0.18f, -0.28f, 0.24f);
+            float b1 = std::max(sdf_box(u, v, -0.18f, 0.40f, 0.38f, 0.30f, 0.24f), v - 0.46f);
+            float h2 = sdf_circle(u, v, 0.34f, -0.18f, 0.18f);
+            float b2 = std::max(sdf_box(u, v, 0.36f, 0.38f, 0.26f, 0.24f, 0.20f), v - 0.44f);
+            return std::min({h1, b1, h2, b2});
         }
     }
     return 1.0f;

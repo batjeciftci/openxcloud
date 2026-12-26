@@ -74,7 +74,8 @@ std::string format_total_playtime_ui(int minutes);
 std::string format_remaining_ui(int seconds);
 const char *recency_bucket_label(int64_t played_epoch, int64_t now_epoch);
 void draw_guide_tabs(Ui &ui, int x, int y, int w, int active_tab, bool bar_focused,
-                     const char *first_label, int hit_base);
+                     const char *first_label, int hit_base, bool in_stream = false,
+                     int close_hit_id = hit::kGuideClose, int profile_hit_id = 0);
 void draw_achievements_list(Ui &ui, const SocialListView &social, int x, int y, int w, int h);
 void draw_friends_list(Ui &ui, const SocialListView &social, int x, int y, int w, int h);
 int fit_optional(Ui &ui, const std::string &primary, const char *fallback, int x, int y, int size, int min_size,
@@ -94,6 +95,8 @@ void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progres
 void empty_panel(Ui &ui, Icon icon, const char *title, const char *line, int x, int y, int w, int h);
 void home_jump_card(Ui &ui, const TitleTile &t, int x, int y, int w, int h, bool focused, bool hovered,
                     Color base_bg, MotionState *motion = nullptr, double time_s = 0.0);
+void home_jump_card_meta(Ui &ui, const TitleTile &t, int x, int y, int w, int h, bool focused, bool hovered,
+                         Color base_bg, int64_t now_epoch, MotionState *motion = nullptr, double time_s = 0.0);
 void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
                    MotionState *motion = nullptr, double t = 0.0);
 void hash_mix(uint64_t &h, uint64_t v);

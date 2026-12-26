@@ -165,7 +165,12 @@ void App::dispatch_pointer(int hit_id) {
         toggle_library_facet_locked(hit_id - kFilterBase);
         return;
     }
-    if (hit_id >= kHeaderGuide && hit_id <= kHeaderProfile) {
+    if (hit_id >= kHeaderGuide && hit_id <= kHeaderSearch) {
+        if (hit_id == kHeaderSearch) {
+            std::unique_lock<std::mutex> lock(m_);
+            open_library_search_locked();
+            return;
+        }
         if (hit_id == kHeaderGuide) {
             std::unique_lock<std::mutex> lock(m_);
             const Screen cur = screen_;
@@ -269,7 +274,7 @@ void App::dispatch_pointer(int hit_id) {
                 shell_.overlay = screens::Overlay::None;
                 shell_.social.tab_bar_focused = false;
                 normalize_shell_focus_locked();
-            } else if (hit_id == kGuideProfile) {
+            } else if (hit_id == kGuideProfile || hit_id == kGuideTabProfile) {
                 shell_.overlay = screens::Overlay::Profile;
                 shell_.overlay_focus = screens::profile_focus::kConsoles;
             } else if (shell_.guide_tab == screens::guide_tab::kPrimary && hit_id == kGuidePlay) {
@@ -280,12 +285,14 @@ void App::dispatch_pointer(int hit_id) {
                                            screens::guide_focus::kConsoles, screens::guide_focus::kRecent,
                                            screens::guide_focus::kSearch};
                 activate_guide_locked(map[hit_id - kGuideRowBase], lock);
-            } else if (shell_.guide_tab == screens::guide_tab::kPrimary && hit_id == kGuideConsolesBottom) {
-                activate_guide_locked(screens::guide_focus::kBottomConsoles, lock);
             } else if (shell_.guide_tab == screens::guide_tab::kPrimary && hit_id == kGuideControllers) {
                 activate_guide_locked(screens::guide_focus::kControllers, lock);
             } else if (shell_.guide_tab == screens::guide_tab::kPrimary && hit_id == kGuideSettings) {
                 activate_guide_locked(screens::guide_focus::kSettings, lock);
+            } else if (shell_.guide_tab == screens::guide_tab::kPrimary && hit_id == kGuideSignOut) {
+                activate_guide_locked(screens::guide_focus::kSignOut, lock);
+            } else if (shell_.guide_tab == screens::guide_tab::kPrimary && hit_id == kGuideQuit) {
+                activate_guide_locked(screens::guide_focus::kQuit, lock);
             }
             return;
         }

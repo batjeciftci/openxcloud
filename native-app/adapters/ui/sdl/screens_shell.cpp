@@ -107,16 +107,20 @@ void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t)
     };
     const bool hov_ok = ui.hover(hit::kDialogConfirm, bx1, by, bw, bh);
     const bool f_ok = !two || focus == 0;
-    if (f_ok) ui.rounded(bx1, by, bw, bh, kRadiusMd, spec.primary_danger ? kDanger : kAccent);
-    else ui.rounded(bx1, by, bw, bh, kRadiusMd, hov_ok ? kButtonHover : kButton);
-    draw_button_label(spec.primary, bx1, f_ok ? (spec.primary_danger ? kDangerInk : kAccentInk) : kText);
+    const Color ok_bg_focus = spec.primary_danger ? kDanger : kAccentCtaHover;
+    if (f_ok) {
+        ui.rounded(bx1, by, bw, bh, kRadiusCard, ok_bg_focus);
+        ds::focus_ring(ui, bx1, by, bw, bh, kRadiusCard, 1.0f, kFocusRing);
+    } else {
+        ds::glass_surface(ui, bx1, by, bw, bh, kRadiusCard, false, hov_ok);
+    }
+    draw_button_label(spec.primary, bx1, f_ok ? kAccentCtaInk : kText);
     if (two) {
         const int bx2 = W / 2 + kDialogButtonGap / 2;
         const bool hov_cancel = ui.hover(hit::kDialogCancel, bx2, by, bw, bh);
         const bool f_cancel = focus == 1;
-        if (f_cancel) ui.rounded(bx2, by, bw, bh, kRadiusMd, kText);
-        else ui.rounded(bx2, by, bw, bh, kRadiusMd, hov_cancel ? kButtonHover : kButton);
-        draw_button_label(spec.secondary, bx2, f_cancel ? Color{17, 18, 19} : kText);
+        ds::glass_surface(ui, bx2, by, bw, bh, kRadiusCard, f_cancel, hov_cancel);
+        draw_button_label(spec.secondary, bx2, kText);
     }
 }
 
@@ -154,18 +158,17 @@ PowerInfo pretty_power(const Ui &ui, ConsoleStatus status) {
 }
 
 namespace {
-constexpr int kGuideAchCardH = scaled(98);
-constexpr int kGuideAchGap = scaled(10);
-constexpr int kGuideFriendRowH = scaled(74);
-constexpr int kGuideFriendGap = scaled(8);
+constexpr int kGuideAchCardH = 108;
+constexpr int kGuideAchGap = 12;
+constexpr int kGuideFriendRowH = 76;
+constexpr int kGuideFriendGap = 10;
+constexpr int kGuideContentY = kGuideCardY + kGuideCardH + 24;  // 261
 }  // namespace
 
 int guide_social_visible_rows(int tab, int screen_h, bool in_stream) {
-    (void)screen_h;
-    const int content_offset = in_stream
-                                   ? (scaled(64) + scaled(136) + scaled(14) + scaled(58))
-                                   : (scaled(86) + scaled(60));
-    const int list_h = kGuideH - kGuidePad - content_offset;
+    (void)in_stream;
+    const int content_y = kGuideContentY;
+    const int list_h = std::max(1, (screen_h - kGuidePad) - content_y);
     if (tab == guide_tab::kAchievements)
         return application::social_visible_rows(list_h, kGuideAchCardH, kGuideAchGap);
     if (tab == guide_tab::kFriends)
@@ -178,28 +181,39 @@ void status_dot(Ui &ui, Color c, int cx, int cy, int r) {
 }
 
 void draw_guide_tabs(Ui &ui, int x, int y, int w, int active_tab, bool bar_focused,
-                     const char *first_label, int hit_base) {
-    const int h = scaled(44);
-    const int inner = scaled(4);
-    const int gap = scaled(4);
-    const int tw = (w - 2 * inner - 2 * gap) / 3;
-    ui.rounded(x - 1, y - 1, w + 2, h + 2, kRadiusPill, border_color(ui));
-    ui.rounded(x, y, w, h, kRadiusPill, kOverlayBar);
-    const char *labels[3] = {first_label, "Achievements", "Friends"};
-    for (int i = 0; i < 3; i++) {
-        const int tx = x + inner + i * (tw + gap);
-        const int ty = y + inner;
-        const int th = h - 2 * inner;
-        const bool sel = active_tab == i;
-        const bool hov = ui.hover(hit_base + i, tx, ty, tw, th);
-        if (sel) {
-            ui.rounded(tx, ty, tw, th, kRadiusPill, bar_focused ? kAccent : kText);
+                     const char *first_label, int hit_base, bool in_stream,
+                     int close_hit_id, int profile_hit_id) {
+    (void)first_label;
+    const int btn = kGuideTabBtn;   // 65x65
+    const int close_s = kGuideCloseBtn;  // 63x63
+    const int gap = 12;
+    const Icon icons[4] = {in_stream ? Icon::Play : Icon::Home, Icon::Trophy, Icon::Users, Icon::User};
+    for (int i = 0; i < 4; i++) {
+        if (i == 3 && profile_hit_id == 0) continue;
+        const int tx = x + i * (btn + gap);
+        const bool is_tab = i < 3;
+        const int hit_id = is_tab ? (hit_base + i) : profile_hit_id;
+        const bool sel = is_tab && active_tab == i;
+        const bool focused = sel && bar_focused;
+        const bool hov = ui.hover(hit_id, tx, y, btn, btn);
+        if (focused) {
+            ui.rounded(tx, y, btn, btn, kRadiusIcon, kGlassButtonFocus);
+            ds::focus_ring(ui, tx, y, btn, btn, kRadiusIcon, 1.0f, kFocusRing);
+        } else if (sel) {
+            ui.rounded(tx, y, btn, btn, kRadiusIcon, Color{255, 255, 255, 24});
+            ui.rounded(tx + 18, y + btn - 6, btn - 36, 3, 2, kBrandLime);
         } else if (hov) {
-            ui.rounded(tx, ty, tw, th, kRadiusPill, kPillHover);
+            ui.rounded(tx, y, btn, btn, kRadiusIcon, kGlassButtonHover);
         }
-        const Color fg = sel ? Color{17, 18, 19} : (hov ? kText : kTextSoft);
-        fit_text(ui, T(labels[i]), tx + tw / 2, vcenter(ui, ty, th, scaled(16), sel ? Weight::Bold : Weight::Regular),
-                 scaled(16), scaled(12), tw - scaled(12), fg, sel ? Weight::Bold : Weight::Regular, Align::Center);
+        const Color ic = (focused || sel || hov) ? kText : kTextMuted;
+        ui.icon(icons[i], tx + btn / 2, y + btn / 2, 28, ic);
+    }
+    if (close_hit_id != 0) {
+        const int cx = x + w - close_s;
+        const int cy = y + (btn - close_s) / 2;
+        const bool hov_close = ui.hover(close_hit_id, cx, cy, close_s, close_s);
+        ui.rounded(cx, cy, close_s, close_s, kRadiusIcon, hov_close ? kGlassButtonHover : Color{255, 255, 255, 10});
+        ui.icon(Icon::Close, cx + close_s / 2, cy + close_s / 2, 22, hov_close ? kText : kTextSoft);
     }
 }
 
@@ -350,91 +364,83 @@ void draw_friends_list(Ui &ui, const SocialListView &social, int x, int y, int w
 
 void draw_guide_overlay(Ui &ui, const Shell &sh, float progress = 1.0f) {
     const float p = motion::clamp01(progress);
-    ds::sheet_scrim(ui, p, 168);
-    const int slide_x = -static_cast<int>(std::lround((1.0f - p) * static_cast<float>(kGuideW + kGuideX)));
-    const int px = kGuideX + slide_x, py = kGuideY, pw = kGuideW, ph = kGuideH;
+    ds::sheet_scrim(ui, p, 178);
+    const int slide_x = -static_cast<int>(std::lround((1.0f - p) * static_cast<float>(kGuideW)));
+    const int px = kGuideX + slide_x, py = kGuideY, pw = kGuideW, ph = ui.height();
     const int pad = kGuidePad;
-    ds::sheet_panel(ui, px, py, pw, ph, kRadiusSheet, kOverlay, 170);
+    const int inner_w = pw - 2 * pad;  // 447px
+    ui.fill(px, py, pw, ph, kOverlay);
+    ui.fill(px + pw - 1, py, 1, ph, border_color(ui));
 
-    // Close pill.
-    const int cs = scaled(36), cx = px + pw - pad - cs, cy = py + pad;
-    const bool hov_close = ui.hover(hit::kGuideClose, cx, cy, cs, cs);
-    ui.rounded(cx, cy, cs, cs, kRadiusMd, hov_close ? kButtonHover : alpha(kOverlayBar, 210));
-    ui.icon(Icon::Close, cx + cs / 2, cy + cs / 2, scaled(16), hov_close ? kText : kTextSoft);
+    // Top icon-rail tab bar (y=16, 4x 65x65 radius=12 + Close 63x63).
+    draw_guide_tabs(ui, px + pad, py + kGuideRailY, inner_w, sh.guide_tab, sh.social.tab_bar_focused,
+                    "Home", hit::kGuideTabBase, false, hit::kGuideClose, hit::kGuideTabProfile);
 
-    // Profile header (Guide focus 0).
-    const int prx = px + pad, pry = py + pad, prh = scaled(60);
-    const int prw = pw - 2 * pad - cs - scaled(8);
+    // Top gamercard (447x132, radius=12, rgba(255,255,255,0.03)).
+    const int rx = px + pad;
+    const int card_y = py + kGuideCardY;
+    const int card_h = kGuideCardH;
     const bool f_profile = sh.guide_tab == guide_tab::kPrimary && !sh.social.tab_bar_focused &&
                            sh.overlay_focus == guide_focus::kProfile;
-    const bool hov_profile = ui.hover(hit::kGuideProfile, prx, pry, prw, prh);
-    if (f_profile || hov_profile) ui.rounded(prx, pry, prw, prh, kRadiusMd, f_profile ? kPill : kPillHover);
-    const int av = scaled(46), ax = prx + scaled(12), ay = pry + scaled(7);
+    const bool hov_profile = sh.guide_tab == guide_tab::kPrimary && ui.hover(hit::kGuideProfile, rx, card_y, inner_w, card_h);
+    ui.rounded(rx, card_y, inner_w, card_h, kRadiusWide,
+               f_profile ? kGlassButtonFocus : (hov_profile ? kGlassButtonHover : Color{255, 255, 255, 8}));
+    ui.rounded_outline(rx, card_y, inner_w, card_h, kRadiusWide, 1, kOverlayBorder);
+    if (f_profile) ds::focus_ring(ui, rx, card_y, inner_w, card_h, kRadiusWide, 1.0f, kFocusRing);
+
+    const int av = 72, ax = rx + 20, ay = card_y + (card_h - av) / 2;
     if (sh.avatar) {
         ui.image_cover(sh.avatar, ax, ay, av, av);
     } else {
         ui.rounded(ax, ay, av, av, av / 2, kSurfaceHigh);
         char ch = sh.gamertag.empty() ? 'P' : sh.gamertag[0];
         if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
-        ui.text(std::string(1, ch), ax + av / 2, vcenter(ui, ay, av, scaled(20), Weight::Bold), scaled(20), kText,
+        ui.text(std::string(1, ch), ax + av / 2, vcenter(ui, ay, av, 28, Weight::Bold), 28, kText,
                 Weight::Bold, Align::Center);
     }
-    ui.rounded(ax + av - scaled(15), ay + av - scaled(15), scaled(15), scaled(15), scaled(8),
-               alpha(kOverlay, 255));
-    ui.rounded(ax + av - scaled(11), ay + av - scaled(11), scaled(8), scaled(8), scaled(4), kOnline);
-    const int ptx = ax + av + scaled(12);
-    const int name_max = std::max(scaled(80), prw - (ptx - prx) - scaled(16));
-    fit_optional(ui, sh.gamertag, "Player", ptx, pry + scaled(8), scaled(22), scaled(16), name_max, kText,
-                 Weight::Bold);
-    ui.text(T("Online"), ptx, pry + scaled(36), scaled(16), kOnline, Weight::Regular);
+    ui.rounded(ax + av - 18, ay + av - 18, 18, 18, 9, kOverlay);
+    ui.rounded(ax + av - 14, ay + av - 14, 10, 10, 5, kOnline);
+    const int ptx = ax + av + 18;
+    const int name_max = std::max(80, inner_w - (ptx - rx) - 20);
+    fit_optional(ui, sh.gamertag, "Player", ptx, card_y + 30, kTypeTitle, 18, name_max, kText, Weight::Bold);
+    ui.text(T("Online"), ptx, card_y + 68, kTypeMeta, kOnline, Weight::Regular);
 
-    // Unified 3-tab switcher (Home, Achievements, Friends).
-    const int tab_x = px + pad;
-    const int tab_y = py + scaled(86);
-    const int tab_w = pw - 2 * pad;
-    draw_guide_tabs(ui, tab_x, tab_y, tab_w, sh.guide_tab, sh.social.tab_bar_focused, "Home",
-                    hit::kGuideTabBase);
-
-    const int content_y = tab_y + scaled(60);
+    const int content_y = kGuideContentY;
     if (sh.guide_tab == guide_tab::kAchievements) {
-        draw_achievements_list(ui, sh.social, tab_x, content_y, tab_w, (py + ph - pad) - content_y);
+        draw_achievements_list(ui, sh.social, rx, content_y, inner_w, (py + ph - pad) - content_y);
         return;
     }
     if (sh.guide_tab == guide_tab::kFriends) {
-        draw_friends_list(ui, sh.social, tab_x, content_y, tab_w, (py + ph - pad) - content_y);
+        draw_friends_list(ui, sh.social, rx, content_y, inner_w, (py + ph - pad) - content_y);
         return;
     }
 
-    // Last played card (Guide focus 1).
-    const int lx = px + pad, ly = content_y, lw = pw - 2 * pad, lh = scaled(194);
-    const int lf = guide_focus::kLastPlayed;
-    const bool f_last = sh.has_last_played && !sh.social.tab_bar_focused && sh.overlay_focus == lf;
-    const bool hov_last = sh.has_last_played && ui.hover(hit::kGuidePlay, lx, ly, lw, lh);
-    const Color lcard = f_last ? kPill : (hov_last ? Color{40, 43, 49, 255} : kOverlayBar);
-    ui.rounded(lx, ly, lw, lh, kRadiusTile, lcard);
-    const int ax2 = lx + scaled(16), ay2 = ly + scaled(14), aw = scaled(112), ah = scaled(166);
-    const int tx = ax2 + aw + scaled(16), tw = lx + lw - tx - scaled(16);
+    // Last played quick-launch card (Guide focus 1).
+    int list_y = content_y;
     if (sh.has_last_played) {
-        art_rounded(ui, sh.last_played.art, ax2, ay2, aw, ah, kRadiusSm, lcard, Icon::Cloud);
-        ui.text(T("Last played"), tx, ly + scaled(16), scaled(14), muted_color(ui), Weight::Regular);
-        if (sh.last_played.name.empty())
-            draw_wrapped(ui, T("Cloud game"), tx, ly + scaled(38), scaled(22), tw, scaled(3), kText, Weight::Bold,
-                         Align::Left, 2);
-        else
-            draw_wrapped(ui, sh.last_played.name, tx, ly + scaled(38), scaled(22), tw, scaled(3), kText,
-                         Weight::Bold, Align::Left, 2);
-        draw_tile_badge(ui, sh.last_played.badges, tx, ly + scaled(102), scaled(24));
-        play_chip(ui, tx, ly + lh - scaled(14) - scaled(38), scaled(38));
-    } else {
-        ui.rounded(ax2, ay2, aw, ah, kRadiusSm, alpha(kSidebar, 255));
-        ui.icon(Icon::Cloud, ax2 + aw / 2, ay2 + ah / 2, scaled(44), muted_color(ui));
-        ui.text(T("Last played"), tx, ly + scaled(16), scaled(14), muted_color(ui), Weight::Regular);
-        ui.text(T("No recent games"), tx, ly + scaled(42), scaled(22), kText, Weight::Bold);
-        draw_wrapped(ui, T("Play a cloud game and it will appear here."), tx, ly + scaled(78), scaled(17), tw,
-                     scaled(4), muted_color(ui), Weight::Regular, Align::Left, 3);
+        const int lh = 132;
+        const bool f_last = !sh.social.tab_bar_focused && sh.overlay_focus == guide_focus::kLastPlayed;
+        const bool hov_last = ui.hover(hit::kGuidePlay, rx, list_y, inner_w, lh);
+        const Color lcard = f_last ? kGlassButtonFocus : (hov_last ? kGlassButtonHover : kCard);
+        ui.rounded(rx, list_y, inner_w, lh, kRadiusCard, lcard);
+        if (f_last) ds::focus_ring(ui, rx, list_y, inner_w, lh, kRadiusCard, 1.0f, kFocusRing);
+        const int aw = 100, ah = 100, ax2 = rx + 16, ay2 = list_y + 16;
+        art_rounded(ui, sh.last_played.art, ax2, ay2, aw, ah, kRadiusWide, lcard, Icon::Cloud);
+        const int tx = ax2 + aw + 16;
+        const int tw = inner_w - (tx - rx) - 16;
+        ui.text(T("Last played"), tx, list_y + 18, kTypeCaption, muted_color(ui), Weight::Regular);
+        fit_optional(ui, sh.last_played.name, "Cloud game", tx, list_y + 46, kTypeTitle, 18, tw, kText,
+                     Weight::Bold);
+        const int play_h = 34;
+        const int play_w = ui.measure(T("Play"), kTypeMeta, Weight::Bold) + 46;
+        ui.rounded(tx, list_y + lh - 16 - play_h, play_w, play_h, kRadiusPill, kAccentCta);
+        ui.icon(Icon::Play, tx + 18, list_y + lh - 16 - play_h / 2, 14, kAccentCtaInk);
+        ui.text(T("Play"), tx + 32, vcenter(ui, list_y + lh - 16 - play_h, play_h, kTypeMeta, Weight::Bold),
+                kTypeMeta, kAccentCtaInk, Weight::Bold);
+        list_y += lh + 24;
     }
 
-    // Navigation rows.
+    // Action list rows: 447 x 64, radius = 16, gap = 16, 26px text, pad = 16.
     struct NavRow {
         Icon icon;
         const char *label;
@@ -448,42 +454,47 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, float progress = 1.0f) {
         {Icon::Clock, "Recently played", guide_focus::kRecent, hit::kGuideRowBase + 3},
         {Icon::Search, "Search", guide_focus::kSearch, hit::kGuideRowBase + 4},
     };
-    const int rx = px + pad, rw = pw - 2 * pad, rh = scaled(54), rgap = scaled(6);
-    int ry = ly + lh + scaled(18);
+    int ry = list_y;
     for (const auto &row : navs) {
         const bool f = !sh.social.tab_bar_focused && sh.overlay_focus == row.focus;
-        const bool hov = ui.hover(row.hit_id, rx, ry, rw, rh);
-        if (f || hov) ui.rounded(rx, ry, rw, rh, kRadiusMd, f ? kPill : kPillHover);
-        ui.icon(row.icon, rx + scaled(28), ry + rh / 2, scaled(23), f || hov ? kText : kTextSoft);
-        fit_text(ui, T(row.label), rx + scaled(56), vcenter(ui, ry, rh, scaled(21), Weight::Regular), scaled(21),
-                 scaled(16), rw - scaled(72), f || hov ? kText : kTextSoft,
+        const bool hov = ui.hover(row.hit_id, rx, ry, inner_w, kGuideRowH);
+        ds::action_row(ui, rx, ry, inner_w, kGuideRowH, kRadiusCard, f, hov);
+        ui.icon(row.icon, rx + 16 + 14, ry + kGuideRowH / 2, 26, f || hov ? kText : kTextSoft);
+        fit_text(ui, T(row.label), rx + 16 + 44, vcenter(ui, ry, kGuideRowH, kTypeTitle, f ? Weight::Bold : Weight::Regular),
+                 kTypeTitle, 18, inner_w - 76, f || hov ? kText : kTextSoft,
                  f ? Weight::Bold : Weight::Regular);
-        ry += rh + rgap;
+        ry += kGuideRowH + kGuideRowGap;
     }
 
-    // Bottom icon bar: Consoles, Controllers, Settings (real actions only).
-    const int bx = px + pad, bw = pw - 2 * pad, bh = scaled(62), by = py + ph - pad - bh;
-    ui.rounded(bx, by, bw, bh, kRadiusTile, alpha(kOverlayBar, 235));
+    // Bottom utility icon bar (y=968): 4x 63x63 radius=12 icon buttons.
     struct BarItem {
         Icon icon;
         int focus;
         int hit_id;
     };
-    const BarItem bars[3] = {
-        {Icon::Console, guide_focus::kBottomConsoles, hit::kGuideConsolesBottom},
+    const BarItem bars[4] = {
         {Icon::Controller, guide_focus::kControllers, hit::kGuideControllers},
         {Icon::Settings, guide_focus::kSettings, hit::kGuideSettings},
+        {Icon::SignOut, guide_focus::kSignOut, hit::kGuideSignOut},
+        {Icon::Exit, guide_focus::kQuit, hit::kGuideQuit},
     };
-    const int icon_box = scaled(48);
-    for (int i = 0; i < 3; i++) {
-        const int col_w = bw / 3;
-        const int cxx = bx + col_w * i + (col_w - icon_box) / 2, cyy = by + (bh - icon_box) / 2;
+    const int by = std::min(kGuideBottomBarY, ph - pad - kGuideUtilBtn);
+    const int ubtn = kGuideUtilBtn;
+    const int ugap = (inner_w - 4 * ubtn) / 3;
+    ui.fill(rx, by - 18, inner_w, 1, kOverlayBorder);
+    for (int i = 0; i < 4; i++) {
+        const int bx = rx + i * (ubtn + ugap);
         const bool f = !sh.social.tab_bar_focused && sh.overlay_focus == bars[i].focus;
-        const bool hov = ui.hover(bars[i].hit_id, bx + col_w * i, by, col_w, bh);
-        if (f) ui.rounded(cxx, cyy, icon_box, icon_box, kRadiusMd, kText);
-        else if (hov) ui.rounded(cxx, cyy, icon_box, icon_box, kRadiusMd, kPillHover);
-        ui.icon(bars[i].icon, cxx + icon_box / 2, cyy + icon_box / 2, scaled(24),
-                f ? Color{17, 18, 19} : (hov ? kText : kTextSoft));
+        const bool hov = ui.hover(bars[i].hit_id, bx, by, ubtn, ubtn);
+        const bool danger = bars[i].focus == guide_focus::kSignOut || bars[i].focus == guide_focus::kQuit;
+        if (f) {
+            ui.rounded(bx, by, ubtn, ubtn, kRadiusIcon, kGlassButtonFocus);
+            ds::focus_ring(ui, bx, by, ubtn, ubtn, kRadiusIcon, 1.0f, kFocusRing);
+        } else {
+            ui.rounded(bx, by, ubtn, ubtn, kRadiusIcon, hov ? kGlassButtonHover : Color{255, 255, 255, 10});
+        }
+        const Color ic = danger && (f || hov) ? kDangerText : (f || hov ? kText : kTextSoft);
+        ui.icon(bars[i].icon, bx + ubtn / 2, by + ubtn / 2, 26, ic);
     }
 }
 
@@ -556,12 +567,12 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progr
         const int y = rows_y + slot * (row_h + row_gap);
         const bool f = focus == i;
         const bool hov = interactive && ui.hover(hit::kProfileRowBase + i, rx, y, rw, row_h);
-        if (interactive && (f || hov)) ui.rounded(rx, y, rw, row_h, kRadiusSm, f ? kPill : kPillHover);
+        if (interactive) ds::action_row(ui, rx, y, rw, row_h, kRadiusCard, f, hov);
         const bool danger = i == profile_focus::kSignOut;
         const Color ic = danger && (f || hov) ? kDangerText : (f || hov ? kText : kTextSoft);
-        ui.icon(rows[i].icon, rx + scaled(24), y + row_h / 2, scaled(22), ic);
-        fit_text(ui, T(rows[i].label), rx + scaled(54), vcenter(ui, y, row_h, kTypeCard, Weight::Regular),
-                 kTypeCard, scaled(16), rw - scaled(72), ic, f ? Weight::Bold : Weight::Regular);
+        ui.icon(rows[i].icon, rx + 26, y + row_h / 2, 24, ic);
+        fit_text(ui, T(rows[i].label), rx + 58, vcenter(ui, y, row_h, kTypeTitle, f ? Weight::Bold : Weight::Regular),
+                 kTypeTitle, 18, rw - 76, ic, f ? Weight::Bold : Weight::Regular);
     }
     if (visible < profile_focus::kCount) {
         const int sw = scaled(4);
@@ -617,67 +628,110 @@ void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progres
 
 void draw_header(Ui &ui, const Shell &sh, int active_nav) {
     const int W = ui.width();
-    ui.gradient(0, 0, W, kHeaderGradientH, alpha(kStage, 170), alpha(kStage, 0), false);
+    ui.gradient(0, 0, W, kHeaderGradientH, alpha(kStage, 185), alpha(kStage, 0), false);
 
-    // Brand / Guide button (left), logo mark only like the reference header.
-    const int mark = kBrandMark;
-    const int inset = scaled(12);
-    const int gh = scaled(56);
-    const int gx = kHeaderMargin - inset, gy = kHeaderCenterY - gh / 2, gw = mark + 2 * inset;
+    // Left (x=80, y=32, h=64, radius=pill): Guide pill sized to the translated label (123px in English,
+    // capped at 240px so long locales and Large text never collide with the centered Home button).
+    const int hy = kHeaderY;
+    const int hbtn = kHeaderBtnSize;
+    const int gx = kHeaderGuideX;
+    const int mark = 26;
+    const int left_pad = 14;
+    const int icon_gap = 8;
+    const int right_pad = 16;
+    const std::string guide_label = T("Guide");
+    const int guide_label_w = ui.measure_raw(guide_label, kTypeMeta, Weight::Bold);
+    const int gw = std::clamp(left_pad + mark + icon_gap + guide_label_w + right_pad, kHeaderGuideW, 240);
     const bool f_guide = sh.header_focused && sh.header_cursor == shell_focus::kGuide;
-    const bool hov_guide = ui.hover(hit::kHeaderGuide, gx, gy, gw, gh);
-    if (f_guide) ui.rounded(gx, gy, gw, gh, scaled(16), kPill);
-    else if (hov_guide || sh.overlay == Overlay::Guide)
-        ui.rounded(gx, gy, gw, gh, scaled(16), Color{255, 255, 255, 20});
-    brand_mark(ui, kHeaderMargin, kHeaderCenterY - mark / 2, mark);
+    const bool hov_guide = ui.hover(hit::kHeaderGuide, gx, hy, gw, hbtn);
+    if (f_guide) {
+        ui.rounded(gx, hy, gw, hbtn, kRadiusPill, kGlassButtonFocus);
+        ds::focus_ring(ui, gx, hy, gw, hbtn, kRadiusPill, 1.0f, kFocusRing);
+    } else if (hov_guide) {
+        ui.rounded(gx, hy, gw, hbtn, kRadiusPill, kGlassButtonHover);
+    } else if (sh.overlay == Overlay::Guide) {
+        ui.rounded(gx, hy, gw, hbtn, kRadiusPill, Color{255, 255, 255, 26});
+    }
+    brand_mark(ui, gx + left_pad, hy + (hbtn - mark) / 2, mark);
+    const int guide_text_max = std::max(40, gw - left_pad - mark - icon_gap - right_pad);
+    fit_text_raw(ui, guide_label, gx + left_pad + mark + icon_gap,
+                 vcenter(ui, hy, hbtn, kTypeMeta, Weight::Bold), kTypeMeta, 14, guide_text_max,
+                 kText, Weight::Bold);
 
-    // Centered icon navigation: Home, Consoles, Library (reference spacing).
+    // Center: 3 circular 64x64 icon buttons (Home x=830, Library x=927, Search x=1025).
     struct NavItem {
         Icon icon;
+        int x;
         int id;
         int cursor;
         bool active;
     };
     const NavItem nav[3] = {
-        {Icon::Home, hit::kHeaderHome, shell_focus::kHome, active_nav == 1},
-        {Icon::Console, hit::kHeaderConsoles, shell_focus::kConsoles, active_nav == 2},
-        {Icon::Library, hit::kHeaderLibrary, shell_focus::kLibrary, active_nav == 3},
+        {Icon::Home, kHeaderHomeX, hit::kHeaderHome, shell_focus::kHome, active_nav == 1},
+        {Icon::Library, kHeaderLibraryX, hit::kHeaderLibrary, shell_focus::kLibrary, active_nav == 3},
+        {Icon::Search, kHeaderSearchX, hit::kHeaderSearch, shell_focus::kSearch, false},
     };
     for (int i = 0; i < 3; i++) {
-        const int cx = W / 2 + (i - 1) * kNavSpacing;
-        const int x = cx - kNavButton / 2, y = kHeaderCenterY - kNavButton / 2;
+        const int x = nav[i].x;
         const bool f = sh.header_focused && sh.header_cursor == nav[i].cursor;
-        const bool hov = ui.hover(nav[i].id, x, y, kNavButton, kNavButton);
-        if (f) ui.rounded(x, y, kNavButton, kNavButton, kNavButton / 2, kText);
-        else if (hov) ui.rounded(x, y, kNavButton, kNavButton, kNavButton / 2, Color{255, 255, 255, 22});
-        const Color ic = f ? Color{17, 18, 19} : (nav[i].active ? kText : Color{255, 255, 255, 155});
-        ui.icon(nav[i].icon, cx, kHeaderCenterY, kNavIcon, ic);
+        const bool hov = ui.hover(nav[i].id, x, hy, hbtn, hbtn);
+        if (f) {
+            ui.rounded(x, hy, hbtn, hbtn, kRadiusPill, kGlassButtonFocus);
+            ds::focus_ring(ui, x, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
+        } else if (hov) {
+            ui.rounded(x, hy, hbtn, hbtn, kRadiusPill, kGlassButtonHover);
+        } else if (nav[i].active) {
+            ui.rounded(x, hy, hbtn, hbtn, kRadiusPill, Color{255, 255, 255, 26});
+        }
+        const Color ic = (f || hov || nav[i].active) ? kText : Color{255, 255, 255, 190};
+        ui.icon(nav[i].icon, x + hbtn / 2, hy + hbtn / 2, kNavIcon, ic);
     }
 
-    // Right side: compact controller indicator and larger profile avatar. The profile hit pill
-    // mirrors the Guide hit pill inset so both outer edges stay symmetric.
-    const int av = kAvatar, ax = W - kHeaderMargin - av, ay = kHeaderCenterY - av / 2;
-    const int cbtn = kHeaderController, cbx = ax - scaled(24) - cbtn, cby = kHeaderCenterY - cbtn / 2;
+    // Right: 3 circular 64x64 icon buttons (Consoles x=1620, Controllers x=1693, Profile x=1767).
+    const int rx_console = kHeaderConsolesX;
+    const bool f_console = sh.header_focused && sh.header_cursor == shell_focus::kConsoles;
+    const bool hov_console = ui.hover(hit::kHeaderConsoles, rx_console, hy, hbtn, hbtn);
+    if (f_console) {
+        ui.rounded(rx_console, hy, hbtn, hbtn, kRadiusPill, kGlassButtonFocus);
+        ds::focus_ring(ui, rx_console, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
+    } else if (hov_console) {
+        ui.rounded(rx_console, hy, hbtn, hbtn, kRadiusPill, kGlassButtonHover);
+    } else if (active_nav == 2) {
+        ui.rounded(rx_console, hy, hbtn, hbtn, kRadiusPill, Color{255, 255, 255, 26});
+    }
+    ui.icon(Icon::Console, rx_console + hbtn / 2, hy + hbtn / 2, kNavIcon,
+            (f_console || hov_console || active_nav == 2) ? kText : Color{255, 255, 255, 190});
+
+    const int cbx = kHeaderControllersX;
     const bool f_ctrl = sh.header_focused && sh.header_cursor == shell_focus::kControllers;
-    const bool hov_ctrl = ui.hover(hit::kHeaderControllers, cbx, cby, cbtn, cbtn);
-    if (f_ctrl) ui.rounded(cbx, cby, cbtn, cbtn, kRadiusSm + scaled(4), kText);
-    else if (hov_ctrl) ui.rounded(cbx, cby, cbtn, cbtn, kRadiusSm + scaled(4), Color{255, 255, 255, 22});
-    const Color ctrl_ic = f_ctrl ? Color{17, 18, 19} : (sh.pad_present ? kText : kTextSoft);
-    ui.icon(Icon::Controller, cbx + cbtn / 2, kHeaderCenterY, kHeaderControllerIcon, ctrl_ic);
-    const int pbx = ax - inset, pby = ay - inset, pbs = av + 2 * inset;
+    const bool hov_ctrl = ui.hover(hit::kHeaderControllers, cbx, hy, hbtn, hbtn);
+    if (f_ctrl) {
+        ui.rounded(cbx, hy, hbtn, hbtn, kRadiusPill, kGlassButtonFocus);
+        ds::focus_ring(ui, cbx, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
+    } else if (hov_ctrl) {
+        ui.rounded(cbx, hy, hbtn, hbtn, kRadiusPill, kGlassButtonHover);
+    }
+    ui.icon(Icon::Controller, cbx + hbtn / 2, hy + hbtn / 2, kHeaderControllerIcon,
+            (f_ctrl || hov_ctrl || sh.pad_present) ? kText : Color{255, 255, 255, 190});
+    status_dot(ui, kStage, cbx + hbtn - 14, hy + hbtn - 14, 7);
+    status_dot(ui, sh.pad_present ? kBrandLime : kWarning, cbx + hbtn - 14, hy + hbtn - 14, 5);
+
+    const int ax = kHeaderProfileX;
     const bool f_profile = sh.header_focused && sh.header_cursor == shell_focus::kProfile;
-    const bool hov_profile = ui.hover(hit::kHeaderProfile, pbx, pby, pbs, pbs);
-    if (f_profile) ui.rounded(pbx, pby, pbs, pbs, pbs / 2, kPill);
-    else if (hov_profile || sh.overlay == Overlay::Profile)
-        ui.rounded(pbx, pby, pbs, pbs, pbs / 2, Color{255, 255, 255, 24});
+    const bool hov_profile = ui.hover(hit::kHeaderProfile, ax, hy, hbtn, hbtn);
     if (sh.avatar) {
-        ui.image_cover(sh.avatar, ax, ay, av, av);
+        ui.image_cover(sh.avatar, ax + 4, hy + 4, hbtn - 8, hbtn - 8);
     } else {
-        ui.rounded(ax, ay, av, av, av / 2, kSurfaceHigh);
+        ui.rounded(ax + 4, hy + 4, hbtn - 8, hbtn - 8, (hbtn - 8) / 2, kSurfaceHigh);
         char ch = sh.gamertag.empty() ? 'P' : sh.gamertag[0];
         if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
-        ui.text(std::string(1, ch), ax + av / 2, vcenter(ui, ay, av, scaled(24), Weight::Bold), scaled(24), kText,
+        ui.text(std::string(1, ch), ax + hbtn / 2, vcenter(ui, hy + 4, hbtn - 8, 24, Weight::Bold), 24, kText,
                 Weight::Bold, Align::Center);
+    }
+    if (f_profile) {
+        ds::focus_ring(ui, ax, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
+    } else if (hov_profile || sh.overlay == Overlay::Profile) {
+        ui.rounded_outline(ax, hy, hbtn, hbtn, kRadiusPill, 2, Color{255, 255, 255, 160});
     }
 }
 
