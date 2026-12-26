@@ -117,6 +117,11 @@ def assert_single_app(files, dirs, app_id, title, expected_version):
     assert info["title"] == title
     assert info["version"] == expected_version
     assert info["main"] == "bin/xcloud-native"
+    assert info["noSplashOnLaunch"] is True
+    assert info["spinnerOnLaunch"] is False
+    assert info["bgColor"] == "#000000"
+    assert "splashBackground" not in info
+    assert app_prefix + "splash.png" not in files
     assert package_info["app"] == app_id
     assert package_info["id"] == app_id
     assert package_info["loc_name"] == title
@@ -131,11 +136,11 @@ def stage_preview_and_check(root, env, td):
     original_appinfo = (root / "webos" / "app" / "appinfo.json").read_text(encoding="utf-8")
     original_assets = {
         name: (root / "webos" / "app" / name).read_bytes()
-        for name in ("icon.png", "icon_large.png", "logo.png", "splash.png")
+        for name in ("icon.png", "icon_large.png", "logo.png")
     }
     preview_assets = {
         name: (root / "tools" / "preview" / name).read_bytes()
-        for name in ("icon.png", "icon_large.png", "logo.png", "splash.png")
+        for name in ("icon.png", "icon_large.png", "logo.png")
     }
     for name in preview_assets:
         assert original_assets[name] != preview_assets[name], name
@@ -156,7 +161,6 @@ def stage_preview_and_check(root, env, td):
     assert preview_ipk.name == f"{PREVIEW_ID}_{NEXT_VERSION}_arm.ipk"
     files, dirs, control = read_ipk(preview_ipk)
     app_prefix, info = assert_single_app(files, dirs, PREVIEW_ID, PREVIEW_TITLE, NEXT_VERSION)
-    assert info["splashBackground"] == "splash.png"
     for name in preview_assets:
         assert files[app_prefix + name] == preview_assets[name], name
     assert f"Package: {PREVIEW_ID}" in control
@@ -208,7 +212,7 @@ def stage_release_and_check(root, env, td):
     assert stage_info["id"] == RELEASE_ID
     assert stage_info["title"] == "OpenXCloud"
     assert stage_info["version"] == VERSION
-    for name in ("icon.png", "icon_large.png", "logo.png", "splash.png"):
+    for name in ("icon.png", "icon_large.png", "logo.png"):
         assert (stage / name).read_bytes() == (root / "webos" / "app" / name).read_bytes(), name
 
     release_out = Path(td) / "release-dist"
@@ -217,7 +221,7 @@ def stage_release_and_check(root, env, td):
     assert release_ipk.name == f"{RELEASE_ID}_{VERSION}_arm.ipk"
     files, dirs, control = read_ipk(release_ipk)
     app_prefix, _ = assert_single_app(files, dirs, RELEASE_ID, "OpenXCloud", VERSION)
-    for name in ("icon.png", "icon_large.png", "logo.png", "splash.png"):
+    for name in ("icon.png", "icon_large.png", "logo.png"):
         assert files[app_prefix + name] == (root / "webos" / "app" / name).read_bytes(), name
     assert f"Package: {RELEASE_ID}" in control
     assert not any(n.startswith(f"usr/palm/applications/{PREVIEW_ID}/") for n in list(files) + list(dirs))
@@ -411,7 +415,7 @@ def main():
         shutil.copy2(html_path, td / "homebrew" / "full_description.html")
         shutil.copy2(preview_html_path, td / "homebrew" / "preview_full_description.html")
         shutil.copy2(NATIVE_APP.parent / "homebrew" / "apps.json", td / "homebrew" / "apps.json")
-        for name in ("icon.png", "icon_large.png", "logo.png", "splash.png"):
+        for name in ("icon.png", "icon_large.png", "logo.png"):
             shutil.copy2(TOOLS / "preview" / name, root / "tools" / "preview" / name)
         (root / "licenses").mkdir()
         (root / "licenses" / "license.txt").write_text("license\n", encoding="utf-8")

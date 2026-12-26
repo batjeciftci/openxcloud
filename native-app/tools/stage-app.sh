@@ -5,7 +5,7 @@
 #   (webOS ties Luna bus permissions to that executable, so no wrapper script).
 #   --preview (or PREVIEW_BUILD=1) stages the preview identity: app id
 #   io.github.batjeciftci.openxcloud.preview, title "OpenXCloud Preview", and the
-#   tools/preview/ icon, logo and splash assets with the diagonal PREVIEW ribbon. Only the
+#   tools/preview/ icon and logo assets with the diagonal PREVIEW ribbon. Only the
 #   staged build/stage/appinfo.json is patched; webos/app/appinfo.json stays the release manifest.
 #   <version> is the numeric base version written to appinfo/package metadata; a -preview
 #   suffix is stripped and enables preview mode. Preview IPK filename/watermark suffixes are
@@ -43,7 +43,7 @@ if [[ ! $version =~ ^[0-9]+(\.[0-9]+)*$ ]]; then
     exit 2
 fi
 if [[ $preview == 1 ]]; then
-    for f in icon.png icon_large.png logo.png splash.png; do
+    for f in icon.png icon_large.png logo.png; do
         [[ -f "$here/tools/preview/$f" ]] || {
             echo "stage-app.sh: missing preview asset tools/preview/$f" >&2
             exit 1
@@ -61,7 +61,7 @@ mkdir -p "$stage/bin" "$stage/lib" "$stage/media"
 cp "$here"/webos/app/* "$stage/"
 if [[ $preview == 1 ]]; then
     cp "$here/webos/app/logo.png" "$stage/logo_mask.png"
-    for f in icon.png icon_large.png logo.png splash.png; do
+    for f in icon.png icon_large.png logo.png; do
         cp "$here/tools/preview/$f" "$stage/$f"
     done
 fi
