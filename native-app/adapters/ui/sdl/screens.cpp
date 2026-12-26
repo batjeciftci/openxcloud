@@ -382,8 +382,20 @@ std::string badge_label(const Badges &b) {
 }
 
 int draw_styled_badge(Ui &ui, BadgeStyle style, const std::string &label, int x, int y, int h,
-                      int font_size) {
+                      int font_size, bool dark_tag) {
     if (label.empty() || h <= 0) return 0;
+    if (dark_tag) {
+        const int pad_x = scaled(10);
+        const int w = std::max(h, ui.measure_raw(label, font_size, Weight::Bold) + 2 * pad_x);
+        const int r = scaled(6);
+        const Color border = ui.high_contrast() ? kHairlineHighContrast : kCardTagBorder;
+        const Color fg = style == BadgeStyle::Unavailable ? kWarning : kText;
+        ui.rounded(x - 1, y - 1, w + 2, h + 2, r + 1, border);
+        ui.rounded(x, y, w, h, r, kCardTagBg);
+        ui.text_raw(label, x + w / 2, vcenter(ui, y, h, font_size, Weight::Bold), font_size, fg, Weight::Bold,
+                    Align::Center);
+        return w;
+    }
     const bool accent_bar =
         style == BadgeStyle::GamePass || style == BadgeStyle::EaPlay || style == BadgeStyle::UbisoftPlus;
     const int bar_w = accent_bar ? std::max(3, scaled(3)) : 0;
@@ -439,10 +451,10 @@ int draw_styled_badge(Ui &ui, BadgeStyle style, const std::string &label, int x,
     return w;
 }
 
-int draw_tile_badge(Ui &ui, const Badges &b, int x, int y, int h) {
+int draw_tile_badge(Ui &ui, const Badges &b, int x, int y, int h, bool dark_tag) {
     const std::string label = badge_label(b);
     if (label.empty()) return 0;
-    return draw_styled_badge(ui, primary_badge_style(b), label, x, y, h);
+    return draw_styled_badge(ui, primary_badge_style(b), label, x, y, h, kTypeBadge, dark_tag);
 }
 
 std::string format_relative_played_ui(int64_t played_epoch, int64_t now_epoch) {

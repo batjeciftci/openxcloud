@@ -648,18 +648,12 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
     const int W = ui.width();
     ui.gradient(0, 0, W, kHeaderGradientH, alpha(kStage, 185), alpha(kStage, 0), false);
 
-    // Left (x=80, y=32, h=64, radius=pill): Guide pill sized to the translated label (123px in English,
-    // capped at 240px so long locales and Large text never collide with the centered Home button).
+    // Left (x=80, y=32, 64x64 circle): icon-only brand mark matching Xbox's clean top-left button.
     const int hy = kHeaderY;
     const int hbtn = kHeaderBtnSize;
     const int gx = kHeaderGuideX;
-    const int mark = 26;
-    const int left_pad = 14;
-    const int icon_gap = 8;
-    const int right_pad = 16;
-    const std::string guide_label = T("Guide");
-    const int guide_label_w = ui.measure_raw(guide_label, kTypeMeta, Weight::Bold);
-    const int gw = std::clamp(left_pad + mark + icon_gap + guide_label_w + right_pad, kHeaderGuideW, 240);
+    const int gw = kHeaderGuideW;
+    const int mark = 34;
     const bool f_guide = sh.header_focused && sh.header_cursor == shell_focus::kGuide;
     const bool hov_guide = ui.hover(hit::kHeaderGuide, gx, hy, gw, hbtn);
     if (f_guide) {
@@ -670,11 +664,7 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
     } else if (sh.overlay == Overlay::Guide) {
         ui.rounded(gx, hy, gw, hbtn, kRadiusPill, Color{255, 255, 255, 26});
     }
-    brand_mark(ui, gx + left_pad, hy + (hbtn - mark) / 2, mark);
-    const int guide_text_max = std::max(40, gw - left_pad - mark - icon_gap - right_pad);
-    fit_text_raw(ui, guide_label, gx + left_pad + mark + icon_gap,
-                 vcenter(ui, hy, hbtn, kTypeMeta, Weight::Bold), kTypeMeta, 14, guide_text_max,
-                 kText, Weight::Bold);
+    brand_mark(ui, gx + (gw - mark) / 2, hy + (hbtn - mark) / 2, mark);
 
     // Center: 3 circular 64x64 icon buttons (Home x=830, Library x=927, Search x=1025).
     struct NavItem {
@@ -698,10 +688,9 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
             ds::focus_ring(ui, x, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
         } else if (hov) {
             ui.rounded(x, hy, hbtn, hbtn, kRadiusPill, kGlassButtonHover);
-        } else if (nav[i].active) {
-            ui.rounded(x, hy, hbtn, hbtn, kRadiusPill, Color{255, 255, 255, 26});
         }
-        const Color ic = (f || hov || nav[i].active) ? kText : Color{255, 255, 255, 190};
+        if (nav[i].active) ui.rounded(x + (hbtn - 20) / 2, hy + hbtn - 8, 20, 3, 2, kText);
+        const Color ic = (f || hov || nav[i].active) ? kText : Color{255, 255, 255, 165};
         ui.icon(nav[i].icon, x + hbtn / 2, hy + hbtn / 2, kNavIcon, ic);
     }
 
@@ -714,11 +703,11 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
         ds::focus_ring(ui, rx_console, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
     } else if (hov_console) {
         ui.rounded(rx_console, hy, hbtn, hbtn, kRadiusPill, kGlassButtonHover);
-    } else if (active_nav == 2) {
-        ui.rounded(rx_console, hy, hbtn, hbtn, kRadiusPill, Color{255, 255, 255, 26});
     }
+    if (active_nav == 2)
+        ui.rounded(rx_console + (hbtn - 20) / 2, hy + hbtn - 8, 20, 3, 2, kText);
     ui.icon(Icon::Console, rx_console + hbtn / 2, hy + hbtn / 2, kNavIcon,
-            (f_console || hov_console || active_nav == 2) ? kText : Color{255, 255, 255, 190});
+            (f_console || hov_console || active_nav == 2) ? kText : Color{255, 255, 255, 165});
 
     const int cbx = kHeaderControllersX;
     const bool f_ctrl = sh.header_focused && sh.header_cursor == shell_focus::kControllers;
@@ -730,7 +719,7 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
         ui.rounded(cbx, hy, hbtn, hbtn, kRadiusPill, kGlassButtonHover);
     }
     ui.icon(Icon::Controller, cbx + hbtn / 2, hy + hbtn / 2, kHeaderControllerIcon,
-            (f_ctrl || hov_ctrl || sh.pad_present) ? kText : Color{255, 255, 255, 190});
+            (f_ctrl || hov_ctrl || sh.pad_present) ? kText : Color{255, 255, 255, 165});
     status_dot(ui, kStage, cbx + hbtn - 14, hy + hbtn - 14, 7);
     status_dot(ui, sh.pad_present ? kBrandLime : kWarning, cbx + hbtn - 14, hy + hbtn - 14, 5);
 

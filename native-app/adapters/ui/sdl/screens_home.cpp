@@ -1,6 +1,6 @@
-// 1:1 Xbox TV (XDS) OLED Home screen: full-bleed hero backdrop fading into #000000, upper-left
-// hero headline, 6-column 280x280 "Jump back in" square grid (x=80..1840), and wide 724x407
-// 16:9 landscape lower shelf with smooth vertical focus reveal.
+// 1:1 Xbox TV (XDS) OLED Home screen: full-bleed hero backdrop fading into #000000, clean
+// 6-column 280x280 "Jump back in" square grid (x=80..1840), and wide 724x407 16:9 landscape
+// lower shelf with smooth vertical focus reveal.
 #include "adapters/ui/sdl/design_system.hpp"
 #include "adapters/ui/sdl/screens_internal.hpp"
 
@@ -33,8 +33,9 @@ const TitleTile *hero_tile(const Home &h) {
     return nullptr;
 }
 
-// Square 280x280 XDS card (radius 16px, #1E2023 base) with inside-bottom scrim, 26px Bold title,
-// relative last-played subtitle, top-left micro-pill badge, and crisp 3px #FFFFFF outer focus ring.
+// Square 280x280 XDS cover-art card (radius 16px) with bottom-left entitlement tag, bottom-right
+// relative play time pill, and crisp 3px #FFFFFF outer focus ring. Art-free fallback keeps the
+// dark card surface, wrapped title and relative subtitle readable.
 void home_jump_card(Ui &ui, const TitleTile &t, int x, int y, int w, int h, bool focused, bool hovered,
                     Color base_bg, MotionState *motion, double time_s) {
     home_jump_card_meta(ui, t, x, y, w, h, focused, hovered, base_bg, 0, motion, time_s);
@@ -51,31 +52,52 @@ void home_jump_card_meta(Ui &ui, const TitleTile &t, int x, int y, int w, int h,
     ui.rounded(cx, cy, cw, ch, r, kCard);
     art_rounded(ui, t.art, cx, cy, cw, ch, r, base_bg, Icon::Cloud, motion, time_s);
 
-    // Rich bottom gradient scrim (0 -> 220 alpha) for crisp white text contrast over any art.
-    const int scrim_h = ch * 58 / 100;
-    ui.gradient(cx, cy + ch - scrim_h, cw, scrim_h, Color{0, 0, 0, 0}, Color{0, 0, 0, 224}, false);
-
-    const int pad = 16;
     const std::string rel = now_epoch > 0 ? format_relative_played_ui(t.last_played_epoch, now_epoch)
                                           : std::string();
-    const int sub_h = rel.empty() ? 0 : (ui.line_height(kTypeMeta, Weight::Regular) + 2);
-    const std::string name = t.name.empty() ? std::string(T("Cloud game")) : t.name;
-    const int text_w = cw - 2 * pad;
-    auto lines = wrap_lines(ui, name, kTypeTitle, text_w, Weight::Bold);
-    const int shown_lines = std::min<int>(2, lines ? static_cast<int>(lines->size()) : 1);
-    const int title_lh = ui.line_height(kTypeTitle, Weight::Bold);
-    const int title_block_h = shown_lines * title_lh + std::max(0, shown_lines - 1) * 2;
-    const int bottom_y = cy + ch - pad;
-    const int title_y = bottom_y - sub_h - title_block_h;
-    draw_wrapped(ui, name, cx + pad, title_y, kTypeTitle, text_w, 2, kText, Weight::Bold, Align::Left, 2);
-    if (!rel.empty()) {
-        fit_text_raw(ui, rel, cx + pad, bottom_y - ui.line_height(kTypeMeta, Weight::Regular),
-                     kTypeMeta, 14, text_w, muted_color(ui), Weight::Regular);
-    }
-
-    // Compact entitlement micro-pill in top-left corner when applicable.
-    if (t.badges.game_pass || t.badges.ea_play || t.badges.ubisoft_plus || !t.badges.cloud_playable) {
-        draw_tile_badge(ui, t.badges, cx + pad, cy + pad, 24);
+    const int pad = 16;
+    const bool has_badge =
+        t.badges.game_pass || t.badges.ea_play || t.badges.ubisoft_plus || !t.badges.cloud_playable;
+    if (t.art) {
+        // Edge-to-edge box art: no scrim or white title over the game's own cover logo.
+        const int edge = scaled(12);
+        const int tag_h = scaled(24);
+        const int tag_y = cy + ch - edge - tag_h;
+        int badge_right = 0;
+        if (has_badge) {
+            const int bx = cx + edge;
+            badge_right = bx + draw_tile_badge(ui, t.badges, bx, tag_y, tag_h, true);
+        }
+        if (!rel.empty()) {
+            const int pad_x = scaled(9);
+            const int right = cx + cw - edge;
+            const int max_w = right - (has_badge ? badge_right + scaled(8) : cx + edge);
+            if (max_w >= scaled(44)) {
+                const int pw = std::min(ui.measure_raw(rel, kTypeBadge, Weight::Bold) + 2 * pad_x, max_w);
+                const int px = right - pw;
+                ui.rounded(px, tag_y, pw, tag_h, tag_h / 2, alpha(kStage, 210));
+                fit_text_raw(ui, rel, px + pw / 2, vcenter(ui, tag_y, tag_h, kTypeBadge, Weight::Bold),
+                             kTypeBadge, scaled(11), pw - 2 * pad_x, kTextSoft, Weight::Bold, Align::Center);
+            }
+        }
+    } else {
+        // Placeholder fallback: dark card surface with readable title and relative subtitle.
+        const int scrim_h = ch * 58 / 100;
+        ui.gradient(cx, cy + ch - scrim_h, cw, scrim_h, Color{0, 0, 0, 0}, Color{0, 0, 0, 224}, false);
+        const int sub_h = rel.empty() ? 0 : (ui.line_height(kTypeMeta, Weight::Regular) + 2);
+        const std::string name = t.name.empty() ? std::string(T("Cloud game")) : t.name;
+        const int text_w = cw - 2 * pad;
+        auto lines = wrap_lines(ui, name, kTypeTitle, text_w, Weight::Bold);
+        const int shown_lines = std::min<int>(2, lines ? static_cast<int>(lines->size()) : 1);
+        const int title_lh = ui.line_height(kTypeTitle, Weight::Bold);
+        const int title_block_h = shown_lines * title_lh + std::max(0, shown_lines - 1) * 2;
+        const int bottom_y = cy + ch - pad;
+        const int title_y = bottom_y - sub_h - title_block_h;
+        draw_wrapped(ui, name, cx + pad, title_y, kTypeTitle, text_w, 2, kText, Weight::Bold, Align::Left, 2);
+        if (!rel.empty()) {
+            fit_text_raw(ui, rel, cx + pad, bottom_y - ui.line_height(kTypeMeta, Weight::Regular),
+                         kTypeMeta, 14, text_w, muted_color(ui), Weight::Regular);
+        }
+        if (has_badge) draw_tile_badge(ui, t.badges, cx + pad, cy + pad, 24);
     }
 
     // Re-mask rounded corners after scrim, then draw crisp 3px #FFFFFF outer focus outline.
@@ -176,9 +198,9 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
             ui.image_cover(bg_art, 0, 0, W, H);
         }
         // Left + bottom dramatic scrims melting seamlessly into pure OLED #000000.
-        ui.gradient(0, 0, W * 58 / 100, H, alpha(kStage, 232), alpha(kStage, 0), true);
-        ui.gradient(0, 260, W, 380, alpha(kStage, 0), kStage, false);
-        ui.fill(0, 640, W, H - 640, kStage);
+        ui.gradient(0, 0, W * 58 / 100, H, alpha(kStage, 150), alpha(kStage, 0), true);
+        ui.gradient(0, 260, W, 160, alpha(kStage, 0), kStage, false);
+        ui.fill(0, 420, W, H - 420, kStage);
     } else {
         ui.clear(kStage);
     }
@@ -196,28 +218,6 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
     const bool lower_focused = h.focus == -4 && lower_n > 0;
     const int row1_shift = lower_focused ? 320 : 0;
     const int row2_y = lower_focused ? 568 : kLowerTilesY;
-
-    // Upper-left hero focus metadata (x=80, y=160..390) when Row 1 or Header is active.
-    if (!lower_focused && hero) {
-        const std::string hero_name = hero->name.empty() ? std::string(T("Cloud game")) : hero->name;
-        const int hero_after = fit_text_raw(ui, hero_name, M, 174, kTypeHero, 36, std::min(cw, 980),
-                                            kText, Weight::Bold);
-        (void)hero_after;
-        int bx = M;
-        const int badge_y = 250;
-        const int bw = draw_tile_badge(ui, hero->badges, bx, badge_y, 28);
-        if (bw > 0) bx += bw + 14;
-        if (h.now_epoch > 0) {
-            const std::string rel = format_relative_played_ui(hero->last_played_epoch, h.now_epoch);
-            if (!rel.empty()) {
-                ui.text_raw(rel, bx, vcenter(ui, badge_y, 28, kTypeMeta, Weight::Regular), kTypeMeta,
-                            muted_color(ui), Weight::Regular);
-            }
-        }
-        const std::string hint = sh.hint_pad ? (std::string("A: ") + T("Details") + "  \xC2\xB7  X: " + T("Play"))
-                                             : (std::string("OK: ") + T("Details") + "  \xC2\xB7  PLAY: " + T("Play"));
-        ui.text_raw(hint, M, 294, kTypeCaption, muted_color(ui), Weight::Regular);
-    }
 
     if (titles_n == 0 && lower_n == 0) {
         draw_header(ui, sh, 1);
@@ -323,6 +323,11 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
     if (draw_hints && lower_focused) {
         const char *ok = sh.hint_pad ? "A" : "OK";
         const Hint hints[] = {{ok, has_consoles ? "Play" : "Details"}, {"UP", "Jump back in"}};
+        footer_hints(ui, hints, 2, true);
+    } else if (draw_hints && titles_n > 0 && h.focus >= 1) {
+        const char *ok = sh.hint_pad ? "A" : "OK";
+        const char *play = sh.hint_pad ? "X" : "PLAY";
+        const Hint hints[] = {{ok, "Details"}, {play, "Play"}};
         footer_hints(ui, hints, 2, true);
     }
 }

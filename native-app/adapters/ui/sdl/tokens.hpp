@@ -49,6 +49,8 @@ constexpr Color kBadgeOffWhite{244, 247, 251};     // #F4F7FB
 constexpr Color kBadgeDarkBg{24, 29, 36};          // #181D24
 constexpr Color kBadgeEaRed{255, 90, 95};          // #FF5A5F
 constexpr Color kBadgeUbisoftBlue{59, 130, 246};   // #3B82F6
+constexpr Color kCardTagBg{16, 18, 22, 232};       // Obsidian cover-art tag
+constexpr Color kCardTagBorder{255, 255, 255, 41}; // rgba(255,255,255,0.16)
 
 inline Color border_color(const Ui &ui) { return ui.high_contrast() ? kHairlineHighContrast : kHairline; }
 inline Color muted_color(const Ui &ui) { return ui.high_contrast() ? kTextMutedHighContrast : kTextMuted; }
@@ -132,7 +134,7 @@ constexpr int kHeaderCenterY = kHeaderY + kHeaderBtnSize / 2;  // 64
 constexpr int kHeaderMargin = kMargin;
 constexpr int kHeaderGradientH = 148;
 constexpr int kHeaderGuideX = 80;
-constexpr int kHeaderGuideW = 123;
+constexpr int kHeaderGuideW = 64;
 constexpr int kHeaderHomeX = 830;
 constexpr int kHeaderLibraryX = 927;
 constexpr int kHeaderSearchX = 1025;

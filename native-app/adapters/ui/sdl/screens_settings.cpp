@@ -24,11 +24,11 @@ const char *setting_group_label(int group) {
 
 void draw_toggle(Ui &ui, int x, int y, bool on) {
     const int sw = kSettingsToggleW, sh = kSettingsToggleH;
-    ui.rounded(x, y, sw, sh, sh / 2, on ? kBrandLime : kGlassButton);
+    ui.rounded(x, y, sw, sh, sh / 2, on ? kAccentCta : kGlassButton);
     const int knob = sh - 6;
     const int margin = 3;
     const int kx = on ? x + sw - knob - margin : x + margin;
-    ui.rounded(kx, y + margin, knob, knob, knob / 2, on ? Color{0, 0, 0} : kText);
+    ui.rounded(kx, y + margin, knob, knob, knob / 2, kText);
 }
 
 struct SettingRowLayout {
@@ -76,7 +76,7 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
     ui.text(T("Settings"), x + pad, heading_y, kTypePanel, kText, Weight::Bold);
     const int cat_inset = scaled(16);
     const int cat_y = y + scaled(84);
-    const int cat_row_h = scaled(54), cat_gap = scaled(4);
+    const int cat_row_h = scaled(46), cat_gap = scaled(4);
     const int cat_text_pad = scaled(14);
     const int cat_lines_gap = scaled(3);
     for (int g = 0; g < kSettingCategories; g++) {
@@ -86,12 +86,12 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
         const bool focused = v.category_focus && selected;
         const bool hov = interactive && ui.hover(hit::kSettingCategoryBase + g, rx, ry, rw, cat_row_h);
         if (focused) {
-            ui.rounded(rx, ry, rw, cat_row_h, kRadiusCard, kGlassButtonFocus);
-            ds::focus_ring(ui, rx, ry, rw, cat_row_h, kRadiusCard, 1.0f, kFocusRing);
+            ui.rounded(rx, ry, rw, cat_row_h, kRadiusMd, Color{255, 255, 255, 18});
+            ds::focus_ring(ui, rx, ry, rw, cat_row_h, kRadiusMd, 1.0f, kFocusRing);
         } else if (selected) {
-            ui.rounded(rx, ry, rw, cat_row_h, kRadiusCard, Color{255, 255, 255, 24});
+            ui.rounded(rx, ry, rw, cat_row_h, kRadiusMd, Color{255, 255, 255, 18});
         } else if (hov) {
-            ui.rounded(rx, ry, rw, cat_row_h, kRadiusCard, kGlassButtonHover);
+            ui.rounded(rx, ry, rw, cat_row_h, kRadiusMd, Color{255, 255, 255, 10});
         }
         const Color tc = (focused || selected || hov) ? kText : kTextSoft;
         const Weight cat_weight = selected ? Weight::Bold : Weight::Regular;
@@ -164,8 +164,11 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
         const bool focused = !v.category_focus && v.focus == item.index;
         const bool hov = interactive && ui.hover(hit::kSettingRowBase + item.index, list_x, item.y, list_w, item.h);
         if (focused || hov) {
-            ui.rounded(list_x, item.y, list_w, item.h, kRadiusCard, focused ? kGlassButtonFocus : kGlassButtonHover);
-            if (focused) ds::focus_ring(ui, list_x, item.y, list_w, item.h, kRadiusCard, 1.0f, kFocusRing);
+            const int ring = ui.high_contrast() ? 3 : scaled(2);
+            ui.rounded(list_x, item.y, list_w, item.h, kRadiusMd,
+                       focused ? kGlassButtonFocus : kGlassButtonHover);
+            ui.rounded_outline(list_x - ring, item.y - ring, list_w + 2 * ring, item.h + 2 * ring,
+                               kRadiusMd + ring, ring, focused ? kFocusRing : Color{255, 255, 255, 110});
         }
         const bool danger = row.label == "Sign out";
         const Weight label_weight = focused ? Weight::Bold : Weight::Regular;
@@ -200,17 +203,17 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
         }
     }
 
-    // Contextual help card at the bottom of the right pane: wrap every line, never truncate.
+    // Open contextual help under a single hairline at the bottom of the right pane.
     const int sel = std::clamp(v.focus, 0, std::max(0, static_cast<int>(rows.size()) - 1));
     if (!rows.empty()) {
-        const int help_pad = scaled(20), help_gap = scaled(5);
+        const int help_pad = scaled(20), help_gap = scaled(5), help_gap_top = scaled(18);
         const auto help_lines = wrap_lines(ui, T(rows[static_cast<size_t>(sel)].help.c_str()), kTypeSmall,
                                            list_w - 2 * help_pad, Weight::Regular);
         if (help_lines && !help_lines->empty()) {
-            const int help_h = wrap_height(ui, help_lines, kTypeSmall, help_gap, Weight::Regular) + 2 * help_pad;
-            const int hy = y + h - scaled(24) - help_h;
-            ui.rounded(list_x, hy, list_w, help_h, kRadiusMd, alpha(kSidebar, 190));
-            draw_text_lines(ui, help_lines, list_x + help_pad, hy + help_pad, kTypeSmall, help_gap, muted_color(ui),
+            const int help_h = wrap_height(ui, help_lines, kTypeSmall, help_gap, Weight::Regular);
+            const int hy = y + h - scaled(22) - help_h;
+            ui.fill(list_x, hy - help_gap_top, list_w, 1, border_color(ui));
+            draw_text_lines(ui, help_lines, list_x + help_pad, hy, kTypeSmall, help_gap, muted_color(ui),
                             Weight::Regular);
         }
     }
