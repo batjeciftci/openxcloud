@@ -1,6 +1,7 @@
 // screens_overlays
 #include "adapters/ui/sdl/screens_internal.hpp"
 #include "adapters/ui/sdl/design_system.hpp"
+#include "adapters/ui/sdl/i18n.hpp"
 #include <algorithm>
 #include <string>
 #include <vector>
@@ -171,7 +172,8 @@ void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_o
     // Running game card (447x132, radius=12, rgba(255,255,255,0.03)).
     const int card_y = py + kGuideCardY;
     const int card_h = kGuideCardH;
-    const bool has_ach = game_achievement != nullptr && game_achievement->total > 0;
+    const bool has_ach =
+        game_achievement != nullptr && (game_achievement->total > 0 || game_achievement->unlocked > 0);
     ui.rounded(card_x, card_y, card_w, card_h, kRadiusWide, Color{255, 255, 255, 8});
     ui.rounded_outline(card_x, card_y, card_w, card_h, kRadiusWide, 1, kOverlayBorder);
 
@@ -192,12 +194,19 @@ void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_o
 
     if (has_ach) {
         const int pct = std::clamp(game_achievement->progress_pct, 0, 100);
-        char ach_buf[64];
-        snprintf(ach_buf, sizeof ach_buf, "%d / %d (%d%%)", game_achievement->unlocked,
-                 game_achievement->total, pct);
+        std::string ach_text;
+        if (game_achievement->total > 0) {
+            char ach_buf[64];
+            snprintf(ach_buf, sizeof ach_buf, "%d / %d (%d%%)", game_achievement->unlocked,
+                     game_achievement->total, pct);
+            ach_text = ach_buf;
+        } else {
+            ach_text = i18n::tr_replace(T("{n} unlocked"), "{n}",
+                                        std::to_string(game_achievement->unlocked));
+        }
         const int ach_y = card_y + 88;
         ui.text(T("Achievements"), cx0, ach_y, kTypeBadge, muted_color(ui), Weight::Regular);
-        ui.text_raw(ach_buf, card_x + card_w - 16, ach_y, kTypeBadge, kBrandLime, Weight::Bold,
+        ui.text_raw(ach_text, card_x + card_w - 16, ach_y, kTypeBadge, kBrandLime, Weight::Bold,
                     Align::Right);
         const int tr_y = card_y + card_h - 16;
         const int tr_w = card_w - 32;

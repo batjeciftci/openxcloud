@@ -1459,7 +1459,7 @@ static void test_social_friends_parser() {
                   {"gamertag", "OfflineGuy"},
                   {"displayName", "Off Line"},
                   {"presenceState", "Offline"},
-                  {"presenceText", "Last seen 2h ago"}},
+                  {"presenceText", "Last seen 2h ago:"}},
              json{{"xuid", "2"},
                   {"modernGamertag", "OnlineNoGame"},
                   {"modernGamertagSuffix", "777"},
@@ -1483,7 +1483,7 @@ static void test_social_friends_parser() {
              json{{"xuid", "4"},
                   {"gamertag", "SecondInGame"},
                   {"presenceState", "Online"},
-                  {"presenceText", "Campaign"},
+                  {"presenceText", "Campaign:  "},
                   {"presenceDetails",
                    json::array({json{{"IsGame", true}, {"TitleName", "Halo Infinite"}}})}},
              json{{"gamertag", "NoXuid"}},
@@ -1526,9 +1526,19 @@ static void test_social_friends_parser() {
     CHECK_EQ(all[4].id, std::string("1"));
     CHECK(!all[4].online);
     CHECK(!all[4].in_game);
+    CHECK_EQ(all[4].presence_text, std::string("Last seen 2h ago"));
 
     CHECK(parse_friends_response(body, 0).empty());
     CHECK(parse_friends_response(json::object(), 10).empty());
+
+    const json colon_only = {{"people",
+                              json::array({json{{"xuid", "9"},
+                                                {"gamertag", "ColonOnly"},
+                                                {"presenceState", "Offline"},
+                                                {"presenceText", "  :::  "}}})}};
+    auto trimmed = parse_friends_response(colon_only, 4);
+    CHECK_EQ(trimmed.size(), 1u);
+    if (!trimmed.empty()) CHECK(trimmed[0].presence_text.empty());
 }
 
 static void test_playtimes_parser() {

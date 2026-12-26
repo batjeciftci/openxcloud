@@ -113,6 +113,15 @@ std::string trim_ascii(std::string s) {
     return s.substr(b, e - b);
 }
 
+std::string trim_presence_text(std::string s) {
+    while (!s.empty()) {
+        const unsigned char c = static_cast<unsigned char>(s.back());
+        if (c != ':' && !std::isspace(c)) break;
+        s.pop_back();
+    }
+    return s;
+}
+
 bool parse_playtime_minutes(const json &stat, int &out) {
     auto it = stat.find("value");
     if (it == stat.end()) return false;
@@ -301,6 +310,7 @@ std::vector<FriendPresence> parse_friends_response(const json &body, int max_ite
                 }
             }
         }
+        entry.presence_text = trim_presence_text(std::move(entry.presence_text));
 
         out.push_back(std::move(entry));
     }

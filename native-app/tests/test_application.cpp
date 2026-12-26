@@ -27,6 +27,7 @@
 #include "core/application/settings.hpp"
 #include "core/application/shell_focus.hpp"
 #include "core/application/sign_in_use_case.hpp"
+#include "core/application/social_enrichment.hpp"
 #include "core/application/stream_profile.hpp"
 #include "core/application/text_wrap.hpp"
 #include "core/domain/input.hpp"
@@ -1224,6 +1225,62 @@ static void test_preview_identity() {
     CHECK_EQ(single.id, std::string("id-9"));
     CHECK_EQ(single.type, std::string("XboxSeriesS"));
     CHECK(single.status == ConsoleStatus::Standby);
+
+    std::vector<FriendPresence> friends = {
+        {"xuid-1", "RealFriendOne", "Real Name One", "https://img.example/one.png", true, true,
+         "Sea of Thieves", "Sailing"},
+        {"xuid-2", "RealFriendTwo", "Real Name Two", "https://img.example/two.png", false, false, "",
+         "Last seen 2h ago"},
+    };
+    const std::vector<FriendPresence> original = friends;
+    application::apply_preview_identity(friends);
+    CHECK_EQ(friends.size(), 2u);
+    for (size_t i = 0; i < friends.size(); i++) {
+        CHECK_EQ(friends[i].gamertag, "Friend " + std::to_string(i + 1));
+        CHECK(friends[i].display_name.empty());
+        CHECK(friends[i].avatar_url.empty());
+        CHECK_EQ(friends[i].id, original[i].id);
+        CHECK_EQ(friends[i].online, original[i].online);
+        CHECK_EQ(friends[i].in_game, original[i].in_game);
+        CHECK_EQ(friends[i].current_title, original[i].current_title);
+        CHECK_EQ(friends[i].presence_text, original[i].presence_text);
+    }
+    std::vector<FriendPresence> no_friends;
+    application::apply_preview_identity(no_friends);
+    CHECK(no_friends.empty());
+}
+
+static void test_social_enrichment() {
+    Game numeric = game("123", "Sea of Thieves");
+    numeric.last_played_epoch = 1000;
+    Game slug = game("SEAOFTHIEVES", "Forza Horizon 5");
+    slug.name = "Forza Horizon 5";
+    Game unmatched = game("HALO", "Halo Infinite");
+    unmatched.last_played_epoch = 5000;
+    std::vector<Game> games = {numeric, slug, unmatched};
+    std::vector<AchievementSummary> achievements = {
+        {"123", "Sea of Thieves", 10, 20, 0, 0, 0, 4000},
+        {"9999", "FORZA: HORIZON 5", 5, 10, 0, 0, 0, 3000},
+        {"8888", "Not In Catalog", 0, 5, 0, 0, 0, 9000},
+        {"7777", "Halo Infinite", 1, 2, 0, 0, 0, 2000},
+    };
+    CHECK(application::apply_social_recency(games, achievements));
+    CHECK_EQ(games[0].last_played_epoch, int64_t{4000});
+    CHECK_EQ(games[1].last_played_epoch, int64_t{3000});
+    CHECK_EQ(games[2].last_played_epoch, int64_t{5000});  // older achievement never regresses recency
+    CHECK(!application::apply_social_recency(games, achievements));
+
+    CHECK_EQ(application::resolve_social_title_id(game("456", "Numeric Id"), achievements),
+             std::string("456"));
+    CHECK_EQ(application::resolve_social_title_id(game("SEAOFTHIEVES", "Sea of Thieves"), achievements),
+             std::string("123"));
+    CHECK_EQ(application::resolve_social_title_id(game("FORZA", "Forza Horizon 5"), achievements),
+             std::string("9999"));
+    CHECK(application::resolve_social_title_id(game("MISSING", "Unknown Game"), achievements).empty());
+
+    // Numeric id also resolves through a matching achievement title id, never a slug id.
+    std::vector<AchievementSummary> non_numeric_id = {{"slug-id", "Slug Game", 0, 1, 0, 0, 0, 0}};
+    CHECK(application::resolve_social_title_id(game("SLUG", "Slug Game"), non_numeric_id).empty());
 }
 
 static void test_frame_wait_policy() {
@@ -1585,6 +1642,7 @@ static void test_background_write_admission_interleaving() {
 }
 
 int main() {
+    test_social_enrichment();
     test_background_work_policy();
     test_background_write_admission_interleaving();
     test_frame_wait_policy();

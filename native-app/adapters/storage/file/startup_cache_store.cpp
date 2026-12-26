@@ -1,6 +1,8 @@
 #include "adapters/storage/file/startup_cache_store.hpp"
 
 #include <algorithm>
+#include <cstdint>
+#include <limits>
 #include <string>
 #include <vector>
 
@@ -33,6 +35,18 @@ int int_field(const json &j, const char *key, int fallback = 0) {
     return it != j.end() && it->is_number_integer() ? it->get<int>() : fallback;
 }
 
+int64_t int64_field(const json &j, const char *key, int64_t fallback = 0) {
+    auto it = j.find(key);
+    if (it == j.end()) return fallback;
+    if (it->is_number_unsigned()) {
+        const uint64_t v = it->get<uint64_t>();
+        return v > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())
+                   ? std::numeric_limits<int64_t>::max()
+                   : static_cast<int64_t>(v);
+    }
+    return it->is_number_integer() ? it->get<int64_t>() : fallback;
+}
+
 std::vector<std::string> strings_field(const json &j, const char *key) {
     std::vector<std::string> out;
     auto it = j.find(key);
@@ -55,7 +69,21 @@ json game_to_json(const Game &game) {
                 {"recent", game.recent},
                 {"recent_rank", game.recent_rank},
                 {"meta_loaded", game.meta_loaded},
-                {"programs", game.programs}};
+                {"programs", game.programs},
+                {"last_played_epoch", game.last_played_epoch},
+                {"ea_play", game.entitlement.ea_play},
+                {"ubisoft_plus", game.entitlement.ubisoft_plus},
+                {"publisher", game.publisher},
+                {"description", game.description},
+                {"genre", game.genre},
+                {"age_rating", game.age_rating},
+                {"supported_language_count", game.supported_language_count},
+                {"optimized_nextgen", game.capabilities.optimized_nextgen},
+                {"smart_delivery", game.capabilities.smart_delivery},
+                {"achievements", game.capabilities.achievements},
+                {"cloud_saves", game.capabilities.cloud_saves},
+                {"mouse_keyboard", game.capabilities.mouse_keyboard},
+                {"touch_controls", game.capabilities.touch_controls}};
 }
 
 bool game_from_json(const json &j, Game &game) {
@@ -74,6 +102,20 @@ bool game_from_json(const json &j, Game &game) {
     game.recent_rank = int_field(j, "recent_rank");
     game.meta_loaded = bool_field(j, "meta_loaded");
     game.programs = strings_field(j, "programs");
+    game.last_played_epoch = std::max<int64_t>(0, int64_field(j, "last_played_epoch"));
+    game.entitlement.ea_play = bool_field(j, "ea_play");
+    game.entitlement.ubisoft_plus = bool_field(j, "ubisoft_plus");
+    game.publisher = string_field(j, "publisher");
+    game.description = string_field(j, "description");
+    game.genre = string_field(j, "genre");
+    game.age_rating = string_field(j, "age_rating");
+    game.supported_language_count = std::max(0, int_field(j, "supported_language_count"));
+    game.capabilities.optimized_nextgen = bool_field(j, "optimized_nextgen");
+    game.capabilities.smart_delivery = bool_field(j, "smart_delivery");
+    game.capabilities.achievements = bool_field(j, "achievements");
+    game.capabilities.cloud_saves = bool_field(j, "cloud_saves");
+    game.capabilities.mouse_keyboard = bool_field(j, "mouse_keyboard");
+    game.capabilities.touch_controls = bool_field(j, "touch_controls");
     return true;
 }
 

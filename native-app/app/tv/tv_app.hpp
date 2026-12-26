@@ -59,6 +59,7 @@
 #include "core/application/remote_pad.hpp"
 #include "core/application/session_use_case.hpp"
 #include "core/application/shell_focus.hpp"
+#include "core/application/social_enrichment.hpp"
 #include "core/application/stream_profile.hpp"
 #include "core/application/settings.hpp"
 #include "core/application/sign_in_use_case.hpp"
@@ -182,7 +183,8 @@ private:
     void stop_social_worker();
     void maybe_fetch_achievements_locked();
     void maybe_fetch_friends_locked();
-    void maybe_fetch_playtime_locked(const std::string &title_id);
+    void maybe_fetch_playtime_locked(const Game &game);
+    void refresh_social_recency_locked();
     void switch_guide_tab_locked(int tab);
     void switch_stream_menu_tab_locked(int tab);
     const AchievementSummary *find_running_game_achievement_locked() const;
@@ -549,6 +551,7 @@ private:
         SocialJobKind kind = SocialJobKind::Achievements;
         uint32_t epoch = 0;
         std::string title_id;
+        std::string game_id;
     };
     std::thread social_thread_;
     std::mutex social_mutex_;

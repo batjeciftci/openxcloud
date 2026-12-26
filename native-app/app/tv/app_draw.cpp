@@ -374,7 +374,16 @@ void App::draw(App::Screen screen, double t) {
             }
             ctx.display_name = busy_meta_.display_name;
             ctx.queue_detail = busy_meta_.queue_detail;
-            const bool has_ctx = ctx.hero_art || !ctx.display_name.empty() || !ctx.queue_detail.empty();
+            ctx.is_remote_play = busy_meta_.is_remote_play;
+            ctx.console_type = busy_meta_.console_type;
+            ctx.fluid = motion_.is_fluid(t);
+            const ui::LaunchProgress progress =
+                ui::evaluate_launch_progress(ctx.is_remote_play, title, detail, ctx.queue_detail);
+            ctx.progress = progress.progress;
+            ctx.step_index = progress.step_index;
+            ctx.step_count = progress.step_count;
+            const bool has_ctx = ctx.hero_art || !ctx.display_name.empty() || !ctx.queue_detail.empty() ||
+                                 ctx.is_remote_play;
             lock.unlock();
             screens::busy(ui_, title, detail, t,
                           show_log ? ports::log_tail(10) : std::vector<std::string>{},

@@ -75,6 +75,20 @@ application::StartupSnapshot sample_snapshot() {
     recent.recent_rank = 0;
     recent.meta_loaded = true;
     recent.programs = {"GPULTIMATE", "XGP"};
+    recent.last_played_epoch = 1735170000;
+    recent.entitlement.ea_play = true;
+    recent.entitlement.ubisoft_plus = true;
+    recent.publisher = "Xbox Game Studios";
+    recent.description = "Set sail across a shared-world pirate adventure.";
+    recent.genre = "Action & Adventure";
+    recent.age_rating = "PEGI 12";
+    recent.supported_language_count = 14;
+    recent.capabilities.optimized_nextgen = true;
+    recent.capabilities.smart_delivery = true;
+    recent.capabilities.achievements = true;
+    recent.capabilities.cloud_saves = true;
+    recent.capabilities.mouse_keyboard = true;
+    recent.capabilities.touch_controls = true;
     Game other;
     other.id = "FORZA";
     other.product_id = "PROD-FORZA";
@@ -164,7 +178,25 @@ void test_store_roundtrip_versioning_privacy() {
             CHECK_EQ(loaded->titles[0].recent_rank, 0);
             CHECK(loaded->titles[0].meta_loaded);
             CHECK_EQ(loaded->titles[0].programs.size(), 2u);
+            CHECK_EQ(loaded->titles[0].last_played_epoch, int64_t{1735170000});
+            CHECK(loaded->titles[0].entitlement.ea_play);
+            CHECK(loaded->titles[0].entitlement.ubisoft_plus);
+            CHECK_EQ(loaded->titles[0].publisher, std::string("Xbox Game Studios"));
+            CHECK_EQ(loaded->titles[0].description,
+                     std::string("Set sail across a shared-world pirate adventure."));
+            CHECK_EQ(loaded->titles[0].genre, std::string("Action & Adventure"));
+            CHECK_EQ(loaded->titles[0].age_rating, std::string("PEGI 12"));
+            CHECK_EQ(loaded->titles[0].supported_language_count, 14);
+            CHECK(loaded->titles[0].capabilities.optimized_nextgen);
+            CHECK(loaded->titles[0].capabilities.smart_delivery);
+            CHECK(loaded->titles[0].capabilities.achievements);
+            CHECK(loaded->titles[0].capabilities.cloud_saves);
+            CHECK(loaded->titles[0].capabilities.mouse_keyboard);
+            CHECK(loaded->titles[0].capabilities.touch_controls);
             CHECK_EQ(loaded->titles[1].id, std::string("FORZA"));
+            CHECK_EQ(loaded->titles[1].last_played_epoch, int64_t{0});
+            CHECK_EQ(loaded->titles[1].publisher, std::string());
+            CHECK(!loaded->titles[1].capabilities.optimized_nextgen);
         }
         CHECK_EQ(loaded->consoles.size(), 2u);
         if (loaded->consoles.size() == 2u) {
@@ -219,6 +251,43 @@ void test_store_roundtrip_versioning_privacy() {
     CHECK(!store.load_snapshot().has_value());
     storage.files[StartupCacheStore::kSnapshotKey] = "[]";
     CHECK(!store.load_snapshot().has_value());
+
+    // Legacy v1 snapshots without optional metadata keys load cleanly with zero defaults.
+    const std::string legacy =
+        R"({"version":1,"profile":{"gamertag":"Legacy#1","display_name":"Legacy"},"titles":[)"
+        R"({"id":"OLD","product_id":"P-OLD","name":"Old Title","artwork":"art","owned":true,)"
+        R"("game_pass":false,"free_to_play":false,"early_access":false,"cloud_playable":true,)"
+        R"("recent":true,"recent_rank":0,"meta_loaded":true,"programs":["GPULTIMATE"]}],)"
+        R"("consoles":[{"id":"c-old","name":"Living Room","type":"XboxSeriesX","status":0}]})";
+    storage.files[StartupCacheStore::kSnapshotKey] = legacy;
+    auto legacy_loaded = store.load_snapshot();
+    CHECK(legacy_loaded.has_value());
+    if (legacy_loaded) {
+        CHECK_EQ(legacy_loaded->version, application::kStartupSnapshotVersion);
+        CHECK_EQ(legacy_loaded->titles.size(), 1u);
+        if (legacy_loaded->titles.size() == 1u) {
+            const Game &old = legacy_loaded->titles[0];
+            CHECK_EQ(old.id, std::string("OLD"));
+            CHECK_EQ(old.name, std::string("Old Title"));
+            CHECK_EQ(old.last_played_epoch, int64_t{0});
+            CHECK(old.entitlement.owned);
+            CHECK(!old.entitlement.ea_play);
+            CHECK(!old.entitlement.ubisoft_plus);
+            CHECK(old.publisher.empty());
+            CHECK(old.description.empty());
+            CHECK(old.genre.empty());
+            CHECK(old.age_rating.empty());
+            CHECK_EQ(old.supported_language_count, 0);
+            CHECK(!old.capabilities.optimized_nextgen);
+            CHECK(!old.capabilities.smart_delivery);
+            CHECK(!old.capabilities.achievements);
+            CHECK(!old.capabilities.cloud_saves);
+            CHECK(!old.capabilities.mouse_keyboard);
+            CHECK(!old.capabilities.touch_controls);
+        }
+        CHECK_EQ(legacy_loaded->consoles.size(), 1u);
+    }
+    storage.files[StartupCacheStore::kSnapshotKey] = raw;
 
     // Oversized avatar is rejected instead of growing the private cache without bound.
     const std::string oversized(600u * 1024u, 'a');

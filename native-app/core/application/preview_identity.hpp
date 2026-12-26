@@ -9,6 +9,7 @@
 
 #include "domain/console.hpp"
 #include "domain/player_profile.hpp"
+#include "domain/social.hpp"
 
 namespace xs::application {
 
@@ -32,6 +33,16 @@ inline void apply_preview_identity(Console &console, std::size_t index) {
 
 inline void apply_preview_identity(std::vector<Console> &consoles) {
     for (std::size_t i = 0; i < consoles.size(); i++) apply_preview_identity(consoles[i], i);
+}
+
+inline void apply_preview_identity(FriendPresence &friend_presence, std::size_t index) {
+    friend_presence.gamertag = "Friend " + std::to_string(index + 1);
+    friend_presence.display_name.clear();
+    friend_presence.avatar_url.clear();
+}
+
+inline void apply_preview_identity(std::vector<FriendPresence> &friends) {
+    for (std::size_t i = 0; i < friends.size(); i++) apply_preview_identity(friends[i], i);
 }
 
 }  // namespace xs::application

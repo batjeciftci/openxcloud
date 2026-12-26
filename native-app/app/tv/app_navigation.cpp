@@ -712,8 +712,13 @@ void App::open_game_detail(const Game &t) {
         detail_.focus = screens::detail_layout::initial_focus(t.cloud_playable);
         detail_.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
         auto pt_it = playtime_minutes_cache_.find(t.id);
+        if (pt_it == playtime_minutes_cache_.end()) {
+            const std::string social_id =
+                application::resolve_social_title_id(t, shell_.social.achievements);
+            if (!social_id.empty()) pt_it = playtime_minutes_cache_.find(social_id);
+        }
         detail_.total_playtime_minutes = pt_it == playtime_minutes_cache_.end() ? 0 : pt_it->second;
-        maybe_fetch_playtime_locked(t.id);
+        maybe_fetch_playtime_locked(t);
         shell_.overlay = screens::Overlay::None;
         shell_.confirm = screens::kConfirmNone;
         shell_.header_focused = false;

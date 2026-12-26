@@ -509,7 +509,7 @@ static void test_detail_and_launch_guards() {
     // non-launch run() calls or explicit clear().
     {
         BusyLaunchMeta meta;
-        const BusyLaunchMeta cloud_launch{"PROD123", "Sea of Thieves", ""};
+        const BusyLaunchMeta cloud_launch{"PROD123", "Sea of Thieves", "", false, {}};
         meta.clear();  // simulates stop_stream() inside run()
         meta.apply_for_run(&cloud_launch);
         CHECK_EQ(meta.hero_product_id, std::string("PROD123"));
@@ -523,6 +523,88 @@ static void test_detail_and_launch_guards() {
         meta.apply_for_run(&cloud_launch);
         meta.apply_for_run(nullptr);  // non-launch run() must never retain stale hero art
         CHECK(meta.empty());
+
+        // Remote Play metadata carries the console type and clears cleanly.
+        BusyLaunchMeta remote_launch;
+        remote_launch.display_name = "Living Room";
+        remote_launch.is_remote_play = true;
+        remote_launch.console_type = "XboxSeriesX";
+        meta.apply_for_run(&remote_launch);
+        CHECK(meta.is_remote_play);
+        CHECK_EQ(meta.console_type, std::string("XboxSeriesX"));
+        CHECK(!meta.empty());
+        meta.clear();
+        CHECK(!meta.is_remote_play);
+        CHECK(meta.console_type.empty());
+        CHECK(meta.empty());
+    }
+
+    // Launch stage progress: Cloud (5 steps), Queue, Remote Play (4 steps), Cancelling.
+    {
+        auto cloud1 = evaluate_launch_progress(false, "Finding a cloud console", "", "");
+        CHECK_EQ(cloud1.step_count, 5);
+        CHECK_EQ(cloud1.step_index, 1);
+        CHECK(cloud1.progress > 0.15f && cloud1.progress < 0.17f);
+        CHECK(!cloud1.is_queued);
+        CHECK(!cloud1.is_cancelling);
+
+        auto cloud2 = evaluate_launch_progress(false, "Waiting in queue\xE2\x80\xA6", "Estimated wait: ~2 min", "");
+        CHECK_EQ(cloud2.step_count, 5);
+        CHECK_EQ(cloud2.step_index, 2);
+        CHECK(cloud2.progress > 0.27f && cloud2.progress < 0.29f);
+        CHECK(cloud2.is_queued);
+
+        // Session status "Waiting for a cloud server" (and its compound queue detail) is queued.
+        auto cloud_queue_status = evaluate_launch_progress(false, "Waiting for a cloud server", "", "");
+        CHECK_EQ(cloud_queue_status.step_count, 5);
+        CHECK_EQ(cloud_queue_status.step_index, 2);
+        CHECK(cloud_queue_status.progress > 0.27f && cloud_queue_status.progress < 0.29f);
+        CHECK(cloud_queue_status.is_queued);
+        auto cloud_queue_compound = evaluate_launch_progress(
+            false, "Waiting for a cloud server \xC2\xB7 Estimated wait: ~2 min", "",
+            "Estimated wait: ~2 min");
+        CHECK_EQ(cloud_queue_compound.step_count, 5);
+        CHECK_EQ(cloud_queue_compound.step_index, 2);
+        CHECK(cloud_queue_compound.progress > 0.27f && cloud_queue_compound.progress < 0.29f);
+        CHECK(cloud_queue_compound.is_queued);
+
+        auto cloud3 = evaluate_launch_progress(false, "Starting cloud session", "Provisioning your cloud session", "");
+        CHECK_EQ(cloud3.step_index, 3);
+        CHECK(cloud3.progress > 0.47f && cloud3.progress < 0.49f);
+
+        auto cloud4 = evaluate_launch_progress(false, "Connecting stream", "Connecting to session", "");
+        CHECK_EQ(cloud4.step_index, 4);
+        CHECK(cloud4.progress > 0.71f && cloud4.progress < 0.73f);
+
+        auto cloud5 = evaluate_launch_progress(false, "Connecting stream", "Session ready", "");
+        CHECK_EQ(cloud5.step_index, 5);
+        CHECK(cloud5.progress > 0.89f && cloud5.progress < 0.91f);
+
+        auto cancel_cloud =
+            evaluate_launch_progress(false, "Cancelling\xE2\x80\xA6", "", "");
+        CHECK(cancel_cloud.is_cancelling);
+        CHECK(cancel_cloud.progress > 0.0f);
+
+        auto remote1 = evaluate_launch_progress(true, "Waking console", "", "");
+        CHECK_EQ(remote1.step_count, 4);
+        CHECK_EQ(remote1.step_index, 1);
+        CHECK(remote1.progress > 0.19f && remote1.progress < 0.21f);
+
+        auto remote2 = evaluate_launch_progress(true, "Connecting stream", "Connecting to your Xbox", "");
+        CHECK_EQ(remote2.step_index, 2);
+        CHECK(remote2.progress > 0.44f && remote2.progress < 0.46f);
+
+        auto remote3 = evaluate_launch_progress(true, "Connecting to session", "", "");
+        CHECK_EQ(remote3.step_index, 3);
+        CHECK(remote3.progress > 0.71f && remote3.progress < 0.73f);
+
+        auto remote4 = evaluate_launch_progress(true, "Connecting stream", "Session ready", "");
+        CHECK_EQ(remote4.step_index, 4);
+        CHECK(remote4.progress > 0.91f && remote4.progress < 0.93f);
+
+        auto cancel_remote = evaluate_launch_progress(true, "Cancelling\xE2\x80\xA6", "", "");
+        CHECK(cancel_remote.is_cancelling);
+        CHECK(cancel_remote.progress > 0.0f);
     }
 
     // Regression: pad-lost overlay never leaves drew_transparent_ false (no 0ms polling spin),

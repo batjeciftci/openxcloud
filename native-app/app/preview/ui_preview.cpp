@@ -891,8 +891,50 @@ int main(int argc, char *argv[]) {
             screens::BusyContext ctx;
             ctx.hero_art = all_tiles[0].hero_art;
             ctx.display_name = "Sea of Thieves";
-            ctx.queue_detail = "Estimated wait: ~2 minutes";
+            ctx.progress = 0.48f;
+            ctx.step_index = 3;
+            ctx.step_count = 5;
+            screens::busy(ui, "Starting cloud session", "Provisioning your cloud session", 0.45, {}, &ctx);
+        }});
+        shots.push_back({"connecting-queue", [&] {
+            screens::BusyContext ctx;
+            ctx.hero_art = all_tiles[0].hero_art;
+            ctx.display_name = "Sea of Thieves";
+            ctx.queue_detail = "Estimated wait: ~2 min";
+            ctx.progress = 0.27f;
+            ctx.step_index = 2;
+            ctx.step_count = 5;
             screens::busy(ui, "Waiting in queue\xE2\x80\xA6", "", 0.45, {}, &ctx);
+        }});
+        shots.push_back({"connecting-remote-play", [&] {
+            screens::BusyContext ctx;
+            ctx.is_remote_play = true;
+            ctx.console_type = "XboxSeriesX";
+            ctx.display_name = "Living Room";
+            ctx.progress = 0.45f;
+            ctx.step_index = 2;
+            ctx.step_count = 4;
+            screens::busy(ui, "Connecting to your Xbox", "", 0.75, {}, &ctx);
+        }});
+        shots.push_back({"connecting-hero-logs", [&] {
+            screens::BusyContext ctx;
+            ctx.hero_art = all_tiles[0].hero_art;
+            ctx.display_name = "Sea of Thieves";
+            ctx.queue_detail = "Estimated wait: ~2 min";
+            ctx.progress = 0.27f;
+            ctx.step_index = 2;
+            ctx.step_count = 5;
+            screens::busy(ui, "Waiting in queue\xE2\x80\xA6", "", 0.45, logs, &ctx);
+        }});
+        shots.push_back({"connecting-remote-play-logs", [&] {
+            screens::BusyContext ctx;
+            ctx.is_remote_play = true;
+            ctx.console_type = "XboxSeriesS";
+            ctx.display_name = "Bedroom";
+            ctx.progress = 0.72f;
+            ctx.step_index = 3;
+            ctx.step_count = 4;
+            screens::busy(ui, "Connecting to session", "", 0.75, logs, &ctx);
         }});
         shots.push_back({"stream-controller-lost", [&] {
             clear_transparent(ui);
@@ -929,6 +971,7 @@ int main(int argc, char *argv[]) {
             {"TITLE2", "Halo Infinite", 35, 110, 420, 1500, 32, 1735100000},
             {"TITLE3", "Avowed", 12, 40, 210, 1000, 30, 1734900000},
             {"TITLE4", "Starfield", 28, 50, 560, 1000, 56, 1734500000},
+            {"TITLE5", "Grounded", 10, 0, 0, 0, 0, 1734400000},
         };
         base_social.friends = {
             {"1", "CaptainNova", "CaptainNova", "", true, true, "Sea of Thieves", "Sailing in The Wilds"},
@@ -937,6 +980,7 @@ int main(int argc, char *argv[]) {
             {"4", "NightOwl", "NightOwl", "", false, false, "", "Last seen 2h ago"},
             {"5", "PixelForge", "PixelForge", "", false, false, "", "Offline"},
         };
+        application::apply_preview_identity(base_social.friends);
 
         shots.push_back({"home-guide-achievements", [&] {
             screens::Shell sh = base_shell;

@@ -1,6 +1,7 @@
 // screens_shell
 #include "adapters/ui/sdl/screens_internal.hpp"
 #include "adapters/ui/sdl/design_system.hpp"
+#include "adapters/ui/sdl/i18n.hpp"
 #include "core/application/shell_focus.hpp"
 #include <algorithm>
 #include <cmath>
@@ -259,13 +260,30 @@ void draw_achievements_list(Ui &ui, const SocialListView &social, int x, int y, 
         const std::string title = a.title_name.empty() ? std::string(T("Cloud game")) : a.title_name;
         fit_text_raw(ui, title, x + pad_x, cy + scaled(12), scaled(20), scaled(14),
                      std::max(scaled(60), cw - 2 * pad_x - pct_w - scaled(12)), kText, Weight::Bold);
-        char count_buf[64];
-        snprintf(count_buf, sizeof count_buf, "%d / %d", a.unlocked, a.total);
-        char score_buf[64];
-        snprintf(score_buf, sizeof score_buf, "%d / %d G", a.current_score, a.max_score);
-        ui.text_raw(count_buf, x + pad_x, cy + scaled(46), scaled(16), kTextSoft, Weight::Regular);
-        ui.text_raw(score_buf, x + cw - pad_x, cy + scaled(46), scaled(16), muted_color(ui), Weight::Regular,
-                    Align::Right);
+        std::string count_text;
+        if (a.total > 0) {
+            char count_buf[64];
+            snprintf(count_buf, sizeof count_buf, "%d / %d", a.unlocked, a.total);
+            count_text = count_buf;
+        } else {
+            count_text =
+                i18n::tr_replace(T("{n} unlocked"), "{n}", std::to_string(a.unlocked));
+        }
+        std::string score_text;
+        if (a.max_score > 0) {
+            char score_buf[64];
+            snprintf(score_buf, sizeof score_buf, "%d / %d G", a.current_score, a.max_score);
+            score_text = score_buf;
+        } else if (a.current_score > 0) {
+            char score_buf[32];
+            snprintf(score_buf, sizeof score_buf, "%d G", a.current_score);
+            score_text = score_buf;
+        }
+        ui.text_raw(count_text, x + pad_x, cy + scaled(46), scaled(16), kTextSoft, Weight::Regular);
+        if (!score_text.empty()) {
+            ui.text_raw(score_text, x + cw - pad_x, cy + scaled(46), scaled(16), muted_color(ui),
+                        Weight::Regular, Align::Right);
+        }
         const int tr_x = x + pad_x;
         const int tr_y = cy + card_h - scaled(18);
         const int tr_w = cw - 2 * pad_x;
