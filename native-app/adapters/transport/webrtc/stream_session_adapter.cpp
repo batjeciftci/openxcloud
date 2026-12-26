@@ -75,6 +75,7 @@ Result<Session> StreamSessionAdapter::start_session(bool console, const std::str
     if (console) session_.console_id = id;
     else session_.game_id = id;
     session_.state = SessionState::Streaming;
+    session_.queue.remaining_playtime_seconds = stream_ ? stream_->remaining_playtime_seconds() : 0;
     return session_;
 }
 
@@ -98,7 +99,14 @@ Result<Session> StreamSessionAdapter::start_console(const ConsoleId &console_id)
     }
 }
 
-Result<Session> StreamSessionAdapter::poll_state(const SessionId &) { return session_; }
+Result<Session> StreamSessionAdapter::poll_state(const SessionId &) {
+    if (stream_) session_.queue.remaining_playtime_seconds = stream_->remaining_playtime_seconds();
+    return session_;
+}
+
+int StreamSessionAdapter::remaining_playtime_seconds() const {
+    return stream_ ? stream_->remaining_playtime_seconds() : 0;
+}
 
 Result<void> StreamSessionAdapter::authorize_transfer(const SessionId &, const AuthToken &) {
     return Result<void>{};

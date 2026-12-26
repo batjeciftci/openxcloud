@@ -20,6 +20,7 @@
 #include "adapters/ui/sdl/wrap_cache.hpp"
 #include "core/application/boot_chime.hpp"
 #include "core/application/frame_policy.hpp"
+#include "core/application/time_format.hpp"
 
 static int g_fail = 0, g_checks = 0;
 
@@ -686,6 +687,70 @@ static void test_boot_intro_and_chime() {
     CHECK(std::sqrt(sparkle_sq / (1.00 * 48000.0)) > 200.0);
 }
 
+static void test_time_format_and_badge_hash() {
+    using namespace xs::application;
+    constexpr int64_t kNow = 1735170000;
+
+    CHECK(format_relative_played(0, kNow).kind == RelativePlayedKind::None);
+    CHECK(format_relative_played(-5, kNow).kind == RelativePlayedKind::None);
+    CHECK(format_relative_played(kNow + 10, kNow).kind == RelativePlayedKind::None);
+    CHECK(format_relative_played(kNow, 0).kind == RelativePlayedKind::None);
+
+    CHECK(format_relative_played(kNow - 30, kNow).kind == RelativePlayedKind::JustNow);
+    auto m = format_relative_played(kNow - 180, kNow);
+    CHECK(m.kind == RelativePlayedKind::MinutesAgo);
+    CHECK_EQ(m.value, 3);
+    auto h = format_relative_played(kNow - 7200, kNow);
+    CHECK(h.kind == RelativePlayedKind::HoursAgo);
+    CHECK_EQ(h.value, 2);
+    auto d = format_relative_played(kNow - 3 * kSecondsPerDay, kNow);
+    CHECK(d.kind == RelativePlayedKind::DaysAgo);
+    CHECK_EQ(d.value, 3);
+    auto w = format_relative_played(kNow - 15 * kSecondsPerDay, kNow);
+    CHECK(w.kind == RelativePlayedKind::WeeksAgo);
+    CHECK_EQ(w.value, 2);
+
+    CHECK(classify_recency_bucket(0, kNow) == RecencyBucket::None);
+    CHECK(classify_recency_bucket(kNow + 1, kNow) == RecencyBucket::None);
+    CHECK(classify_recency_bucket(kNow - 3600, kNow) == RecencyBucket::Today);
+    CHECK(classify_recency_bucket(kNow - 2 * kSecondsPerDay, kNow) == RecencyBucket::PastWeek);
+    CHECK(classify_recency_bucket(kNow - 14 * kSecondsPerDay, kNow) == RecencyBucket::PastMonth);
+    CHECK(classify_recency_bucket(kNow - 45 * kSecondsPerDay, kNow) == RecencyBucket::Older);
+
+    CHECK_EQ(format_playtime_minutes(0), std::string(""));
+    CHECK_EQ(format_playtime_minutes(-10), std::string(""));
+    CHECK_EQ(format_playtime_minutes(45), std::string("45m"));
+    CHECK_EQ(format_playtime_minutes(120), std::string("2h"));
+    CHECK_EQ(format_playtime_minutes(750), std::string("12h 30m"));
+
+    CHECK_EQ(format_remaining_seconds(0), std::string(""));
+    CHECK_EQ(format_remaining_seconds(-5), std::string(""));
+    CHECK_EQ(format_remaining_seconds(30), std::string("< 1m left"));
+    CHECK_EQ(format_remaining_seconds(2640), std::string("44m left"));
+    CHECK_EQ(format_remaining_seconds(3600), std::string("1h left"));
+    CHECK_EQ(format_remaining_seconds(4500), std::string("1h 15m left"));
+
+    // Mirrors screens::badge_hash_bits order: ea_play (32) and ubisoft_plus (64) must remain distinct.
+    struct MinimalBadges {
+        bool game_pass = false, free_to_play = false, owned = false, early_access = false,
+             cloud_playable = false, ea_play = false, ubisoft_plus = false;
+    };
+    auto bits = [](const MinimalBadges &b) -> uint32_t {
+        return (b.game_pass ? 1u : 0u) | (b.free_to_play ? 2u : 0u) | (b.owned ? 4u : 0u) |
+               (b.early_access ? 8u : 0u) | (b.cloud_playable ? 16u : 0u) | (b.ea_play ? 32u : 0u) |
+               (b.ubisoft_plus ? 64u : 0u);
+    };
+    MinimalBadges base{};
+    base.cloud_playable = true;
+    MinimalBadges ea = base;
+    ea.ea_play = true;
+    MinimalBadges ubi = base;
+    ubi.ubisoft_plus = true;
+    CHECK(bits(ea) != bits(base));
+    CHECK(bits(ubi) != bits(base));
+    CHECK(bits(ea) != bits(ubi));
+}
+
 int main() {
     test_bounded_lru();
     test_rounded_mask_cache_rules();
@@ -695,6 +760,7 @@ int main() {
     test_motion_engine();
     test_detail_and_launch_guards();
     test_boot_intro_and_chime();
+    test_time_format_and_badge_hash();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

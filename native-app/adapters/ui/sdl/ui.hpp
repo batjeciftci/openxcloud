@@ -59,6 +59,11 @@ public:
     void refresh_render_state();
     uint64_t render_state_key() const;
 
+    // Accessibility controls: high-contrast borders/muted text/focus rings and UI text scale.
+    void set_accessibility(bool high_contrast, int text_scale);
+    bool high_contrast() const { return high_contrast_; }
+    int text_scale() const { return text_scale_; }
+
     // Full-screen retained layer cache: renders the current screen region to an output-size
     // target texture when the renderer supports targets, then blits it with one draw call.
     // Callers fall back to direct drawing when caching is unsupported or too large.
@@ -216,6 +221,8 @@ private:
     int pointer_x_ = 0, pointer_y_ = 0;
     bool pointer_active_ = false;
     bool hover_enabled_ = true;
+    bool high_contrast_ = false;
+    int text_scale_ = 0;
 };
 
 }  // namespace xs::ui

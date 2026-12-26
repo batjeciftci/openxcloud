@@ -128,20 +128,27 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
     const int col_w = std::min(scaled(900), W * 54 / 100);
     int y = scaled(210);
 
-    // Entitlement & playability badge row.
+    // Entitlement & playability badge row (trademark-safe OLED typographic pills).
     {
         const int bh = scaled(30);
         int bx = col_x;
         const int bgap = scaled(10);
-        auto add_badge = [&](const char *label, Color bg_c, Color fg_c) {
-            bx += ds::pill_badge(ui, T(label), bx, y, bh, bg_c, fg_c, kTypeBadge, scaled(13)) + bgap;
-        };
-        if (tile.badges.game_pass) add_badge("Game Pass", kText, Color{17, 18, 19});
-        if (tile.badges.owned) add_badge("Owned", kSurfaceHigh, kText);
-        if (tile.badges.free_to_play) add_badge("Free to play", kSurfaceHigh, kText);
-        if (tile.badges.early_access) add_badge("Early access", kSurfaceHigh, kText);
-        if (tile.badges.cloud_playable) add_badge("Cloud", alpha(kAccent, 42), kAccent);
-        else add_badge("Unavailable", alpha(kDanger, 60), kDangerText);
+        if (tile.badges.game_pass)
+            bx += draw_styled_badge(ui, BadgeStyle::GamePass, "GAME PASS", bx, y, bh) + bgap;
+        if (tile.badges.ea_play)
+            bx += draw_styled_badge(ui, BadgeStyle::EaPlay, "EA PLAY", bx, y, bh) + bgap;
+        if (tile.badges.ubisoft_plus)
+            bx += draw_styled_badge(ui, BadgeStyle::UbisoftPlus, "UBISOFT+", bx, y, bh) + bgap;
+        if (tile.badges.owned)
+            bx += draw_styled_badge(ui, BadgeStyle::Neutral, T("Owned"), bx, y, bh) + bgap;
+        if (tile.badges.free_to_play)
+            bx += draw_styled_badge(ui, BadgeStyle::Neutral, T("Free to play"), bx, y, bh) + bgap;
+        if (tile.badges.early_access)
+            bx += draw_styled_badge(ui, BadgeStyle::Neutral, T("Early access"), bx, y, bh) + bgap;
+        if (tile.badges.cloud_playable)
+            bx += draw_styled_badge(ui, BadgeStyle::Cloud, T("Cloud"), bx, y, bh) + bgap;
+        else
+            bx += draw_styled_badge(ui, BadgeStyle::Unavailable, T("Unavailable"), bx, y, bh) + bgap;
         y += bh + scaled(22);
     }
 
@@ -151,7 +158,7 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
                                          Weight::Bold, Align::Left, 2);
     y = title_after + scaled(10);
 
-    // Publisher · Genre + Age rating pill + Supported languages pill.
+    // Publisher · Genre + Age rating + Languages + Relative last-played + Total playtime pills.
     {
         std::string pub_genre;
         if (!tile.publisher.empty()) pub_genre = tile.publisher;
@@ -161,6 +168,8 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         }
         const int meta_h = scaled(32);
         int mx = col_x;
+        const std::string rel_played = format_relative_played_ui(tile.last_played_epoch, d.now_epoch);
+        const std::string total_played = format_total_playtime_ui(d.total_playtime_minutes);
         if (!pub_genre.empty()) {
             const int max_meta_w =
                 std::max(scaled(220), col_w - (tile.age_rating.empty() ? 0 : scaled(140)) -
@@ -179,13 +188,25 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
             char lang_buf[64];
             snprintf(lang_buf, sizeof lang_buf, "%d %s", tile.supported_language_count,
                      T(tile.supported_language_count == 1 ? "language" : "languages"));
-            ds::pill_badge(ui, lang_buf, mx, y, meta_h, kSurfaceRaised, kTextSoft, kTypeBadge,
-                           scaled(12), Weight::Regular);
+            mx += ds::pill_badge(ui, lang_buf, mx, y, meta_h, kSurfaceRaised, kTextSoft, kTypeBadge,
+                                 scaled(12), Weight::Regular) +
+                  scaled(10);
         }
         if (!pub_genre.empty() || !tile.age_rating.empty() || tile.supported_language_count > 0)
-            y += meta_h + scaled(28);
-        else
+            y += meta_h + scaled(12);
+        if (!rel_played.empty() || !total_played.empty()) {
+            int px = col_x;
+            if (!rel_played.empty())
+                px += ds::pill_badge(ui, rel_played, px, y, scaled(28), kOverlayBar, kTextSoft,
+                                     kTypeBadge, scaled(11), Weight::Regular) +
+                      scaled(10);
+            if (!total_played.empty())
+                ds::pill_badge(ui, total_played, px, y, scaled(28), alpha(kAccent, 28), kAccent,
+                               kTypeBadge, scaled(11), Weight::Bold);
+            y += scaled(28) + scaled(18);
+        } else {
             y += scaled(14);
+        }
     }
 
     // Primary action row: Signal Lime Play button + secondary Back button.

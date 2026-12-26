@@ -126,6 +126,12 @@ struct Settings : SettingsState {
             {"Controller layout", kLayouts[layout],
              "Remap A/B or X/Y for streaming; PS4/PS5 controllers show PlayStation prompts automatically.", false, ui::Icon::Layout, screens::kGroupInput, layout, 4},
             {"Controller deadzone", kDeadzones[deadzone], "Off sends the official client's raw axes; higher values ignore small stick movement near the center.", false, ui::Icon::Target, screens::kGroupInput, deadzone, 4}};
+        out.push_back({"High contrast", high_contrast ? "On" : "Off",
+                       "Increases border, muted text and focus ring contrast.",
+                       false, ui::Icon::Display, screens::kGroupAccount, -1, 0, true});
+        out.push_back({"Text size", kTextScales[std::clamp(text_scale, 0, kTextScaleCount - 1)],
+                       "Increases UI text size for easier reading from the couch.",
+                       false, ui::Icon::Display, screens::kGroupAccount, std::clamp(text_scale, 0, kTextScaleCount - 1), kTextScaleCount});
         out.push_back({"Check for updates", current_version.empty() ? std::string("dev") : current_version,
                        "Checks the latest Homebrew release. OpenXCloud only notifies you and never downloads or installs updates.",
                        true, ui::Icon::Info, screens::kGroupAccount, -1, 0});

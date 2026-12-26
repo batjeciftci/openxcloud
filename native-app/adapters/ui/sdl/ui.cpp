@@ -201,6 +201,11 @@ void Ui::refresh_render_state() {
     }
 }
 
+void Ui::set_accessibility(bool high_contrast, int text_scale) {
+    high_contrast_ = high_contrast;
+    text_scale_ = std::clamp(text_scale, 0, 1);
+}
+
 uint64_t Ui::render_state_key() const {
     uint64_t h = 1469598103934665603ull;
     auto mix = [&](uint64_t v) {
@@ -213,6 +218,8 @@ uint64_t Ui::render_state_key() const {
     mix(static_cast<uint64_t>(out_h_));
     mix(static_cast<uint64_t>(std::lround(scale_ * 10000.0f)));
     mix(static_cast<uint64_t>(std::lround(scale_y_ * 10000.0f)));
+    mix(high_contrast_ ? 1u : 0u);
+    mix(static_cast<uint64_t>(text_scale_));
     return h;
 }
 
@@ -287,6 +294,7 @@ int Ui::text_px(int logical_size) const {
     float d = 1.0f;
     if (out_h_ >= 1440) d = 1.06f;
     else if (out_h_ > 0 && out_h_ < 800) d = 1.03f;
+    if (text_scale_ == 1) d *= 1.12f;
     int ps = std::max(1, static_cast<int>(std::lround(logical_size * d * k())));
     if (out_h_ > 0 && out_h_ < 1080 && logical_size >= 16 && ps < 14) ps = 14;
     if (out_h_ > 0 && out_h_ < 1080 && logical_size >= 11 && ps < 11) ps = 11;

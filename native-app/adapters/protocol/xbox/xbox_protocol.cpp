@@ -690,6 +690,29 @@ std::string queue_detail(const json &state) {
     return out;
 }
 
+int parse_remaining_playtime_seconds(const json &state) {
+    if (!state.is_object()) return 0;
+    const json *sources[] = {&state, child_object(state, "waitingTimes"), child_object(state, "errorDetails")};
+    for (const json *src : sources) {
+        if (!src || !src->is_object()) continue;
+        auto it = src->find("remainingPlaytimeInSeconds");
+        if (it == src->end()) continue;
+        double v = 0.0;
+        if (it->is_number()) v = it->get<double>();
+        else if (it->is_string()) {
+            try {
+                v = std::stod(it->get<std::string>());
+            } catch (...) {
+                continue;
+            }
+        } else {
+            continue;
+        }
+        if (std::isfinite(v) && v > 0.0) return static_cast<int>(v);
+    }
+    return 0;
+}
+
 std::string describe_session_failure(const json &state, const std::string &raw) {
     std::string code, message;
     if (state.is_object()) {

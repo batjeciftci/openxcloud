@@ -10,6 +10,26 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Added
 
+- Unified Home and in-stream Guide with `Home`/`Session`, `Achievements`, and `Friends` tabs
+  powered lazily by Xbox Live social data (`SocialPort` / `XboxSocialClient`), using a 60s
+  in-memory TTL cache per tab, zero gameplay polling, and calm unavailable/empty states.
+- Reordered in-stream Guide `Session` tab with OLED running-game card, live remaining cloud
+  playtime countdown badge, cached achievement progress mini-bar, and prominent `End session`
+  action near the top.
+- Playtime displays via pure C++17 `core/application/time_format.hpp`: relative last-played
+  labels on Home Jump back in and Game Detail, lazy per-title total playtime on Game Detail,
+  and remaining cloud playtime countdown inside the in-stream Guide.
+- Update Available dialog now renders a scannable zero-texture QR code with short release URL
+  (kept visible on browser launch failure), opens LG Homebrew Channel first with automatic
+  browser fallback on webOS, and shows a `.wgt` PC-install hint on Samsung Tizen.
+- Trademark-safe OLED subscription badges (`GAME PASS`, `EA PLAY`, `UBISOFT+`) with 3px accent
+  bars across Home, Library, Guide, and Game Detail (zero extra GPU textures).
+- Library chronological recency pills (`Today`, `Past week`, `Past month`, `Older`) under the
+  `Recently played` filter, clearer `Owned (BYOG)` filter chip, empty-query search discovery
+  strip (`Popular & recently played`), and a 3-step Remote Play onboarding card with `Refresh`.
+- Accessibility settings (`High contrast` and `Text size`: `Normal` / `Large`) persisted in
+  `settings.json` with stronger borders, muted text contrast, bright `#FFFFFF` focus rings,
+  and full 9-language UI translations (`nl`, `tr`, `fr`, `de`, `es`, `it`, `pt`, `pl`, `ru`).
 - Samsung Tizen 5.5+ WebAssembly (`.wgt`) support on the shared C++17 core, UI and WebRTC
   stack: EMSS hardware media sink, Tizen remote and Gamepad API input, Tizen 6.5+ Game Mode
   metadata, IDBFS `/conf` storage, unified containerized build/E2E/install helpers

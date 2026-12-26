@@ -13,6 +13,7 @@
 #include "core/domain/catalog.hpp"
 #include "core/domain/console.hpp"
 #include "core/domain/game.hpp"
+#include "core/domain/social.hpp"
 
 namespace xs::screens {
 
@@ -52,7 +53,15 @@ struct Badges {
     bool owned = false;
     bool early_access = false;
     bool cloud_playable = false;
+    bool ea_play = false;
+    bool ubisoft_plus = false;
 };
+
+inline uint32_t badge_hash_bits(const Badges &b) {
+    return (b.game_pass ? 1u : 0u) | (b.free_to_play ? 2u : 0u) | (b.owned ? 4u : 0u) |
+           (b.early_access ? 8u : 0u) | (b.cloud_playable ? 16u : 0u) | (b.ea_play ? 32u : 0u) |
+           (b.ubisoft_plus ? 64u : 0u);
+}
 
 struct TitleTile {
     GameId game_id;
@@ -78,6 +87,8 @@ struct GameDetailState {
     std::string pad_name;
     bool hint_pad = false;
     bool suppress_hints = false;
+    int total_playtime_minutes = 0;
+    int64_t now_epoch = 0;
 };
 void game_detail(ui::Ui &ui, const GameDetailState &d, ui::MotionState *motion = nullptr, double t = 0.0);
 
@@ -104,8 +115,28 @@ constexpr int kBrowserError = 6;
 // Shared dialog button policy used by screen drawing, app focus handling and diagnostics.
 bool two_buttons(int kind);
 // English source string for the primary button (pass through xs::i18n::tr).
-const char *primary_action_label(int kind);
+const char *primary_action_label(int kind, bool supports_store_update = false);
 }  // namespace update_dialog
+
+namespace guide_tab {
+constexpr int kPrimary = 0;       // Home (shell Guide) or Session (in-stream Guide)
+constexpr int kAchievements = 1;
+constexpr int kFriends = 2;
+constexpr int kCount = 3;
+}  // namespace guide_tab
+
+struct SocialListView {
+    std::vector<AchievementSummary> achievements;
+    std::vector<FriendPresence> friends;
+    bool achievements_loading = false;
+    bool achievements_loaded = false;
+    bool achievements_unavailable = false;
+    bool friends_loading = false;
+    bool friends_loaded = false;
+    bool friends_unavailable = false;
+    int scroll = 0;
+    bool tab_bar_focused = false;
+};
 
 namespace shell_focus {
 constexpr int kGuide = 0;
@@ -153,6 +184,8 @@ struct Shell {
     bool session_active = false;
     Overlay overlay = Overlay::None;
     int overlay_focus = guide_focus::kHome;
+    int guide_tab = guide_tab::kPrimary;
+    SocialListView social;
     TitleTile last_played;
     bool has_last_played = false;
     int cloud_count = 0;
@@ -171,6 +204,7 @@ struct Home {
     int lower_focus = 0;                 // console or featured index
     SDL_Texture *prev_hero_art = nullptr;  // borrowed previous hero texture during crossfade
     float hero_blend = 1.0f;               // 0..1 crossfade progress from prev_hero_art -> current
+    int64_t now_epoch = 0;
 };
 void home(ui::Ui &ui, const Home &h, const Shell &sh, bool pip = false,
           ui::MotionState *motion = nullptr, double t = 0.0);
@@ -189,6 +223,7 @@ struct LibraryState {
     int focus = 1;                             // -4 search, -3 filters, >=1 card (1-based)
     int saved_focus = 1;
     int scroll_row = 0;                        // first visible grid row
+    int64_t now_epoch = 0;
 };
 void library(ui::Ui &ui, const LibraryState &l, const Shell &sh, bool pip = false,
              ui::MotionState *motion = nullptr, double t = 0.0);
@@ -225,6 +260,8 @@ struct SettingsState {
     int update_dialog = update_dialog::kNone;  // status dialog over the Settings window
     int update_dialog_focus = 0;               // 0 primary, 1 secondary
     std::string update_latest_version;
+    std::string update_dialog_url;
+    bool supports_store_update = false;
     int toast_height = 0;  // stacked toast height reserved above the footer hints
 };
 
@@ -278,7 +315,9 @@ void controller_preflight_modal(ui::Ui &ui, int focus, bool hint_pad = false);
 // confirm_dialog: 0 = none, 1 = end session, 2 = quit app, 3 = restart Xbox (Remote Play only).
 void stream_menu(ui::Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_on,
                  bool local_coop_pending, const std::string &title = "", bool cloud = true,
-                 int confirm_dialog = 0, int confirm_focus = 1);
+                 int confirm_dialog = 0, int confirm_focus = 1, int remaining_playtime_seconds = 0,
+                 int active_tab = guide_tab::kPrimary, const SocialListView *social = nullptr,
+                 const AchievementSummary *game_achievement = nullptr);
 // Transparent on-stream log overlay (caller clears to transparent first).
 void log_overlay(ui::Ui &ui, const std::vector<std::string> &lines);
 void stream_hint(ui::Ui &ui, const std::string &text);
@@ -342,6 +381,9 @@ constexpr int kDetailBack = 401;          // game detail Back button
 constexpr int kPreflightConnect = 410;    // controller pre-flight Connect controller button
 constexpr int kPreflightContinue = 411;   // controller pre-flight Continue anyway button
 constexpr int kStreamPadLostContinue = 420;  // mid-stream reconnect overlay Continue button
+constexpr int kGuideTabBase = 430;           // + Home Guide tab (430..432)
+constexpr int kStreamTabBase = 435;          // + In-Stream Guide tab (435..437)
+constexpr int kConsolesRefresh = 440;        // Consoles empty onboarding Refresh button
 
 static_assert(kProfileDismiss < kProfileRowBase ||
                   kProfileDismiss >= kProfileRowBase + profile_focus::kCount,

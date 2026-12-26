@@ -202,7 +202,7 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
             const int help_h = wrap_height(ui, help_lines, kTypeSmall, help_gap, Weight::Regular) + 2 * help_pad;
             const int hy = y + h - scaled(24) - help_h;
             ui.rounded(list_x, hy, list_w, help_h, kRadiusMd, alpha(kSidebar, 190));
-            draw_text_lines(ui, help_lines, list_x + help_pad, hy + help_pad, kTypeSmall, help_gap, kTextMuted,
+            draw_text_lines(ui, help_lines, list_x + help_pad, hy + help_pad, kTypeSmall, help_gap, muted_color(ui),
                             Weight::Regular);
         }
     }
@@ -213,9 +213,9 @@ bool two_buttons(int kind) {
     return kind == kAvailable || kind == kNetworkError || kind == kServerError;
 }
 
-const char *primary_action_label(int kind) {
+const char *primary_action_label(int kind, bool supports_store_update) {
     switch (kind) {
-        case kAvailable: return "Open release page";
+        case kAvailable: return supports_store_update ? "Open Homebrew Channel" : "Open releases";
         case kNetworkError:
         case kServerError: return "Try again";
         default: return "Close";
@@ -227,7 +227,7 @@ ModalDialogSpec update_dialog_spec(const SettingsState &v) {
     ModalDialogSpec spec;
     const std::string version =
         v.update_latest_version.empty() ? std::string(app_version()) : v.update_latest_version;
-    spec.primary = T(update_dialog::primary_action_label(v.update_dialog));
+    spec.primary = T(update_dialog::primary_action_label(v.update_dialog, v.supports_store_update));
     if (update_dialog::two_buttons(v.update_dialog)) spec.secondary = T("Close");
     switch (v.update_dialog) {
         case update_dialog::kChecking:
@@ -245,11 +245,13 @@ ModalDialogSpec update_dialog_spec(const SettingsState &v) {
             break;
         case update_dialog::kAvailable:
             spec.title = T("Update available");
-            spec.body = i18n::tr_format(
-                "Version {version} is available. Open the release page to update through Homebrew Channel.",
-                version);
+            spec.body = i18n::tr_format("Update {version} available", version);
             spec.icon = Icon::Info;
             spec.icon_color = kAccent;
+            spec.qr_url = v.update_dialog_url;
+            spec.qr_note = T(v.supports_store_update
+                                 ? "Scan the QR code or open Homebrew Channel to update."
+                                 : "Scan the QR code or install the new .wgt from your PC.");
             break;
         case update_dialog::kNetworkError:
             spec.title = T("Couldn’t check for updates");
@@ -268,6 +270,10 @@ ModalDialogSpec update_dialog_spec(const SettingsState &v) {
             spec.body = T("Update through Homebrew Channel on your TV instead.");
             spec.icon = Icon::Warning;
             spec.icon_color = kWarning;
+            spec.qr_url = v.update_dialog_url;
+            spec.qr_note = T(v.supports_store_update
+                                 ? "Scan the QR code or open Homebrew Channel to update."
+                                 : "Scan the QR code or install the new .wgt from your PC.");
             break;
         default:
             break;

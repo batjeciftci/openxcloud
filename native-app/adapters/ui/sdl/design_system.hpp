@@ -79,10 +79,12 @@ inline FocusBox focus_frame(Ui &ui, int x, int y, int w, int h, int radius, floa
         // Breathing gap guarantees inner mask_corners() stays strictly inside the gap rounded rect.
         const int min_gap = has_art_mask ? static_cast<int>(std::ceil(static_cast<float>(cr) * 0.42f)) : 0;
         const int gap = std::max(tok::scaled(3), min_gap);
-        const int ring = tok::scaled(3);
+        const bool hc = ui.high_contrast();
+        const int ring = hc ? std::max(3, tok::scaled(3)) : tok::scaled(3);
+        const Color ring_color = hc ? tok::kText : accent;
         const uint8_t ring_a = static_cast<uint8_t>(std::lround(255.0f * p));
         ui.rounded(cx - gap - ring, cy - gap - ring, cw + 2 * (gap + ring), ch + 2 * (gap + ring),
-                   cr + gap + ring, tok::alpha(accent, ring_a));
+                   cr + gap + ring, tok::alpha(ring_color, ring_a));
         ui.rounded(cx - gap, cy - gap, cw + 2 * gap, ch + 2 * gap, cr + gap, gap_bg);
     }
     return {cx, cy, cw, ch, cr};
@@ -94,14 +96,19 @@ inline void sheet_scrim(Ui &ui, float progress, int target_alpha) {
     if (a > 0) ui.fill(0, 0, ui.width(), ui.height(), tok::alpha(tok::kStage, a));
 }
 
-// Unified OLED elevated sheet with shadow and crisp 1px #2A3139 hairline border.
+// Unified OLED elevated sheet with shadow and crisp 1px #2A3139 hairline border (#4E5A68 in high contrast).
 inline void sheet_panel(Ui &ui, int x, int y, int w, int h, int radius, Color fill_color,
                         int shadow_strength = 170, Color border = tok::kHairline) {
     if (w <= 0 || h <= 0) return;
     if (shadow_strength > 0)
         ui.glow(x + w / 2, y + h / 2 + tok::scaled(8), w / 2 + tok::scaled(44), h / 2 + tok::scaled(44),
                 tok::alpha(tok::kShade, shadow_strength));
-    ui.rounded(x - 1, y - 1, w + 2, h + 2, radius + 1, border);
+    const Color resolved_border =
+        (ui.high_contrast() && border.r == tok::kHairline.r && border.g == tok::kHairline.g &&
+         border.b == tok::kHairline.b)
+            ? tok::kHairlineHighContrast
+            : border;
+    ui.rounded(x - 1, y - 1, w + 2, h + 2, radius + 1, resolved_border);
     ui.rounded(x, y, w, h, radius, fill_color);
 }
 

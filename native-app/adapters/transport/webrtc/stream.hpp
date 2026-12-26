@@ -118,6 +118,8 @@ public:
     EndReason end_reason() const { return end_reason_; }
     // Seconds left after the service's idle warning (WarningForBeingIdle), during the 10 s after it; else 0.
     int idle_kick_seconds() const;
+    // Remaining cloud session playtime reported by the service (0 when unknown/unlimited).
+    int remaining_playtime_seconds() const { return remaining_playtime_seconds_.load(std::memory_order_acquire); }
     std::string end_detail() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return end_detail_;
@@ -306,6 +308,7 @@ private:
     std::string video_codec_info_;
     std::string end_detail_;
     std::atomic<int64_t> idle_kick_at_ms_{0}, idle_warned_at_ms_{0};  // steady-clock ms; 0 = no warning
+    std::atomic<int> remaining_playtime_seconds_{0};
     std::atomic<EndReason> end_reason_{EndReason::None};
     std::thread background_, keepalive_thread_, input_thread_, video_media_thread_, audio_media_thread_;
     // Video and audio have separate bounded queues, workers and condition variables so audio

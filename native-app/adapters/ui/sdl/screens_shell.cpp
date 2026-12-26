@@ -3,6 +3,7 @@
 #include "adapters/ui/sdl/design_system.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 #include <string>
 
@@ -17,21 +18,36 @@ using namespace ui::tok;
 
 void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t) {
     const int W = ui.width(), H = ui.height();
-    const int w = kDialogW;
+    const bool has_qr = !spec.qr_url.empty();
+    const int w = has_qr ? std::max(kDialogW, scaled_even(700)) : kDialogW;
     const int max_text_w = w - 2 * kDialogPadX;
     const int title_gap = scaled(4);
     const auto title_lines = wrap_lines(ui, spec.title, kTypeModal, max_text_w, Weight::Bold);
     const auto body_lines = wrap_lines(ui, spec.body, kTypeBody, max_text_w, Weight::Regular);
     const int title_h = wrap_height(ui, title_lines, kTypeModal, title_gap, Weight::Bold);
     const int body_h = spec.body.empty() ? 0 : wrap_height(ui, body_lines, kTypeBody, title_gap, Weight::Regular);
-    const int icon_size = scaled(42);
-    const int top_pad = scaled(36);
-    const int section_gap = scaled(12);
-    const int before_buttons = scaled(20);
-    const int bottom_pad = scaled(28);
+    const int icon_size = has_qr ? scaled(34) : scaled(42);
+    const int top_pad = has_qr ? scaled(26) : scaled(36);
+    const int section_gap = has_qr ? scaled(10) : scaled(12);
+    const int qr_sz = has_qr ? scaled(216) : 0;
+    const int qr_url_gap = has_qr ? scaled(8) : 0;
+    std::string short_url = spec.qr_url;
+    for (const char *pfx : {"https://", "http://"})
+        if (short_url.rfind(pfx, 0) == 0) short_url.erase(0, std::strlen(pfx));
+    const int qr_url_h = has_qr ? ui.line_height(kTypeCaption, Weight::Regular) : 0;
+    const auto qr_note_lines =
+        (has_qr && !spec.qr_note.empty()) ? wrap_lines(ui, spec.qr_note, kTypeCaption, max_text_w, Weight::Regular)
+                                          : WrappedLines{};
+    const int qr_note_h = (qr_note_lines && !qr_note_lines->empty())
+                              ? wrap_height(ui, qr_note_lines, kTypeCaption, scaled(2), Weight::Regular)
+                              : 0;
+    const int qr_block_h =
+        has_qr ? (section_gap + qr_sz + qr_url_gap + qr_url_h + (qr_note_h > 0 ? scaled(6) + qr_note_h : 0)) : 0;
+    const int before_buttons = has_qr ? scaled(18) : scaled(20);
+    const int bottom_pad = has_qr ? scaled(24) : scaled(28);
     const int content_h = top_pad + icon_size + section_gap + title_h +
-                          (spec.body.empty() ? 0 : section_gap + body_h) + before_buttons + kDialogButtonH +
-                          bottom_pad;
+                          (spec.body.empty() ? 0 : section_gap + body_h) + qr_block_h + before_buttons +
+                          kDialogButtonH + bottom_pad;
     int h = content_h;
     if (h & 1) h++;
     const int x = (W - w) / 2, y = (H - h) / 2;
@@ -42,12 +58,31 @@ void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t)
     else ui.icon(spec.icon, W / 2, y + top_pad + icon_size / 2, icon_size, spec.icon_color);
     const int title_y = y + top_pad + icon_size + section_gap;
     draw_text_lines(ui, title_lines, W / 2, title_y, kTypeModal, title_gap, kText, Weight::Bold, Align::Center);
+    int cursor_y = title_y + title_h;
     if (!spec.body.empty()) {
-        const int body_y = title_y + title_h + section_gap;
-        draw_text_lines(ui, body_lines, W / 2, body_y, kTypeBody, title_gap, kTextMuted, Weight::Regular,
+        const int body_y = cursor_y + section_gap;
+        draw_text_lines(ui, body_lines, W / 2, body_y, kTypeBody, title_gap, muted_color(ui), Weight::Regular,
                         Align::Center);
+        cursor_y = body_y + body_h;
     }
-    const int bw = kDialogButtonW, bh = kDialogButtonH, by = y + h - bottom_pad - bh;
+    if (has_qr) {
+        const int qr_x = W / 2 - qr_sz / 2;
+        const int qr_y = cursor_y + section_gap;
+        if (!ui.qr(spec.qr_url, qr_x, qr_y, qr_sz)) {
+            ui.rounded(qr_x, qr_y, qr_sz, qr_sz, kRadiusTile, kBase);
+            ui.text(T("QR unavailable"), W / 2, vcenter(ui, qr_y, qr_sz, kTypeSmall, Weight::Regular),
+                    kTypeSmall, muted_color(ui), Weight::Regular, Align::Center);
+        }
+        const int url_y = qr_y + qr_sz + qr_url_gap;
+        fit_text_raw(ui, short_url, W / 2, url_y, kTypeCaption, scaled(12), max_text_w, muted_color(ui),
+                     Weight::Regular, Align::Center);
+        if (qr_note_h > 0) {
+            draw_text_lines(ui, qr_note_lines, W / 2, url_y + qr_url_h + scaled(6), kTypeCaption, scaled(2),
+                            kTextSoft, Weight::Regular, Align::Center);
+        }
+    }
+    const int bw = has_qr ? std::max(kDialogButtonW, scaled_even(288)) : kDialogButtonW;
+    const int bh = kDialogButtonH, by = y + h - bottom_pad - bh;
     const bool two = !spec.secondary.empty();
     const int bx1 = two ? W / 2 - kDialogButtonGap / 2 - bw : W / 2 - bw / 2;
     auto draw_button_label = [&](const std::string &label, int bx, Color color) {
@@ -121,6 +156,177 @@ void status_dot(Ui &ui, Color c, int cx, int cy, int r) {
     ui.rounded(cx - r, cy - r, r * 2, r * 2, r, c);
 }
 
+void draw_guide_tabs(Ui &ui, int x, int y, int w, int active_tab, bool bar_focused,
+                     const char *first_label, int hit_base) {
+    const int h = scaled(44);
+    const int inner = scaled(4);
+    const int gap = scaled(4);
+    const int tw = (w - 2 * inner - 2 * gap) / 3;
+    ui.rounded(x - 1, y - 1, w + 2, h + 2, kRadiusPill, border_color(ui));
+    ui.rounded(x, y, w, h, kRadiusPill, kOverlayBar);
+    const char *labels[3] = {first_label, "Achievements", "Friends"};
+    for (int i = 0; i < 3; i++) {
+        const int tx = x + inner + i * (tw + gap);
+        const int ty = y + inner;
+        const int th = h - 2 * inner;
+        const bool sel = active_tab == i;
+        const bool hov = ui.hover(hit_base + i, tx, ty, tw, th);
+        if (sel) {
+            ui.rounded(tx, ty, tw, th, kRadiusPill, bar_focused ? kAccent : kText);
+        } else if (hov) {
+            ui.rounded(tx, ty, tw, th, kRadiusPill, kPillHover);
+        }
+        const Color fg = sel ? Color{17, 18, 19} : (hov ? kText : kTextSoft);
+        fit_text(ui, T(labels[i]), tx + tw / 2, vcenter(ui, ty, th, scaled(16), sel ? Weight::Bold : Weight::Regular),
+                 scaled(16), scaled(12), tw - scaled(12), fg, sel ? Weight::Bold : Weight::Regular, Align::Center);
+    }
+}
+
+void draw_achievements_list(Ui &ui, const SocialListView &social, int x, int y, int w, int h) {
+    if (h <= 0 || w <= 0) return;
+    if (social.achievements_loading && social.achievements.empty()) {
+        ui.spinner(x + w / 2, y + h / 2 - scaled(20), scaled(22), 0.35, kAccent);
+        fit_text(ui, T("Loading achievements\xE2\x80\xA6"), x + w / 2, y + h / 2 + scaled(18), kTypeSmall,
+                 scaled(13), w - scaled(24), muted_color(ui), Weight::Regular, Align::Center);
+        return;
+    }
+    if (social.achievements_unavailable) {
+        ui.icon(Icon::Info, x + w / 2, y + h / 2 - scaled(24), scaled(34), muted_color(ui));
+        draw_wrapped(ui, T("Xbox Live social info unavailable"), x + w / 2, y + h / 2 + scaled(12),
+                     kTypeSmall, w - scaled(32), scaled(4), muted_color(ui), Weight::Regular, Align::Center, 2);
+        return;
+    }
+    if (social.achievements.empty()) {
+        ui.icon(Icon::Info, x + w / 2, y + h / 2 - scaled(24), scaled(34), muted_color(ui));
+        draw_wrapped(ui, T("No recent achievements yet"), x + w / 2, y + h / 2 + scaled(12), kTypeSmall,
+                     w - scaled(32), scaled(4), muted_color(ui), Weight::Regular, Align::Center, 2);
+        return;
+    }
+    const int card_h = scaled(98);
+    const int gap = scaled(10);
+    const int visible = std::max(1, (h + gap) / (card_h + gap));
+    const int n = static_cast<int>(social.achievements.size());
+    const int max_scroll = std::max(0, n - visible);
+    const int start = std::clamp(social.scroll, 0, max_scroll);
+    const int end = std::min(n, start + visible);
+    const int bar_room = n > visible ? scaled(10) : 0;
+    const int cw = w - bar_room;
+    int cy = y;
+    for (int i = start; i < end; i++) {
+        const auto &a = social.achievements[static_cast<size_t>(i)];
+        ui.rounded(x - 1, cy - 1, cw + 2, card_h + 2, kRadiusTile + 1, border_color(ui));
+        ui.rounded(x, cy, cw, card_h, kRadiusTile, kOverlayBar);
+        const int pad_x = scaled(16);
+        const int pct = std::clamp(a.progress_pct, 0, 100);
+        const std::string pct_str = std::to_string(pct) + "%";
+        const int pct_w = ui.measure_raw(pct_str, scaled(18), Weight::Bold);
+        ui.text_raw(pct_str, x + cw - pad_x, cy + scaled(14), scaled(18), kAccent, Weight::Bold, Align::Right);
+        const std::string title = a.title_name.empty() ? std::string(T("Cloud game")) : a.title_name;
+        fit_text_raw(ui, title, x + pad_x, cy + scaled(12), scaled(20), scaled(14),
+                     std::max(scaled(60), cw - 2 * pad_x - pct_w - scaled(12)), kText, Weight::Bold);
+        char count_buf[64];
+        snprintf(count_buf, sizeof count_buf, "%d / %d", a.unlocked, a.total);
+        char score_buf[64];
+        snprintf(score_buf, sizeof score_buf, "%d / %d G", a.current_score, a.max_score);
+        ui.text_raw(count_buf, x + pad_x, cy + scaled(46), scaled(16), kTextSoft, Weight::Regular);
+        ui.text_raw(score_buf, x + cw - pad_x, cy + scaled(46), scaled(16), muted_color(ui), Weight::Regular,
+                    Align::Right);
+        const int tr_x = x + pad_x;
+        const int tr_y = cy + card_h - scaled(18);
+        const int tr_w = cw - 2 * pad_x;
+        const int tr_h = scaled(6);
+        ui.rounded(tr_x, tr_y, tr_w, tr_h, tr_h / 2, Color{255, 255, 255, 24});
+        if (pct > 0)
+            ui.rounded(tr_x, tr_y, std::max(tr_h, tr_w * pct / 100), tr_h, tr_h / 2, kAccent);
+        cy += card_h + gap;
+    }
+    if (n > visible) {
+        const int sw = scaled(4);
+        const int sx = x + w - sw;
+        const int track_h = std::max(scaled(40), end > start ? (end - start) * (card_h + gap) - gap : h);
+        const int thumb_h = std::max(scaled(28), track_h * visible / n);
+        const int thumb_y = y + (track_h - thumb_h) * start / std::max(1, max_scroll);
+        ui.rounded(sx, y, sw, track_h, sw / 2, alpha(kSurfaceHigh, 180));
+        ui.rounded(sx, thumb_y, sw, thumb_h, sw / 2, muted_color(ui));
+    }
+}
+
+void draw_friends_list(Ui &ui, const SocialListView &social, int x, int y, int w, int h) {
+    if (h <= 0 || w <= 0) return;
+    if (social.friends_loading && social.friends.empty()) {
+        ui.spinner(x + w / 2, y + h / 2 - scaled(20), scaled(22), 0.35, kAccent);
+        fit_text(ui, T("Loading friends\xE2\x80\xA6"), x + w / 2, y + h / 2 + scaled(18), kTypeSmall, scaled(13),
+                 w - scaled(24), muted_color(ui), Weight::Regular, Align::Center);
+        return;
+    }
+    if (social.friends_unavailable) {
+        ui.icon(Icon::Info, x + w / 2, y + h / 2 - scaled(24), scaled(34), muted_color(ui));
+        draw_wrapped(ui, T("Xbox Live social info unavailable"), x + w / 2, y + h / 2 + scaled(12),
+                     kTypeSmall, w - scaled(32), scaled(4), muted_color(ui), Weight::Regular, Align::Center, 2);
+        return;
+    }
+    if (social.friends.empty()) {
+        ui.icon(Icon::User, x + w / 2, y + h / 2 - scaled(24), scaled(34), muted_color(ui));
+        draw_wrapped(ui, T("No friends online right now"), x + w / 2, y + h / 2 + scaled(12), kTypeSmall,
+                     w - scaled(32), scaled(4), muted_color(ui), Weight::Regular, Align::Center, 2);
+        return;
+    }
+    const int row_h = scaled(74);
+    const int gap = scaled(8);
+    const int visible = std::max(1, (h + gap) / (row_h + gap));
+    const int n = static_cast<int>(social.friends.size());
+    const int max_scroll = std::max(0, n - visible);
+    const int start = std::clamp(social.scroll, 0, max_scroll);
+    const int end = std::min(n, start + visible);
+    const int bar_room = n > visible ? scaled(10) : 0;
+    const int cw = w - bar_room;
+    int ry = y;
+    for (int i = start; i < end; i++) {
+        const auto &fr = social.friends[static_cast<size_t>(i)];
+        ui.rounded(x - 1, ry - 1, cw + 2, row_h + 2, kRadiusMd + 1, border_color(ui));
+        ui.rounded(x, ry, cw, row_h, kRadiusMd, kOverlayBar);
+        const int av = scaled(42);
+        const int ax = x + scaled(14);
+        const int ay = ry + (row_h - av) / 2;
+        ui.rounded(ax, ay, av, av, av / 2, kSurfaceHigh);
+        const std::string &name = !fr.gamertag.empty() ? fr.gamertag : fr.display_name;
+        char ch = name.empty() ? 'P' : name[0];
+        if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
+        ui.text_raw(std::string(1, ch), ax + av / 2, vcenter(ui, ay, av, scaled(18), Weight::Bold), scaled(18),
+                    fr.online ? kText : muted_color(ui), Weight::Bold, Align::Center);
+        ui.rounded(ax + av - scaled(13), ay + av - scaled(13), scaled(13), scaled(13), scaled(7), kOverlayBar);
+        ui.rounded(ax + av - scaled(10), ay + av - scaled(10), scaled(8), scaled(8), scaled(4),
+                   fr.online ? kOnline : kTextDim);
+        const int tx = ax + av + scaled(12);
+        const int tw = std::max(scaled(60), cw - (tx - x) - scaled(14));
+        fit_text_raw(ui, name.empty() ? std::string("Player") : name, tx, ry + scaled(13), scaled(19),
+                     scaled(14), tw, fr.online ? kText : kTextSoft, Weight::Bold);
+        std::string sub;
+        Color sub_c = muted_color(ui);
+        if (fr.in_game && !fr.current_title.empty()) {
+            sub = fr.current_title;
+            sub_c = kAccent;
+        } else if (!fr.presence_text.empty()) {
+            sub = fr.presence_text;
+            sub_c = fr.online ? kTextSoft : muted_color(ui);
+        } else {
+            sub = T(fr.online ? "Online" : "Offline");
+            sub_c = fr.online ? kOnline : muted_color(ui);
+        }
+        fit_text_raw(ui, sub, tx, ry + scaled(42), scaled(15), scaled(12), tw, sub_c, Weight::Regular);
+        ry += row_h + gap;
+    }
+    if (n > visible) {
+        const int sw = scaled(4);
+        const int sx = x + w - sw;
+        const int track_h = std::max(scaled(40), end > start ? (end - start) * (row_h + gap) - gap : h);
+        const int thumb_h = std::max(scaled(28), track_h * visible / n);
+        const int thumb_y = y + (track_h - thumb_h) * start / std::max(1, max_scroll);
+        ui.rounded(sx, y, sw, track_h, sw / 2, alpha(kSurfaceHigh, 180));
+        ui.rounded(sx, thumb_y, sw, thumb_h, sw / 2, muted_color(ui));
+    }
+}
+
 void draw_guide_overlay(Ui &ui, const Shell &sh, float progress = 1.0f) {
     const float p = motion::clamp01(progress);
     ds::sheet_scrim(ui, p, 168);
@@ -138,7 +344,8 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, float progress = 1.0f) {
     // Profile header (Guide focus 0).
     const int prx = px + pad, pry = py + pad, prh = scaled(60);
     const int prw = pw - 2 * pad - cs - scaled(8);
-    const bool f_profile = sh.overlay_focus == guide_focus::kProfile;
+    const bool f_profile = sh.guide_tab == guide_tab::kPrimary && !sh.social.tab_bar_focused &&
+                           sh.overlay_focus == guide_focus::kProfile;
     const bool hov_profile = ui.hover(hit::kGuideProfile, prx, pry, prw, prh);
     if (f_profile || hov_profile) ui.rounded(prx, pry, prw, prh, kRadiusMd, f_profile ? kPill : kPillHover);
     const int av = scaled(46), ax = prx + scaled(12), ay = pry + scaled(7);
@@ -160,34 +367,50 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, float progress = 1.0f) {
                  Weight::Bold);
     ui.text(T("Online"), ptx, pry + scaled(36), scaled(16), kOnline, Weight::Regular);
 
+    // Unified 3-tab switcher (Home, Achievements, Friends).
+    const int tab_x = px + pad;
+    const int tab_y = py + scaled(86);
+    const int tab_w = pw - 2 * pad;
+    draw_guide_tabs(ui, tab_x, tab_y, tab_w, sh.guide_tab, sh.social.tab_bar_focused, "Home",
+                    hit::kGuideTabBase);
+
+    const int content_y = tab_y + scaled(60);
+    if (sh.guide_tab == guide_tab::kAchievements) {
+        draw_achievements_list(ui, sh.social, tab_x, content_y, tab_w, (py + ph - pad) - content_y);
+        return;
+    }
+    if (sh.guide_tab == guide_tab::kFriends) {
+        draw_friends_list(ui, sh.social, tab_x, content_y, tab_w, (py + ph - pad) - content_y);
+        return;
+    }
+
     // Last played card (Guide focus 1).
-    const int lx = px + pad, ly = py + scaled(88), lw = pw - 2 * pad, lh = scaled(206);
+    const int lx = px + pad, ly = content_y, lw = pw - 2 * pad, lh = scaled(194);
     const int lf = guide_focus::kLastPlayed;
-    const bool f_last = sh.has_last_played && sh.overlay_focus == lf;
+    const bool f_last = sh.has_last_played && !sh.social.tab_bar_focused && sh.overlay_focus == lf;
     const bool hov_last = sh.has_last_played && ui.hover(hit::kGuidePlay, lx, ly, lw, lh);
     const Color lcard = f_last ? kPill : (hov_last ? Color{40, 43, 49, 255} : kOverlayBar);
     ui.rounded(lx, ly, lw, lh, kRadiusTile, lcard);
-    const int ax2 = lx + scaled(16), ay2 = ly + scaled(15), aw = scaled(118), ah = scaled(176);
+    const int ax2 = lx + scaled(16), ay2 = ly + scaled(14), aw = scaled(112), ah = scaled(166);
     const int tx = ax2 + aw + scaled(16), tw = lx + lw - tx - scaled(16);
     if (sh.has_last_played) {
         art_rounded(ui, sh.last_played.art, ax2, ay2, aw, ah, kRadiusSm, lcard, Icon::Cloud);
-        ui.text(T("Last played"), tx, ly + scaled(18), scaled(14), kTextMuted, Weight::Regular);
+        ui.text(T("Last played"), tx, ly + scaled(16), scaled(14), muted_color(ui), Weight::Regular);
         if (sh.last_played.name.empty())
-            draw_wrapped(ui, T("Cloud game"), tx, ly + scaled(40), scaled(23), tw, scaled(3), kText, Weight::Bold,
+            draw_wrapped(ui, T("Cloud game"), tx, ly + scaled(38), scaled(22), tw, scaled(3), kText, Weight::Bold,
                          Align::Left, 2);
         else
-            draw_wrapped(ui, sh.last_played.name, tx, ly + scaled(40), scaled(23), tw, scaled(3), kText,
+            draw_wrapped(ui, sh.last_played.name, tx, ly + scaled(38), scaled(22), tw, scaled(3), kText,
                          Weight::Bold, Align::Left, 2);
-        const std::string bl = badge_label(sh.last_played.badges);
-        if (!bl.empty()) badge_chip(ui, bl, tx, ly + scaled(112), scaled(24));
-        play_chip(ui, tx, ly + lh - scaled(16) - scaled(38), scaled(38));
+        draw_tile_badge(ui, sh.last_played.badges, tx, ly + scaled(102), scaled(24));
+        play_chip(ui, tx, ly + lh - scaled(14) - scaled(38), scaled(38));
     } else {
         ui.rounded(ax2, ay2, aw, ah, kRadiusSm, alpha(kSidebar, 255));
-        ui.icon(Icon::Cloud, ax2 + aw / 2, ay2 + ah / 2, scaled(44), kTextMuted);
-        ui.text(T("Last played"), tx, ly + scaled(18), scaled(14), kTextMuted, Weight::Regular);
-        ui.text(T("No recent games"), tx, ly + scaled(44), scaled(22), kText, Weight::Bold);
-        draw_wrapped(ui, T("Play a cloud game and it will appear here."), tx, ly + scaled(82), scaled(17), tw,
-                     scaled(4), kTextMuted, Weight::Regular, Align::Left, 3);
+        ui.icon(Icon::Cloud, ax2 + aw / 2, ay2 + ah / 2, scaled(44), muted_color(ui));
+        ui.text(T("Last played"), tx, ly + scaled(16), scaled(14), muted_color(ui), Weight::Regular);
+        ui.text(T("No recent games"), tx, ly + scaled(42), scaled(22), kText, Weight::Bold);
+        draw_wrapped(ui, T("Play a cloud game and it will appear here."), tx, ly + scaled(78), scaled(17), tw,
+                     scaled(4), muted_color(ui), Weight::Regular, Align::Left, 3);
     }
 
     // Navigation rows.
@@ -204,10 +427,10 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, float progress = 1.0f) {
         {Icon::Clock, "Recently played", guide_focus::kRecent, hit::kGuideRowBase + 3},
         {Icon::Search, "Search", guide_focus::kSearch, hit::kGuideRowBase + 4},
     };
-    const int rx = px + pad, rw = pw - 2 * pad, rh = scaled(58), rgap = scaled(8);
-    int ry = py + scaled(420);
+    const int rx = px + pad, rw = pw - 2 * pad, rh = scaled(54), rgap = scaled(6);
+    int ry = ly + lh + scaled(18);
     for (const auto &row : navs) {
-        const bool f = sh.overlay_focus == row.focus;
+        const bool f = !sh.social.tab_bar_focused && sh.overlay_focus == row.focus;
         const bool hov = ui.hover(row.hit_id, rx, ry, rw, rh);
         if (f || hov) ui.rounded(rx, ry, rw, rh, kRadiusMd, f ? kPill : kPillHover);
         ui.icon(row.icon, rx + scaled(28), ry + rh / 2, scaled(23), f || hov ? kText : kTextSoft);
@@ -218,7 +441,7 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, float progress = 1.0f) {
     }
 
     // Bottom icon bar: Consoles, Controllers, Settings (real actions only).
-    const int bx = px + pad, bw = pw - 2 * pad, bh = scaled(64), by = py + ph - pad - bh;
+    const int bx = px + pad, bw = pw - 2 * pad, bh = scaled(62), by = py + ph - pad - bh;
     ui.rounded(bx, by, bw, bh, kRadiusTile, alpha(kOverlayBar, 235));
     struct BarItem {
         Icon icon;
@@ -234,7 +457,7 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, float progress = 1.0f) {
     for (int i = 0; i < 3; i++) {
         const int col_w = bw / 3;
         const int cxx = bx + col_w * i + (col_w - icon_box) / 2, cyy = by + (bh - icon_box) / 2;
-        const bool f = sh.overlay_focus == bars[i].focus;
+        const bool f = !sh.social.tab_bar_focused && sh.overlay_focus == bars[i].focus;
         const bool hov = ui.hover(bars[i].hit_id, bx + col_w * i, by, col_w, bh);
         if (f) ui.rounded(cxx, cyy, icon_box, icon_box, kRadiusMd, kText);
         else if (hov) ui.rounded(cxx, cyy, icon_box, icon_box, kRadiusMd, kPillHover);
@@ -361,8 +584,9 @@ void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progres
     const char *back = sh.hint_pad ? "B" : "BACK";
     if (sh.overlay == Overlay::Guide) {
         draw_guide_overlay(ui, sh, overlay_progress);
-        const Hint hints[] = {{ok, "Select"}, {back, "Close"}};
-        footer_hints(ui, hints, 2, false);
+        const char *tab_key = sh.hint_pad ? "LB / RB" : "CH+ / CH-";
+        const Hint hints[] = {{tab_key, "Tabs"}, {ok, "Select"}, {back, "Close"}};
+        footer_hints(ui, hints, 3, false);
     } else if (sh.overlay == Overlay::Profile) {
         draw_profile_overlay(ui, sh, true, overlay_progress);
         const Hint hints[] = {{ok, "Select"}, {back, "Close"}};

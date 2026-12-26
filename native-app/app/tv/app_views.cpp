@@ -96,7 +96,8 @@ screens::TitleTile App::make_tile(const Game &t) const {
     tile.last_played_epoch = t.last_played_epoch;
     tile.capabilities = t.capabilities;
     tile.badges = {t.entitlement.game_pass, t.entitlement.free_to_play, t.entitlement.owned,
-                   t.entitlement.early_access, t.cloud_playable};
+                   t.entitlement.early_access, t.cloud_playable, t.entitlement.ea_play,
+                   t.entitlement.ubisoft_plus};
     // Thumbnails are cheap per-card art; hero art is bound only by refresh_art_pointers_locked()
     // for active hero/featured contexts so Library tiles never retain hero textures.
     tile.art = art_texture(t.product_id, false);
@@ -319,6 +320,9 @@ void App::set_consoles(const std::vector<Console> &consoles) {
 
 void App::open_guide_overlay_locked() {
     shell_.overlay = screens::Overlay::Guide;
+    shell_.guide_tab = screens::guide_tab::kPrimary;
+    shell_.social.scroll = 0;
+    shell_.social.tab_bar_focused = false;
     shell_.overlay_focus = shell_.has_last_played ? screens::guide_focus::kLastPlayed
                                                  : screens::guide_focus::kHome;
     shell_.header_focused = false;

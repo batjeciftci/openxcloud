@@ -22,10 +22,12 @@ struct SettingsState {
     static constexpr const char *kCodecLabels[] = {"Auto", "Compatibility", "Higher quality"};
     static constexpr const char *kCodecCodes[] = {"auto", "compat", "high"};
     static constexpr const char *kUiAnimationCodes[] = {"auto", "smooth", "reduced"};
+    static constexpr const char *kTextScales[] = {"Normal", "Large"};
     static constexpr int kResolutionCount = 5;
     static constexpr int kBitrateCount = 9;
     static constexpr int kAudioCount = 5;
     static constexpr int kUiAnimationCount = 3;
+    static constexpr int kTextScaleCount = 2;
 
     int bitrate = 0;     // index into kBitrates
     int audio = 1;       // index into kAudio
@@ -40,6 +42,8 @@ struct SettingsState {
     int codec_profile = 0;  // 0 Auto, 1 Compatibility (baseline), 2 Higher quality (Main profile first)
     int ui_animations = 0;  // 0 Auto (Fluid on modern decoder), 1 Smooth, 2 Reduced
     int startup_sound = 1;  // 0 off, 1 on (procedural boot chime during BootIntro)
+    int high_contrast = 0;  // 0 off, 1 stronger borders, muted text and focus rings
+    int text_scale = 0;     // 0 normal, 1 large (~1.12x UI text scale)
     int prefer_ipv6 = 0;    // 0 off, 1 prefer IPv6 server candidates
     int local_coop = 0;     // 0 off: V2 aggregates all pads on slot 0; 1 on: legacy per-controller slots
     std::string region;     // preferred xCloud region name, empty = Auto

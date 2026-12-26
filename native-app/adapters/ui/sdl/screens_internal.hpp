@@ -28,6 +28,8 @@ struct ModalDialogSpec {
     Color icon_color = kAccent;
     bool primary_danger = false;
     bool spinner = false;
+    std::string qr_url;
+    std::string qr_note;
 };
 
 struct PowerInfo {
@@ -63,6 +65,19 @@ void brand_mark(Ui &ui, int x, int y, int size);
 void footer_hints(Ui &ui, const Hint *hints, int n, bool scrim = true);
 std::string badge_label(const Badges &b);
 int badge_chip(Ui &ui, const std::string &label, int x, int y, int h = scaled(24));
+enum class BadgeStyle { Neutral, GamePass, EaPlay, UbisoftPlus, Cloud, Unavailable };
+BadgeStyle primary_badge_style(const Badges &b);
+int draw_styled_badge(Ui &ui, BadgeStyle style, const std::string &label, int x, int y,
+                      int h = scaled(24), int font_size = kTypeBadge);
+int draw_tile_badge(Ui &ui, const Badges &b, int x, int y, int h = scaled(24));
+std::string format_relative_played_ui(int64_t played_epoch, int64_t now_epoch);
+std::string format_total_playtime_ui(int minutes);
+std::string format_remaining_ui(int seconds);
+const char *recency_bucket_label(int64_t played_epoch, int64_t now_epoch);
+void draw_guide_tabs(Ui &ui, int x, int y, int w, int active_tab, bool bar_focused,
+                     const char *first_label, int hit_base);
+void draw_achievements_list(Ui &ui, const SocialListView &social, int x, int y, int w, int h);
+void draw_friends_list(Ui &ui, const SocialListView &social, int x, int y, int w, int h);
 int fit_optional(Ui &ui, const std::string &primary, const char *fallback, int x, int y, int size, int min_size,
                  int max_w, Color c, Weight w, Align a = Align::Left);
 int play_chip(Ui &ui, int x, int y, int h = scaled(34));

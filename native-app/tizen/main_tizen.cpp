@@ -25,6 +25,7 @@
 #include "adapters/protocol/xbox/auth.hpp"
 #include "adapters/protocol/xbox/catalog.hpp"
 #include "adapters/protocol/xbox/http.hpp"
+#include "adapters/protocol/xbox/social_client.hpp"
 #include "adapters/storage/file/file_storage.hpp"
 #include "adapters/transport/webrtc/audio_decoder.hpp"
 #include "adapters/transport/webrtc/stream_session_adapter.hpp"
@@ -63,6 +64,7 @@ struct Runtime {
     std::unique_ptr<XboxAuthClient> auth_client;
     std::unique_ptr<CurlHttpClient> http_client;
     std::unique_ptr<XboxCatalogClient> catalog_client;
+    std::unique_ptr<XboxSocialClient> social_client;
     std::unique_ptr<application::CatalogUseCase> catalog_use_case;
     std::unique_ptr<application::SignInUseCase> sign_in_use_case;
     std::unique_ptr<AudioDecoder> decoder;
@@ -437,6 +439,9 @@ void initialize_runtime(Runtime *rt) {
     rt->auth_client = std::make_unique<XboxAuthClient>(*rt->auth);
     rt->http_client = std::make_unique<CurlHttpClient>();
     rt->catalog_client = std::make_unique<XboxCatalogClient>(*rt->http_client, *rt->auth_client);
+    rt->social_client = std::make_unique<XboxSocialClient>(
+        *rt->http_client, *rt->auth_client,
+        [auth = rt->auth_client.get()] { return auth->xbl_credential(); });
     rt->catalog_use_case = std::make_unique<application::CatalogUseCase>(*rt->catalog_client);
     rt->sign_in_use_case = std::make_unique<application::SignInUseCase>(*rt->auth_client);
     rt->decoder = std::make_unique<AudioDecoder>();
@@ -473,7 +478,7 @@ void initialize_runtime(Runtime *rt) {
             *rt->platform, *rt->gamepads, *rt->auth_client, *rt->auth_client, *rt->sign_in_use_case,
             *rt->catalog_use_case, *rt->session_use_case, *rt->stream_adapter, *rt->storage, rt->clock, *rt->window,
             *rt->http_client, *rt->artwork_client, *rt->sink, *rt->update_client, *rt->ui, nullptr, nullptr,
-            rt->platform->release(), std::string(XC_APP_VERSION));
+            rt->platform->release(), std::string(XC_APP_VERSION), rt->social_client.get());
     } catch (const std::exception &e) {
         LOGE("main", "App init failed: %s", e.what());
         destroy_runtime(rt);

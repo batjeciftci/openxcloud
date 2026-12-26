@@ -30,6 +30,7 @@ public:
     void set_options(StreamOptions options) { options_ = std::move(options); }
     void set_stream_observer(StreamObserver observer) { observer_ = std::move(observer); }
     Stream *stream() { return stream_.get(); }
+    int remaining_playtime_seconds() const;
     // Cancels and joins the tracked session-DELETE worker before process/static teardown.
     void shutdown_teardown();
 

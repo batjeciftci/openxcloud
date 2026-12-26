@@ -30,17 +30,43 @@ void App::draw(App::Screen screen, double t) {
         const bool logs = settings_.logs != 0;
         const bool coop = settings_.local_coop != 0;
         const bool coop_pending = stream_live_.load(std::memory_order_acquire) && (coop != stream_local_coop_);
+        int menu_tab = 0;
+        int remaining_s = 0;
+        screens::SocialListView social_copy;
+        AchievementSummary running_ach;
+        bool has_running_ach = false;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            menu_tab = stream_menu_tab_;
+            remaining_s = stream_remaining_playtime_s_;
+            social_copy = stream_social_view_;
+            if (const AchievementSummary *a = find_running_game_achievement_locked()) {
+                running_ach = *a;
+                has_running_ach = true;
+            }
+        }
         const bool changed = !drew_stream_menu_ || drawn_menu_focus_ != menu_focus_ ||
                              drawn_menu_hud_ != hud || drawn_menu_logs_ != logs || drawn_menu_coop_ != coop ||
                              drawn_menu_coop_pending_ != coop_pending ||
                              drawn_menu_title_ != stream_desc_ || drawn_menu_cloud_ != stream_kind_cloud_ ||
                              drawn_menu_confirm_ != stream_confirm_ ||
                              drawn_menu_confirm_focus_ != stream_dialog_focus_ ||
+                             drawn_menu_tab_ != menu_tab ||
+                             drawn_menu_social_scroll_ != social_copy.scroll ||
+                             drawn_menu_remaining_s_ != remaining_s ||
+                             drawn_menu_ach_count_ != social_copy.achievements.size() ||
+                             drawn_menu_friends_count_ != social_copy.friends.size() ||
+                             drawn_menu_ach_loading_ != social_copy.achievements_loading ||
+                             drawn_menu_ach_unavail_ != social_copy.achievements_unavailable ||
+                             drawn_menu_friends_loading_ != social_copy.friends_loading ||
+                             drawn_menu_friends_unavail_ != social_copy.friends_unavailable ||
+                             drawn_menu_tab_bar_focused_ != social_copy.tab_bar_focused ||
                              drawn_menu_pointer_revision_ != pointer_revision_ || pending_ui_screenshot_;
         if (changed) {
             ui_.begin_frame();
             screens::stream_menu(ui_, menu_focus_, hud, logs, coop, coop_pending, stream_desc_, stream_kind_cloud_,
-                                 stream_confirm_, stream_dialog_focus_);
+                                 stream_confirm_, stream_dialog_focus_, remaining_s, menu_tab, &social_copy,
+                                 has_running_ach ? &running_ach : nullptr);
             screens::preview_watermark(ui_);
             capture_pending_ui_screenshot(screen);
             SDL_RenderPresent(ui_.renderer());
@@ -54,6 +80,16 @@ void App::draw(App::Screen screen, double t) {
             drawn_menu_cloud_ = stream_kind_cloud_;
             drawn_menu_confirm_ = stream_confirm_;
             drawn_menu_confirm_focus_ = stream_dialog_focus_;
+            drawn_menu_tab_ = menu_tab;
+            drawn_menu_social_scroll_ = social_copy.scroll;
+            drawn_menu_remaining_s_ = remaining_s;
+            drawn_menu_ach_count_ = social_copy.achievements.size();
+            drawn_menu_friends_count_ = social_copy.friends.size();
+            drawn_menu_ach_loading_ = social_copy.achievements_loading;
+            drawn_menu_ach_unavail_ = social_copy.achievements_unavailable;
+            drawn_menu_friends_loading_ = social_copy.friends_loading;
+            drawn_menu_friends_unavail_ = social_copy.friends_unavailable;
+            drawn_menu_tab_bar_focused_ = social_copy.tab_bar_focused;
             drawn_menu_pointer_revision_ = pointer_revision_;
             drew_transparent_ = false;
             drew_stream_hint_ = false;
@@ -346,12 +382,14 @@ void App::draw(App::Screen screen, double t) {
             break;
         }
         case Screen::Home: {
+            home_.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
             // Draw directly from home_ under the lock: copying thousands of titles each frame is costly.
             screens::home(ui_, home_, shell_, pip_active, &motion_, t);
             motion_.had_active = motion_.active(t);
             break;
         }
         case Screen::Library: {
+            library_.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
             screens::library(ui_, library_, shell_, pip_active, &motion_, t);
             motion_.had_active = motion_.active(t);
             break;
@@ -362,6 +400,7 @@ void App::draw(App::Screen screen, double t) {
             break;
         }
         case Screen::GameDetail: {
+            detail_.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
             detail_.pad_present = shell_.pad_present;
             detail_.pad_name = shell_.pad_name;
             detail_.hint_pad = shell_.hint_pad;
@@ -382,6 +421,8 @@ void App::draw(App::Screen screen, double t) {
             sv.update_dialog = update_dialog_;
             sv.update_dialog_focus = update_dialog_focus_;
             sv.update_latest_version = update_latest_version_;
+            sv.update_dialog_url = update_dialog_url_;
+            sv.supports_store_update = platform_.capabilities().supports_store_update;
             sv.toast_height = toast_height;
             screens::settings(ui_, settings_rows_, sv, &home_, &shell_, t, &motion_);
             motion_.had_active = motion_.active(t);

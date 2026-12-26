@@ -518,6 +518,24 @@ static void test_settings_backward_compat() {
     sound_off.startup_sound = 1;
     storage::load_settings_text(storage::save_settings_text(sound_off), sound_loaded);
     CHECK_EQ(sound_loaded.startup_sound, 1);
+
+    // Accessibility settings defaults, clamping and round-trip persistence.
+    SettingsState acc_defaults;
+    CHECK_EQ(acc_defaults.high_contrast, 0);
+    CHECK_EQ(acc_defaults.text_scale, 0);
+    SettingsState acc_set;
+    acc_set.high_contrast = 1;
+    acc_set.text_scale = 1;
+    SettingsState acc_loaded;
+    storage::load_settings_text(storage::save_settings_text(acc_set), acc_loaded);
+    CHECK_EQ(acc_loaded.high_contrast, 1);
+    CHECK_EQ(acc_loaded.text_scale, 1);
+    storage::load_settings_text(R"({"high_contrast":9,"text_scale":-3})", acc_loaded);
+    CHECK_EQ(acc_loaded.high_contrast, 1);
+    CHECK_EQ(acc_loaded.text_scale, 0);
+    storage::load_settings_text(R"({"high_contrast":true,"text_scale":true})", acc_loaded);
+    CHECK_EQ(acc_loaded.high_contrast, 1);
+    CHECK_EQ(acc_loaded.text_scale, 1);
 }
 
 static void test_update_translations() {
@@ -557,6 +575,46 @@ static void test_update_translations() {
         "Quick play",
         "Press any button to test",
         "Not available on Xbox Cloud Gaming",
+        "Friends",
+        "No recent achievements yet",
+        "No friends online right now",
+        "Xbox Live social info unavailable",
+        "Loading achievements\xE2\x80\xA6",
+        "Loading friends\xE2\x80\xA6",
+        "Just now",
+        "{n}m ago",
+        "{n}h ago",
+        "{n}d ago",
+        "{n}w ago",
+        "{n}m played",
+        "{h}h played",
+        "{h}h {m}m played",
+        "< 1m left",
+        "{n}m left",
+        "{h}h left",
+        "{h}h {m}m left",
+        "Today",
+        "Past week",
+        "Past month",
+        "Older",
+        "Open Homebrew Channel",
+        "Open releases",
+        "Scan the QR code or install the new .wgt from your PC.",
+        "Scan the QR code or open Homebrew Channel to update.",
+        "Version {version} is available. Scan the QR code or open Homebrew Channel to update.",
+        "Version {version} is available. Scan the QR code or open the release page to update.",
+        "Owned (BYOG)",
+        "Popular & recently played",
+        "Refresh",
+        "Set up Remote Play",
+        "On your Xbox, open Settings > Devices & connections > Remote features.",
+        "Turn on Enable remote features and set Power options to Sleep.",
+        "Press Refresh below to find your console.",
+        "High contrast",
+        "Increases border, muted text and focus ring contrast.",
+        "Text size",
+        "Large",
+        "Increases UI text size for easier reading from the couch.",
     };
     static const char *const codes[] = {"en-US", "nl-NL", "tr-TR", "fr-FR", "de-DE",
                                         "es-ES", "it-IT", "pt-PT", "pl-PL", "ru-RU"};
