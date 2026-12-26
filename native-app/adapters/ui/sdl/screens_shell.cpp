@@ -630,11 +630,18 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
     const int W = ui.width();
     ui.gradient(0, 0, W, kHeaderGradientH, alpha(kStage, 185), alpha(kStage, 0), false);
 
-    // Left (x=80, y=32, w=123, h=64, radius=pill): Guide pill with Arched Cloud X mark + label.
+    // Left (x=80, y=32, h=64, radius=pill): Guide pill sized to the translated label (123px in English,
+    // capped at 240px so long locales and Large text never collide with the centered Home button).
     const int hy = kHeaderY;
     const int hbtn = kHeaderBtnSize;
     const int gx = kHeaderGuideX;
-    const int gw = kHeaderGuideW;
+    const int mark = 26;
+    const int left_pad = 14;
+    const int icon_gap = 8;
+    const int right_pad = 16;
+    const std::string guide_label = T("Guide");
+    const int guide_label_w = ui.measure_raw(guide_label, kTypeMeta, Weight::Bold);
+    const int gw = std::clamp(left_pad + mark + icon_gap + guide_label_w + right_pad, kHeaderGuideW, 240);
     const bool f_guide = sh.header_focused && sh.header_cursor == shell_focus::kGuide;
     const bool hov_guide = ui.hover(hit::kHeaderGuide, gx, hy, gw, hbtn);
     if (f_guide) {
@@ -645,10 +652,11 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
     } else if (sh.overlay == Overlay::Guide) {
         ui.rounded(gx, hy, gw, hbtn, kRadiusPill, Color{255, 255, 255, 26});
     }
-    const int mark = kBrandMark;
-    brand_mark(ui, gx + 16, hy + (hbtn - mark) / 2, mark);
-    ui.text(T("Guide"), gx + 16 + mark + 10, vcenter(ui, hy, hbtn, kTypeMeta, Weight::Bold), kTypeMeta,
-            kText, Weight::Bold);
+    brand_mark(ui, gx + left_pad, hy + (hbtn - mark) / 2, mark);
+    const int guide_text_max = std::max(40, gw - left_pad - mark - icon_gap - right_pad);
+    fit_text_raw(ui, guide_label, gx + left_pad + mark + icon_gap,
+                 vcenter(ui, hy, hbtn, kTypeMeta, Weight::Bold), kTypeMeta, 14, guide_text_max,
+                 kText, Weight::Bold);
 
     // Center: 3 circular 64x64 icon buttons (Home x=830, Library x=927, Search x=1025).
     struct NavItem {

@@ -325,6 +325,19 @@ int main(int argc, char *argv[]) {
             h.lower_focus = 1;
             screens::home(ui, h, base_shell);
         }});
+        shots.push_back({"home-lower-focus-2", [&] {
+            auto h = base_home;
+            h.focus = -4;
+            h.lower_focus = 2;
+            screens::home(ui, h, base_shell);
+        }});
+        shots.push_back({"home-ru-large", [&] {
+            i18n::set_language("ru");
+            ui.set_accessibility(false, 1);
+            screens::home(ui, base_home, base_shell);
+            ui.set_accessibility(false, 0);
+            i18n::set_language("en");
+        }});
         shots.push_back({"home-hover", [&] {
             auto h = base_home;
             h.focus = 2;

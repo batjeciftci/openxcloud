@@ -266,26 +266,40 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
         ui.gradient(0, 0, W, 500, alpha(kStage, 235), alpha(kStage, 0), false);
     }
 
-    // Row 2: Wide 16:9 landscape shelf (724x407, gap=16, x=80, 820, 1560, y=812 at rest).
+    // Row 2: Wide 16:9 landscape shelf (724x407, gap=16, x=80, 820, 1560 at rest; card 2 peeks).
     if (lower_n > 0) {
         const int tile_y = row2_y;
         if (lower_focused) {
             ui.text(has_consoles ? T("Your consoles") : T("Play with Game Pass"), M, tile_y - 52,
                     kTypeSection, kText, Weight::Bold);
         }
-        const int lp = std::max(0, h.lower_focus) / kLowerPerPage;
-        const int lstart = lp * kLowerPerPage;
-        const int lend = std::min(lower_n, lstart + kLowerPerPage);
-        int focus_local = -1;
-        for (int i = lstart; i < lend; i++) {
-            const int local = i - lstart;
-            const int x = M + local * (kLowerCardW + kLowerGap);
+        const int pitch = kLowerCardW + kLowerGap;
+        const int viewport_w = W - 2 * M;
+        const int total_w = lower_n * kLowerCardW + (lower_n - 1) * kLowerGap;
+        const int max_scroll = std::max(0, total_w - viewport_w);
+        int scroll_x = 0;
+        if (h.focus == -4) {
+            const int fi = std::clamp(h.lower_focus, 0, lower_n - 1);
+            const int card_right = fi * pitch + kLowerCardW;
+            if (card_right > viewport_w) scroll_x = card_right - viewport_w;
+            scroll_x = std::clamp(scroll_x, 0, max_scroll);
+        }
+        auto hover_clipped = [&](int id, int x) {
+            const int x0 = std::max(0, x);
+            const int x1 = std::min(W, x + kLowerCardW);
+            if (x1 <= x0) return false;
+            return ui.hover(id, x0, tile_y, x1 - x0, kLowerCardH);
+        };
+        int focus_idx_draw = -1;
+        for (int i = 0; i < lower_n; i++) {
+            const int x = M + i * pitch - scroll_x;
+            if (x + kLowerCardW <= 0 || x >= W) continue;
             const bool focused = h.focus == -4 && h.lower_focus == i;
             if (focused) {
-                focus_local = local;
+                focus_idx_draw = i;
                 continue;
             }
-            const bool hov = ui.hover(hit::kConsoleCardBase + i, x, tile_y, kLowerCardW, kLowerCardH);
+            const bool hov = hover_clipped(hit::kConsoleCardBase + i, x);
             if (has_consoles)
                 wide_console_tile(ui, h.consoles[static_cast<size_t>(i)], x, tile_y, kLowerCardW,
                                   kLowerCardH, false, hov, kStage, motion, t);
@@ -293,15 +307,14 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
                 wide_featured_tile(ui, h.featured[static_cast<size_t>(i)], x, tile_y, kLowerCardW,
                                    kLowerCardH, false, hov, kStage, motion, t);
         }
-        if (focus_local >= 0) {
-            const int i = lstart + focus_local;
-            const int x = M + focus_local * (kLowerCardW + kLowerGap);
-            ui.hover(hit::kConsoleCardBase + i, x, tile_y, kLowerCardW, kLowerCardH);
+        if (focus_idx_draw >= 0) {
+            const int x = M + focus_idx_draw * pitch - scroll_x;
+            hover_clipped(hit::kConsoleCardBase + focus_idx_draw, x);
             if (has_consoles)
-                wide_console_tile(ui, h.consoles[static_cast<size_t>(i)], x, tile_y, kLowerCardW,
+                wide_console_tile(ui, h.consoles[static_cast<size_t>(focus_idx_draw)], x, tile_y, kLowerCardW,
                                   kLowerCardH, true, false, kStage, motion, t);
             else
-                wide_featured_tile(ui, h.featured[static_cast<size_t>(i)], x, tile_y, kLowerCardW,
+                wide_featured_tile(ui, h.featured[static_cast<size_t>(focus_idx_draw)], x, tile_y, kLowerCardW,
                                    kLowerCardH, true, false, kStage, motion, t);
         }
     }
@@ -341,13 +354,23 @@ uint64_t home_backdrop_key(Ui &ui, const Home &h, const Shell &sh) {
     const int end = std::min(titles_n, start + kJumpPerPage);
     for (int i = start; i < end; i++) hash_title_tile(k, h.titles[static_cast<size_t>(i)]);
 
-    const int lp = std::max(0, h.lower_focus) / kLowerPerPage;
-    const int lstart = lp * kLowerPerPage;
-    const int lend = std::min(lower_n, lstart + kLowerPerPage);
-    if (has_consoles) {
-        for (int i = lstart; i < lend; i++) hash_console_tile(k, h.consoles[static_cast<size_t>(i)]);
-    } else if (has_featured) {
-        for (int i = lstart; i < lend; i++) hash_title_tile(k, h.featured[static_cast<size_t>(i)]);
+    const int pitch = kLowerCardW + kLowerGap;
+    const int viewport_w = ui.width() - 2 * kHomeMargin;
+    const int total_w = lower_n > 0 ? lower_n * kLowerCardW + (lower_n - 1) * kLowerGap : 0;
+    const int max_scroll = std::max(0, total_w - viewport_w);
+    int scroll_x = 0;
+    if (h.focus == -4 && lower_n > 0) {
+        const int fi = std::clamp(h.lower_focus, 0, lower_n - 1);
+        const int card_right = fi * pitch + kLowerCardW;
+        if (card_right > viewport_w) scroll_x = card_right - viewport_w;
+        scroll_x = std::clamp(scroll_x, 0, max_scroll);
+    }
+    hash_mix(k, static_cast<uint64_t>(scroll_x));
+    for (int i = 0; i < lower_n; i++) {
+        const int x = kHomeMargin + i * pitch - scroll_x;
+        if (x + kLowerCardW <= 0 || x >= ui.width()) continue;
+        if (has_consoles) hash_console_tile(k, h.consoles[static_cast<size_t>(i)]);
+        else if (has_featured) hash_title_tile(k, h.featured[static_cast<size_t>(i)]);
     }
     return k;
 }

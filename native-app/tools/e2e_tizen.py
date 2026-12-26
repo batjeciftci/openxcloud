@@ -1297,7 +1297,7 @@ def _get_diag_state(cdp, timeout=10.0):
 
 def _navigate_header_and_open(cdp, target_nav_id, target_screen, deadline, remaining_timeout):
     """Focus the top header bar and select target_nav_id using Tizen remote keys."""
-    order = ["nav:guide", "nav:home", "nav:consoles", "nav:library", "nav:controllers", "nav:profile"]
+    order = ["nav:guide", "nav:home", "nav:library", "nav:search", "nav:consoles", "nav:controllers", "nav:profile"]
     for _ in range(20):
         st = _get_diag_state(cdp, timeout=remaining_timeout())
         if st.get("screen") == target_screen and not _has_modal(st):
