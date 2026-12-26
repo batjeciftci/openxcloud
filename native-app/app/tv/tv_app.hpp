@@ -156,7 +156,8 @@ private:
     bool finish_boot_intro_locked();
     void set_boot_target_screen_locked(Screen s);
     void run(std::function<void()> job, const std::string &busy_title, bool stop_session = true,
-             bool show_log = false, const ui::BusyLaunchMeta *launch_meta = nullptr);
+             bool show_log = false, const ui::BusyLaunchMeta *launch_meta = nullptr,
+             bool error_show_log = false);
     void on_key(UiAction k);
     void stream_key(const SDL_KeyboardEvent &k, bool down);
     void flush_releases();
@@ -479,7 +480,7 @@ private:
     std::chrono::steady_clock::time_point code_deadline_{};
     std::string busy_title_, busy_detail_, err_title_, err_msg_, err_ok_label_, err_alt_label_;
     int err_focus_ = 0;
-    bool busy_show_log_ = false, err_show_log_ = false;
+    bool busy_show_log_ = false, run_error_show_log_ = false, err_show_log_ = false;
     std::string failure_title_ = "Something went wrong";
     std::function<void()> on_error_ok_, on_error_alt_, on_error_back_;
     Stream *stream_ = nullptr;

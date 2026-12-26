@@ -18,12 +18,6 @@ using namespace ui::tok;
 
 namespace {
 
-int pick_hero_size(Ui &ui, const std::string &title, int max_w) {
-    if (ui.measure_raw(title, kTypeDisplay, Weight::Bold) <= max_w) return kTypeDisplay;
-    if (ui.measure_raw(title, 72, Weight::Bold) <= max_w) return 72;
-    return 56;
-}
-
 void draw_detail_button(Ui &ui, const detail_layout::Rect &r, int hit_id, const std::string &label,
                         const std::string &sublabel, Icon icon, bool has_icon, bool focused,
                         bool primary, bool disabled, bool fluid, float focus_p) {
@@ -80,14 +74,13 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         const float art_alpha =
             fluid ? motion->art_fades.sample(reinterpret_cast<uintptr_t>(bg), t, motion->tier) : 1.0f;
         ds::cover_image(ui, bg, 0, 0, W, H, 0, art_alpha, t, fluid, kStage, Icon::Cloud);
-        ui.gradient(0, 0, W * 68 / 100, H, alpha(kStage, 240), alpha(kStage, 0), true);
-        ui.gradient(0, 220, W, 520, alpha(kStage, 0), kStage, false);
+        ui.gradient(0, 0, W * 52 / 100, H, alpha(kStage, 188), alpha(kStage, 0), true);
+        ui.gradient(0, 260, W, 480, alpha(kStage, 0), kStage, false);
         ui.fill(0, 740, W, H - 740, kStage);
-        ui.gradient(0, 0, W, 148, alpha(kStage, 180), alpha(kStage, 0), false);
+        ui.gradient(0, 0, W, 120, alpha(kStage, 120), alpha(kStage, 0), false);
     }
 
-    // Minimal top chrome.
-    brand_mark(ui, M, 40, 32);
+    // Minimal top-right input indicator (no orphan brand logo on Game Detail, matching Xbox TV).
     if (d.pad_present || !d.pad_name.empty() || d.hint_pad) {
         const std::string label =
             d.pad_present ? (d.pad_name.empty() ? std::string(T("Controller")) : d.pad_name)
@@ -103,12 +96,25 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
                      kTypeMeta, 14, lw, d.pad_present ? kText : muted_color(ui), Weight::Regular);
     }
 
-    // Hero H1 title: x=80, y=342, 96px Bold (auto-steps cleanly to 72 / 56 inside w=1248).
+    // Hero H1 title: x=80, 96px Bold wrapping cleanly up to 2 lines (measured play.xbox.com H1).
     const std::string title = tile.name.empty() ? std::string(T("Cloud game")) : tile.name;
-    const int title_fs = pick_hero_size(ui, title, 1248);
+    const int title_w = 1248;
+    int title_fs = kTypeDisplay;
+    auto h1_lines = wrap_lines(ui, title, title_fs, title_w, Weight::Bold);
+    if (h1_lines && h1_lines->size() > 2) {
+        title_fs = 76;
+        h1_lines = wrap_lines(ui, title, title_fs, title_w, Weight::Bold);
+    }
+    if (h1_lines && h1_lines->size() > 2) {
+        title_fs = 64;
+        h1_lines = wrap_lines(ui, title, title_fs, title_w, Weight::Bold);
+    }
+    const int shown_h1 = std::min<int>(2, h1_lines ? static_cast<int>(h1_lines->size()) : 1);
     const int title_lh = ui.line_height(title_fs, Weight::Bold);
-    const int title_y = std::max(176, 444 - title_lh);
-    fit_text_raw(ui, title, M, title_y, title_fs, 48, 1248, kText, Weight::Bold);
+    const int title_gap = 4;
+    const int title_block_h = shown_h1 * title_lh + std::max(0, shown_h1 - 1) * title_gap;
+    const int title_y = std::max(140, 444 - title_block_h);
+    draw_wrapped(ui, title, M, title_y, title_fs, title_w, title_gap, kText, Weight::Bold, Align::Left, 2);
 
     // Publisher + Subscription badge row: x=80, y=458, 26px Regular.
     {
@@ -122,11 +128,11 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         const int bh = 30;
         const int by = my + (ui.line_height(kTypeBody, Weight::Regular) - bh) / 2;
         if (tile.badges.game_pass)
-            mx += draw_styled_badge(ui, BadgeStyle::GamePass, "GAME PASS", mx, by, bh) + 10;
+            mx += draw_styled_badge(ui, BadgeStyle::GamePass, "GAME PASS", mx, by, bh, kTypeBadge, true) + 10;
         if (tile.badges.ea_play)
-            mx += draw_styled_badge(ui, BadgeStyle::EaPlay, "EA PLAY", mx, by, bh) + 10;
+            mx += draw_styled_badge(ui, BadgeStyle::EaPlay, "EA PLAY", mx, by, bh, kTypeBadge, true) + 10;
         if (tile.badges.ubisoft_plus)
-            mx += draw_styled_badge(ui, BadgeStyle::UbisoftPlus, "UBISOFT+", mx, by, bh) + 10;
+            mx += draw_styled_badge(ui, BadgeStyle::UbisoftPlus, "UBISOFT+", mx, by, bh, kTypeBadge, true) + 10;
         if (tile.badges.owned)
             mx += draw_styled_badge(ui, BadgeStyle::Neutral, T("Owned"), mx, by, bh) + 10;
         if (tile.badges.free_to_play)

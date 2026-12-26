@@ -689,8 +689,7 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
         } else if (hov) {
             ui.rounded(x, hy, hbtn, hbtn, kRadiusPill, kGlassButtonHover);
         }
-        if (nav[i].active) ui.rounded(x + (hbtn - 20) / 2, hy + hbtn - 8, 20, 3, 2, kText);
-        const Color ic = (f || hov || nav[i].active) ? kText : Color{255, 255, 255, 165};
+        const Color ic = (f || hov || nav[i].active) ? kText : Color{255, 255, 255, 150};
         ui.icon(nav[i].icon, x + hbtn / 2, hy + hbtn / 2, kNavIcon, ic);
     }
 
@@ -704,10 +703,8 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
     } else if (hov_console) {
         ui.rounded(rx_console, hy, hbtn, hbtn, kRadiusPill, kGlassButtonHover);
     }
-    if (active_nav == 2)
-        ui.rounded(rx_console + (hbtn - 20) / 2, hy + hbtn - 8, 20, 3, 2, kText);
     ui.icon(Icon::Console, rx_console + hbtn / 2, hy + hbtn / 2, kNavIcon,
-            (f_console || hov_console || active_nav == 2) ? kText : Color{255, 255, 255, 165});
+            (f_console || hov_console || active_nav == 2) ? kText : Color{255, 255, 255, 150});
 
     const int cbx = kHeaderControllersX;
     const bool f_ctrl = sh.header_focused && sh.header_cursor == shell_focus::kControllers;
@@ -726,13 +723,26 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
     const int ax = kHeaderProfileX;
     const bool f_profile = sh.header_focused && sh.header_cursor == shell_focus::kProfile;
     const bool hov_profile = ui.hover(hit::kHeaderProfile, ax, hy, hbtn, hbtn);
+    if (f_profile) {
+        ui.rounded(ax, hy, hbtn, hbtn, kRadiusPill, kGlassButtonFocus);
+    } else if (hov_profile || sh.overlay == Overlay::Profile) {
+        ui.rounded(ax, hy, hbtn, hbtn, kRadiusPill, kGlassButtonHover);
+    }
+    // 1:1 Xbox header profile avatar: crisp 36x36 circle centered inside the 64x64 header button.
+    const int av_sz = 36;
+    const int av_x = ax + (hbtn - av_sz) / 2;
+    const int av_y = hy + (hbtn - av_sz) / 2;
     if (sh.avatar) {
-        ui.image_cover(sh.avatar, ax + 4, hy + 4, hbtn - 8, hbtn - 8);
+        ui.image_cover(sh.avatar, av_x, av_y, av_sz, av_sz);
+        ui.mask_corners(av_x, av_y, av_sz, av_sz, av_sz / 2,
+                        f_profile ? kGlassButtonFocus
+                                  : ((hov_profile || sh.overlay == Overlay::Profile) ? kGlassButtonHover
+                                                                                     : kStage));
     } else {
-        ui.rounded(ax + 4, hy + 4, hbtn - 8, hbtn - 8, (hbtn - 8) / 2, kSurfaceHigh);
+        ui.rounded(av_x, av_y, av_sz, av_sz, av_sz / 2, kSurfaceHigh);
         char ch = sh.gamertag.empty() ? 'P' : sh.gamertag[0];
         if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 'a' + 'A');
-        ui.text(std::string(1, ch), ax + hbtn / 2, vcenter(ui, hy + 4, hbtn - 8, 24, Weight::Bold), 24, kText,
+        ui.text(std::string(1, ch), ax + hbtn / 2, vcenter(ui, av_y, av_sz, 18, Weight::Bold), 18, kText,
                 Weight::Bold, Align::Center);
     }
     if (f_profile) {

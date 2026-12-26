@@ -49,9 +49,9 @@ void controller_preflight_modal(Ui &ui, int focus, bool hint_pad) {
     const std::string header = T("Get ready");
     const std::string title = T("A controller is required to play");
     const std::string body = T("Already connected? Press any button on your controller.");
-    const std::string status_label = T("No controllers connected");
+    const std::string status_label = T("Controller not detected");
     const std::string primary = T("Connect controller");
-    const std::string secondary = T("Continue anyway");
+    const std::string secondary = T("Connect later");
 
     const auto title_lines = wrap_lines(ui, title, kTypeSection, inner_w, Weight::Bold);
     const auto body_lines = wrap_lines(ui, body, kTypeMeta, inner_w, Weight::Regular);

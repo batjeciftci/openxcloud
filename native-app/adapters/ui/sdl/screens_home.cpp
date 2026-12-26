@@ -212,10 +212,9 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
         } else {
             ui.image_cover(bg_art, 0, 0, W, H);
         }
-        // Left + bottom dramatic scrims melting seamlessly into pure OLED #000000.
-        ui.gradient(0, 0, W * 58 / 100, H, alpha(kStage, 150), alpha(kStage, 0), true);
-        ui.gradient(0, 260, W, 160, alpha(kStage, 0), kStage, false);
-        ui.fill(0, 420, W, H - 420, kStage);
+        // Clean vertical OLED melt above "Jump back in" (edge-to-edge unobstructed hero art).
+        ui.gradient(0, 240, W, 190, alpha(kStage, 0), kStage, false);
+        ui.fill(0, 430, W, H - 430, kStage);
     } else {
         ui.clear(kStage);
     }

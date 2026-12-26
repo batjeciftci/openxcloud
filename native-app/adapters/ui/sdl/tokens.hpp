@@ -173,12 +173,12 @@ constexpr int kLowerTileH = kLowerCardH;
 constexpr int kLowerCardRadius = kRadiusWide;
 constexpr int kLowerFooterH = 76;
 
-// Remote Play consoles grid: 3 wide 16:9-art cards spanning 80..1840 (576px each, gap 16px).
-constexpr int kConsolesColumns = 3;
+// Remote Play consoles grid: sleek portrait Xbox TV cards (measured 280x391 rhythm, scaled cleanly).
+constexpr int kConsolesColumns = 5;
 constexpr int kConsolesGap = 16;
-constexpr int kConsolesCardW = (1920 - 2 * kMargin - (kConsolesColumns - 1) * kConsolesGap) / kConsolesColumns;
-constexpr int kConsolesCardH = 416;
-constexpr int kConsolesTop = 216;
+constexpr int kConsolesCardW = 320;
+constexpr int kConsolesCardH = 408;
+constexpr int kConsolesTop = 232;
 
 // Shared page header (Library, Consoles, Controllers).
 constexpr int kPageTitleY = 128;

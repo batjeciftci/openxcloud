@@ -1215,7 +1215,7 @@ void App::set_screen(App::Screen s) {
 // Starts `job` on the worker thread (after the previous one), showing a busy screen titled
 // `busy_title` unless it is empty.
 void App::run(std::function<void()> job, const std::string &busy_title, bool stop_session,
-              bool show_log, const ui::BusyLaunchMeta *launch_meta) {
+              bool show_log, const ui::BusyLaunchMeta *launch_meta, bool error_show_log) {
     application::cancel_background_and_join(
         [this] { begin_background_join(); },
         [this] { finish_worker(); },
@@ -1225,6 +1225,7 @@ void App::run(std::function<void()> job, const std::string &busy_title, bool sto
         std::lock_guard<std::mutex> lock(m_);
         cancel_ = false;
         busy_show_log_ = show_log;
+        run_error_show_log_ = error_show_log;
         busy_meta_.apply_for_run(launch_meta);
         if (launch_meta && !launch_meta->hero_product_id.empty()) art_hash_valid_ = false;
         if (!busy_title.empty()) {
@@ -1609,7 +1610,7 @@ void App::show_error(const std::string &title, const std::string &msg, const cha
         err_alt_label_ = alt_label ? alt_label : "";
         err_focus_ = 0;
         if (err_alt_label_.empty()) on_error_alt_ = nullptr;
-        err_show_log_ = busy_show_log_;
+        err_show_log_ = busy_show_log_ || run_error_show_log_;
         set_boot_target_screen_locked(Screen::Error);
         streaming_screen_.store(false, std::memory_order_release);
         refresh_input_live_locked();

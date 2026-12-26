@@ -164,11 +164,14 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
         const bool focused = !v.category_focus && v.focus == item.index;
         const bool hov = interactive && ui.hover(hit::kSettingRowBase + item.index, list_x, item.y, list_w, item.h);
         if (focused || hov) {
-            const int ring = ui.high_contrast() ? 3 : scaled(2);
             ui.rounded(list_x, item.y, list_w, item.h, kRadiusMd,
                        focused ? kGlassButtonFocus : kGlassButtonHover);
-            ui.rounded_outline(list_x - ring, item.y - ring, list_w + 2 * ring, item.h + 2 * ring,
-                               kRadiusMd + ring, ring, focused ? kFocusRing : Color{255, 255, 255, 110});
+            if (focused) {
+                ds::focus_ring(ui, list_x, item.y, list_w, item.h, kRadiusMd, 1.0f, kFocusRing);
+            } else {
+                ui.rounded_outline(list_x - 1, item.y - 1, list_w + 2, item.h + 2, kRadiusMd + 1, 1,
+                                   Color{255, 255, 255, 90});
+            }
         }
         const bool danger = row.label == "Sign out";
         const Weight label_weight = focused ? Weight::Bold : Weight::Regular;
@@ -194,7 +197,7 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
             const int count = std::max(2, row.value_count);
             const int idx = std::clamp(row.value_index, 0, count - 1);
             const int fw = std::max(th, item.cols.control_w * idx / (count - 1));
-            ui.rounded(tx, ty, fw, th, th / 2, kAccent);
+            ui.rounded(tx, ty, fw, th, th / 2, kAccentCta);
             const int thumb = kSettingsSliderThumb;
             ui.rounded(tx + fw - thumb / 2, cy - thumb / 2, thumb, thumb, thumb / 2, kText);
         } else {

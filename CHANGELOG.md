@@ -60,8 +60,11 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 - 1:1 Xbox Bayside/Edgewater visual parity polish: edge-to-edge square game cards with
   bottom-left obsidian entitlement tags and bottom-right relative play time pills, an
   unobstructed full-bleed Home hero, an icon-only floating Guide header button with borderless
-  active nav tabs, and a sleeker Settings dialog with emerald On toggles, tighter category rows
-  and a hairline contextual help divider.
+  active nav tabs and a compact 36px header avatar, a vivid logo-free full-bleed hero Cloud
+  Launch screen, portrait Remote Play console cards with exact "Remote Play" / "Play your
+  console remotely" and "Get ready" modal copy, 2-line 96px Game Detail headings with dark
+  obsidian tags, and a sleeker Settings dialog with emerald On toggles, emerald slider tracks,
+  unified focus rings, tighter category rows and a hairline contextual help divider.
 - Replaced the brand mark with the Arched Cloud X mark across brand masters (including new
   white mark master), webOS and Tizen release icons/logos, splash screen, and preview-ribbon
   assets.

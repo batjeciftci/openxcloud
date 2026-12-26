@@ -271,22 +271,20 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
     const bool launch = cloud_launch || remote;
     stage_bg(ui);
 
-    // Backdrops: full-bleed hero art into pure OLED for Cloud; emerald OLED stage for Remote Play.
+    // Backdrops: vivid full-bleed hero art into pure OLED for Cloud; emerald OLED stage for Remote Play.
     if (remote) {
-        ui.glow(CX, scaled(300), scaled(560), scaled(400), Color{0, 135, 70, 58});
-        ui.glow(CX, scaled(300), scaled(320), scaled(250), Color{124, 242, 90, 22});
+        ui.glow(CX, scaled(320), scaled(520), scaled(360), Color{0, 135, 70, 52});
+        ui.glow(CX, scaled(320), scaled(280), scaled(220), Color{124, 242, 90, 18});
     } else if (cloud_launch) {
         if (ctx->hero_art) {
             ui.image_cover(ctx->hero_art, 0, 0, W, H);
-            ui.gradient(0, 0, W, H, alpha(kStage, 150), alpha(kStage, 34), true);
-            ui.fill(0, 0, W, H, alpha(kStage, 96));
-            ui.gradient(0, 0, W, H * 36 / 100, alpha(kStage, 214), alpha(kStage, 0), false);
-            ui.gradient(0, H * 44 / 100, W, H - H * 44 / 100, alpha(kStage, 0), alpha(kStage, 246), false);
+            ui.gradient(0, 0, W, H * 18 / 100, alpha(kStage, 100), alpha(kStage, 0), false);
+            const int fade_top = logs ? H * 16 / 100 : H * 48 / 100;
+            ui.gradient(0, fade_top, W, H - fade_top, alpha(kStage, 0), alpha(kStage, 244), false);
         } else {
-            ui.glow(CX, scaled(300), scaled(560), scaled(400), Color{0, 135, 70, 44});
+            ui.glow(CX, scaled(320), scaled(520), scaled(360), Color{0, 135, 70, 44});
         }
     }
-    brand_mark(ui, M, scaled(26), scaled(34));
 
     const char *head = title.empty() ? T("One moment") : T(title.c_str());
     const std::string translated_detail =
@@ -329,24 +327,28 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
     if (ctx->step_count > 0) progress.step_count = ctx->step_count;
     progress.progress = std::clamp(progress.progress, 0.0f, 1.0f);
 
-    const int badge_h = logs ? scaled(30) : scaled(36);
-    const int badge_y = logs ? scaled(46) : scaled(196);
+    const bool cloud_hero = cloud_launch && ctx->hero_art != nullptr;
+    const int badge_h = logs ? scaled(30) : scaled(34);
+    const int badge_y = logs ? scaled(46) : (cloud_hero ? scaled(598) : scaled(196));
     const int icon_size = logs ? scaled(remote ? 80 : 92) : scaled(148);
     const int icon_cy = logs ? (remote ? scaled(142) : scaled(130)) : (remote ? scaled(314) : scaled(334));
-    const int title_y = logs ? (remote ? scaled(204) : scaled(190)) : scaled(416);
-    const int title_fs = logs ? scaled(34) : 44;
+    const int title_y = logs ? (remote ? scaled(204) : (cloud_hero ? scaled(92) : scaled(190)))
+                             : (cloud_hero ? scaled(648) : scaled(416));
+    const int title_fs = logs ? scaled(34) : (cloud_hero ? 48 : 44);
 
     if (remote) {
         remote_pulse_rings(ui, CX, icon_cy, icon_size, fluid, t);
         ui.glow(CX, icon_cy, icon_size * 11 / 10, icon_size * 11 / 10, Color{0, 135, 70, 62});
         ui.icon(console_type_icon(ctx->console_type), CX, icon_cy, icon_size, kText);
-    } else {
+    } else if (!cloud_hero) {
         draw_cloud_centerpiece(ui, CX, icon_cy, icon_size, t);
     }
 
-    launch_badge(ui, CX, badge_y, remote ? Icon::Console : Icon::Cloud,
-                 std::string(T(remote ? "Remote play" : "Cloud gaming")),
-                 remote ? kText : kBrandLime, badge_h);
+    if (remote || logs || !cloud_hero) {
+        launch_badge(ui, CX, badge_y, remote ? Icon::Console : Icon::Cloud,
+                     std::string(T(remote ? "Remote play" : "Cloud gaming")),
+                     remote ? kText : kBrandLime, badge_h);
+    }
 
     // Console / game title.
     const std::string display_name = ctx->display_name.empty() ? queue_detail : ctx->display_name;
@@ -389,17 +391,25 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
                      W - 2 * M - scaled(180), muted_color(ui), Weight::Regular, Align::Center);
     }
 
-    int bar_y = scaled(606);
+    int bar_y = cloud_hero ? scaled(844) : scaled(606);
     if (logs) {
         const int head_bottom = status_y + ui.line_height(head_fs, Weight::Regular);
         const int content_bottom =
             sub_text.empty() ? head_bottom : (sub_y + ui.line_height(scaled(19), Weight::Regular));
         bar_y = content_bottom + scaled(16);
+    } else if (cloud_hero) {
+        const int head_bottom = status_y + ui.line_height(head_fs, Weight::Regular);
+        const int sub_bottom = !queue_detail.empty()
+                                   ? (sub_y + scaled(40))
+                                   : (!sub_text.empty()
+                                          ? (sub_y + scaled(2) + ui.line_height(scaled(22), Weight::Regular))
+                                          : head_bottom);
+        bar_y = std::max(scaled(812), sub_bottom + scaled(24));
     }
-    const int bar_w = logs ? std::min(scaled(520), W - 2 * M) : scaled(640);
+    const int bar_w = logs ? std::min(scaled(520), W - 2 * M) : scaled(680);
     launch_bar(ui, CX - bar_w / 2, bar_y, bar_w, 8, progress.progress, true, fluid, t);
 
-    const std::string step_text = launch_step_label(progress);
+    const std::string step_text = logs ? launch_step_label(progress) : std::string{};
     const int step_fs = logs ? scaled(16) : scaled(18);
     if (!step_text.empty()) {
         fit_text_raw(ui, step_text, CX, bar_y + scaled(18), step_fs, scaled(12), W - 2 * M - scaled(180),
@@ -425,7 +435,6 @@ void error(Ui &ui, const std::string &title, const std::string &message,
            const std::vector<std::string> &log_lines, const char *ok_label, const char *alt_label, int focus) {
     const int W = ui.width(), CX = W / 2, M = kMargin;
     stage_bg(ui);
-    brand_mark(ui, M, scaled(26), scaled(34));
     const bool logs = !log_lines.empty();
     const int icon_y = logs ? scaled(112) : scaled(330);
     const int icon_box = scaled(64), icon_half = icon_box / 2;

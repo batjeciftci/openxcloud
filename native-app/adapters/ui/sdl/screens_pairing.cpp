@@ -133,8 +133,6 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
     const bool modal = s.confirm_unpair;
     ui.set_hover_enabled(!modal);
 
-    const int mark_y = scaled(26), mark_sz = scaled(34);
-    brand_mark(ui, M, mark_y, mark_sz);
     ui.text(T("Controllers"), M, kPageTitleY, kTypeTitle, kText, Weight::Bold);
     {
         char meta[64];
