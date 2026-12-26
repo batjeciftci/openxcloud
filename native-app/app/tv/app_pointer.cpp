@@ -229,6 +229,8 @@ void App::dispatch_pointer(int hit_id) {
             } else if (hit_id == kPreflightContinue) {
                 preflight_state_.focus = 1;
                 shell_modal_key_locked(UiAction::Confirm, lock);
+            } else if (hit_id == kPreflightClose) {
+                shell_modal_key_locked(UiAction::Back, lock);
             }
             return;
         }

@@ -377,6 +377,7 @@ void App::draw(App::Screen screen, double t) {
             ctx.is_remote_play = busy_meta_.is_remote_play;
             ctx.console_type = busy_meta_.console_type;
             ctx.fluid = motion_.is_fluid(t);
+            ctx.hint_pad = shell_.hint_pad;
             const ui::LaunchProgress progress =
                 ui::evaluate_launch_progress(ctx.is_remote_play, title, detail, ctx.queue_detail);
             ctx.progress = progress.progress;

@@ -135,8 +135,9 @@ void App::activate_profile_locked(int row, std::unique_lock<std::mutex> &lock) {
 // Guide/Profile/quit/sign-out modals own input on all shell screens.
 bool App::shell_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
     if (preflight_state_.open) {
-        if (k == UiAction::Left || k == UiAction::Right) {
-            preflight_state_.move_focus(k == UiAction::Right ? 1 : -1);
+        if (k == UiAction::Up || k == UiAction::Down || k == UiAction::Left || k == UiAction::Right) {
+            const int dir = (k == UiAction::Down || k == UiAction::Right) ? 1 : -1;
+            preflight_state_.move_focus(dir);
         } else if (k == UiAction::Back || k == UiAction::Exit) {
             preflight_state_.close();
             preflight_open_.store(false, std::memory_order_release);

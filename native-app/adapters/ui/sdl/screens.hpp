@@ -388,6 +388,7 @@ constexpr int kDetailPlay = 400;          // game detail Play button
 constexpr int kDetailBack = 401;          // game detail Back button
 constexpr int kPreflightConnect = 410;    // controller pre-flight Connect controller button
 constexpr int kPreflightContinue = 411;   // controller pre-flight Continue anyway button
+constexpr int kPreflightClose = 412;      // controller pre-flight top-right close button
 constexpr int kStreamPadLostContinue = 420;  // mid-stream reconnect overlay Continue button
 constexpr int kGuideTabBase = 430;           // + Home Guide tab (430..432)
 constexpr int kStreamTabBase = 435;          // + In-Stream Guide tab (435..437)
@@ -439,6 +440,7 @@ struct BusyContext {
     int step_index = 0;                // 1-based launch stage
     int step_count = 0;                // total launch stages (5 cloud, 4 remote play)
     bool fluid = true;                 // smooth motion enabled; false renders static loading bar
+    bool hint_pad = false;             // true when controller prompts (B) should be shown
 };
 
 void busy(ui::Ui &ui, const std::string &title, const std::string &detail, double t,

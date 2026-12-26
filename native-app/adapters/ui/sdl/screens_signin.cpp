@@ -317,7 +317,7 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
             const int lw = std::min(scaled_even(1260), W - 2 * M);
             log_panel(ui, log_lines, (CX - lw / 2), scaled(440), lw, 8);
         }
-        const Hint hints[] = {{"BACK", "Cancel"}};
+        const Hint hints[] = {{ctx && ctx->hint_pad ? "B" : "BACK", "Cancel"}};
         footer_hints(ui, hints, 1);
         return;
     }
@@ -417,7 +417,7 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
         const int max_lines = std::clamp((available_h - scaled(60)) / scaled(29), 1, 8);
         log_panel(ui, log_lines, (CX - lw / 2), panel_y, lw, max_lines);
     }
-    const Hint hints[] = {{"BACK", "Cancel"}};
+    const Hint hints[] = {{ctx && ctx->hint_pad ? "B" : "BACK", "Cancel"}};
     footer_hints(ui, hints, 1);
 }
 

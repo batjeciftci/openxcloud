@@ -12,9 +12,10 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 - 1:1 Xbox TV Cloud Gaming and Remote Play launch screens: full-bleed hero OLED scrims,
   animated console silhouettes and pulse rings, Signal Lime determinate loading bar with
-  specular sweep, live queue ETA pill, and 9-language step progress. Rich status-tinted
-  console cards (Online/Standby/Offline) and upgraded Console, Series X, Series S, Xbox One
-  and Remote Play SDF icons.
+  specular sweep, live queue ETA pill, controller/remote cancel hints, and 9-language step
+  progress. Rich status-tinted console cards (Online/Standby/Offline), upgraded Console,
+  Series X, Series S, Xbox One and Remote Play SDF icons, and a 1:1 Xbox "Get ready"
+  controller pre-flight modal with status bar and vertically stacked CTAs.
 - Real Xbox Live recency and total playtime enrichment from title history and userstats,
   persisted rich game metadata and recency in the warm-start cache, lazy Home recency
   refresh, and polish fixes: masked preview friends, trimmed trailing colons in friend

@@ -40,62 +40,92 @@ void idle_warning(Ui &ui, int seconds) {
 }
 
 void controller_preflight_modal(Ui &ui, int focus, bool hint_pad) {
+    // 1:1 Xbox TV ("Get ready") controller pre-flight modal: 746px OLED sheet, header + X close,
+    // controller status card with amber warning indicator, and vertically stacked 683x63 CTAs.
     const int W = ui.width(), H = ui.height();
-    const int w = std::max(kDialogW, scaled_even(700));
-    const int pad_x = kDialogPadX;
-    const int max_text_w = w - 2 * pad_x;
+    const int w = scaled_even(746);
+    const int pad_x = scaled(32);
+    const int inner_w = w - 2 * pad_x;  // 682px at 1080p
+    const std::string header = T("Get ready");
     const std::string title = T("A controller is required to play");
     const std::string body = T("Already connected? Press any button on your controller.");
+    const std::string status_label = T("No controllers connected");
     const std::string primary = T("Connect controller");
     const std::string secondary = T("Continue anyway");
-    const auto title_lines = wrap_lines(ui, title, kTypeModal, max_text_w, Weight::Bold);
-    const auto body_lines = wrap_lines(ui, body, kTypeBody, max_text_w, Weight::Regular);
+
+    const auto title_lines = wrap_lines(ui, title, kTypeSection, inner_w, Weight::Bold);
+    const auto body_lines = wrap_lines(ui, body, kTypeMeta, inner_w, Weight::Regular);
     const int title_gap = scaled(4);
-    const int title_h = wrap_height(ui, title_lines, kTypeModal, title_gap, Weight::Bold);
-    const int body_h = wrap_height(ui, body_lines, kTypeBody, title_gap, Weight::Regular);
-    const int top_pad = scaled(38), icon_sz = scaled(52), gap = scaled(14), bottom_pad = scaled(30);
-    const int bh = kDialogButtonH;
-    int h = top_pad + icon_sz + gap + title_h + scaled(10) + body_h + scaled(28) + bh + bottom_pad;
+    const int title_h = wrap_height(ui, title_lines, kTypeSection, title_gap, Weight::Bold);
+    const int body_h = wrap_height(ui, body_lines, kTypeMeta, title_gap, Weight::Regular);
+
+    const int top_pad = scaled(24);
+    const int close_s = scaled(52);
+    const int status_h = scaled(64);
+    const int btn_h = scaled(63);
+    const int btn_gap = scaled(16);
+    const int bottom_pad = scaled(32);
+    int h = top_pad + close_s + scaled(22) + title_h + scaled(10) + body_h + scaled(28) + status_h +
+            scaled(28) + btn_h + btn_gap + btn_h + bottom_pad;
     if (h & 1) h++;
     const int x = (W - w) / 2, y = (H - h) / 2;
+    const int ix = x + pad_x;
 
     ds::sheet_scrim(ui, 1.0f, 220);
-    ds::sheet_panel(ui, x, y, w, h, kRadiusSheet, kSurface, 180);
-    ui.rounded(W / 2 - scaled(40), y + top_pad - scaled(10), scaled(80), scaled(72), scaled(22),
-               alpha(kAccent, 32));
-    ui.icon(Icon::Controller, W / 2, y + top_pad + icon_sz / 2, icon_sz, kAccent);
-    const int title_y = y + top_pad + icon_sz + gap + scaled(6);
-    draw_text_lines(ui, title_lines, W / 2, title_y, kTypeModal, title_gap, kText, Weight::Bold,
-                    Align::Center);
-    const int body_y = title_y + title_h + scaled(10);
-    draw_text_lines(ui, body_lines, W / 2, body_y, kTypeBody, title_gap, muted_color(ui), Weight::Regular,
-                    Align::Center);
+    ds::sheet_panel(ui, x, y, w, h, kRadiusSheet, kOverlay, 180, kOverlayBorder);
 
-    const int bw = std::max(kDialogButtonW, 270);
-    const int bgap = kDialogButtonGap;
-    const int bx1 = W / 2 - bgap / 2 - bw;
-    const int bx2 = W / 2 + bgap / 2;
-    const int by = y + h - bottom_pad - bh;
+    // Header bar: left "Get ready" title + right 52x52 close button.
+    const int close_x = x + w - pad_x - close_s;
+    const int close_y = y + top_pad;
+    fit_text_raw(ui, header, ix, vcenter(ui, close_y, close_s, kTypeTitle, Weight::Regular), kTypeTitle,
+                 scaled(18), inner_w - close_s - scaled(16), kText, Weight::Regular);
+    const bool hov_close = ui.hover(hit::kPreflightClose, close_x, close_y, close_s, close_s);
+    ui.rounded(close_x, close_y, close_s, close_s, kRadiusIcon,
+               hov_close ? kGlassButtonHover : Color{255, 255, 255, 10});
+    ui.icon(Icon::Close, close_x + close_s / 2, close_y + close_s / 2, scaled(20),
+            hov_close ? kText : kTextSoft);
+
+    // Headline + muted instruction copy.
+    const int title_y = close_y + close_s + scaled(22);
+    draw_text_lines(ui, title_lines, ix, title_y, kTypeSection, title_gap, kText, Weight::Bold,
+                    Align::Left);
+    const int body_y = title_y + title_h + scaled(10);
+    draw_text_lines(ui, body_lines, ix, body_y, kTypeMeta, title_gap, muted_color(ui), Weight::Regular,
+                    Align::Left);
+
+    // Controller status bar: white controller icon left, status label, amber #FFB900 warning right.
+    const int sy = body_y + body_h + scaled(28);
+    ui.rounded(ix, sy, inner_w, status_h, kRadiusIcon, kCard);
+    ui.rounded_outline(ix, sy, inner_w, status_h, kRadiusIcon, 1, kOverlayBorder);
+    const int ic_s = scaled(24);
+    ui.icon(Icon::Controller, ix + scaled(22) + ic_s / 2, sy + status_h / 2, ic_s, kText);
+    ui.icon(Icon::Warning, ix + inner_w - scaled(22) - ic_s / 2, sy + status_h / 2, ic_s,
+            Color{255, 185, 0, 255});
+    fit_text_raw(ui, status_label, ix + scaled(22) + ic_s + scaled(14),
+                 vcenter(ui, sy, status_h, kTypeMeta, Weight::Regular), kTypeMeta, scaled(15),
+                 inner_w - scaled(44) - 2 * ic_s - scaled(28), kTextSoft, Weight::Regular);
+
+    // Vertically stacked full-width 683x63 Xbox buttons.
+    const int by1 = sy + status_h + scaled(28);
+    const int by2 = by1 + btn_h + btn_gap;
     const bool f_connect = focus == 0;
-    const bool hov_connect = ui.hover(hit::kPreflightConnect, bx1, by, bw, bh);
-    if (f_connect) {
-        ui.rounded(bx1, by, bw, bh, kRadiusCard, kAccentCtaHover);
-        ds::focus_ring(ui, bx1, by, bw, bh, kRadiusCard, 1.0f, kFocusRing);
-    } else {
-        ds::glass_surface(ui, bx1, by, bw, bh, kRadiusCard, false, hov_connect);
-    }
-    fit_text_raw(ui, primary, bx1 + bw / 2, vcenter(ui, by, bh, kTypeTitle, Weight::Bold), kTypeTitle,
-                 18, bw - 28, kAccentCtaInk, Weight::Bold, Align::Center);
+    const bool hov_connect = ui.hover(hit::kPreflightConnect, ix, by1, inner_w, btn_h);
+    ui.rounded(ix, by1, inner_w, btn_h, kRadiusIcon,
+               (f_connect || hov_connect) ? kAccentCtaHover : Color{0, 119, 56, 255});
+    ui.rounded_outline(ix, by1, inner_w, btn_h, kRadiusIcon, 1, kAccentCta);
+    if (f_connect) ds::focus_ring(ui, ix, by1, inner_w, btn_h, kRadiusIcon, 1.0f, kFocusRing);
+    fit_text_raw(ui, primary, ix + inner_w / 2, vcenter(ui, by1, btn_h, kTypeTitle, Weight::Bold),
+                 kTypeTitle, scaled(18), inner_w - scaled(32), kAccentCtaInk, Weight::Bold, Align::Center);
 
     const bool f_cont = focus == 1;
-    const bool hov_cont = ui.hover(hit::kPreflightContinue, bx2, by, bw, bh);
-    ds::glass_surface(ui, bx2, by, bw, bh, kRadiusCard, f_cont, hov_cont);
-    fit_text_raw(ui, secondary, bx2 + bw / 2, vcenter(ui, by, bh, kTypeTitle, Weight::Bold), kTypeTitle,
-                 18, bw - 28, kText, Weight::Bold, Align::Center);
+    const bool hov_cont = ui.hover(hit::kPreflightContinue, ix, by2, inner_w, btn_h);
+    ds::glass_surface(ui, ix, by2, inner_w, btn_h, kRadiusIcon, f_cont, hov_cont);
+    fit_text_raw(ui, secondary, ix + inner_w / 2, vcenter(ui, by2, btn_h, kTypeTitle, Weight::Bold),
+                 kTypeTitle, scaled(18), inner_w - scaled(32), kText, Weight::Bold, Align::Center);
 
     const char *ok = hint_pad ? "A" : "OK";
     const char *back = hint_pad ? "B" : "BACK";
-    const Hint hints[] = {{"LEFT / RIGHT", "Choose"}, {ok, "Confirm"}, {back, "Cancel"}};
+    const Hint hints[] = {{"UP / DOWN", "Choose"}, {ok, "Confirm"}, {back, "Cancel"}};
     footer_hints(ui, hints, 3, false);
 }
 

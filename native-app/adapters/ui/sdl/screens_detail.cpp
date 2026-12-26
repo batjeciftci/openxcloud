@@ -188,10 +188,7 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
     const std::string back_label = T("Back");
     const detail_layout::ActionButtons btns =
         detail_layout::compute_buttons(M, 574, 461, 200, 96, 8);
-    draw_detail_button(ui, btns.play, hit::kDetailPlay, play_label,
-                       playable && d.total_playtime_minutes > 0
-                           ? format_total_playtime_ui(d.total_playtime_minutes)
-                           : std::string(),
+    draw_detail_button(ui, btns.play, hit::kDetailPlay, play_label, std::string(),
                        playable ? Icon::Play : Icon::Warning, true,
                        d.focus == detail_focus::kPlay, playable, !playable, fluid, focus_p);
     draw_detail_button(ui, btns.back, hit::kDetailBack, back_label, std::string(), Icon::ChevronLeft,

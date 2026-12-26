@@ -80,24 +80,39 @@ void home_jump_card_meta(Ui &ui, const TitleTile &t, int x, int y, int w, int h,
             }
         }
     } else {
-        // Placeholder fallback: dark card surface with readable title and relative subtitle.
+        // Placeholder fallback: dark card surface with readable title and consistent dark bottom-left badge.
         const int scrim_h = ch * 58 / 100;
         ui.gradient(cx, cy + ch - scrim_h, cw, scrim_h, Color{0, 0, 0, 0}, Color{0, 0, 0, 224}, false);
-        const int sub_h = rel.empty() ? 0 : (ui.line_height(kTypeMeta, Weight::Regular) + 2);
+        const int edge = scaled(12);
+        const int tag_h = scaled(24);
+        const int tag_y = cy + ch - edge - tag_h;
+        const bool has_footer_row = has_badge || !rel.empty();
+        int badge_right = 0;
+        if (has_badge) {
+            const int bx = cx + edge;
+            badge_right = bx + draw_tile_badge(ui, t.badges, bx, tag_y, tag_h, true);
+        }
+        if (!rel.empty()) {
+            const int pad_x = scaled(9);
+            const int right = cx + cw - edge;
+            const int max_w = right - (has_badge ? badge_right + scaled(8) : cx + edge);
+            if (max_w >= scaled(44)) {
+                const int pw = std::min(ui.measure_raw(rel, kTypeBadge, Weight::Bold) + 2 * pad_x, max_w);
+                const int px = right - pw;
+                ui.rounded(px, tag_y, pw, tag_h, tag_h / 2, alpha(kStage, 210));
+                fit_text_raw(ui, rel, px + pw / 2, vcenter(ui, tag_y, tag_h, kTypeBadge, Weight::Bold),
+                             kTypeBadge, scaled(11), pw - 2 * pad_x, kTextSoft, Weight::Bold, Align::Center);
+            }
+        }
         const std::string name = t.name.empty() ? std::string(T("Cloud game")) : t.name;
         const int text_w = cw - 2 * pad;
         auto lines = wrap_lines(ui, name, kTypeTitle, text_w, Weight::Bold);
         const int shown_lines = std::min<int>(2, lines ? static_cast<int>(lines->size()) : 1);
         const int title_lh = ui.line_height(kTypeTitle, Weight::Bold);
         const int title_block_h = shown_lines * title_lh + std::max(0, shown_lines - 1) * 2;
-        const int bottom_y = cy + ch - pad;
-        const int title_y = bottom_y - sub_h - title_block_h;
+        const int bottom_y = has_footer_row ? (tag_y - scaled(8)) : (cy + ch - pad);
+        const int title_y = bottom_y - title_block_h;
         draw_wrapped(ui, name, cx + pad, title_y, kTypeTitle, text_w, 2, kText, Weight::Bold, Align::Left, 2);
-        if (!rel.empty()) {
-            fit_text_raw(ui, rel, cx + pad, bottom_y - ui.line_height(kTypeMeta, Weight::Regular),
-                         kTypeMeta, 14, text_w, muted_color(ui), Weight::Regular);
-        }
-        if (has_badge) draw_tile_badge(ui, t.badges, cx + pad, cy + pad, 24);
     }
 
     // Re-mask rounded corners after scrim, then draw crisp 3px #FFFFFF outer focus outline.
