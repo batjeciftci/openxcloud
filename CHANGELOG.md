@@ -29,16 +29,16 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 - Replaced the brand mark with the Arched Cloud X mark across brand masters (including new
   white mark master), webOS and Tizen release icons/logos, splash screen, and preview-ribbon
   assets.
-- Seamless Frame-0 OLED boot splash handoff on webOS and Tizen: `brand/openxcloud-splash.svg`
-  and `native-app/webos/app/splash.png` show only the centered white (`#F4F7FB`) Arched Cloud X
-  on pure `#000000` (zero static wordmark or corner banner), `tools/preview/splash.png` adds
-  Option 3's subtle Preview Blue (`#1668F0`) rising wave-base tint across the bottom of the
-  mark, and Tizen `#xc-boot` holds exact Frame 0 until WASM takes over.
-- Native `Screen::BootIntro` opening animation (`3.40s`, skippable on any input and skipped
-  automatically when UI animations are Reduced): fills the Arched Cloud X from white to Signal
-  Lime on release builds, or with a leading Preview Blue wave crest transitioning to Signal Lime
-  plus an inline `PREVIEW` pill on preview builds, running in parallel with background auth and
-  cache loading.
+- Removed the static OS launch splash on webOS (`noSplashOnLaunch: true`,
+  `spinnerOnLaunch: false`, `bgColor: "#000000"`, unused `splash.png` assets deleted) and
+  Tizen (pure `#000000` `#xc-boot` curtain without a static SVG mark) so launch goes directly
+  into the animated opening screen.
+- Native `Screen::BootIntro` opening animation (`3.40s`, always plays on launch regardless of
+  UI animations setting or platform tier, with a `400ms` input-skip grace period so
+  launch-button bounce cannot dismiss it before Frame 1): fills the Arched Cloud X from white
+  to Signal Lime on release builds, or with a leading Preview Blue wave crest transitioning to
+  Signal Lime plus an inline `PREVIEW` pill on preview builds, running in parallel with
+  background auth and cache loading.
 - Pure C++17 procedural startup sound (`core/application/boot_chime.hpp`, Final C "Cloud Sax +
   Spark Dissolve") synthesized off the UI thread and played via a one-shot webOS SDL2 audio
   adapter (closing `SDL_INIT_AUDIO` on completion, skip, exit, background, or before any

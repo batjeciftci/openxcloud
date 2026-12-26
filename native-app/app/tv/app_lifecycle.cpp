@@ -257,7 +257,6 @@ void App::sync_motion_tier_locked() {
         prev_hero_tex_ = nullptr;
         home_.prev_hero_art = nullptr;
         home_.hero_blend = 1.0f;
-        if (boot_intro_.active) boot_intro_skip_requested_.store(true, std::memory_order_release);
     }
 }
 
@@ -281,7 +280,7 @@ void App::load_home() {
             err_alt_label_.clear();
             on_error_alt_ = nullptr;
         }
-        if (boot_intro_.arm(motion_.tier == ui::MotionTier::Fluid)) {
+        if (boot_intro_.arm(true)) {
             boot_chime_started_ = false;
             boot_chime_failed_ = false;
             boot_intro_skip_requested_.store(false, std::memory_order_release);
@@ -556,7 +555,8 @@ bool App::process_shell_frame(double t, bool toast_due) {
         {
             std::lock_guard<std::mutex> lock(m_);
             if (screen_ == Screen::BootIntro && btn_name) {
-                skipped_boot_pad = finish_boot_intro_locked();
+                const double cur_s = static_cast<double>(steady_now_us()) / 1000000.0;
+                if (boot_intro_.can_skip(cur_s)) skipped_boot_pad = finish_boot_intro_locked();
             } else if (screen_ == Screen::Pair && btn_name) {
                 last_pad_test_label_ = btn_name;
                 last_pad_test_ms_ = steady_now_ms();
@@ -579,7 +579,7 @@ bool App::process_shell_frame(double t, bool toast_due) {
         if (boot_intro_.active) {
             const bool skip_req = boot_intro_skip_requested_.exchange(false, std::memory_order_acq_rel);
             const double cur_s = static_cast<double>(steady_now_us()) / 1000000.0;
-            if (skip_req || motion_.tier == ui::MotionTier::Minimal) {
+            if (skip_req) {
                 stop_chime_now = finish_boot_intro_locked();
             } else if (!boot_intro_.started) {
                 if (settings_.startup_sound == 0 || !boot_chime_try_play_) {
@@ -1105,13 +1105,18 @@ bool App::handle_sdl_event(const SDL_Event &e) {
         return true;
     }
     if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_LEFT) {
+        bool in_boot = false;
         bool skipped_boot = false;
         {
             std::lock_guard<std::mutex> lock(m_);
-            if (screen_ == Screen::BootIntro) skipped_boot = finish_boot_intro_locked();
+            if (screen_ == Screen::BootIntro) {
+                in_boot = true;
+                const double cur_s = static_cast<double>(steady_now_us()) / 1000000.0;
+                if (boot_intro_.can_skip(cur_s)) skipped_boot = finish_boot_intro_locked();
+            }
         }
-        if (skipped_boot) {
-            stop_boot_chime();
+        if (in_boot) {
+            if (skipped_boot) stop_boot_chime();
             return true;
         }
         if (streaming_screen_.load(std::memory_order_acquire) && !menu_open_ &&
@@ -1124,13 +1129,18 @@ bool App::handle_sdl_event(const SDL_Event &e) {
     }
     if (e.type != SDL_KEYDOWN && e.type != SDL_KEYUP) return true;
     if (e.type == SDL_KEYDOWN) {
+        bool in_boot = false;
         bool skipped_boot = false;
         {
             std::lock_guard<std::mutex> lock(m_);
-            if (screen_ == Screen::BootIntro) skipped_boot = finish_boot_intro_locked();
+            if (screen_ == Screen::BootIntro) {
+                in_boot = true;
+                const double cur_s = static_cast<double>(steady_now_us()) / 1000000.0;
+                if (boot_intro_.can_skip(cur_s)) skipped_boot = finish_boot_intro_locked();
+            }
         }
-        if (skipped_boot) {
-            stop_boot_chime();
+        if (in_boot) {
+            if (skipped_boot) stop_boot_chime();
             return true;
         }
     }
@@ -1244,7 +1254,8 @@ void App::on_key(UiAction k) {
             bool skipped = false;
             {
                 std::lock_guard<std::mutex> lock(m_);
-                skipped = finish_boot_intro_locked();
+                const double cur_s = static_cast<double>(steady_now_us()) / 1000000.0;
+                if (boot_intro_.can_skip(cur_s)) skipped = finish_boot_intro_locked();
             }
             if (skipped) stop_boot_chime();
             break;

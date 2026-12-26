@@ -611,6 +611,8 @@ static void test_boot_intro_and_chime() {
         CHECK(gate.arm(true));
         CHECK(gate.played && gate.active && !gate.started);
         CHECK_EQ(gate.elapsed(10.0), 0.0);
+        CHECK(!gate.can_skip(10.0));
+        CHECK(!gate.can_skip(11.0));
         // Holding Frame 0 waiting for async chime prep.
         gate.note_wait_start(10.0);
         CHECK(!gate.wait_timed_out(10.5));
@@ -619,18 +621,28 @@ static void test_boot_intro_and_chime() {
         CHECK(gate.release_frame0(10.25));
         CHECK(!gate.release_frame0(11.0));  // idempotent
         CHECK_EQ(gate.elapsed(10.25), 0.0);
+        CHECK(!gate.can_skip(10.25));
+        CHECK(!gate.can_skip(10.64));
+        CHECK(gate.can_skip(10.65));
+        CHECK(gate.can_skip(11.45));
         CHECK(!gate.expired(13.60));
         CHECK(gate.expired(13.65));
         CHECK(gate.finish());
         CHECK(!gate.active && gate.played);
+        CHECK(!gate.can_skip(12.0));
         // Auth rejection / Sign out calling load_home() again must NEVER re-arm BootIntro.
         CHECK(!gate.arm(true));
         CHECK(!gate.active);
-        // Minimal tier marks played immediately and never activates BootIntro.
-        BootIntroGate min_gate;
-        CHECK(!min_gate.arm(false));
-        CHECK(min_gate.played && !min_gate.active);
-        CHECK(!min_gate.arm(true));
+        // Minimal/explicit false flag marks played without activating BootIntro.
+        BootIntroGate disabled_gate;
+        CHECK(!disabled_gate.arm(false));
+        CHECK(disabled_gate.played && !disabled_gate.active);
+        CHECK(!disabled_gate.arm(true));
+        // Default arm() always arms BootIntro once.
+        BootIntroGate default_gate;
+        CHECK(default_gate.arm());
+        CHECK(default_gate.played && default_gate.active);
+        CHECK(!default_gate.arm());
     }
 
     // Mid-fill: Preview crest leads Signal Lime fill line.

@@ -10,5 +10,7 @@
     "iconColor": "#000000",
     "appDescription": "Open-source native cloud gaming and Remote Play for webOS. No Chromium.",
     "supportTouchMode": "none",
-    "splashBackground": "splash.png"
+    "noSplashOnLaunch": true,
+    "spinnerOnLaunch": false,
+    "bgColor": "#000000"
 }

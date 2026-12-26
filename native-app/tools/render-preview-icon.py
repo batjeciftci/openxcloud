@@ -3,9 +3,8 @@
 
 Preview assets are derived from the release assets in native-app/webos/app/ and written to
 native-app/tools/preview/ so release builds never carry the badge. Icons and logo carry the
-diagonal PREVIEW ribbon; splash matches Option 3 Frame 0 with a subtle Preview Blue wave-base
-tint across the bottom ~12% of the centered white mark on pure #000000 OLED black. Requires
-Python 3, Pillow and Liberation Sans Bold (the brand splash font; pass --font to override).
+diagonal PREVIEW ribbon. Requires Python 3, Pillow and Liberation Sans Bold (pass --font to
+override).
 
 Usage: native-app/tools/render-preview-icon.py [--source-dir DIR] [--out-dir DIR] [--font FILE]
 """
@@ -135,59 +134,6 @@ def render_logo(source, out, font_path):
     print(f"{out} ({size}x{size})")
 
 
-def render_splash(source, out, font_path):
-    del font_path
-    original = Image.open(source)
-    output_mode = original.mode
-    base = original.convert("RGB")
-    width, height = base.size
-
-    # Option 3 Frame-0 cue: tint the bottom ~12% of the visible mark span (y=184..202 in 256px
-    # mark space, placed at translate(768, 356) scale(1.50) on 1920x1080) with Preview Blue.
-    scale_x = width / 1920.0
-    scale_y = height / 1080.0
-    mark_x0 = 768.0 * scale_x
-    mark_y0 = 356.0 * scale_y
-    mark_w = 384.0 * scale_x
-    mark_scale_y = 1.50 * scale_y
-    y_crest_base = mark_y0 + 184.0 * mark_scale_y
-    y_bottom = mark_y0 + 204.0 * mark_scale_y
-    wave_amp = 3.0 * scale_y
-    feather = max(1.0, 2.0 * scale_y)
-
-    blue_r, blue_g, blue_b = PREVIEW_BLUE[0] / 255.0, PREVIEW_BLUE[1] / 255.0, PREVIEW_BLUE[2] / 255.0
-    px = base.load()
-    y_start = max(0, int(math.floor(y_crest_base - wave_amp - feather)))
-    y_end = min(height, int(math.ceil(y_bottom + feather)))
-    x_start = max(0, int(math.floor(mark_x0)))
-    x_end = min(width, int(math.ceil(mark_x0 + mark_w)))
-
-    for y in range(y_start, y_end):
-        for x in range(x_start, x_end):
-            r, g, b = px[x, y]
-            if r == 0 and g == 0 and b == 0:
-                continue
-            u = (x - mark_x0) / max(1.0, mark_w)
-            crest_y = y_crest_base - math.sin(u * math.pi * 2.0) * wave_amp
-            t = (y - crest_y) / feather
-            if t <= 0.0:
-                continue
-            mix = 1.0 if t >= 1.0 else t
-            tr = r * blue_r
-            tg = g * blue_g
-            tb = b * blue_b
-            px[x, y] = (
-                round(r + (tr - r) * mix),
-                round(g + (tg - g) * mix),
-                round(b + (tb - b) * mix),
-            )
-
-    result = base if output_mode == "RGB" else base.convert(output_mode)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    result.save(out, optimize=True)
-    print(f"{out} ({width}x{height})")
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-dir", default=str(DEFAULT_SOURCE))
@@ -200,7 +146,6 @@ def main():
     for filename, size in ICONS:
         render_icon(source_dir / filename, out_dir / filename, font_path, size)
     render_logo(source_dir / "logo.png", out_dir / "logo.png", font_path)
-    render_splash(source_dir / "splash.png", out_dir / "splash.png", font_path)
 
 
 if __name__ == "__main__":

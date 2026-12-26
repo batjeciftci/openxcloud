@@ -7,6 +7,7 @@
 namespace xs::ui {
 
 constexpr double kBootIntroDuration = 3.40;
+constexpr double kBootIntroSkipGraceSec = 0.40;
 constexpr double kBootChimeMaxPrepWaitSec = 1.0;
 constexpr double kBootFillStart = 0.08;
 constexpr double kBootFillEnd = 1.54;
@@ -34,10 +35,10 @@ struct BootIntroGate {
     double wait_start_s = 0.0;
     double start_s = 0.0;
 
-    bool arm(bool fluid_motion) {
+    bool arm(bool enabled = true) {
         if (played) return false;
         played = true;
-        if (!fluid_motion) return false;
+        if (!enabled) return false;
         active = true;
         started = false;
         wait_started = false;
@@ -67,6 +68,10 @@ struct BootIntroGate {
     double elapsed(double now_s) const {
         if (!started) return 0.0;
         return std::max(0.0, now_s - start_s);
+    }
+
+    bool can_skip(double now_s) const {
+        return active && started && elapsed(now_s) >= kBootIntroSkipGraceSec;
     }
 
     bool expired(double now_s) const {
