@@ -368,16 +368,14 @@ ports::DiagnosticState App::build_diagnostics_state() {
             add_header_actions();
             const int console_n = static_cast<int>(consoles_.size());
             const int focus_idx = consoles_view_.focus >= 0 ? consoles_view_.focus : -1;
-            const int saved = std::clamp(std::max(0, consoles_view_.saved_focus), 0, std::max(0, console_n - 1));
-            const int page = (focus_idx >= 0 ? focus_idx : saved) / screens::kConsolesPerPage;
-            const int start = page * screens::kConsolesPerPage;
-            const int end = std::min(console_n, start + screens::kConsolesPerPage);
-            for (int i = start; i < end; i++) {
+            const auto win = application::consoles_page_window(
+                console_n, focus_idx, consoles_view_.saved_focus, screens::kConsolesPerPage);
+            for (int i = win.start; i < win.end; i++) {
                 const Console &c = consoles_[static_cast<size_t>(i)];
                 add_action("console:" + std::to_string(i), console_label(c), "console",
                            consoles_view_.focus == i, consoles_view_.focus == i);
             }
-            if (console_n == 0 || console_n < screens::kConsolesPerPage) {
+            if (win.connect_card_visible) {
                 const bool refresh_focused =
                     !shell_.header_focused && consoles_view_.focus == application::kConsolesFocusRefresh;
                 add_action("consoles:refresh",

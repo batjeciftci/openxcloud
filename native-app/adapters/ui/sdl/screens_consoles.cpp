@@ -116,13 +116,10 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
         const int card_h = kConsolesCardH;
         const int top = kConsolesTop;
         const int focus_idx = c.focus >= 0 ? c.focus : -1;
-        const int saved = std::clamp(std::max(0, c.saved_focus), 0, n - 1);
-        const int page = (focus_idx >= 0 ? focus_idx : saved) / kConsolesPerPage;
-        const int start = page * kConsolesPerPage;
-        const int end = std::min(n, start + kConsolesPerPage);
+        const auto win = application::consoles_page_window(n, focus_idx, c.saved_focus, kConsolesPerPage);
         int focus_local = -1;
-        for (int i = start; i < end; i++) {
-            const int col = i - start;
+        for (int i = win.start; i < win.end; i++) {
+            const int col = i - win.start;
             const int x = M + col * (card_w + kConsolesGap);
             const bool focused = focus_idx == i;
             if (focused) {
@@ -134,16 +131,15 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
                          motion, t);
         }
         if (focus_local >= 0) {
-            const int i = start + focus_local;
+            const int i = win.start + focus_local;
             const int x = M + focus_local * (card_w + kConsolesGap);
             ui.hover(hit::kConsoleCardBase + i, x, top, card_w, card_h);
             console_card(ui, c.consoles[static_cast<size_t>(i)], x, top, card_w, card_h, true, false, kStage,
                          motion, t);
         }
         // Exact play.xbox.com "Connect a console" card beside the console list (D-pad focusable).
-        const int shown = end - start;
-        if (shown < kConsolesPerPage) {
-            const int ax = M + shown * (card_w + kConsolesGap);
+        if (win.connect_card_visible) {
+            const int ax = M + win.shown * (card_w + kConsolesGap);
             const bool focused_add = !sh.header_focused && c.focus == application::kConsolesFocusRefresh;
             const bool hov_add = ui.hover(hit::kConsolesRefresh, ax, top, card_w, card_h);
             const bool fluid = motion && motion->is_fluid(t);
@@ -179,11 +175,8 @@ uint64_t consoles_backdrop_key(Ui &ui, const ConsolesState &c, const Shell &sh) 
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(c.saved_focus)));
     hash_mix(k, static_cast<uint64_t>(n));
     const int focus_idx = c.focus >= 0 ? c.focus : -1;
-    const int saved = std::clamp(std::max(0, c.saved_focus), 0, std::max(0, n - 1));
-    const int page = (focus_idx >= 0 ? focus_idx : saved) / kConsolesPerPage;
-    const int start = page * kConsolesPerPage;
-    const int end = std::min(n, start + kConsolesPerPage);
-    for (int i = start; i < end; i++) hash_console_tile(k, c.consoles[static_cast<size_t>(i)]);
+    const auto win = application::consoles_page_window(n, focus_idx, c.saved_focus, kConsolesPerPage);
+    for (int i = win.start; i < win.end; i++) hash_console_tile(k, c.consoles[static_cast<size_t>(i)]);
     return k;
 }
 

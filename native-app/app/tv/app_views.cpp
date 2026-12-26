@@ -173,6 +173,7 @@ void App::normalize_shell_focus_locked() {
     f.consoles_focus = consoles_view_.focus;
     f.consoles_saved_focus = consoles_view_.saved_focus;
     f.consoles_count = static_cast<int>(consoles_.size());
+    f.consoles_per_page = screens::kConsolesPerPage;
     application::normalize_shell_focus(f);
     shell_.header_focused = f.header_focused;
     shell_.header_cursor = f.header_cursor;
@@ -302,6 +303,11 @@ void App::set_consoles(const std::vector<Console> &consoles) {
     if (n == 0) {
         consoles_view_.focus = 0;
         consoles_view_.saved_focus = 0;
+    } else if (consoles_view_.focus == application::kConsolesFocusRefresh &&
+               application::consoles_page_window(n, application::kConsolesFocusRefresh, n - 1,
+                                                 screens::kConsolesPerPage)
+                   .connect_card_visible) {
+        consoles_view_.saved_focus = n - 1;
     } else {
         consoles_view_.focus = std::clamp(consoles_view_.focus, 0, n - 1);
         consoles_view_.saved_focus = std::clamp(consoles_view_.saved_focus, 0, n - 1);

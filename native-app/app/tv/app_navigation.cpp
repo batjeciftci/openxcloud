@@ -699,10 +699,13 @@ void App::consoles_key(UiAction k) {
     }
     if (c.focus == application::kConsolesFocusRefresh) {
         switch (k) {
-            case UiAction::Left:
-                c.focus = n - 1;
-                c.saved_focus = c.focus;
+            case UiAction::Left: {
+                const auto next = application::consoles_step_focus(
+                    n, c.focus, c.saved_focus, screens::kConsolesPerPage, -1);
+                c.focus = next.focus;
+                c.saved_focus = next.saved_focus;
                 break;
+            }
             case UiAction::Up:
                 shell_.header_focused = true;
                 shell_.header_cursor = screens::shell_focus::kConsoles;
@@ -718,20 +721,20 @@ void App::consoles_key(UiAction k) {
     }
     c.focus = std::clamp(c.focus, 0, n - 1);
     switch (k) {
-        case UiAction::Left:
-            if (c.focus > 0) {
-                c.focus--;
-                c.saved_focus = c.focus;
-            }
+        case UiAction::Left: {
+            const auto next = application::consoles_step_focus(
+                n, c.focus, c.saved_focus, screens::kConsolesPerPage, -1);
+            c.focus = next.focus;
+            c.saved_focus = next.saved_focus;
             break;
-        case UiAction::Right:
-            if (c.focus + 1 < n) {
-                c.focus++;
-                c.saved_focus = c.focus;
-            } else if (n < screens::kConsolesPerPage) {
-                c.focus = application::kConsolesFocusRefresh;
-            }
+        }
+        case UiAction::Right: {
+            const auto next = application::consoles_step_focus(
+                n, c.focus, c.saved_focus, screens::kConsolesPerPage, 1);
+            c.focus = next.focus;
+            c.saved_focus = next.saved_focus;
             break;
+        }
         case UiAction::Up:
             shell_.header_focused = true;
             shell_.header_cursor = screens::shell_focus::kConsoles;
@@ -859,16 +862,20 @@ void App::quick_launch_focused() {
         std::lock_guard<std::mutex> lock(m_);
         if (preflight_state_.open || modal_owns_input_locked() || shell_.header_focused) return;
         if (screen_ == Screen::Home) {
-            if (home_.focus >= 1 && home_.focus <= static_cast<int>(recent_titles_.size())) {
+            const int titles_n = static_cast<int>(recent_titles_.size());
+            const int game_slots = titles_n > 5 ? 5 : titles_n;
+            if (home_.focus >= 1 && home_.focus <= game_slots) {
                 g = recent_titles_[static_cast<size_t>(home_.focus - 1)];
                 have = true;
-            } else if (home_.focus == -4 && home_.consoles.empty() &&
-                       home_.lower_focus >= 0 &&
-                       home_.lower_focus < static_cast<int>(home_.featured.size())) {
-                if (const Game *found = find_game_by_id_locked(
-                        home_.featured[static_cast<size_t>(home_.lower_focus)].game_id)) {
-                    g = *found;
-                    have = true;
+            } else if (home_.focus == -4) {
+                const int cn = static_cast<int>(home_.consoles.size());
+                const int fi = home_.lower_focus - cn;
+                if (fi >= 0 && fi < static_cast<int>(home_.featured.size())) {
+                    if (const Game *found = find_game_by_id_locked(
+                            home_.featured[static_cast<size_t>(fi)].game_id)) {
+                        g = *found;
+                        have = true;
+                    }
                 }
             }
         } else if (screen_ == Screen::Library && !library_.keyboard_open) {
@@ -887,7 +894,8 @@ void App::quick_launch_focused() {
 // With m_ held: true when a modal overlay owns input on the current screen.
 bool App::modal_owns_input_locked() const {
     if (preflight_state_.open) return true;
-    if (screen_ == Screen::Home || screen_ == Screen::Library || screen_ == Screen::Consoles)
+    if (screen_ == Screen::Home || screen_ == Screen::Library || screen_ == Screen::Consoles ||
+        screen_ == Screen::GameDetail)
         return shell_.overlay != screens::Overlay::None || shell_.confirm != screens::kConfirmNone;
     if (screen_ == Screen::Settings)
         return settings_confirm_action_ != 0 || update_dialog_ != screens::update_dialog::kNone;
