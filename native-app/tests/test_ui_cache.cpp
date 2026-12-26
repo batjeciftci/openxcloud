@@ -644,6 +644,24 @@ static void test_boot_intro_and_chime() {
         CHECK(default_gate.arm());
         CHECK(default_gate.played && default_gate.active);
         CHECK(!default_gate.arm());
+
+        // Transient launch HIDDEN->SHOWN bounce before Frame 0 must not kill BootIntro.
+        CHECK(!default_gate.should_finish_on_background(1.00));
+        default_gate.note_background(1.00);
+        CHECK(!default_gate.consume_long_background(1.05));
+        CHECK(default_gate.active);
+
+        // Long background (>= grace) before Frame 0 finishes on foreground return.
+        default_gate.note_background(2.00);
+        CHECK(default_gate.consume_long_background(2.45));
+        CHECK(default_gate.finish());
+
+        // Once started and past the skip grace window, background finishes immediately.
+        BootIntroGate active_gate;
+        CHECK(active_gate.arm(true));
+        CHECK(active_gate.release_frame0(5.00));
+        CHECK(!active_gate.should_finish_on_background(5.20));
+        CHECK(active_gate.should_finish_on_background(5.45));
     }
 
     // Mid-fill: Preview crest leads Signal Lime fill line.
@@ -697,6 +715,13 @@ static void test_boot_intro_and_chime() {
     CHECK(peak_dbfs >= -4.5 && peak_dbfs <= -2.5);
     CHECK(std::sqrt(groove_sq / (1.76 * 48000.0)) > 800.0);
     CHECK(std::sqrt(sparkle_sq / (1.00 * 48000.0)) > 200.0);
+
+    // Cooperative cancellation aborts synthesis cleanly with empty PCM.
+    int cancel_checks = 0;
+    const std::vector<int16_t> cancelled = xs::application::synthesize_boot_chime_pcm([&] {
+        return ++cancel_checks >= 2;
+    });
+    CHECK(cancelled.empty());
 }
 
 static void test_time_format_and_badge_hash() {

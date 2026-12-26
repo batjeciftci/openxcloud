@@ -739,9 +739,14 @@ void App::set_app_background(bool background) {
     bool have_stream = false;
     if (background) {
         bool finished_boot = false;
+        const double cur_s = static_cast<double>(steady_now_us()) / 1000000.0;
         {
             std::lock_guard<std::mutex> lock(m_);
-            finished_boot = finish_boot_intro_locked();
+            if (boot_intro_.should_finish_on_background(cur_s)) {
+                finished_boot = finish_boot_intro_locked();
+            } else {
+                boot_intro_.note_background(cur_s);
+            }
             release_pad_locked();
             have_stream = stream_ != nullptr;
             if (stream_ && stream_->running() && !pip_paused_) {
@@ -763,14 +768,18 @@ void App::set_app_background(bool background) {
         LOGI("main", "App entered background");
         return;
     }
+    bool finished_boot = false;
     {
         std::lock_guard<std::mutex> lock(m_);
+        const double cur_s = static_cast<double>(steady_now_us()) / 1000000.0;
+        if (boot_intro_.consume_long_background(cur_s)) finished_boot = finish_boot_intro_locked();
         resume_session_state = app_paused_stream_;
         app_paused_stream_ = false;
         have_stream = stream_ != nullptr;
         pip_live = stream_ && session_overlay_ && pip_live_ && !pip_paused_;
         refresh_input_live_locked();
     }
+    if (finished_boot) stop_boot_chime();
     if (pip_live) {
         const screens::PipRect r = screens::pip_rect(ui_);
         set_ndl_display_rect(r);
