@@ -72,15 +72,19 @@ SDL_Texture *App::art_texture(const std::string &product_id, bool hero) const {
 }
 
 std::string App::home_hero_product_id_locked() const {
-    if (home_.focus == -4 && home_.consoles.empty() && !home_.featured.empty()) {
-        const int idx = std::clamp(home_.lower_focus, 0, static_cast<int>(home_.featured.size()) - 1);
-        return home_.featured[static_cast<size_t>(idx)].product_id;
+    if (home_.focus == -4) {
+        const int cn = static_cast<int>(home_.consoles.size());
+        const int fi = home_.lower_focus - cn;
+        if (fi >= 0 && fi < static_cast<int>(home_.featured.size()))
+            return home_.featured[static_cast<size_t>(fi)].product_id;
     }
     if (!home_.titles.empty()) {
         const int n = static_cast<int>(home_.titles.size());
-        const int idx = (home_.focus >= 1 && home_.focus <= n)
+        const int game_slots = n > 5 ? 5 : n;
+        if (home_.focus == 6 && n > 5) return home_.titles[0].product_id;
+        const int idx = (home_.focus >= 1 && home_.focus <= game_slots)
                             ? home_.focus - 1
-                            : std::clamp(std::max(1, home_.saved_jump_focus) - 1, 0, n - 1);
+                            : std::clamp(std::max(1, home_.saved_jump_focus) - 1, 0, game_slots - 1);
         return home_.titles[static_cast<size_t>(idx)].product_id;
     }
     return "";
@@ -104,22 +108,19 @@ std::vector<App::ArtNeed> App::collect_art_needs_locked() const {
         add(shell_.last_played.product_id, false);
     if (want_home && !home_.titles.empty()) {
         const int n = static_cast<int>(home_.titles.size());
-        const int focus_idx = (home_.focus >= 1 && home_.focus <= n)
-                                  ? home_.focus - 1
-                                  : std::clamp(std::max(1, home_.saved_jump_focus) - 1, 0, n - 1);
-        const int page = focus_idx / screens::kJumpPerPage;
-        for (int i = page * screens::kJumpPerPage;
-             i < n && i < (page + 1) * screens::kJumpPerPage; i++)
+        // First 5 Jump Back In cards + up to 4 thumbnails for the 6th "Recently played" 2x2 collage.
+        const int limit = std::min(n, 9);
+        for (int i = 0; i < limit; i++)
             add(home_.titles[static_cast<size_t>(i)].product_id, false);
     }
-    if (want_home && home_.consoles.empty() && !home_.featured.empty()) {
-        const int n = static_cast<int>(home_.featured.size());
-        const int page = std::clamp(home_.lower_focus, 0, n - 1) / screens::kLowerPerPage;
-        for (int i = page * screens::kLowerPerPage;
-             i < n && i < (page + 1) * screens::kLowerPerPage; i++) {
+    if (want_home && !home_.featured.empty()) {
+        const int fn = static_cast<int>(home_.featured.size());
+        const int cn = static_cast<int>(home_.consoles.size());
+        const int visible_featured = std::min(fn, std::max(1, screens::kLowerPerPage - cn));
+        for (int i = 0; i < visible_featured; i++) {
             const std::string &pid = home_.featured[static_cast<size_t>(i)].product_id;
-            add(pid, false);
             add(pid, true);
+            add(pid, false);
         }
     }
     if (want_home) add(home_hero_product_id_locked(), true);

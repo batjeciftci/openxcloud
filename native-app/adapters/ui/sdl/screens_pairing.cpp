@@ -26,7 +26,7 @@ bool is_playstation_name(const std::string &name) {
 }
 
 void draw_controller_status_card(Ui &ui, const PairState &s, int x, int y, int w, int h) {
-    ds::sheet_panel(ui, x, y, w, h, kRadiusSheet, kSurface, 120, kHairline);
+    ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, kOverlay, 120, kOverlayBorder);
 
     const bool has_pad = s.pad_present || !s.connected.empty();
     const std::string active_name =
@@ -39,9 +39,9 @@ void draw_controller_status_card(Ui &ui, const PairState &s, int x, int y, int w
     const int icon_box = scaled(68);
     const int ix = x + scaled(26);
     const int iy = y + (h - icon_box) / 2;
-    ui.rounded(ix, iy, icon_box, icon_box, scaled(18), has_pad ? alpha(kAccent, 28) : kSurfaceRaised);
+    ui.rounded(ix, iy, icon_box, icon_box, kRadiusCard, has_pad ? alpha(kAccentCta, 64) : kCard);
     ui.icon(Icon::Controller, ix + icon_box / 2, iy + icon_box / 2, scaled(34),
-            has_pad ? kAccent : muted_color(ui));
+            has_pad ? kText : muted_color(ui));
 
     // Right side: live button-press feedback indicator pill.
     const bool btn_flash = has_pad && !s.last_button.empty() && s.last_button_age_s < 1.6;
@@ -54,11 +54,11 @@ void draw_controller_status_card(Ui &ui, const PairState &s, int x, int y, int w
     const int test_x = x + w - scaled(26) - test_w;
     const int test_y = y + (h - pill_h) / 2;
     ui.rounded(test_x, test_y, test_w, pill_h, pill_h / 2,
-               btn_flash ? kAccent : alpha(kSurfaceRaised, 230));
+               btn_flash ? kAccentCta : kGlassButton);
     fit_text_raw(ui, test_label, test_x + test_w / 2,
                  vcenter(ui, test_y, pill_h, kTypeBadge, btn_flash ? Weight::Bold : Weight::Regular),
                  kTypeBadge, scaled(11), test_w - scaled(22),
-                 btn_flash ? kAccentInk : (has_pad ? kTextSoft : muted_color(ui)),
+                 btn_flash ? kAccentCtaInk : (has_pad ? kTextSoft : muted_color(ui)),
                  btn_flash ? Weight::Bold : Weight::Regular, Align::Center);
 
     // Center info stack: controller name + status pill + Xbox/PlayStation badge.
@@ -71,26 +71,26 @@ void draw_controller_status_card(Ui &ui, const PairState &s, int x, int y, int w
     const int by = y + scaled(66);
     const int badge_h = scaled(28);
     if (has_pad) {
-        bx += ds::pill_badge(ui, T("Connected"), bx, by, badge_h, kAccent, kAccentInk,
+        bx += ds::pill_badge(ui, T("Connected"), bx, by, badge_h, kAccentCta, kAccentCtaInk,
                              kTypeBadge, scaled(12), Weight::Bold) +
               scaled(10);
-        bx += ds::pill_badge(ui, ps ? "PlayStation" : "Xbox", bx, by, badge_h, kSurfaceHigh, kTextSoft,
+        bx += ds::pill_badge(ui, ps ? "PlayStation" : "Xbox", bx, by, badge_h, kGlassButton, kTextSoft,
                              kTypeBadge, scaled(12), Weight::Bold) +
               scaled(10);
         if (s.connected.size() > 1) {
             char extra[32];
             snprintf(extra, sizeof extra, "+%d", static_cast<int>(s.connected.size()) - 1);
-            ds::pill_badge(ui, extra, bx, by, badge_h, kSurfaceRaised, kTextSoft, kTypeBadge, scaled(11),
+            ds::pill_badge(ui, extra, bx, by, badge_h, kCard, kTextSoft, kTypeBadge, scaled(11),
                            Weight::Bold);
         }
     } else {
-        ds::pill_badge(ui, T("Not connected"), bx, by, badge_h, kSurfaceRaised, muted_color(ui),
+        ds::pill_badge(ui, T("Not connected"), bx, by, badge_h, kCard, muted_color(ui),
                        kTypeBadge, scaled(12), Weight::Bold);
     }
 }
 
 void draw_onboarding_steps(Ui &ui, int x, int y, int w, int h) {
-    ds::sheet_panel(ui, x, y, w, h, kRadiusSheet, kSurface, 120, kHairline);
+    ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, kOverlay, 120, kOverlayBorder);
     const int pad = scaled(32);
     ui.text(T("Pair in TV Settings"), x + pad, y + scaled(26), kTypeSection, kText, Weight::Bold);
     ui.text(T("Your TV manages Bluetooth pairing directly."), x + pad, y + scaled(66), kTypeSmall,
@@ -111,9 +111,9 @@ void draw_onboarding_steps(Ui &ui, int x, int y, int w, int h) {
     const int dot = scaled(38);
     for (int i = 0; i < 3; i++) {
         const int ry = step_y0 + i * row_h;
-        ui.rounded(x + pad, ry + scaled(8), dot, dot, dot / 2, kAccent);
+        ui.rounded(x + pad, ry + scaled(8), dot, dot, dot / 2, Color{255, 255, 255, 24});
         ui.text_raw(steps[i].num, x + pad + dot / 2, vcenter(ui, ry + scaled(8), dot, scaled(19), Weight::Bold),
-                    scaled(19), kAccentInk, Weight::Bold, Align::Center);
+                    scaled(19), kText, Weight::Bold, Align::Center);
         const int tx = x + pad + dot + scaled(18);
         const int tw = w - 2 * pad - dot - scaled(18);
         fit_text(ui, T(steps[i].title), tx, ry + scaled(4), scaled(22), scaled(16), tw, kText,
@@ -133,16 +133,14 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
     const bool modal = s.confirm_unpair;
     ui.set_hover_enabled(!modal);
 
-    ui.text(T("Controllers"), M, kPageTitleY, kTypeTitle, kText, Weight::Bold);
+    ui.text(T("Controllers"), M, 84, 48, kText, Weight::Bold);
     {
         char meta[64];
         snprintf(meta, sizeof meta, "%d %s", static_cast<int>(s.connected.size()), T("Connected"));
         ui.text(s.scanning ? T("Scanning") : meta, right,
-                vcenter(ui, kPageTitleY, ui.line_height(kTypeTitle, Weight::Bold), kTypeSmall, Weight::Regular),
-                kTypeSmall, s.scanning ? kAccent : muted_color(ui), Weight::Regular, Align::Right);
+                vcenter(ui, 84, ui.line_height(48, Weight::Bold), kTypeSmall, Weight::Regular),
+                kTypeSmall, s.scanning ? kText : muted_color(ui), Weight::Regular, Align::Right);
     }
-
-    const char *back = s.hint_pad ? "B" : "BACK";
 
     // Top connected-controller status card (always shown).
     const int card_y = scaled(162);
@@ -153,10 +151,8 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
     const int gap = kGridGap;
 
     if (!s.can_pair) {
-        const Hint hints[] = {{back, "Back"}};
         if (s.connected.empty()) {
             draw_onboarding_steps(ui, M, body_y, cw, scaled(392));
-            footer_hints(ui, hints, 1);
             return;
         }
         // Two-column OLED view: onboarding card left, connected devices list right.
@@ -165,7 +161,7 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
         const int right_w = right - right_x;
         const int panel_h = scaled(392);
         draw_onboarding_steps(ui, M, body_y, left_w, panel_h);
-        ds::sheet_panel(ui, right_x, body_y, right_w, panel_h, kRadiusSheet, kSidebar, 120, kHairline);
+        ds::sheet_panel(ui, right_x, body_y, right_w, panel_h, kRadiusDialog, kOverlay, 120, kOverlayBorder);
         const int pad = scaled(24);
         ui.text(T("Active controllers"), right_x + pad, body_y + scaled(24), kTypeCard, kTextSoft,
                 Weight::Bold);
@@ -175,16 +171,15 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
         for (int i = 0; i < shown; i++) {
             const int ry = ry0 + i * (row_h + row_gap);
             const int rx = right_x + pad, rw = right_w - 2 * pad;
-            ui.rounded(rx, ry, rw, row_h, kRadiusMd, kSurface);
-            ui.icon(Icon::Controller, rx + scaled(30), ry + row_h / 2, scaled(24), kAccent);
+            ui.rounded(rx, ry, rw, row_h, kRadiusCard, kCard);
+            ui.icon(Icon::Controller, rx + scaled(30), ry + row_h / 2, scaled(24), kText);
             const int pill_w = ds::pill_badge(ui, T("Active"), rx + rw - scaled(106),
                                               ry + (row_h - scaled(26)) / 2, scaled(26),
-                                              alpha(kAccent, 38), kAccent, kTypeBadge, scaled(12));
+                                              kAccentCta, kAccentCtaInk, kTypeBadge, scaled(12));
             fit_text_raw(ui, s.connected[static_cast<size_t>(i)], rx + scaled(58),
                          vcenter(ui, ry, row_h, scaled(20), Weight::Regular), scaled(20), scaled(14),
                          rw - scaled(82) - pill_w, kText, Weight::Regular, Align::Left);
         }
-        footer_hints(ui, hints, 1);
         return;
     }
 
@@ -202,7 +197,7 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
     const int focus = std::clamp(s.focus, 0, std::max(0, total - 1));
     const int start = std::clamp(focus - std::max(1, slots - 1) / 2, 0, std::max(0, total - slots));
 
-    ds::sheet_panel(ui, M, body_y, list_w, list_h, kRadiusSheet, kSidebar, 120, kHairline);
+    ds::sheet_panel(ui, M, body_y, list_w, list_h, kRadiusDialog, kOverlay, 120, kOverlayBorder);
     ui.text(T("Pair a new controller"), M + pad + scaled(16), body_y + scaled(16), kTypeSmall, muted_color(ui),
             Weight::Bold);
     const int rows_top = body_y + scaled(46);
@@ -243,8 +238,8 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
                 const int cwid = std::max(scaled(96), ui.measure(scan, chip_fs, Weight::Bold) + scaled(34));
                 const int chip_x = chip_right - cwid, chip_y = y + (row_h - chip_h) / 2;
                 ds::pill_badge(ui, scan, chip_x, chip_y, chip_h,
-                               f ? kAccent : (hov ? kButtonHover : kButton),
-                               f ? kAccentInk : kText, chip_fs, scaled(16), Weight::Bold);
+                               f ? kAccentCtaHover : (hov ? kGlassButtonHover : kGlassButton),
+                               kText, chip_fs, scaled(16), Weight::Bold);
             }
         } else {
             const bool paired = i <= paired_n;
@@ -282,7 +277,7 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
     }
 
     // Status & guidance deck.
-    ds::sheet_panel(ui, deck_x, body_y, deck_w, list_h, kRadiusSheet, kSurface, 120, kHairline);
+    ds::sheet_panel(ui, deck_x, body_y, deck_w, list_h, kRadiusDialog, kOverlay, 120, kOverlayBorder);
     const int deck_pad = scaled(26);
     ui.text(T("Status"), deck_x + deck_pad, body_y + scaled(22), kTypeCard, kTextSoft, Weight::Bold);
     if (s.scanning || s.busy) {
@@ -312,20 +307,6 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
         draw_confirm_modal(ui, "Unpair controller?", s.confirm_name, "Unpair", s.confirm_focus,
                            Icon::Controller, true);
     }
-    const char *ok = s.hint_pad ? "A" : "OK";
-    Hint hints[4];
-    int hn = 0;
-    if (modal) {
-        hints[hn++] = {"LEFT / RIGHT", "Choose"};
-        hints[hn++] = {ok, "Confirm"};
-        hints[hn++] = {back, "Cancel"};
-    } else {
-        hints[hn++] = {ok, "Select"};
-        hints[hn++] = {"LEFT / RIGHT", "Action"};
-        hints[hn++] = {s.hint_pad ? "LB / RB" : "CH+ / CH-", "Scan"};
-        hints[hn++] = {back, "Back"};
-    }
-    footer_hints(ui, hints, hn);
 }
 
 }  // namespace xs::screens

@@ -240,8 +240,9 @@ uint64_t backdrop_base_key(Ui &ui) {
 }
 
 void brand_mark(Ui &ui, int x, int y, int size) {
-    if (g_logo) {
-        ui.image_fit(g_logo, x, y, size, size);
+    SDL_Texture *mark = g_logo_mask ? g_logo_mask : g_logo;
+    if (mark) {
+        ui.image_fit(mark, x, y, size, size);
         return;
     }
     ui.icon(Icon::Brand, x + size / 2, y + size / 2, size * 78 / 100, kText);
@@ -387,68 +388,20 @@ int draw_styled_badge(Ui &ui, BadgeStyle style, const std::string &label, int x,
     if (dark_tag) {
         const int pad_x = scaled(10);
         const int w = std::max(h, ui.measure_raw(label, font_size, Weight::Bold) + 2 * pad_x);
-        const int r = scaled(6);
-        const Color border = ui.high_contrast() ? kHairlineHighContrast : kCardTagBorder;
-        const Color fg = style == BadgeStyle::Unavailable ? kWarning : kText;
-        ui.rounded(x - 1, y - 1, w + 2, h + 2, r + 1, border);
-        ui.rounded(x, y, w, h, r, kCardTagBg);
+        const Color bg = style == BadgeStyle::Unavailable ? alpha(kDanger, 68) : Color{255, 255, 255, 26};
+        const Color fg = style == BadgeStyle::Unavailable ? kDangerText : kText;
+        ui.rounded(x, y, w, h, kRadiusPill, bg);
         ui.text_raw(label, x + w / 2, vcenter(ui, y, h, font_size, Weight::Bold), font_size, fg, Weight::Bold,
                     Align::Center);
         return w;
     }
-    const bool accent_bar =
-        style == BadgeStyle::GamePass || style == BadgeStyle::EaPlay || style == BadgeStyle::UbisoftPlus;
-    const int bar_w = accent_bar ? std::max(3, scaled(3)) : 0;
-    const int pad_l = accent_bar ? bar_w + scaled(9) : scaled(10);
-    const int pad_r = scaled(10);
-    const int w = std::max(scaled(44), ui.measure_raw(label, font_size, Weight::Bold) + pad_l + pad_r);
-    const int r = scaled(5);
-    Color bg = kBadgeDarkBg;
-    Color fg = kBadgeOffWhite;
-    Color bar = kAccent;
-    bool border = false;
-    switch (style) {
-        case BadgeStyle::GamePass:
-            bg = kBadgeOffWhite;
-            fg = Color{17, 18, 19};
-            bar = kAccent;
-            break;
-        case BadgeStyle::EaPlay:
-            bg = kBadgeDarkBg;
-            fg = kBadgeOffWhite;
-            bar = kBadgeEaRed;
-            border = true;
-            break;
-        case BadgeStyle::UbisoftPlus:
-            bg = kBadgeDarkBg;
-            fg = kBadgeOffWhite;
-            bar = kBadgeUbisoftBlue;
-            border = true;
-            break;
-        case BadgeStyle::Cloud:
-            bg = alpha(kAccent, 42);
-            fg = kAccent;
-            break;
-        case BadgeStyle::Unavailable:
-            bg = alpha(kDanger, 68);
-            fg = kDangerText;
-            break;
-        case BadgeStyle::Neutral:
-            bg = Color{24, 29, 36, 238};
-            fg = kBadgeOffWhite;
-            border = true;
-            break;
-    }
-    if (border) ui.rounded(x - 1, y - 1, w + 2, h + 2, r + 1, border_color(ui));
-    ui.rounded(x, y, w, h, r, bg);
-    if (accent_bar) {
-        ui.rounded(x, y, bar_w + r, h, r, bar);
-        ui.fill(x + bar_w, y, r, h, bg);
-    }
-    const int tx = x + pad_l + (w - pad_l - pad_r) / 2;
-    ui.text_raw(label, tx, vcenter(ui, y, h, font_size, Weight::Bold), font_size, fg, Weight::Bold,
-                Align::Center);
-    return w;
+    // Exact play.xbox.com card sticker: clean monochrome white typography directly on the card's
+    // bottom gradient (no white rectangular boxes, no black pills, no colored left accent bars).
+    const int fs = std::max(14, font_size);
+    const int ty = vcenter(ui, y, h, fs, Weight::Bold);
+    const Color fg = style == BadgeStyle::Unavailable ? kDangerText : Color{255, 255, 255, 238};
+    ui.text_raw(label, x + 1, ty + 1, fs, Color{0, 0, 0, 170}, Weight::Bold, Align::Left);
+    return ui.text_raw(label, x, ty, fs, fg, Weight::Bold, Align::Left);
 }
 
 int draw_tile_badge(Ui &ui, const Badges &b, int x, int y, int h, bool dark_tag) {
@@ -504,6 +457,7 @@ std::string format_remaining_ui(int seconds) {
 const char *recency_bucket_label(int64_t played_epoch, int64_t now_epoch) {
     switch (application::classify_recency_bucket(played_epoch, now_epoch)) {
         case application::RecencyBucket::Today: return T("Today");
+        case application::RecencyBucket::Yesterday: return T("Yesterday");
         case application::RecencyBucket::PastWeek: return T("Past week");
         case application::RecencyBucket::PastMonth: return T("Past month");
         case application::RecencyBucket::Older: return T("Older");

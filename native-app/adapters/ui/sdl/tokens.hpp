@@ -15,7 +15,7 @@ constexpr Color kBaseDeep{0, 0, 0};
 constexpr Color kSurface{30, 32, 35};                  // #1E2023
 constexpr Color kSurfaceRaised{38, 41, 46};
 constexpr Color kSurfaceHigh{50, 54, 60};
-constexpr Color kSidebar{16, 18, 22};
+constexpr Color kSidebar{18, 20, 23};                    // #121417 Settings left rail
 constexpr Color kCard{30, 32, 35};                     // #1E2023
 constexpr Color kOverlay{20, 22, 26};                  // #14161A (Guide / Sheet / Modal)
 constexpr Color kOverlayBar{28, 30, 35};
@@ -25,7 +25,8 @@ constexpr Color kHairlineHighContrast{255, 255, 255, 110};
 constexpr Color kShimmerBase{22, 24, 28};
 constexpr Color kShimmerBand{36, 40, 46};
 constexpr Color kShimmerStatic{26, 28, 32};
-constexpr Color kField{20, 22, 26};
+constexpr Color kField{21, 23, 25, 140};               // rgba(21,23,25,0.55) Search/status pill
+constexpr Color kTabActiveBg{255, 255, 255, 18};       // XDS subtle translucent active tab pill
 constexpr Color kPill{64, 69, 77, 191};                // focused glass fill rgba(64,69,77,0.75)
 constexpr Color kPillHover{82, 88, 98, 180};           // hover glass fill
 constexpr Color kRowHighlight{64, 69, 77, 191};
@@ -58,6 +59,7 @@ inline int focus_ring_width(const Ui &ui) { return ui.high_contrast() ? 4 : 3; }
 
 // Brand & action accents.
 constexpr Color kAccentCta{0, 135, 70};                // #008746 Xbox Play primary green
+constexpr Color kAccentCtaRest{0, 119, 56};            // #007738 Xbox modal primary green
 constexpr Color kAccentCtaHover{0, 158, 82};           // #009E52 focused/hover Play green
 constexpr Color kAccentCtaInk{255, 255, 255};          // #FFFFFF
 constexpr Color kBrandLime{124, 242, 90};              // #7CF25A OpenXCloud brand / live dot / progress
@@ -194,9 +196,12 @@ constexpr int kLibraryGapY = 16;
 constexpr int kLibraryRowPitch = kLibraryCardH + kLibraryGapY;  // 296
 constexpr int kLibraryTabsY = 140;
 constexpr int kLibraryTabsH = 63;
-constexpr int kLibrarySearchY = kLibraryTabsY;
-constexpr int kLibrarySearchH = kLibraryTabsH;
-constexpr int kLibrarySearchW = 540;
+constexpr int kLibrarySearchY = 129;
+constexpr int kLibrarySearchH = 65;
+constexpr int kLibrarySearchW = 960;
+constexpr int kLibrarySearchX = 480;
+constexpr int kSearchHeadingY = 220;
+constexpr int kSearchGridY = 292;
 constexpr int kLibraryFilterY = 259;
 constexpr int kLibraryFilterH = 63;
 constexpr int kLibrarySectionY = 355;
@@ -232,8 +237,8 @@ constexpr int kProfileW = 480;
 constexpr int kProfileRight = 12;
 constexpr int kProfileTop = 113;
 constexpr int kProfilePad = 24;
-constexpr int kProfileHeaderH = 112;
-constexpr int kProfileRowH = 64;
+constexpr int kProfileHeaderH = 136;
+constexpr int kProfileRowH = 62;
 constexpr int kProfileRowGap = 8;
 constexpr int kProfileRowInset = 16;
 constexpr int kProfileMaskH = kProfileHeaderH;

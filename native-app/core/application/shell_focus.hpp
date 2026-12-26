@@ -70,8 +70,12 @@ inline void normalize_shell_focus(ShellFocusState &s) {
                 }
             }
         } else {
-            s.consoles_focus = std::clamp(s.consoles_focus, 0, s.consoles_count - 1);
-            s.consoles_saved_focus = std::clamp(s.consoles_saved_focus, 0, s.consoles_count - 1);
+            if (s.consoles_focus == kConsolesFocusRefresh) {
+                s.consoles_saved_focus = std::clamp(s.consoles_saved_focus, 0, s.consoles_count - 1);
+            } else {
+                s.consoles_focus = std::clamp(s.consoles_focus, 0, s.consoles_count - 1);
+                s.consoles_saved_focus = std::clamp(s.consoles_saved_focus, 0, s.consoles_count - 1);
+            }
         }
     }
 }

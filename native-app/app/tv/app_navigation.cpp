@@ -151,10 +151,10 @@ bool App::shell_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock)
             if (f == 0) {
                 lock.unlock();
                 open_controllers();
-            } else if (kind == ui::ControllerPreflightState::TargetKind::Cloud) {
+            } else if (f == 1 && kind == ui::ControllerPreflightState::TargetKind::Cloud) {
                 lock.unlock();
                 connect_cloud(g, true);
-            } else if (kind == ui::ControllerPreflightState::TargetKind::Console) {
+            } else if (f == 1 && kind == ui::ControllerPreflightState::TargetKind::Console) {
                 lock.unlock();
                 connect_console(c, true);
             }
@@ -309,14 +309,15 @@ void App::home_key(UiAction k) {
     normalize_shell_focus_locked();
     if (shell_header_key_locked(k, lock)) return;
     auto &h = home_;
-    const int jump_n = static_cast<int>(h.titles.size());
-    const int lower_n = h.consoles.empty() ? static_cast<int>(h.featured.size())
-                                           : static_cast<int>(h.consoles.size());
+    const int titles_n = static_cast<int>(h.titles.size());
+    const bool has_recent_tile = titles_n > 5;
+    const int jump_slots = has_recent_tile ? 6 : titles_n;
+    const int lower_n = static_cast<int>(h.consoles.size()) + static_cast<int>(h.featured.size());
     const bool has_lower = lower_n > 0;
     if (shell_.header_focused && k == UiAction::Down) {
         shell_.header_focused = false;
-        if (jump_n > 0) {
-            h.focus = std::clamp(h.saved_jump_focus, 1, jump_n);
+        if (jump_slots > 0) {
+            h.focus = std::clamp(h.saved_jump_focus, 1, jump_slots);
         } else if (has_lower) {
             h.focus = -4;
             h.lower_focus = std::clamp(h.lower_focus, 0, lower_n - 1);
@@ -341,15 +342,15 @@ void App::home_key(UiAction k) {
         case UiAction::Right:
             if (h.focus == -4) {
                 if (h.lower_focus + 1 < lower_n) h.lower_focus++;
-            } else if (h.focus >= 1 && h.focus < jump_n) {
+            } else if (h.focus >= 1 && h.focus < jump_slots) {
                 h.focus++;
                 h.saved_jump_focus = h.focus;
             }
             break;
         case UiAction::Up:
             if (h.focus == -4) {
-                if (jump_n > 0) {
-                    h.focus = std::clamp(h.saved_jump_focus, 1, jump_n);
+                if (jump_slots > 0) {
+                    h.focus = std::clamp(h.saved_jump_focus, 1, jump_slots);
                 } else {
                     shell_.header_focused = true;
                     shell_.header_cursor = screens::shell_focus::kHome;
@@ -363,21 +364,30 @@ void App::home_key(UiAction k) {
             if (h.focus >= 1 && has_lower) h.focus = -4;
             break;
         case UiAction::Confirm:
-            if (h.focus >= 1 && h.focus <= jump_n) {
+            if (has_recent_tile && h.focus == 6) {
+                library_.search_mode = false;
+                library_.filters = catalog_filter::kRecent;
+                library_.saved_focus = 1;
+                apply_filter_locked();
+                open_library_locked();
+                if (!library_titles_.empty()) {
+                    library_.focus = 1;
+                    library_.saved_focus = 1;
+                }
+            } else if (h.focus >= 1 && h.focus <= titles_n) {
                 Game t = recent_titles_[static_cast<size_t>(h.focus - 1)];
                 lock.unlock();
                 open_game_detail(t);
             } else if (h.focus == -4) {
-                if (!home_.consoles.empty()) {
-                    if (h.lower_focus >= 0 && h.lower_focus < static_cast<int>(consoles_.size())) {
-                        Console c = consoles_[static_cast<size_t>(h.lower_focus)];
-                        lock.unlock();
-                        connect_console(c);
-                    }
-                } else if (h.lower_focus >= 0 &&
-                           h.lower_focus < static_cast<int>(home_.featured.size())) {
+                const int cn = static_cast<int>(consoles_.size());
+                if (h.lower_focus >= 0 && h.lower_focus < cn) {
+                    Console c = consoles_[static_cast<size_t>(h.lower_focus)];
+                    lock.unlock();
+                    connect_console(c);
+                } else if (h.lower_focus >= cn &&
+                           h.lower_focus - cn < static_cast<int>(home_.featured.size())) {
                     const Game *g = find_game_by_id_locked(
-                        home_.featured[static_cast<size_t>(h.lower_focus)].game_id);
+                        home_.featured[static_cast<size_t>(h.lower_focus - cn)].game_id);
                     if (g) {
                         Game t = *g;
                         lock.unlock();
@@ -417,7 +427,7 @@ void App::library_key(UiAction k) {
     if (shell_.header_focused && k == UiAction::Down) {
         shell_.header_focused = false;
         l.keyboard_open = false;
-        l.focus = screens::kLibraryFocusSearch;
+        l.focus = l.search_mode ? screens::kLibraryFocusSearch : screens::kLibraryFocusFilters;
         return;
     }
     if (l.keyboard_open) {
@@ -489,7 +499,8 @@ void App::library_key(UiAction k) {
                         l.focus = 1;
                         l.saved_focus = 1;
                     } else {
-                        l.focus = screens::kLibraryFocusFilters;
+                        l.focus = l.search_mode ? screens::kLibraryFocusSearch
+                                                : screens::kLibraryFocusFilters;
                     }
                     return;
                 } else if (key.size() == 1) {
@@ -524,15 +535,24 @@ void App::library_key(UiAction k) {
     if (l.focus == screens::kLibraryFocusSearch) {
         if (k == UiAction::PageUp || k == UiAction::PageDown) {
             focus_header_from_content_locked(k == UiAction::PageUp ? -1 : 1,
-                                             screens::shell_focus::kLibrary);
+                                             l.search_mode ? screens::shell_focus::kSearch
+                                                           : screens::shell_focus::kLibrary);
         } else if (k == UiAction::Confirm) {
             l.keyboard_open = true;
             l.key_focus = std::clamp(l.key_focus, 0, 30);
         } else if (k == UiAction::Down) {
-            l.focus = screens::kLibraryFocusFilters;
+            if (l.search_mode) {
+                if (n > 0) {
+                    l.focus = std::clamp(std::max(1, l.saved_focus), 1, n);
+                    l.saved_focus = l.focus;
+                }
+            } else {
+                l.focus = screens::kLibraryFocusFilters;
+            }
         } else if (k == UiAction::Up) {
             shell_.header_focused = true;
-            shell_.header_cursor = screens::shell_focus::kLibrary;
+            shell_.header_cursor =
+                l.search_mode ? screens::shell_focus::kSearch : screens::shell_focus::kLibrary;
         }
         return;
     }
@@ -545,7 +565,12 @@ void App::library_key(UiAction k) {
         } else if (k == UiAction::Right) {
             if (l.filter_cursor < 5) l.filter_cursor++;
         } else if (k == UiAction::Up) {
-            l.focus = screens::kLibraryFocusSearch;
+            if (l.search_mode) {
+                l.focus = screens::kLibraryFocusSearch;
+            } else {
+                shell_.header_focused = true;
+                shell_.header_cursor = screens::shell_focus::kLibrary;
+            }
         } else if (k == UiAction::Confirm) {
             toggle_library_facet_locked(l.filter_cursor);
         } else if (k == UiAction::Down) {
@@ -597,7 +622,8 @@ void App::library_key(UiAction k) {
                     l.saved_focus = l.focus;
                     sync_scroll();
                 } else {
-                    l.focus = screens::kLibraryFocusFilters;
+                    l.focus = l.search_mode ? screens::kLibraryFocusSearch
+                                            : screens::kLibraryFocusFilters;
                     l.scroll_row = 0;
                 }
                 break;
@@ -671,6 +697,25 @@ void App::consoles_key(UiAction k) {
         }
         return;
     }
+    if (c.focus == application::kConsolesFocusRefresh) {
+        switch (k) {
+            case UiAction::Left:
+                c.focus = n - 1;
+                c.saved_focus = c.focus;
+                break;
+            case UiAction::Up:
+                shell_.header_focused = true;
+                shell_.header_cursor = screens::shell_focus::kConsoles;
+                break;
+            case UiAction::Confirm:
+                lock.unlock();
+                request_refresh();
+                break;
+            default:
+                break;
+        }
+        return;
+    }
     c.focus = std::clamp(c.focus, 0, n - 1);
     switch (k) {
         case UiAction::Left:
@@ -683,6 +728,8 @@ void App::consoles_key(UiAction k) {
             if (c.focus + 1 < n) {
                 c.focus++;
                 c.saved_focus = c.focus;
+            } else if (n < screens::kConsolesPerPage) {
+                c.focus = application::kConsolesFocusRefresh;
             }
             break;
         case UiAction::Up:
@@ -743,10 +790,21 @@ void App::close_game_detail_locked() {
 
 void App::detail_key(UiAction k) {
     std::unique_lock<std::mutex> lock(m_);
-    if (preflight_state_.open) {
-        if (shell_modal_key_locked(k, lock)) return;
+    if (shell_modal_key_locked(k, lock)) return;
+    if (shell_header_key_locked(k, lock)) return;
+    if (shell_.header_focused && k == UiAction::Down) {
+        shell_.header_focused = false;
+        detail_.focus = screens::detail_layout::initial_focus(detail_game_.cloud_playable);
+        return;
     }
-    if (k == UiAction::Left || k == UiAction::Up) {
+    if (k == UiAction::PageUp || k == UiAction::PageDown) {
+        focus_header_from_content_locked(k == UiAction::PageUp ? -1 : 1, screens::shell_focus::kHome);
+        return;
+    }
+    if (k == UiAction::Up) {
+        shell_.header_focused = true;
+        shell_.header_cursor = screens::shell_focus::kHome;
+    } else if (k == UiAction::Left) {
         detail_.focus = detail_game_.cloud_playable
                             ? screens::detail_focus::kPlay
                             : screens::detail_layout::move_focus(detail_.focus, -1);

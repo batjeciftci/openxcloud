@@ -79,12 +79,12 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         ui.fill(0, 740, W, H - 740, kStage);
     }
 
-    // Exact play.xbox.com Game Detail top shell header (when Shell is supplied).
+    const bool modal = shell && (shell->overlay != Overlay::None || shell->confirm != kConfirmNone);
+    if (modal) ui.set_hover_enabled(false);
+
+    // Exact play.xbox.com Game Detail top shell header (live focusable + pointer hits).
     if (shell) {
-        Shell plain = *shell;
-        plain.header_focused = false;
-        plain.overlay = Overlay::None;
-        draw_header(ui, plain, 0);
+        draw_header(ui, *shell, 0);
     }
 
     // Hero H1 title: exact play.xbox.com [80, 241, 1248, 202] (96px Bold, up to 2 lines).
@@ -165,39 +165,59 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         }
     }
 
-    // Right-side rating & genre block: x=1538, y=510, w=302. Drawn only when it has content so
-    // no stray caption floats over the hero art.
+    // Right-side frosted rating card: exact play.xbox.com [1419, 478, 421, 191] r=32,
+    // bg=rgba(19,21,22,0.7), border=1px rgba(255,255,255,0.15). Shown only when content exists.
     if (!tile.age_rating.empty() || !tile.genre.empty() || !tile.badges.cloud_playable) {
-        const int rx = 1538, rw = 302;
-        int ry = 510;
-        if (!tile.age_rating.empty()) {
-            const int bw = ds::pill_badge(ui, tile.age_rating, rx, ry, 32, kCard, kText, kTypeMeta, 14,
-                                          Weight::Bold);
-            (void)bw;
-            ry += 42;
+        const int card_x = 1419, card_y_r = 478, card_w_r = 421, card_h_r = 191;
+        ui.rounded(card_x, card_y_r, card_w_r, card_h_r, kRadiusDialog, Color{19, 21, 22, 179});
+        ui.rounded_outline(card_x, card_y_r, card_w_r, card_h_r, kRadiusDialog, 1,
+                           Color{255, 255, 255, 38});
+        const bool has_badge = !tile.age_rating.empty();
+        if (has_badge) {
+            const int bsz = 72;
+            const int bx = card_x + 31;
+            const int by = card_y_r + 31;
+            ui.rounded(bx, by, bsz, bsz, kRadiusIcon, kCard);
+            ui.rounded_outline(bx, by, bsz, bsz, kRadiusIcon, 1, Color{255, 255, 255, 48});
+            fit_text_raw(ui, tile.age_rating, bx + bsz / 2, vcenter(ui, by, bsz, kTypeMeta, Weight::Bold),
+                         kTypeMeta, 13, bsz - 12, kText, Weight::Bold, Align::Center);
+        }
+        const int rx = has_badge ? (card_x + 119) : (card_x + 31);
+        const int rw = (card_x + card_w_r - 31) - rx;
+        int ry = card_y_r + 32;
+        if (has_badge) {
+            fit_text_raw(ui, tile.age_rating, rx, ry, kTypeMeta, 16, rw, kText, Weight::Bold);
+            ry += 40;
         }
         if (!tile.genre.empty()) {
             fit_text_raw(ui, tile.genre, rx, ry, kTypeMeta, 16, rw, kText, Weight::Regular);
-            ry += 30;
+            ry += 40;
         }
         if (!tile.badges.cloud_playable) {
-            fit_text_raw(ui, T("Not on Cloud Gaming"), rx, ry, kTypeCaption, 14, rw, kWarning,
-                         Weight::Regular);
+            draw_wrapped(ui, T("Not on Cloud Gaming"), rx, ry, kTypeCaption, rw, 2, kWarning,
+                         Weight::Regular, Align::Left, 2);
+        } else if (has_badge) {
+            draw_wrapped(ui, T("Parental control information below."), rx, ry, kTypeCaption, rw, 2,
+                         muted_color(ui), Weight::Regular, Align::Left, 2);
         }
     }
 
     // Action Buttons: exact play.xbox.com [80, 574, 458, 95], r=16, #008746. Show Back only if unplayable.
+    const bool header_owns_focus = shell && shell->header_focused;
     const bool playable = tile.badges.cloud_playable;
     const std::string play_label = playable ? std::string(T("Play with cloud")) : std::string(T("Unavailable"));
     const std::string back_label = T("Back");
     const detail_layout::ActionButtons btns =
         detail_layout::compute_buttons(M, 574, 458, 200, 95, 8);
+    const bool play_focused = !header_owns_focus && !modal &&
+                              (playable ? true : (d.focus == detail_focus::kPlay));
     draw_detail_button(ui, btns.play, hit::kDetailPlay, play_label, std::string(),
                        playable ? Icon::Play : Icon::Warning, true,
-                       playable ? true : (d.focus == detail_focus::kPlay), playable, !playable, fluid, focus_p);
+                       play_focused, playable, !playable, fluid, focus_p);
     if (!playable) {
         draw_detail_button(ui, btns.back, hit::kDetailBack, back_label, std::string(), Icon::ChevronLeft,
-                           false, d.focus == detail_focus::kBack, false, false, fluid, focus_p);
+                           false, !header_owns_focus && !modal && d.focus == detail_focus::kBack, false,
+                           false, fluid, focus_p);
     }
 
     // Lower section ("Overview"): heading x=80, y=734 (32px Bold), cards at y=798 (r=16, #1E2023).
@@ -227,7 +247,7 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         ui.text(T("Capabilities"), cap_x + 24, card_y + 20, kTypeMeta, muted_color(ui), Weight::Bold);
         int py = card_y + 62;
         for (size_t i = 0; i < caps.size() && i < 4; i++) {
-            ui.icon(Icon::Check, cap_x + 34, py + 14, 18, kBrandLime);
+            ui.icon(Icon::Check, cap_x + 34, py + 14, 18, kAccentCta);
             fit_text_raw(ui, caps[i], cap_x + 54, py, kTypeMeta, 15, cap_w - 74, kText, Weight::Regular);
             py += 32;
         }
@@ -236,6 +256,12 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
     if (page_p < 0.999f) {
         const int veil_a = std::clamp(static_cast<int>(std::lround((1.0f - page_p) * 190.0f)), 0, 255);
         if (veil_a > 0) ui.fill(0, 0, W, H, alpha(kStage, veil_a));
+    }
+
+    if (modal) {
+        ui.set_hover_enabled(true);
+        const float op = (motion && shell->confirm == kConfirmNone) ? motion->overlay_progress(t) : 1.0f;
+        draw_shell_overlay(ui, *shell, t, op);
     }
 }
 

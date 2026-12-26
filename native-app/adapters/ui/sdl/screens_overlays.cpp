@@ -67,11 +67,16 @@ void controller_preflight_modal(Ui &ui, int focus, bool hint_pad) {
     const int close_x = x + w - 33 - close_s;  // 1254
     const int close_y = y + 33;                // 203
     fit_text_raw(ui, header, ix, y + 44, kTypeBody, 18, inner_w - close_s - 16, kText, Weight::Regular);
+    const bool f_close = focus == 2;
     const bool hov_close = ui.hover(hit::kPreflightClose, close_x, close_y, close_s, close_s);
-    ui.rounded(close_x, close_y, close_s, close_s, kRadiusIcon,
-               hov_close ? kGlassButtonHover : Color{255, 255, 255, 10});
+    if (f_close) {
+        ui.rounded(close_x, close_y, close_s, close_s, kRadiusIcon, kGlassButtonFocus);
+        ds::focus_ring(ui, close_x, close_y, close_s, close_s, kRadiusIcon, 1.0f, kFocusRing);
+    } else if (hov_close) {
+        ui.rounded(close_x, close_y, close_s, close_s, kRadiusIcon, kGlassButtonHover);
+    }
     ui.icon(Icon::Close, close_x + close_s / 2, close_y + close_s / 2, 22,
-            hov_close ? kText : kTextSoft);
+            (f_close || hov_close) ? kText : kTextSoft);
 
     // Headline [619, 298] (32px Bold) + subtitle [619, 362] (26px Regular, 65% white).
     draw_wrapped(ui, title, ix, y + 128, kTypeSection, inner_w, 4, kText, Weight::Bold, Align::Left, 2);
@@ -98,7 +103,7 @@ void controller_preflight_modal(Ui &ui, int focus, bool hint_pad) {
     const bool f_connect = focus == 0;
     const bool hov_connect = ui.hover(hit::kPreflightConnect, ix, by1, inner_w, btn_h);
     ui.rounded(ix, by1, inner_w, btn_h, kRadiusIcon,
-               (f_connect || hov_connect) ? kAccentCtaHover : Color{0, 119, 56, 255});
+               (f_connect || hov_connect) ? kAccentCtaHover : kAccentCtaRest);
     ui.rounded_outline(ix, by1, inner_w, btn_h, kRadiusIcon, 1, kAccentCta);
     if (f_connect) ds::focus_ring(ui, ix, by1, inner_w, btn_h, kRadiusIcon, 1.0f, kFocusRing);
     fit_text_raw(ui, primary, ix + inner_w / 2, vcenter(ui, by1, btn_h, kTypeTitle, Weight::Bold),
@@ -132,9 +137,8 @@ void controller_disconnected_overlay(Ui &ui, bool hint_pad) {
     if (h & 1) h++;
     const int x = (W - w) / 2, y = (H - h) / 2;
 
-    ds::sheet_panel(ui, x, y, w, h, kRadiusSheet, alpha(kOverlay, 245), 180);
-    ui.rounded(W / 2 - scaled(36), y + top_pad - scaled(8), scaled(72), scaled(64), scaled(20),
-               alpha(kWarning, 34));
+    (void)hint_pad;
+    ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, alpha(kOverlay, 248), 180, kOverlayBorder);
     ui.icon(Icon::Controller, W / 2, y + top_pad + icon_sz / 2, icon_sz, kWarning);
     const int title_y = y + top_pad + icon_sz + gap + scaled(4);
     draw_text_lines(ui, title_lines, W / 2, title_y, kTypeModal, title_gap, kText, Weight::Bold,
@@ -147,15 +151,10 @@ void controller_disconnected_overlay(Ui &ui, bool hint_pad) {
     const int bx = W / 2 - bw / 2;
     const int by = y + h - bottom_pad - bh;
     const bool hov = ui.hover(hit::kStreamPadLostContinue, bx, by, bw, bh);
-    ui.rounded(bx, by, bw, bh, kRadiusCard, hov ? kAccentCtaHover : kAccentCta);
-    ds::focus_ring(ui, bx, by, bw, bh, kRadiusCard, 1.0f, kFocusRing);
+    ui.rounded(bx, by, bw, bh, kRadiusIcon, hov ? kAccentCtaHover : kAccentCta);
+    ds::focus_ring(ui, bx, by, bw, bh, kRadiusIcon, 1.0f, kFocusRing);
     fit_text_raw(ui, action, bx + bw / 2, vcenter(ui, by, bh, kTypeTitle, Weight::Bold), kTypeTitle,
                  18, bw - 28, kAccentCtaInk, Weight::Bold, Align::Center);
-
-    const char *ok = hint_pad ? "A" : "OK";
-    const char *back = hint_pad ? "B" : "BACK";
-    const Hint hints[] = {{ok, "Continue anyway"}, {back, "Dismiss"}};
-    footer_hints(ui, hints, 2, false);
 }
 
 void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_on, bool local_coop_pending,
@@ -178,7 +177,7 @@ void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_o
     const int card_x = px + pad;
     const bool tab_bar_focused = social && social->tab_bar_focused;
     draw_guide_tabs(ui, card_x, py + kGuideRailY, card_w, active_tab, tab_bar_focused, "Session",
-                    hit::kStreamTabBase, true, 0, 0);
+                    hit::kStreamTabBase, true, hit::kGuideClose, 0);
 
     // Running game card (447x132, radius=12, rgba(255,255,255,0.03)).
     const int card_y = py + kGuideCardY;
@@ -217,14 +216,14 @@ void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_o
         }
         const int ach_y = card_y + 88;
         ui.text(T("Achievements"), cx0, ach_y, kTypeBadge, muted_color(ui), Weight::Regular);
-        ui.text_raw(ach_text, card_x + card_w - 16, ach_y, kTypeBadge, kBrandLime, Weight::Bold,
+        ui.text_raw(ach_text, card_x + card_w - 16, ach_y, kTypeBadge, kTextSoft, Weight::Bold,
                     Align::Right);
         const int tr_y = card_y + card_h - 16;
         const int tr_w = card_w - 32;
         const int tr_h = 5;
         ui.rounded(cx0, tr_y, tr_w, tr_h, tr_h / 2, Color{255, 255, 255, 24});
         if (pct > 0)
-            ui.rounded(cx0, tr_y, std::max(tr_h, tr_w * pct / 100), tr_h, tr_h / 2, kBrandLime);
+            ui.rounded(cx0, tr_y, std::max(tr_h, tr_w * pct / 100), tr_h, tr_h / 2, kAccentCta);
     }
 
     const int content_y = kGuideCardY + kGuideCardH + 24;  // 261
@@ -289,19 +288,6 @@ void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_o
         const Icon icon = confirm_dialog == 1 ? Icon::Power : confirm_dialog == 2 ? Icon::Exit : Icon::Reset;
         draw_confirm_modal(ui, title_t, body, action, confirm_focus, icon, confirm_dialog != 3);
     }
-
-    Hint hints[4];
-    int hn = 0;
-    if (modal) {
-        hints[hn++] = {"LEFT / RIGHT", "Choose"};
-        hints[hn++] = {"A", "Confirm"};
-        hints[hn++] = {"B", "Cancel"};
-    } else {
-        hints[hn++] = {"LB / RB", "Tabs"};
-        hints[hn++] = {"A", "Select"};
-        hints[hn++] = {"B", "Resume"};
-    }
-    footer_hints(ui, hints, hn, false);
 }
 
 void stream_hint(Ui &ui, const std::string &text) {

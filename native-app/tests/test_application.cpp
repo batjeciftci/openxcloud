@@ -935,6 +935,12 @@ static void test_shell_focus_normalization() {
     CHECK_EQ(consoles.consoles_focus, 1);
     CHECK_EQ(consoles.consoles_saved_focus, 1);
     CHECK(!consoles.header_focused);
+    // Non-empty Consoles keeps kConsolesFocusRefresh for the "Connect a console" card.
+    consoles.consoles_focus = kConsolesFocusRefresh;
+    normalize_shell_focus(consoles);
+    CHECK_EQ(consoles.consoles_focus, kConsolesFocusRefresh);
+    CHECK_EQ(consoles.consoles_saved_focus, 1);
+    CHECK(!consoles.header_focused);
     // Library focus model is independent of the empty Home/Consoles header rule.
     ShellFocusState library = base();
     library.screen = ShellFocusScreen::Library;

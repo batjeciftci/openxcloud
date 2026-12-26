@@ -471,6 +471,10 @@ static void test_detail_and_launch_guards() {
     CHECK_EQ(pf.focus, 1);
     pf.move_focus(-1);
     CHECK_EQ(pf.focus, 0);
+    pf.move_focus(-1);
+    CHECK_EQ(pf.focus, 2);  // Close (X) button focusable via Up
+    pf.move_focus(1);
+    CHECK_EQ(pf.focus, 0);
     CHECK(!pf.on_pad_activity(false));
     CHECK(pf.open);
     CHECK(pf.on_pad_activity(true));
@@ -835,6 +839,7 @@ static void test_time_format_and_badge_hash() {
     CHECK(classify_recency_bucket(0, kNow) == RecencyBucket::None);
     CHECK(classify_recency_bucket(kNow + 1, kNow) == RecencyBucket::None);
     CHECK(classify_recency_bucket(kNow - 3600, kNow) == RecencyBucket::Today);
+    CHECK(classify_recency_bucket(kNow - 30 * 3600, kNow) == RecencyBucket::Yesterday);
     CHECK(classify_recency_bucket(kNow - 2 * kSecondsPerDay, kNow) == RecencyBucket::PastWeek);
     CHECK(classify_recency_bucket(kNow - 14 * kSecondsPerDay, kNow) == RecencyBucket::PastMonth);
     CHECK(classify_recency_bucket(kNow - 45 * kSecondsPerDay, kNow) == RecencyBucket::Older);

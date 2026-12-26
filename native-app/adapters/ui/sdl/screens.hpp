@@ -224,6 +224,7 @@ struct LibraryState {
     int facet_counts[6] = {0, 0, 0, 0, 0, 0};  // clamp 0..5: UI chip order
     int filter_cursor = 0;                     // focused chip when focus == kLibraryFocusFilters
     std::string query;                         // retained across Library exit/re-entry
+    bool search_mode = false;                  // dedicated Xbox Search layout (/en-us/search)
     bool keyboard_open = false;                // inline keyboard panel over the grid
     int key_focus = 0;                         // flattened keyboard key index while open
     int focus = 1;                             // -4 search, -3 filters, >=1 card (1-based)
@@ -394,7 +395,8 @@ constexpr int kPreflightClose = 412;      // controller pre-flight top-right clo
 constexpr int kStreamPadLostContinue = 420;  // mid-stream reconnect overlay Continue button
 constexpr int kGuideTabBase = 430;           // + Home Guide tab (430..432)
 constexpr int kStreamTabBase = 435;          // + In-Stream Guide tab (435..437)
-constexpr int kConsolesRefresh = 440;        // Consoles empty onboarding Refresh button
+constexpr int kConsolesRefresh = 440;        // Consoles empty onboarding / Connect a console card
+constexpr int kHomeRecentlyPlayed = 441;     // Home 6th "Recently played" collage tile
 
 static_assert(kProfileDismiss < kProfileRowBase ||
                   kProfileDismiss >= kProfileRowBase + profile_focus::kCount,
@@ -413,7 +415,7 @@ static_assert(kDialogConfirm != kDialogCancel && kDialogConfirm != kSettingClose
                   kGuideClose != kProfileDismiss && kGuideClose != kProfilePanel &&
                   kGuideClose != kProfileClose,
               "overlay dismiss/close hit ids must be unique");
-static_assert(kTitleBase > kProfileClose, "title hit range must stay above fixed controls");
+static_assert(kTitleBase > kHomeRecentlyPlayed, "title hit range must stay above fixed controls");
 static_assert(kConsoleCardBase >= kTitleBase + kTitleCapacity,
               "console hit range must not alias title hit range");
 static_assert(kConsoleCardBase > kProfileClose, "console hit range must stay above fixed controls");

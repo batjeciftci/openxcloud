@@ -27,8 +27,7 @@ std::string display_uri(std::string uri) {
 void sign_in(Ui &ui, const SignIn &s, double t) {
     const int W = ui.width(), H = ui.height(), M = kMargin;
     stage_bg(ui);
-    ui.glow(W - scaled(360), scaled(260), scaled(520), scaled(420), Color{255, 255, 255, 10});
-    brand_mark(ui, M, scaled(26), scaled(34));
+    brand_mark(ui, M, 32, 36);
 
     const int qw = scaled_even(520), qh = scaled_even(560);
     const int qx = W - M - qw, qy = scaled(164);
@@ -45,17 +44,17 @@ void sign_in(Ui &ui, const SignIn &s, double t) {
     const int step1_y = scaled(342), step2_y = scaled(464);
     const int step_fs = scaled(19), step_text_fs = scaled(20);
     const int step_text_x = M + scaled(50);
-    ui.rounded(M, step1_y, step, step, step_r, kAccent);
-    ui.text("1", M + step_r, vcenter(ui, step1_y, step, step_fs, Weight::Bold), step_fs, kAccentInk, Weight::Bold,
-            Align::Center);
+    ui.rounded(M, step1_y, step, step, step_r, kAccentCta);
+    ui.text("1", M + step_r, vcenter(ui, step1_y, step, step_fs, Weight::Bold), step_fs, kAccentCtaInk,
+            Weight::Bold, Align::Center);
     ui.text(T("On your phone or computer"), step_text_x, vcenter(ui, step1_y, step, step_text_fs, Weight::Regular),
             step_text_fs, kTextSoft, Weight::Regular);
     fit_text(ui, url, step_text_x, scaled(390), scaled(42), scaled(28), left_max - scaled(50), kText, Weight::Bold,
              Align::Left);
 
-    ui.rounded(M, step2_y, step, step, step_r, kAccent);
-    ui.text("2", M + step_r, vcenter(ui, step2_y, step, step_fs, Weight::Bold), step_fs, kAccentInk, Weight::Bold,
-            Align::Center);
+    ui.rounded(M, step2_y, step, step, step_r, kAccentCta);
+    ui.text("2", M + step_r, vcenter(ui, step2_y, step, step_fs, Weight::Bold), step_fs, kAccentCtaInk,
+            Weight::Bold, Align::Center);
     ui.text(T("Enter this code"), step_text_x, vcenter(ui, step2_y, step, step_text_fs, Weight::Regular),
             step_text_fs, kTextSoft, Weight::Regular);
     const int code_y = scaled(516), code_h = scaled(100);
@@ -112,8 +111,8 @@ void sign_in(Ui &ui, const SignIn &s, double t) {
                 muted_color(ui), Weight::Regular);
     }
 
-    // QR card.
-    ds::sheet_panel(ui, qx, qy, qw, qh, kRadiusSheet, kSurface, 120);
+    // QR card (exact XDS r=32 #14161A elevated card).
+    ds::sheet_panel(ui, qx, qy, qw, qh, kRadiusDialog, kOverlay, 120, kOverlayBorder);
     ui.text(T("Scan with your phone"), qx + qw / 2, qy + scaled(28), scaled(21), kTextSoft, Weight::Bold,
             Align::Center);
     const int qr_size = scaled(392);
@@ -128,9 +127,6 @@ void sign_in(Ui &ui, const SignIn &s, double t) {
         ui.rounded(qr_x, qr_y, qr_size, qr_size, kRadiusTile, kBase);
         ui.spinner(qr_x + qr_size / 2, qr_y + qr_size / 2, scaled(32), t, kAccent);
     }
-
-    const Hint hints[] = {{"BACK", "Exit"}};
-    footer_hints(ui, hints, 1);
     (void)H;
 }
 
@@ -199,26 +195,13 @@ void launch_bar(Ui &ui, int x, int y, int w, int h, float progress, bool determi
     if (vright - vx > 0) ui.rounded(vx, y, vright - vx, h, radius, kBrandLime);
 }
 
-void launch_badge(Ui &ui, int cx, int y, Icon icon, const std::string &label, Color icon_color,
-                  int height) {
-    const int icon_sz = 18, gap = 8, pad = 14;
-    const int tw = ui.measure_raw(label, kTypeMeta, Weight::Bold);
-    const int w = pad * 2 + icon_sz + gap + tw;
-    const int x = cx - w / 2;
-    ui.rounded(x, y, w, height, kRadiusPill, Color{10, 12, 14, 238});
-    ui.rounded_outline(x, y, w, height, kRadiusPill, 1, Color{255, 255, 255, 32});
-    ui.icon(icon, x + pad + icon_sz / 2, y + height / 2, icon_sz, icon_color);
-    ui.text_raw(label, x + pad + icon_sz + gap, vcenter(ui, y, height, kTypeMeta, Weight::Bold), kTypeMeta,
-                kText, Weight::Bold);
-}
-
 void launch_queue_pill(Ui &ui, int cx, int y, const std::string &label) {
     const int h = 38, icon_sz = 18, gap = 8, pad = 14;
     const int tw = ui.measure_raw(label, kTypeMeta, Weight::Bold);
     const int w = pad * 2 + icon_sz + gap + tw;
     const int x = cx - w / 2;
     ds::glass_surface(ui, x, y, w, h, kRadiusPill);
-    ui.icon(Icon::Clock, x + pad + icon_sz / 2, y + h / 2, icon_sz, kBrandLime);
+    ui.icon(Icon::Clock, x + pad + icon_sz / 2, y + h / 2, icon_sz, kText);
     ui.text_raw(label, x + pad + icon_sz + gap, vcenter(ui, y, h, kTypeMeta, Weight::Bold), kTypeMeta,
                 kTextSoft, Weight::Bold);
 }
@@ -232,24 +215,7 @@ std::string launch_step_label(const ui::LaunchProgress &progress) {
     return text;
 }
 
-void remote_pulse_rings(Ui &ui, int cx, int cy, int icon_size, bool fluid, double t) {
-    const int base = icon_size / 2;
-    const int inner_r = base + (icon_size >= 120 ? 10 : 4);
-    const int outer_r = base + (icon_size >= 120 ? 24 : 12);
-    const float pulse = fluid ? static_cast<float>(0.5 + 0.5 * std::sin(t * 2.4)) : 0.5f;
-    const int inner_a = fluid ? static_cast<int>(std::lround(58.0f + 58.0f * pulse)) : 82;
-    const int outer_a = fluid ? static_cast<int>(std::lround(46.0f - 26.0f * pulse)) : 44;
-    if (inner_a > 0)
-        ui.rounded_outline(cx - inner_r, cy - inner_r, inner_r * 2, inner_r * 2, inner_r, 2,
-                           Color{124, 242, 90, static_cast<uint8_t>(inner_a)});
-    if (outer_a > 0)
-        ui.rounded_outline(cx - outer_r, cy - outer_r, outer_r * 2, outer_r * 2, outer_r, 2,
-                           Color{124, 242, 90, static_cast<uint8_t>(outer_a)});
-}
-
 void draw_cloud_centerpiece(Ui &ui, int cx, int cy, int size, double t) {
-    ui.glow(cx, cy, size * 11 / 10, size * 11 / 10, Color{0, 135, 70, 72});
-    ui.glow(cx, cy, size * 7 / 10, size * 7 / 10, Color{124, 242, 90, 26});
     SDL_Texture *fill_logo = g_logo_mask ? g_logo_mask : g_logo;
     if (fill_logo) {
         constexpr Color kCloudBase{244, 247, 251};
@@ -271,19 +237,12 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
     const bool launch = cloud_launch || remote;
     stage_bg(ui);
 
-    // Backdrops: vivid full-bleed hero art into pure OLED for Cloud; emerald OLED stage for Remote Play.
-    if (remote) {
-        ui.glow(CX, scaled(320), scaled(520), scaled(360), Color{0, 135, 70, 52});
-        ui.glow(CX, scaled(320), scaled(280), scaled(220), Color{124, 242, 90, 18});
-    } else if (cloud_launch) {
-        if (ctx->hero_art) {
-            ui.image_cover(ctx->hero_art, 0, 0, W, H);
-            ui.gradient(0, 0, W, H * 18 / 100, alpha(kStage, 100), alpha(kStage, 0), false);
-            const int fade_top = logs ? H * 16 / 100 : H * 48 / 100;
-            ui.gradient(0, fade_top, W, H - fade_top, alpha(kStage, 0), alpha(kStage, 244), false);
-        } else {
-            ui.glow(CX, scaled(320), scaled(520), scaled(360), Color{0, 135, 70, 44});
-        }
+    // Backdrops: vivid full-bleed hero art into pure #000000 OLED for Cloud; clean OLED for Remote Play.
+    if (cloud_launch && ctx->hero_art) {
+        ui.image_cover(ctx->hero_art, 0, 0, W, H);
+        ui.gradient(0, 0, W, H * 18 / 100, alpha(kStage, 100), alpha(kStage, 0), false);
+        const int fade_top = logs ? H * 16 / 100 : H * 48 / 100;
+        ui.gradient(0, fade_top, W, H - fade_top, alpha(kStage, 0), alpha(kStage, 244), false);
     }
 
     const char *head = title.empty() ? T("One moment") : T(title.c_str());
@@ -328,8 +287,6 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
     progress.progress = std::clamp(progress.progress, 0.0f, 1.0f);
 
     const bool cloud_hero = cloud_launch && ctx->hero_art != nullptr;
-    const int badge_h = logs ? scaled(30) : scaled(34);
-    const int badge_y = logs ? scaled(46) : (cloud_hero ? scaled(598) : scaled(196));
     const int icon_size = logs ? scaled(remote ? 80 : 92) : scaled(148);
     const int icon_cy = logs ? (remote ? scaled(142) : scaled(130)) : (remote ? scaled(314) : scaled(334));
     const int title_y = logs ? (remote ? scaled(204) : (cloud_hero ? scaled(92) : scaled(190)))
@@ -337,17 +294,9 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
     const int title_fs = logs ? scaled(34) : (cloud_hero ? 48 : 44);
 
     if (remote) {
-        remote_pulse_rings(ui, CX, icon_cy, icon_size, fluid, t);
-        ui.glow(CX, icon_cy, icon_size * 11 / 10, icon_size * 11 / 10, Color{0, 135, 70, 62});
         ui.icon(console_type_icon(ctx->console_type), CX, icon_cy, icon_size, kText);
     } else if (!cloud_hero) {
         draw_cloud_centerpiece(ui, CX, icon_cy, icon_size, t);
-    }
-
-    if (remote || logs || !cloud_hero) {
-        launch_badge(ui, CX, badge_y, remote ? Icon::Console : Icon::Cloud,
-                     std::string(T(remote ? "Remote play" : "Cloud gaming")),
-                     remote ? kText : kBrandLime, badge_h);
     }
 
     // Console / game title.
@@ -491,19 +440,16 @@ void error(Ui &ui, const std::string &title, const std::string &message,
     const bool f_ok = focus == 0;
     const bool hov_ok = ui.hover(hit::kErrorOk, bx1, by, bw, bh);
     if (f_ok) {
-        ui.rounded(bx1, by, bw, bh, kRadiusCard, kAccentCtaHover);
-        ds::focus_ring(ui, bx1, by, bw, bh, kRadiusCard, 1.0f, kFocusRing);
+        ui.rounded(bx1, by, bw, bh, kRadiusIcon, kAccentCtaHover);
+        ds::focus_ring(ui, bx1, by, bw, bh, kRadiusIcon, 1.0f, kFocusRing);
     } else {
-        ds::glass_surface(ui, bx1, by, bw, bh, kRadiusCard, false, hov_ok);
+        ds::glass_surface(ui, bx1, by, bw, bh, kRadiusIcon, false, hov_ok);
     }
     draw_button_label(ok, bx1, kAccentCtaInk);
     const bool f_alt = focus == 1;
     const bool hov_alt = ui.hover(hit::kErrorAlt, bx2, by, bw, bh);
-    ds::glass_surface(ui, bx2, by, bw, bh, kRadiusCard, f_alt, hov_alt);
+    ds::glass_surface(ui, bx2, by, bw, bh, kRadiusIcon, f_alt, hov_alt);
     draw_button_label(alt, bx2, kText);
-    const char *confirm = f_alt ? T(alt) : T(ok);
-    const Hint hints[] = {{"LEFT / RIGHT", "Select"}, {"OK", confirm}, {"BACK", "Back"}};
-    footer_hints(ui, hints, 3);
 }
 
 }  // namespace xs::screens

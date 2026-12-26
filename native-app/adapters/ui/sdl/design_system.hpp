@@ -56,8 +56,8 @@ struct FocusBox {
     int radius = 0;
 };
 
-// Exact XDS focus outline: soft outer white glow halo + crisp 3px solid #FFFFFF ring (4px HC)
-// with outer radius r + ring (20px on 16px cards, pill on pills) matching .foc-item-density-low.
+// Exact XDS focus outline (.foc-item-density-low / .foc-pill-density-low): crisp 3px solid
+// #FFFFFF ring (4px HC) with subtle outer white halo and r + ring outer radius (pill on pills).
 inline void focus_ring(Ui &ui, int x, int y, int w, int h, int radius, float progress = 1.0f,
                        Color color = tok::kFocusRing) {
     const float p = motion::clamp01(progress);
@@ -66,17 +66,17 @@ inline void focus_ring(Ui &ui, int x, int y, int w, int h, int radius, float pro
     const bool pill = radius >= tok::kRadiusPill / 2;
     const int outer_r = pill ? tok::kRadiusPill : (radius + ring);
     const uint8_t a = static_cast<uint8_t>(std::lround(255.0f * p));
-    const uint8_t glow1 = static_cast<uint8_t>(std::lround(46.0f * p));
-    const uint8_t glow2 = static_cast<uint8_t>(std::lround(20.0f * p));
-    if (glow2 > 0) {
+    const uint8_t halo_outer = static_cast<uint8_t>(std::lround(24.0f * p));
+    const uint8_t halo_inner = static_cast<uint8_t>(std::lround(56.0f * p));
+    if (halo_outer > 0) {
         const int g2 = ring + 4;
         ui.rounded_outline(x - g2, y - g2, w + 2 * g2, h + 2 * g2,
-                           pill ? tok::kRadiusPill : (radius + g2), 2, tok::alpha(color, glow2));
+                           pill ? tok::kRadiusPill : (radius + g2), 2, tok::alpha(color, halo_outer));
     }
-    if (glow1 > 0) {
+    if (halo_inner > 0) {
         const int g1 = ring + 2;
         ui.rounded_outline(x - g1, y - g1, w + 2 * g1, h + 2 * g1,
-                           pill ? tok::kRadiusPill : (radius + g1), 2, tok::alpha(color, glow1));
+                           pill ? tok::kRadiusPill : (radius + g1), 2, tok::alpha(color, halo_inner));
     }
     ui.rounded_outline(x - ring, y - ring, w + 2 * ring, h + 2 * ring, outer_r, ring,
                        tok::alpha(color, a));
@@ -95,11 +95,12 @@ inline void glass_surface(Ui &ui, int x, int y, int w, int h, int radius, bool f
     if (focused) focus_ring(ui, x, y, w, h, radius, 1.0f, tok::kFocusRing);
 }
 
-// XDS focus treatment: gentle shadow/scale lift; caller invokes focus_ring() after drawing card art
-// so the crisp 3px #FFFFFF outer outline sits cleanly around rounded corners with zero bleed.
+// XDS focus treatment: gentle scale lift without heavy dark smudge; caller invokes focus_ring()
+// after drawing card art so the crisp #FFFFFF outer outline sits cleanly around rounded corners.
 inline FocusBox focus_frame(Ui &ui, int x, int y, int w, int h, int radius, float focus_progress,
                             Color accent, bool fluid, bool hovered = false,
                             Color gap_bg = tok::kBase, bool has_art_mask = true) {
+    (void)ui;
     (void)accent;
     (void)gap_bg;
     (void)has_art_mask;
@@ -110,11 +111,6 @@ inline FocusBox focus_frame(Ui &ui, int x, int y, int w, int h, int radius, floa
     const int ch = static_cast<int>(std::lround(h * scale));
     const int cx = x - (cw - w) / 2;
     const int cy = y - (ch - h) / 2;
-    if (active) {
-        const int shadow_a = static_cast<int>(std::lround(150.0f * p));
-        ui.glow(cx + cw / 2, cy + ch / 2 + 8, cw * 62 / 100, ch * 62 / 100,
-                tok::alpha(tok::kShade, shadow_a));
-    }
     return {cx, cy, cw, ch, radius};
 }
 

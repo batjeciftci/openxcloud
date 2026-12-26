@@ -225,20 +225,19 @@ ports::DiagnosticState App::build_diagnostics_state() {
                 add_action("title:" + t.id, game_label(t), "title", home_.focus == i + 1,
                            home_.focus == i + 1);
             }
-            const bool has_consoles = !consoles_.empty();
-            const int lower_n = has_consoles ? static_cast<int>(consoles_.size())
-                                             : static_cast<int>(home_.featured.size());
+            const int cn = static_cast<int>(consoles_.size());
+            const int fn = static_cast<int>(home_.featured.size());
+            const int lower_n = cn + fn;
             const int lower_page = std::max(0, home_.lower_focus) / screens::kLowerPerPage;
             const int lower_start = lower_page * screens::kLowerPerPage;
             const int lower_end = std::min(lower_n, lower_start + screens::kLowerPerPage);
             for (int i = lower_start; i < lower_end; i++) {
-                if (has_consoles) {
+                const bool f = home_.focus == -4 && home_.lower_focus == i;
+                if (i < cn) {
                     const Console &c = consoles_[static_cast<size_t>(i)];
-                    const bool f = home_.focus == -4 && home_.lower_focus == i;
                     add_action("console:" + std::to_string(i), console_label(c), "console", f, f);
                 } else {
-                    const auto &t = home_.featured[static_cast<size_t>(i)];
-                    const bool f = home_.focus == -4 && home_.lower_focus == i;
+                    const auto &t = home_.featured[static_cast<size_t>(i - cn)];
                     add_action("featured:" + t.game_id, tile_label(t), "title", f, f);
                 }
             }
@@ -246,16 +245,22 @@ ports::DiagnosticState App::build_diagnostics_state() {
                 set_header_focus("home");
             } else if (home_.focus == -4 && lower_n > 0) {
                 const int i = std::clamp(home_.lower_focus, 0, lower_n - 1);
-                st.focus.kind = has_consoles ? "console" : "title";
-                if (has_consoles) {
+                if (i < cn) {
+                    st.focus.kind = "console";
                     st.focus.id = "console:" + std::to_string(i);
                     st.focus.label = console_label(consoles_[static_cast<size_t>(i)]);
                 } else {
-                    const auto &t = home_.featured[static_cast<size_t>(i)];
+                    const auto &t = home_.featured[static_cast<size_t>(i - cn)];
+                    st.focus.kind = "title";
                     st.focus.id = "featured:" + t.game_id;
                     st.focus.label = tile_label(t);
                 }
                 st.focus.path = "home/lower/" + st.focus.id;
+            } else if (n > 5 && home_.focus == 6) {
+                st.focus.kind = "action";
+                st.focus.id = "home:recently_played";
+                st.focus.label = i18n::tr("Recently played");
+                st.focus.path = "home/jump/home:recently_played";
             } else if (home_.focus >= 1 && home_.focus <= n) {
                 const Game &t = recent_titles_[static_cast<size_t>(home_.focus - 1)];
                 st.focus.kind = "title";
@@ -372,17 +377,19 @@ ports::DiagnosticState App::build_diagnostics_state() {
                 add_action("console:" + std::to_string(i), console_label(c), "console",
                            consoles_view_.focus == i, consoles_view_.focus == i);
             }
-            if (console_n == 0) {
+            if (console_n == 0 || console_n < screens::kConsolesPerPage) {
                 const bool refresh_focused =
                     !shell_.header_focused && consoles_view_.focus == application::kConsolesFocusRefresh;
-                add_action("consoles:refresh", i18n::tr("Refresh"), "action", refresh_focused, refresh_focused);
+                add_action("consoles:refresh",
+                           i18n::tr(console_n == 0 ? "Refresh" : "Connect a console"), "action",
+                           refresh_focused, refresh_focused);
             }
             if (shell_.header_focused) {
                 set_header_focus("consoles");
-            } else if (console_n == 0 && consoles_view_.focus == application::kConsolesFocusRefresh) {
+            } else if (consoles_view_.focus == application::kConsolesFocusRefresh) {
                 st.focus.kind = "action";
                 st.focus.id = "consoles:refresh";
-                st.focus.label = i18n::tr("Refresh");
+                st.focus.label = i18n::tr(console_n == 0 ? "Refresh" : "Connect a console");
                 st.focus.path = "consoles/action/consoles:refresh";
             } else if (consoles_view_.focus >= 0 &&
                        consoles_view_.focus < static_cast<int>(consoles_.size())) {

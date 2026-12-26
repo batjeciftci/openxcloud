@@ -17,19 +17,12 @@ using namespace ui::tok;
 
 void console_card_backdrop(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, int r,
                            int icon_size, Color icon_color) {
-    Color top_tint{34, 38, 44, 255};
-    Color glow_color{255, 255, 255, 18};
-    if (c.status == ConsoleStatus::Online) {
-        top_tint = Color{24, 42, 32, 255};
-        glow_color = Color{0, 135, 70, 44};
-    } else if (c.status == ConsoleStatus::Standby) {
-        top_tint = Color{34, 35, 40, 255};
-        glow_color = Color{255, 255, 255, 18};
-    }
+    // Clean XDS console art surface matching play.xbox.com (no radial spotlight glow gimmicks).
+    const Color top_tint = c.status == ConsoleStatus::Online ? Color{30, 36, 33, 255}
+                                                             : Color{36, 38, 42, 255};
     ui.rounded(x, y, w, h, r, kCard);
-    ui.gradient(x, y, w, h, top_tint, Color{22, 24, 28, 255}, false);
-    ui.glow(x + w / 2, y + h * 42 / 100, w * 40 / 100, h * 36 / 100, glow_color);
-    ui.icon(console_type_icon(c.type), x + w / 2, y + h * 42 / 100, icon_size, icon_color);
+    ui.gradient(x, y, w, h, top_tint, Color{26, 27, 30, 255}, false);
+    ui.icon(console_type_icon(c.type), x + w / 2, y + h / 2, icon_size, icon_color);
 }
 
 void console_card(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool focused, bool hovered,
@@ -76,11 +69,11 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
         const int card_y = kConsolesTop;
         const int card_w = std::min(cw, 1140);
         const int card_x = M + (cw - card_w) / 2;
-        ds::sheet_panel(ui, card_x, card_y, card_w, card_h, kRadiusCard, kOverlay, 120, kOverlayBorder);
+        ds::sheet_panel(ui, card_x, card_y, card_w, card_h, kRadiusDialog, kOverlay, 120, kOverlayBorder);
         const int cx = card_x + 48;
         const int content_w = card_w - 96;
         int cy = card_y + 40;
-        ui.icon(Icon::Console, cx + 22, cy + 22, 40, kBrandLime);
+        ui.icon(Icon::Console, cx + 22, cy + 22, 40, kText);
         ui.text(T("Set up Remote Play"), cx + 60, cy + 2, kTypeSection, kText, Weight::Bold);
         cy += 76;
         const char *steps[3] = {
@@ -95,9 +88,9 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
             const int badge_s = 36;
             const int bx = cx + 18;
             const int by = cy + (step_h - badge_s) / 2;
-            ui.rounded(bx, by, badge_s, badge_s, badge_s / 2, kBrandLime);
+            ui.rounded(bx, by, badge_s, badge_s, badge_s / 2, Color{255, 255, 255, 24});
             ui.text_raw(std::to_string(i + 1), bx + badge_s / 2,
-                        vcenter(ui, by, badge_s, kTypeMeta, Weight::Bold), kTypeMeta, kAccentInk,
+                        vcenter(ui, by, badge_s, kTypeMeta, Weight::Bold), kTypeMeta, kText,
                         Weight::Bold, Align::Center);
             fit_text(ui, T(steps[i]), bx + badge_s + 18,
                      vcenter(ui, cy, step_h, kTypeBody, Weight::Regular), kTypeBody, 16,
@@ -109,8 +102,8 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
         const int rby = card_y + card_h - 36 - bh;
         const bool hov = ui.hover(hit::kConsolesRefresh, rbx, rby, bw, bh);
         const bool focused = !sh.header_focused && c.focus == application::kConsolesFocusRefresh;
-        ui.rounded(rbx, rby, bw, bh, kRadiusCard, focused || hov ? kAccentCtaHover : kAccentCta);
-        if (focused) ds::focus_ring(ui, rbx, rby, bw, bh, kRadiusCard, 1.0f, kFocusRing);
+        ui.rounded(rbx, rby, bw, bh, kRadiusIcon, focused || hov ? kAccentCtaHover : kAccentCta);
+        if (focused) ds::focus_ring(ui, rbx, rby, bw, bh, kRadiusIcon, 1.0f, kFocusRing);
         const std::string lbl = T("Refresh");
         const int icon_s = 22, gap = 10;
         const int lw = ui.measure_raw(lbl, kTypeTitle, Weight::Bold);
@@ -147,22 +140,31 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
             console_card(ui, c.consoles[static_cast<size_t>(i)], x, top, card_w, card_h, true, false, kStage,
                          motion, t);
         }
-        // Exact play.xbox.com "Connect a console" card beside the console list (triggers Refresh).
+        // Exact play.xbox.com "Connect a console" card beside the console list (D-pad focusable).
         const int shown = end - start;
         if (shown < kConsolesPerPage) {
             const int ax = M + shown * (card_w + kConsolesGap);
+            const bool focused_add = !sh.header_focused && c.focus == application::kConsolesFocusRefresh;
             const bool hov_add = ui.hover(hit::kConsolesRefresh, ax, top, card_w, card_h);
-            ui.rounded(ax, top, card_w, card_h, kRadiusWide, hov_add ? kSurfaceRaised : kCard);
-            const int art_h = std::min(card_w, card_h - 111);
-            ui.rounded(ax, top, card_w, art_h, kRadiusWide, Color{24, 26, 30, 255});
-            ui.fill(ax, top + art_h - kRadiusWide, card_w, kRadiusWide, Color{24, 26, 30, 255});
-            ui.icon(Icon::Console, ax + card_w / 2, top + art_h / 2, 92, Color{255, 255, 255, 165});
-            fit_text_raw(ui, T("Connect a console"), ax + 31, top + art_h + 16, kTypeTitle, 16,
-                         card_w - 62, kText, Weight::Bold);
-            draw_wrapped(ui, T("Enable remote features on your console to connect"), ax + 31,
-                         top + art_h + 48, kTypeCaption, card_w - 62, 2, muted_color(ui), Weight::Regular,
-                         Align::Left, 2);
-            ui.mask_corners(ax, top, card_w, card_h, kRadiusWide, kStage);
+            const bool fluid = motion && motion->is_fluid(t);
+            const float fp = focused_add ? (fluid ? motion->focus_progress(t) : 1.0f) : 0.0f;
+            const ds::FocusBox fb = ds::focus_frame(ui, ax, top, card_w, card_h, kRadiusWide, fp,
+                                                    kFocusRing, fluid, hov_add, kStage, false);
+            ui.rounded(fb.x, fb.y, fb.w, fb.h, fb.radius,
+                       (focused_add || hov_add) ? kSurfaceRaised : kCard);
+            const int art_h = std::min(fb.w, fb.h - 111);
+            ui.gradient(fb.x, fb.y, fb.w, art_h, Color{34, 36, 40, 255}, Color{26, 27, 30, 255}, false);
+            ui.icon(Icon::Console, fb.x + fb.w / 2, fb.y + art_h / 2, 92,
+                    focused_add ? kText : Color{255, 255, 255, 180});
+            const int tx = fb.x + 31;
+            const int tw = fb.w - 62;
+            fit_text_raw(ui, T("Connect a console"), tx, fb.y + art_h + 14, kTypeTitle, 18, tw, kText,
+                         Weight::Bold);
+            draw_wrapped(ui, T("Enable remote features on your console to connect"), tx,
+                         fb.y + art_h + 46, kTypeCaption, tw, 2, muted_color(ui), Weight::Regular,
+                         Align::Left, 3);
+            ui.mask_corners(fb.x, fb.y, fb.w, fb.h, fb.radius, kStage);
+            if (focused_add) ds::focus_ring(ui, fb.x, fb.y, fb.w, fb.h, fb.radius, fp, kFocusRing);
         }
     }
 

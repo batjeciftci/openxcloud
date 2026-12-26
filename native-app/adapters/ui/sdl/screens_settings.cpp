@@ -77,11 +77,11 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
             ui.rounded(rx, ry, rw, cat_row_h, kRadiusCard, kGlassButtonFocus);
             ds::focus_ring(ui, rx, ry, rw, cat_row_h, kRadiusCard, 1.0f, kFocusRing);
         } else if (selected) {
-            ui.rounded(rx, ry, rw, cat_row_h, kRadiusCard, Color{255, 255, 255, 18});
+            ui.rounded(rx, ry, rw, cat_row_h, kRadiusCard, kTabActiveBg);
         } else if (hov) {
             ui.rounded(rx, ry, rw, cat_row_h, kRadiusCard, Color{255, 255, 255, 10});
         }
-        const Color tc = (focused || selected || hov) ? kText : kTextSoft;
+        const Color tc = (focused || selected || hov) ? kText : muted_color(ui);
         const Weight cat_weight = selected ? Weight::Bold : Weight::Regular;
         const auto cat_lines =
             wrap_lines(ui, setting_group_label(g), kTypeTitle, rw - 2 * cat_text_pad, cat_weight);
@@ -96,9 +96,8 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
     const int right_pad = 56;
     const int close_s = 63, close_x = x + w - right_pad - close_s, close_y = y + slide_y + 32;
     const bool hov_close = interactive && ui.hover(hit::kSettingClose, close_x, close_y, close_s, close_s);
-    ui.rounded(close_x, close_y, close_s, close_s, kRadiusIcon,
-               hov_close ? kGlassButtonHover : Color{255, 255, 255, 10});
-    ui.icon(Icon::Close, close_x + close_s / 2, close_y + close_s / 2, 22, kText);
+    if (hov_close) ui.rounded(close_x, close_y, close_s, close_s, kRadiusIcon, kGlassButtonHover);
+    ui.icon(Icon::Close, close_x + close_s / 2, close_y + close_s / 2, 22, hov_close ? kText : kTextSoft);
 
     const int list_x = rx0 + right_pad, list_w = rw - 2 * right_pad;
     const int heading_max = list_w - close_s - 16;

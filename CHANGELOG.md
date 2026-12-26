@@ -10,13 +10,14 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Added
 
-- 1:1 Xbox TV Cloud Gaming and Remote Play launch screens: full-bleed hero OLED scrims,
-  animated console silhouettes and pulse rings, Signal Lime determinate loading bar with
-  specular sweep, live queue ETA pill, and controller/remote cancel hints. Portrait Remote
-  Play console cards matching play.xbox.com (280x391, Connect a console card), upgraded
-  Console, Series X, Series S, Xbox One and Remote Play SDF icons, and a 1:1 Xbox
-  "Let's get ready" controller pre-flight modal (780x740 r=32 sheet, status bar, and
-  bottom-docked CTAs).
+- 1:1 Xbox TV (XDS) UI parity across Home, Top Header, Guide, Profile, Library, Search,
+  Remote Play, Game Detail, "Let's get ready" pre-flight modal, Cloud/Remote Play launch,
+  Settings, Sign-In, Controllers, and Error screens: pure `#000000` OLED stage, pure white
+  Arched Cloud X Guide mark, 5 square recent tiles plus 6th "Recently played" 2x2 collage
+  tile, clean monochrome card stickers, wide 724x407 lower shelf, translucent Library tabs
+  and dedicated Search view, D-pad focusable "Connect a console" card, live focusable
+  header and PEGI/ESRB glass card on Game Detail, full-width Profile Online status bar,
+  r=32 dialogs with footer hint bars and extra chrome removed, and 9-language i18n coverage.
 - Real Xbox Live recency and total playtime enrichment from title history and userstats,
   persisted rich game metadata and recency in the warm-start cache, lazy Home recency
   refresh, and polish fixes: masked preview friends, trimmed trailing colons in friend
