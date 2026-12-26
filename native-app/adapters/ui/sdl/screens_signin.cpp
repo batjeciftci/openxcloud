@@ -241,10 +241,10 @@ void remote_pulse_rings(Ui &ui, int cx, int cy, int icon_size, bool fluid, doubl
     const int outer_a = fluid ? static_cast<int>(std::lround(46.0f - 26.0f * pulse)) : 44;
     if (inner_a > 0)
         ui.rounded_outline(cx - inner_r, cy - inner_r, inner_r * 2, inner_r * 2, inner_r, 2,
-                           Color{124, 242, 90, inner_a});
+                           Color{124, 242, 90, static_cast<uint8_t>(inner_a)});
     if (outer_a > 0)
         ui.rounded_outline(cx - outer_r, cy - outer_r, outer_r * 2, outer_r * 2, outer_r, 2,
-                           Color{124, 242, 90, outer_a});
+                           Color{124, 242, 90, static_cast<uint8_t>(outer_a)});
 }
 
 void draw_cloud_centerpiece(Ui &ui, int cx, int cy, int size, double t) {
