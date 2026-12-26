@@ -154,7 +154,10 @@ void App::connect_cloud(const Game &t, bool bypass_preflight) {
     }
     if (session_use_case_.active())
         LOGI("main", "Stopping active session before starting requested cloud session");
-    ui::BusyLaunchMeta meta{t.product_id, game_label(t), {}};
+    ui::BusyLaunchMeta meta;
+    meta.hero_product_id = t.product_id;
+    meta.display_name = game_label(t);
+    meta.is_remote_play = false;
     set_failure_title("Couldn\xE2\x80\x99t start cloud session");
     quiesce_shell_background_for_session();
     run([this, t] { job_connect_cloud(t); }, "Finding a cloud console", true, false, &meta);
@@ -176,7 +179,10 @@ void App::connect_console(const Console &c, bool bypass_preflight) {
     }
     if (session_use_case_.active())
         LOGI("main", "Stopping active session before starting requested Remote Play session");
-    ui::BusyLaunchMeta meta{{}, console_label(c), {}};
+    ui::BusyLaunchMeta meta;
+    meta.display_name = console_label(c);
+    meta.is_remote_play = true;
+    meta.console_type = c.type;
     set_failure_title("Couldn\xE2\x80\x99t start Remote Play");
     quiesce_shell_background_for_session();
     run([this, c] { job_connect_console(c); }, "Waking console", true, true, &meta);
@@ -350,6 +356,9 @@ void App::publish_home_locked(const PlayerProfile &p, const std::vector<Game> &t
     }
     set_titles(titles);
     set_consoles(consoles);
+    const int64_t now_epoch = static_cast<int64_t>(clock_.unix_seconds());
+    home_.now_epoch = now_epoch;
+    library_.now_epoch = now_epoch;
     if (!initial) {
         refresh_settings_rows();
         sync_settings_selection_locked();
@@ -380,6 +389,16 @@ void App::publish_home_locked(const PlayerProfile &p, const std::vector<Game> &t
         set_boot_target_screen_locked(Screen::Home);
     }
     normalize_shell_focus_locked();
+    if (shell_.social.achievements_loaded) refresh_social_recency_locked();
+    if (social_) {
+        bool missing_recency = false;
+        for (const auto &tile : home_.titles)
+            if (tile.last_played_epoch <= 0) {
+                missing_recency = true;
+                break;
+            }
+        if (missing_recency) maybe_fetch_achievements_locked();
+    }
 }
 
 BackgroundWriteLease App::admit_cache_write(uint32_t background_epoch, bool require_active_gate) {
@@ -806,8 +825,8 @@ StreamOptions App::make_stream_options(bool console) {
     opts.receive_buffer_kib = static_cast<uint32_t>(std::max(0, platform_.receive_buffer_kib()));
     opts.on_status = [this](const std::string &text) {
         std::lock_guard<std::mutex> lock(m_);
-        busy_title_ = "Connecting stream";
-        busy_detail_ = text;
+        busy_title_ = text.empty() ? "Connecting stream" : text;
+        busy_detail_.clear();
         busy_meta_.queue_detail.clear();
     };
     opts.on_wake = [this] { on_session_wake(); };
@@ -1532,6 +1551,9 @@ void App::start_social_worker_locked() {
                     shell_.social.achievements_loaded = true;
                     shell_.social.achievements_unavailable = false;
                     achievements_fetched_ms_ = clock_.monotonic_ms();
+                    refresh_social_recency_locked();
+                    if (screen_ == Screen::GameDetail && !detail_game_.id.empty())
+                        maybe_fetch_playtime_locked(detail_game_);
                 } else {
                     shell_.social.achievements_unavailable = true;
                 }
@@ -1547,6 +1569,9 @@ void App::start_social_worker_locked() {
                 if (job.epoch != social_epoch_.load(std::memory_order_acquire)) continue;
                 shell_.social.friends_loading = false;
                 if (res) {
+#if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
+                    application::apply_preview_identity(*res);
+#endif
                     shell_.social.friends = *res;
                     shell_.social.friends_loaded = true;
                     shell_.social.friends_unavailable = false;
@@ -1568,7 +1593,10 @@ void App::start_social_worker_locked() {
                     for (const auto &pt : *res) {
                         if (pt.title_id.empty()) continue;
                         playtime_minutes_cache_[pt.title_id] = pt.minutes_played;
-                        if (screen_ == Screen::GameDetail && detail_game_.id == pt.title_id) {
+                        if (!job.game_id.empty())
+                            playtime_minutes_cache_[job.game_id] = pt.minutes_played;
+                        if (screen_ == Screen::GameDetail &&
+                            (detail_game_.id == pt.title_id || detail_game_.id == job.game_id)) {
                             detail_.total_playtime_minutes = pt.minutes_played;
                             mark_ui_dirty();
                         }
@@ -1578,6 +1606,40 @@ void App::start_social_worker_locked() {
             }
         }
     });
+}
+
+void App::refresh_social_recency_locked() {
+    if (shell_.social.achievements.empty()) return;
+    bool changed = application::apply_social_recency(all_titles_, shell_.social.achievements);
+    if (application::apply_social_recency(recent_titles_, shell_.social.achievements)) changed = true;
+    if (application::apply_social_recency(library_titles_, shell_.social.achievements)) changed = true;
+    if (!detail_game_.id.empty() &&
+        application::apply_social_recency(detail_game_, shell_.social.achievements)) {
+        detail_.tile.last_played_epoch = detail_game_.last_played_epoch;
+        changed = true;
+    }
+    if (!changed) return;
+    auto refresh_tiles = [this](std::vector<screens::TitleTile> &tiles) {
+        for (auto &tile : tiles)
+            for (const auto &game : all_titles_)
+                if (game.id == tile.game_id) {
+                    if (game.last_played_epoch > tile.last_played_epoch)
+                        tile.last_played_epoch = game.last_played_epoch;
+                    break;
+                }
+    };
+    refresh_tiles(home_.titles);
+    refresh_tiles(home_.featured);
+    refresh_tiles(library_.titles);
+    if (shell_.has_last_played) {
+        for (const auto &game : all_titles_)
+            if (game.id == shell_.last_played.game_id) {
+                if (game.last_played_epoch > shell_.last_played.last_played_epoch)
+                    shell_.last_played.last_played_epoch = game.last_played_epoch;
+                break;
+            }
+    }
+    mark_ui_dirty();
 }
 
 void App::stop_social_worker() {
@@ -1644,17 +1706,26 @@ void App::maybe_fetch_friends_locked() {
     social_cv_.notify_one();
 }
 
-void App::maybe_fetch_playtime_locked(const std::string &title_id) {
-    if (!social_ || title_id.empty()) return;
+void App::maybe_fetch_playtime_locked(const Game &game) {
+    if (!social_ || game.id.empty()) return;
+    const std::string title_id =
+        application::resolve_social_title_id(game, shell_.social.achievements);
+    if (title_id.empty()) {
+        if (!shell_.social.achievements_loaded && !shell_.social.achievements_loading)
+            maybe_fetch_achievements_locked();
+        return;
+    }
+    if (playtime_minutes_cache_.find(game.id) != playtime_minutes_cache_.end()) return;
     if (playtime_minutes_cache_.find(title_id) != playtime_minutes_cache_.end()) return;
-    if (playtime_attempted_.count(title_id) > 0) return;
+    if (playtime_attempted_.count(title_id) > 0 || playtime_attempted_.count(game.id) > 0) return;
     playtime_attempted_.insert(title_id);
+    playtime_attempted_.insert(game.id);
     const uint32_t epoch = social_epoch_.load(std::memory_order_acquire);
     {
         std::lock_guard<std::mutex> slock(social_mutex_);
         if (social_stop_) return;
         social_cancel_.store(false, std::memory_order_release);
-        social_jobs_.push_back({SocialJobKind::Playtime, epoch, title_id});
+        social_jobs_.push_back({SocialJobKind::Playtime, epoch, title_id, game.id});
     }
     start_social_worker_locked();
     social_cv_.notify_one();

@@ -15,6 +15,23 @@ namespace xs::screens {
 using namespace ui;
 using namespace ui::tok;
 
+void console_card_backdrop(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, int r,
+                           int icon_size, Color icon_color) {
+    Color tint{26, 30, 36, 255};
+    Color glow_color{255, 255, 255, 22};
+    if (c.status == ConsoleStatus::Online) {
+        tint = Color{16, 48, 30, 255};
+        glow_color = Color{0, 135, 70, 78};
+    } else if (c.status == ConsoleStatus::Standby) {
+        tint = Color{42, 34, 20, 255};
+        glow_color = Color{255, 185, 0, 48};
+    }
+    ui.rounded(x, y, w, h, r, Color{20, 22, 26, 255});
+    ui.gradient(x, y, w, h, tint, Color{20, 22, 26, 255}, false);
+    ui.glow(x + w / 2, y + h * 44 / 100, w * 44 / 100, h * 44 / 100, glow_color);
+    ui.icon(console_type_icon(c.type), x + w / 2, y + h * 44 / 100, icon_size, icon_color);
+}
+
 void console_card(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool focused, bool hovered,
                   Color base_bg, MotionState *motion, double time_s) {
     const bool fluid = motion && motion->is_fluid(time_s);
@@ -23,11 +40,11 @@ void console_card(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool
         ds::focus_frame(ui, x, y, w, h, kRadiusCard, fp, kFocusRing, fluid, hovered, base_bg, false);
     const int cx = fb.x, cy = fb.y, cw = fb.w, ch = fb.h, r = fb.radius;
 
-    ui.rounded(cx, cy, cw, ch, r, kCard);
     const int art_h = 264;
-    ui.gradient(cx, cy, cw, art_h, Color{42, 46, 54, 255}, Color{20, 22, 26, 255}, false);
-    ui.icon(console_type_icon(c.type), cx + cw / 2, cy + art_h / 2, 120,
-            focused ? kText : Color{255, 255, 255, 200});
+    console_card_backdrop(ui, c, cx, cy, cw, ch, r, 132,
+                          focused ? kText : Color{255, 255, 255, 210});
+    ui.gradient(cx, cy + ch * 52 / 100, cw, ch - ch * 52 / 100, Color{0, 0, 0, 0}, Color{0, 0, 0, 190},
+                false);
 
     const PowerInfo pi = pretty_power(ui, c.status);
     const int pill_h = 32, pill_pad = 14, pill_dot = 8, pill_gap = 8;
@@ -40,7 +57,8 @@ void console_card(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool
     const int tx = cx + 24;
     fit_optional(ui, c.name, "Xbox console", tx, cy + art_h + 18, kTypeSection, 22, cw - 48, kText,
                  Weight::Bold);
-    fit_text(ui, console_type_label(c.type), tx, cy + art_h + 60, kTypeMeta, 14, cw - 200,
+    const std::string model = console_type_label(c.type) + std::string("  \xC2\xB7  ") + T("Remote play");
+    fit_text(ui, model, tx, cy + art_h + 60, kTypeMeta, 14, cw - 48,
              muted_color(ui), Weight::Regular);
 
     const int bh = 56, bw = 152, bx = cx + cw - 24 - bw, by = cy + ch - 20 - bh;
@@ -68,7 +86,8 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
             Weight::Regular);
     {
         char meta[64];
-        snprintf(meta, sizeof meta, "%d %s", static_cast<int>(c.consoles.size()), T("Consoles"));
+        snprintf(meta, sizeof meta, "%d %s", static_cast<int>(c.consoles.size()),
+                 T(c.consoles.size() == 1 ? "Console" : "Consoles"));
         ui.text(meta, right, vcenter(ui, kPageTitleY, ui.line_height(kTypeSection, Weight::Bold), kTypeMeta),
                 kTypeMeta, muted_color(ui), Weight::Regular, Align::Right);
     }

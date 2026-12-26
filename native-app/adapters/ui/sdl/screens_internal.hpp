@@ -88,6 +88,9 @@ void draw_confirm_modal(Ui &ui, const char *title, const std::string &body, cons
                         Icon icon, bool danger);
 std::string console_type_label(const std::string &type);
 Icon console_type_icon(const std::string &type);
+// Status-tinted OLED console card backdrop (gradient into #14161A, ambient glow, silhouette).
+void console_card_backdrop(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, int r,
+                           int icon_size, Color icon_color);
 PowerInfo pretty_power(const Ui &ui, ConsoleStatus status);
 void status_dot(Ui &ui, Color c, int cx, int cy, int r = scaled(4));
 void draw_header(Ui &ui, const Shell &sh, int active_nav);

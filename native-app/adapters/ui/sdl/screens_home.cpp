@@ -92,11 +92,10 @@ void wide_console_tile(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h,
         ds::focus_frame(ui, x, y, w, h, kLowerCardRadius, fp, kFocusRing, fluid, hovered, base_bg);
     const int cx = fb.x, cy = fb.y, cw = fb.w, ch = fb.h, r = fb.radius;
 
-    ui.rounded(cx, cy, cw, ch, r, kCard);
-    ui.gradient(cx, cy, cw, ch, Color{42, 46, 54, 255}, Color{20, 22, 26, 255}, false);
-    ui.icon(console_type_icon(c.type), cx + cw * 62 / 100, cy + ch * 44 / 100, 176,
-            focused ? kText : Color{255, 255, 255, 190});
-    ui.gradient(cx, cy + ch / 3, cw, ch - ch / 3, Color{0, 0, 0, 0}, Color{0, 0, 0, 230}, false);
+    console_card_backdrop(ui, c, cx, cy, cw, ch, r, 164,
+                          focused ? kText : Color{255, 255, 255, 205});
+    ui.gradient(cx, cy + ch * 36 / 100, cw, ch - ch * 36 / 100, Color{0, 0, 0, 0}, Color{0, 0, 0, 215},
+                false);
 
     const PowerInfo pi = pretty_power(ui, c.status);
     const int pill_h = 30;

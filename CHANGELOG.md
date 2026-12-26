@@ -10,6 +10,16 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ### Added
 
+- 1:1 Xbox TV Cloud Gaming and Remote Play launch screens: full-bleed hero OLED scrims,
+  animated console silhouettes and pulse rings, Signal Lime determinate loading bar with
+  specular sweep, live queue ETA pill, and 9-language step progress. Rich status-tinted
+  console cards (Online/Standby/Offline) and upgraded Console, Series X, Series S, Xbox One
+  and Remote Play SDF icons.
+- Real Xbox Live recency and total playtime enrichment from title history and userstats,
+  persisted rich game metadata and recency in the warm-start cache, lazy Home recency
+  refresh, and polish fixes: masked preview friends, trimmed trailing colons in friend
+  presence text, `{n} unlocked` achievements with no totals/score, singular `1 Console`,
+  and a clean Game Detail metadata block with no stray caption.
 - Unified Home and in-stream Guide with `Home`/`Session`, `Achievements`, and `Friends` tabs
   powered lazily by Xbox Live social data (`SocialPort` / `XboxSocialClient`), using a 60s
   in-memory TTL cache per tab, zero gameplay polling, and calm unavailable/empty states.

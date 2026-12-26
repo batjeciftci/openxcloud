@@ -161,8 +161,9 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         }
     }
 
-    // Right-side rating & genre block: x=1538, y=510, w=302.
-    {
+    // Right-side rating & genre block: x=1538, y=510, w=302. Drawn only when it has content so
+    // no stray caption floats over the hero art.
+    if (!tile.age_rating.empty() || !tile.genre.empty() || !tile.badges.cloud_playable) {
         const int rx = 1538, rw = 302;
         int ry = 510;
         if (!tile.age_rating.empty()) {
@@ -177,9 +178,6 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         }
         if (!tile.badges.cloud_playable) {
             fit_text_raw(ui, T("Not on Cloud Gaming"), rx, ry, kTypeCaption, 14, rw, kWarning,
-                         Weight::Regular);
-        } else {
-            fit_text_raw(ui, T("Cloud Gaming"), rx, ry, kTypeCaption, 14, rw, muted_color(ui),
                          Weight::Regular);
         }
     }

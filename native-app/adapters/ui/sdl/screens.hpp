@@ -433,6 +433,12 @@ struct BusyContext {
     SDL_Texture *hero_art = nullptr;   // borrowed hero/cover texture for dimmed OLED backdrop
     std::string display_name;          // game or console display name
     std::string queue_detail;          // optional queue ETA / wait detail line
+    bool is_remote_play = false;       // Remote Play launch vs Cloud Gaming launch
+    std::string console_type;          // console model type for the Remote Play silhouette
+    float progress = -1.0f;            // determinate launch progress; < 0 derives from stage text
+    int step_index = 0;                // 1-based launch stage
+    int step_count = 0;                // total launch stages (5 cloud, 4 remote play)
+    bool fluid = true;                 // smooth motion enabled; false renders static loading bar
 };
 
 void busy(ui::Ui &ui, const std::string &title, const std::string &detail, double t,

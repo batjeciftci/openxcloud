@@ -989,32 +989,44 @@ float icon_sdf(Icon ic, float u, float v) {
             return d;
         }
         case Icon::Console: {
-            // Generic console silhouette: rounded body with front slot and status LED.
-            float body = sdf_box(u, v, 0.0f, 0.02f, 0.64f, 0.40f, 0.15f);
-            float slot = sdf_box(u, v, -0.12f, -0.05f, 0.28f, 0.06f, 0.04f);
-            float led = sdf_circle(u, v, 0.34f, -0.05f, 0.065f);
-            return std::max(body, -std::min(slot, led));
+            // Sleek upright console silhouette on the left with two wireless streaming arcs
+            // radiating to the upper right (Remote Play).
+            float body = sdf_box(u, v, -0.24f, 0.10f, 0.20f, 0.44f, 0.07f);
+            float dot = sdf_circle(u, v, -0.24f, -0.10f, 0.04f);
+            float console = std::max(body, -dot);
+            float arc1 = std::abs(sdf_circle(u, v, -0.02f, 0.28f, 0.42f)) - 0.055f;
+            arc1 = std::max({arc1, -0.02f - u, v - 0.28f});
+            float arc2 = std::abs(sdf_circle(u, v, -0.02f, 0.28f, 0.66f)) - 0.055f;
+            arc2 = std::max({arc2, -0.02f - u, v - 0.28f});
+            return std::min({console, arc1, arc2});
         }
         case Icon::XboxSeriesX: {
-            // Tall tower with a circular top vent and front port.
-            float body = sdf_box(u, v, 0.0f, 0.0f, 0.34f, 0.68f, 0.09f);
-            float vent = std::abs(sdf_circle(u, v, 0.0f, -0.30f, 0.16f)) - 0.045f;
-            float slot = sdf_box(u, v, 0.0f, 0.46f, 0.18f, 0.045f, 0.03f);
-            return std::max(body, -std::min(vent, slot));
+            // Upright monolith tower with recessed top vent band, lower-left vertical disc
+            // slot, upper-left power dot and a floating base accent.
+            float body = sdf_box(u, v, 0.0f, 0.0f, 0.30f, 0.72f, 0.05f);
+            float vent = sdf_box(u, v, 0.0f, -0.46f, 0.20f, 0.04f, 0.02f);
+            float slot = sdf_box(u, v, -0.16f, 0.30f, 0.032f, 0.15f, 0.016f);
+            float dot = sdf_circle(u, v, -0.16f, -0.20f, 0.042f);
+            float base = sdf_box(u, v, 0.0f, 0.635f, 0.19f, 0.02f, 0.02f);
+            return std::max(body, -std::min({vent, slot, dot, base}));
         }
         case Icon::XboxSeriesS: {
-            // Compact box with a large circular vent.
-            float body = sdf_box(u, v, 0.0f, 0.0f, 0.56f, 0.34f, 0.10f);
-            float vent = std::abs(sdf_circle(u, v, -0.10f, 0.0f, 0.15f)) - 0.045f;
-            float dot = sdf_circle(u, v, 0.34f, 0.0f, 0.055f);
-            return std::max(body, -std::min(vent, dot));
+            // Iconic upright sleek vertical monolith with a solid dark circular upper
+            // speaker grille cutout, lower-right power dot and tiny pairing button accent.
+            float body = sdf_box(u, v, 0.0f, 0.0f, 0.36f, 0.68f, 0.06f);
+            float grille = sdf_circle(u, v, 0.0f, -0.20f, 0.23f);
+            float dot = sdf_circle(u, v, 0.20f, 0.42f, 0.042f);
+            float pair = sdf_box(u, v, -0.18f, 0.42f, 0.055f, 0.022f, 0.011f);
+            return std::max(body, -std::min({grille, dot, pair}));
         }
         case Icon::XboxOne: {
-            // Wide horizontal console with a split front seam.
-            float body = sdf_box(u, v, 0.0f, 0.0f, 0.78f, 0.20f, 0.05f);
-            float seam = sdf_box(u, v, 0.0f, 0.01f, 0.58f, 0.025f, 0.01f);
-            float dot = sdf_circle(u, v, 0.58f, 0.01f, 0.035f);
-            return std::max(body, -std::min(seam, dot));
+            // Crisp wide horizontal console chassis with a subtle front divide seam,
+            // disc slot on the left and power dot on the right.
+            float body = sdf_box(u, v, 0.0f, 0.0f, 0.74f, 0.24f, 0.05f);
+            float seam = sdf_box(u, v, 0.05f, 0.02f, 0.34f, 0.016f, 0.012f);
+            float slot = sdf_box(u, v, -0.48f, 0.02f, 0.14f, 0.035f, 0.017f);
+            float dot = sdf_circle(u, v, 0.56f, 0.02f, 0.042f);
+            return std::max(body, -std::min({seam, slot, dot}));
         }
         case Icon::Search:
             return std::min(std::abs(sdf_circle(u, v, -0.18f, -0.18f, 0.44f)) - 0.105f,
