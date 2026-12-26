@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace xs::application {
@@ -151,9 +152,14 @@ inline void render_sub(std::vector<double> &buf_l, std::vector<double> &buf_r,
     }
 }
 
+inline bool chime_cancelled(const std::function<bool()> &should_cancel) {
+    return should_cancel && should_cancel();
+}
+
 inline void render_sax_note(std::vector<double> &buf_l, std::vector<double> &buf_r,
                             double start_s, double dur_s, double midi, double amp, double pan,
-                            double release_s, double glide_from_midi, double glide_s) {
+                            double release_s, double glide_from_midi, double glide_s,
+                            const std::function<bool()> &should_cancel = {}) {
     static constexpr double kHarmonics[8] = {1.00, 0.58, 0.78, 0.30, 0.42, 0.16, 0.20, 0.08};
     static constexpr double kDetuneL[3] = {0.9964, 1.0000, 1.0024};
     static constexpr double kDetuneR[3] = {0.9976, 1.0000, 1.0036};
@@ -173,6 +179,7 @@ inline void render_sax_note(std::vector<double> &buf_l, std::vector<double> &buf
     const double norm_h = 2.65;
 
     for (size_t k = 0; k < len && i0 + k < n_total; ++k) {
+        if ((k & 255u) == 0u && chime_cancelled(should_cancel)) return;
         const double t = static_cast<double>(k) / sr;
         double cur_midi = midi;
         if (glide_s > 0.0 && t < glide_s) {
@@ -214,12 +221,24 @@ inline void render_sax_note(std::vector<double> &buf_l, std::vector<double> &buf
             phase_r[v] += kTwoPi * base_hz * kDetuneR[v] / sr;
             if (phase_l[v] >= kTwoPi) phase_l[v] -= kTwoPi;
             if (phase_r[v] >= kTwoPi) phase_r[v] -= kTwoPi;
-            double vl = 0.0;
-            double vr = 0.0;
-            for (int h = 0; h < 8; ++h) {
-                const double m = static_cast<double>(h + 1);
-                vl += kHarmonics[h] * std::sin(phase_l[v] * m);
-                vr += kHarmonics[h] * std::sin(phase_r[v] * m);
+            // Chebyshev harmonic recurrence: exact sin(m*phase) with one sin/cos pair per voice.
+            const double sl1 = std::sin(phase_l[v]);
+            const double two_cl = 2.0 * std::cos(phase_l[v]);
+            const double sr1 = std::sin(phase_r[v]);
+            const double two_cr = 2.0 * std::cos(phase_r[v]);
+            double sl_prev = 0.0, sl_cur = sl1;
+            double sr_prev = 0.0, sr_cur = sr1;
+            double vl = kHarmonics[0] * sl_cur;
+            double vr = kHarmonics[0] * sr_cur;
+            for (int h = 1; h < 8; ++h) {
+                const double sl_next = two_cl * sl_cur - sl_prev;
+                sl_prev = sl_cur;
+                sl_cur = sl_next;
+                vl += kHarmonics[h] * sl_cur;
+                const double sr_next = two_cr * sr_cur - sr_prev;
+                sr_prev = sr_cur;
+                sr_cur = sr_next;
+                vr += kHarmonics[h] * sr_cur;
             }
             sum_l += vl / norm_h;
             sum_r += vr / norm_h;
@@ -297,7 +316,8 @@ inline void render_sparkle(std::vector<double> &buf_l, std::vector<double> &buf_
 
 }  // namespace boot_chime_detail
 
-inline std::vector<int16_t> synthesize_boot_chime_pcm() {
+inline std::vector<int16_t> synthesize_boot_chime_pcm(
+    const std::function<bool()> &should_cancel = {}) {
     using namespace boot_chime_detail;
     constexpr double kBeat = 0.50;
     constexpr double kEig = 0.25;
@@ -306,6 +326,7 @@ inline std::vector<int16_t> synthesize_boot_chime_pcm() {
     constexpr size_t n = kBootChimeFrames;
     constexpr double sr = static_cast<double>(kBootChimeSampleRate);
 
+    if (chime_cancelled(should_cancel)) return {};
     std::vector<double> dry_l(n, 0.0);
     std::vector<double> dry_r(n, 0.0);
 
@@ -315,6 +336,7 @@ inline std::vector<int16_t> synthesize_boot_chime_pcm() {
     render_kick(dry_l, dry_r, kT0 + 2.0 * kBeat, 0.37, 132.0, 48.0);
     render_kick(dry_l, dry_r, kT0 + 3.0 * kBeat, 0.40, 138.0, 46.0);
     render_kick(dry_l, dry_r, kT0 + 4.0 * kBeat, 0.16, 95.0, 46.0);
+    if (chime_cancelled(should_cancel)) return {};
 
     // Understated silky rim: beats 1 and 3.
     render_rim(dry_l, dry_r, kT0 + 1.0 * kBeat, 0.08, +0.18);
@@ -325,22 +347,30 @@ inline std::vector<int16_t> synthesize_boot_chime_pcm() {
     render_sub(dry_l, dry_r, kT0 + kBeat + kEig, 0.30, 49.0, 0.18, 0.20);       // Db3
     render_sub(dry_l, dry_r, kT0 + 2.0 * kBeat + kEig, 0.30, 51.0, 0.19, 0.20); // Eb3
     render_sub(dry_l, dry_r, kT0 + 3.0 * kBeat, 1.55, 46.0, 0.23, 0.65);        // Bb2
+    if (chime_cancelled(should_cancel)) return {};
 
     // 3-voice warm muted sax hook.
-    render_sax_note(dry_l, dry_r, kT0 + 0.0 * kSix, 0.34, 58.0, 0.26, -0.16, 0.16, 56.0, 0.05);
-    render_sax_note(dry_l, dry_r, kT0 + 3.0 * kSix, 0.30, 61.0, 0.25, +0.18, 0.15, 61.0, 0.00);
-    render_sax_note(dry_l, dry_r, kT0 + 6.0 * kSix, 0.32, 63.0, 0.26, -0.15, 0.15, 61.0, 0.04);
-    render_sax_note(dry_l, dry_r, kT0 + 9.0 * kSix, 0.26, 65.0, 0.27, +0.16, 0.14, 65.0, 0.00);
-    render_sax_note(dry_l, dry_r, kT0 + 12.0 * kSix, 1.50, 70.0, 0.26, 0.00, 1.20, 68.0, 0.05);
+    render_sax_note(dry_l, dry_r, kT0 + 0.0 * kSix, 0.34, 58.0, 0.26, -0.16, 0.16, 56.0, 0.05, should_cancel);
+    if (chime_cancelled(should_cancel)) return {};
+    render_sax_note(dry_l, dry_r, kT0 + 3.0 * kSix, 0.30, 61.0, 0.25, +0.18, 0.15, 61.0, 0.00, should_cancel);
+    if (chime_cancelled(should_cancel)) return {};
+    render_sax_note(dry_l, dry_r, kT0 + 6.0 * kSix, 0.32, 63.0, 0.26, -0.15, 0.15, 61.0, 0.04, should_cancel);
+    if (chime_cancelled(should_cancel)) return {};
+    render_sax_note(dry_l, dry_r, kT0 + 9.0 * kSix, 0.26, 65.0, 0.27, +0.16, 0.14, 65.0, 0.00, should_cancel);
+    if (chime_cancelled(should_cancel)) return {};
+    render_sax_note(dry_l, dry_r, kT0 + 12.0 * kSix, 1.50, 70.0, 0.26, 0.00, 1.20, 68.0, 0.05, should_cancel);
+    if (chime_cancelled(should_cancel)) return {};
 
     // Warm Bb Major cloud pad cushion on Beat 4.
     render_cloud_pad(dry_l, dry_r, kT0 + 12.0 * kSix, 1.80, 0.08, 0.76, 0.11);
+    if (chime_cancelled(should_cancel)) return {};
 
     // 4 floating fading crystal cloud sparkles.
     render_sparkle(dry_l, dry_r, kT0 + 12.0 * kSix, 1.45, 82.0, 0.16, -0.28, 0.70);  // Bb5
     render_sparkle(dry_l, dry_r, kT0 + 14.0 * kSix, 1.35, 86.0, 0.13, +0.30, 0.72);  // D6
     render_sparkle(dry_l, dry_r, kT0 + 16.0 * kSix, 1.25, 77.0, 0.09, -0.18, 0.74);  // F5
     render_sparkle(dry_l, dry_r, kT0 + 18.0 * kSix, 1.05, 82.0, 0.06, +0.18, 0.65);  // Bb5
+    if (chime_cancelled(should_cancel)) return {};
 
     // Stereo studio reverb halo: 4 parallel damped combs + 2 series all-pass diffusers.
     CombFilter combs_l[4] = {
@@ -360,6 +390,7 @@ inline std::vector<int16_t> synthesize_boot_chime_pcm() {
     double peak = 0.0;
 
     for (size_t i = 0; i < n; ++i) {
+        if ((i & 1023u) == 0u && chime_cancelled(should_cancel)) return {};
         const float in_l = static_cast<float>(dry_l[i]);
         const float in_r = static_cast<float>(dry_r[i]);
         const float mono_in = 0.5f * (in_l + in_r);

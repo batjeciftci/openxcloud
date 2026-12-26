@@ -29,7 +29,8 @@ public:
         synth_ready_.store(false, std::memory_order_release);
         synth_started_ = true;
         synth_thread_ = std::thread([this] {
-            std::vector<int16_t> generated = application::synthesize_boot_chime_pcm();
+            std::vector<int16_t> generated = application::synthesize_boot_chime_pcm(
+                [this] { return synth_cancel_.load(std::memory_order_acquire); });
             if (!synth_cancel_.load(std::memory_order_acquire)) {
                 pcm_ = std::move(generated);
             }

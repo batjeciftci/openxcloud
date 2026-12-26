@@ -32,6 +32,8 @@ struct BootIntroGate {
     bool active = false;         // currently showing Screen::BootIntro
     bool started = false;        // Frame-0 hold released and 3.40s timeline running
     bool wait_started = false;
+    bool background_pending = false;
+    double background_since_s = 0.0;
     double wait_start_s = 0.0;
     double start_s = 0.0;
 
@@ -42,9 +44,31 @@ struct BootIntroGate {
         active = true;
         started = false;
         wait_started = false;
+        background_pending = false;
+        background_since_s = 0.0;
         wait_start_s = 0.0;
         start_s = 0.0;
         return true;
+    }
+
+    // Ignore transient launch HIDDEN->SHOWN bounces before Frame 0 or inside the grace window;
+    // real backgrounding after the grace window (or lasting >= kBootIntroSkipGraceSec) finishes.
+    bool should_finish_on_background(double now_s) const {
+        return active && can_skip(now_s);
+    }
+
+    void note_background(double now_s) {
+        if (!active || background_pending) return;
+        background_pending = true;
+        background_since_s = now_s;
+    }
+
+    bool consume_long_background(double now_s) {
+        if (!background_pending) return false;
+        const bool long_bg = (now_s - background_since_s) >= kBootIntroSkipGraceSec;
+        background_pending = false;
+        background_since_s = 0.0;
+        return active && long_bg;
     }
 
     void note_wait_start(double now_s) {
@@ -83,6 +107,8 @@ struct BootIntroGate {
         active = false;
         started = false;
         wait_started = false;
+        background_pending = false;
+        background_since_s = 0.0;
         return true;
     }
 };
