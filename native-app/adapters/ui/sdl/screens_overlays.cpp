@@ -24,7 +24,7 @@ void idle_warning(Ui &ui, int seconds) {
     fit_text(ui, T("Still playing?"), x + scaled(92), y + scaled(20), scaled(29), scaled(21), w - scaled(92) - scaled(150),
              kText, Weight::Bold, Align::Left);
     fit_text(ui, T("Press any button to keep playing"), x + scaled(92), y + scaled(64), scaled(20), scaled(15),
-             w - scaled(92) - scaled(30), kTextMuted, Weight::Regular, Align::Left);
+             w - scaled(92) - scaled(30), muted_color(ui), Weight::Regular, Align::Left);
     const int secs = std::max(0, seconds);
     char time[32];
     snprintf(time, sizeof time, "%d:%02d", secs / 60, secs % 60);
@@ -67,7 +67,7 @@ void controller_preflight_modal(Ui &ui, int focus, bool hint_pad) {
     draw_text_lines(ui, title_lines, W / 2, title_y, kTypeModal, title_gap, kText, Weight::Bold,
                     Align::Center);
     const int body_y = title_y + title_h + scaled(10);
-    draw_text_lines(ui, body_lines, W / 2, body_y, kTypeBody, title_gap, kTextMuted, Weight::Regular,
+    draw_text_lines(ui, body_lines, W / 2, body_y, kTypeBody, title_gap, muted_color(ui), Weight::Regular,
                     Align::Center);
 
     const int bw = std::max(kDialogButtonW, scaled_even(270));
@@ -125,7 +125,7 @@ void controller_disconnected_overlay(Ui &ui, bool hint_pad) {
     draw_text_lines(ui, title_lines, W / 2, title_y, kTypeModal, title_gap, kText, Weight::Bold,
                     Align::Center);
     const int body_y = title_y + title_h + scaled(8);
-    draw_text_lines(ui, body_lines, W / 2, body_y, kTypeBody, title_gap, kTextMuted, Weight::Regular,
+    draw_text_lines(ui, body_lines, W / 2, body_y, kTypeBody, title_gap, muted_color(ui), Weight::Regular,
                     Align::Center);
 
     const int bw = std::max(kDialogButtonW, scaled_even(270));
@@ -143,7 +143,9 @@ void controller_disconnected_overlay(Ui &ui, bool hint_pad) {
 }
 
 void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_on, bool local_coop_pending,
-                 const std::string &title, bool cloud, int confirm_dialog, int confirm_focus) {
+                 const std::string &title, bool cloud, int confirm_dialog, int confirm_focus,
+                 int remaining_playtime_seconds, int active_tab, const SocialListView *social,
+                 const AchievementSummary *game_achievement) {
     const int W = ui.width(), H = ui.height();
     ui.clear({0, 0, 0, 0});
     const bool modal = confirm_dialog != 0;
@@ -155,62 +157,110 @@ void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_o
     const int pad = kGuidePad;
     ds::sheet_panel(ui, px, py, pw, ph, kRadiusSheet, kOverlay, 160);
 
-    const int mark_sz = scaled(32);
-    const int mark_x = px + scaled(24), mark_y = py + scaled(22);
+    // Header brand row.
+    const int mark_sz = scaled(30);
+    const int mark_x = px + pad + scaled(4), mark_y = py + pad + scaled(2);
     brand_mark(ui, mark_x, mark_y, mark_sz);
-    ui.text(T("Guide"), mark_x + mark_sz + scaled(12), vcenter(ui, mark_y, mark_sz, scaled(23), Weight::Bold),
-            scaled(23), kText, Weight::Bold);
-    ui.text(T(cloud ? "Cloud gaming" : "Remote play"), px + scaled(24), py + scaled(72), scaled(16), kTextMuted,
-            Weight::Regular);
-    fit_text(ui, title.empty() ? std::string(T("Session")) : title, px + scaled(24), py + scaled(96), scaled(26),
-             scaled(18), pw - scaled(48), kText, Weight::Bold);
-    const int stream_fs = scaled(17);
-    const int stream_y = py + scaled(134);
-    status_dot(ui, kAccent, px + scaled(30), stream_y + ui.line_height(stream_fs, Weight::Regular) / 2, scaled(4));
-    ui.text(T("Streaming"), px + scaled(42), stream_y, stream_fs, kTextSoft, Weight::Regular);
+    ui.text(T("Guide"), mark_x + mark_sz + scaled(10), vcenter(ui, mark_y, mark_sz, scaled(22), Weight::Bold),
+            scaled(22), kText, Weight::Bold);
 
-    static const char *const items[] = {"Resume", "Browse while playing", "Performance HUD", "Session logs",
-                                        "Local co-op", "End session", "Restart Xbox", "Quit app"};
-    static const Icon icons[] = {Icon::Play, Icon::PictureInPicture, Icon::Gauge, Icon::Info, Icon::Controller,
-                                 Icon::Power, Icon::Reset, Icon::Exit};
-    const int count = cloud ? 7 : 8;
-    auto item_at = [cloud](int i) { return cloud && i >= 6 ? i + 1 : i; };
-    const int ix = px + pad, iw = pw - 2 * pad;
-    const int ih = scaled(64), igap = scaled(8);
-    const int iy0 = py + scaled(172);
-    const int item_fs = scaled(21);
-    for (int i = 0; i < count; i++) {
-        const int k = item_at(i);
-        const int iy = iy0 + i * (ih + igap);
-        const bool f = focus == i;
-        const bool hov = ui.hover(hit::kStreamItemBase + i, ix, iy, iw, ih);
-        const bool danger = k == 5 || k == 6 || k == 7;
-        const bool toggle_row = k == 2 || k == 3 || k == 4;
-        if (f || hov) ui.rounded(ix, iy, iw, ih, kRadiusMd, f ? kPill : kPillHover);
-        const int icon = scaled(23), icon_x = ix + scaled(30), text_x = ix + scaled(62);
-        ui.icon(icons[k], icon_x, iy + ih / 2, icon, danger ? kDangerText : (f || hov ? kText : kTextSoft));
-        fit_text(ui, T(items[k]), text_x, vcenter(ui, iy, ih, item_fs, f ? Weight::Bold : Weight::Regular),
-                 item_fs, scaled(16), iw - scaled(62) - (toggle_row ? scaled(130) : scaled(24)),
-                 danger ? kDangerText : (f || hov ? kText : kTextSoft), f ? Weight::Bold : Weight::Regular);
-        if (toggle_row) {
-            const bool on = k == 2 ? hud_on : k == 3 ? logs_on : local_coop_on;
-            const int sw = scaled(48), sh = scaled(28);
-            const int toggle_x = ix + iw - scaled(24) - sw;
-            draw_toggle(ui, toggle_x, iy + (ih - sh) / 2, on);
-            const char *st = T(on ? "On" : "Off");
-            const int st_fs = scaled(17);
-            const int sw_w = ui.measure(st, st_fs, Weight::Regular);
-            ui.text(st, toggle_x - scaled(12) - sw_w, vcenter(ui, iy, ih, st_fs, Weight::Regular), st_fs,
-                    on ? kTextSoft : kTextMuted, Weight::Regular);
-        }
+    // Running game card at top.
+    const int card_x = px + pad, card_w = pw - 2 * pad;
+    const int card_y = py + scaled(64);
+    const bool has_ach = game_achievement != nullptr && game_achievement->total > 0;
+    const int card_h = has_ach ? scaled(136) : scaled(98);
+    ui.rounded(card_x - 1, card_y - 1, card_w + 2, card_h + 2, kRadiusTile + 1, border_color(ui));
+    ui.rounded(card_x, card_y, card_w, card_h, kRadiusTile, kOverlayBar);
+
+    const int cx0 = card_x + scaled(14), cy0 = card_y + scaled(12);
+    const std::string mode_label = T(cloud ? "Cloud gaming" : "Remote play");
+    int bx = cx0 + ds::pill_badge(ui, mode_label, cx0, cy0, scaled(24), alpha(kSurfaceHigh, 235), kTextSoft,
+                                  kTypeBadge, scaled(10), Weight::Bold);
+    const std::string rem_label = cloud ? format_remaining_ui(remaining_playtime_seconds) : std::string();
+    if (!rem_label.empty()) {
+        bx += scaled(8);
+        ds::pill_badge(ui, rem_label, bx, cy0, scaled(24), alpha(kWarning, 44), kWarning, kTypeBadge,
+                       scaled(10), Weight::Bold);
+    }
+    // Live green indicator dot + title.
+    const int title_y = card_y + scaled(44);
+    status_dot(ui, kOnline, cx0 + scaled(5), title_y + ui.line_height(scaled(22), Weight::Bold) / 2, scaled(5));
+    fit_text_raw(ui, title.empty() ? std::string(T("Session")) : title, cx0 + scaled(18), title_y, scaled(22),
+                 scaled(15), card_w - scaled(44), kText, Weight::Bold);
+
+    if (has_ach) {
+        const int pct = std::clamp(game_achievement->progress_pct, 0, 100);
+        char ach_buf[64];
+        snprintf(ach_buf, sizeof ach_buf, "%d / %d  (%d%%)", game_achievement->unlocked,
+                 game_achievement->total, pct);
+        const int ach_y = card_y + scaled(82);
+        ui.text(T("Achievements"), cx0, ach_y, scaled(14), muted_color(ui), Weight::Regular);
+        ui.text_raw(ach_buf, card_x + card_w - scaled(14), ach_y, scaled(14), kAccent, Weight::Bold,
+                    Align::Right);
+        const int tr_y = card_y + card_h - scaled(18);
+        const int tr_w = card_w - scaled(28);
+        const int tr_h = scaled(5);
+        ui.rounded(cx0, tr_y, tr_w, tr_h, tr_h / 2, Color{255, 255, 255, 24});
+        if (pct > 0)
+            ui.rounded(cx0, tr_y, std::max(tr_h, tr_w * pct / 100), tr_h, tr_h / 2, kAccent);
     }
 
-    if (!modal) {
-        const char *note = local_coop_pending ? T("Restart the session to apply Local co-op.")
-                                              : T("Local co-op applies on the next session.");
-        const int note_y = iy0 + count * (ih + igap) + scaled(2);
-        fit_text(ui, note, px + pad, note_y, scaled(15), scaled(12), iw,
-                 local_coop_pending ? kWarning : kTextMuted, Weight::Regular);
+    // Unified 3-tab switcher (Session, Achievements, Friends).
+    const int tab_y = card_y + card_h + scaled(14);
+    const bool tab_bar_focused = social && social->tab_bar_focused;
+    draw_guide_tabs(ui, card_x, tab_y, card_w, active_tab, tab_bar_focused, "Session", hit::kStreamTabBase);
+
+    const int content_y = tab_y + scaled(58);
+    if (active_tab == guide_tab::kAchievements && social) {
+        draw_achievements_list(ui, *social, card_x, content_y, card_w, (py + ph - pad) - content_y);
+    } else if (active_tab == guide_tab::kFriends && social) {
+        draw_friends_list(ui, *social, card_x, content_y, card_w, (py + ph - pad) - content_y);
+    } else {
+        // Reordered action list: Resume, prominent End session near the top, then toggles and system actions.
+        static const char *const items[] = {"Resume", "End session", "Browse while playing", "Performance HUD",
+                                            "Session logs", "Local co-op", "Restart Xbox", "Quit app"};
+        static const Icon icons[] = {Icon::Play, Icon::Power, Icon::PictureInPicture, Icon::Gauge, Icon::Info,
+                                     Icon::Controller, Icon::Reset, Icon::Exit};
+        const int count = cloud ? 7 : 8;
+        auto item_at = [cloud](int i) { return cloud && i >= 6 ? i + 1 : i; };
+        const int ix = px + pad, iw = pw - 2 * pad;
+        const int ih = scaled(58), igap = scaled(6);
+        const int iy0 = content_y;
+        const int item_fs = scaled(20);
+        for (int i = 0; i < count; i++) {
+            const int k = item_at(i);
+            const int iy = iy0 + i * (ih + igap);
+            const bool f = !tab_bar_focused && focus == i;
+            const bool hov = ui.hover(hit::kStreamItemBase + i, ix, iy, iw, ih);
+            const bool danger = k == 1 || k == 6 || k == 7;
+            const bool toggle_row = k == 3 || k == 4 || k == 5;
+            if (f || hov) ui.rounded(ix, iy, iw, ih, kRadiusMd, f ? kPill : kPillHover);
+            const int icon = scaled(22), icon_x = ix + scaled(28), text_x = ix + scaled(58);
+            ui.icon(icons[k], icon_x, iy + ih / 2, icon,
+                    danger ? kDangerText : (f || hov ? kText : kTextSoft));
+            fit_text(ui, T(items[k]), text_x, vcenter(ui, iy, ih, item_fs, f ? Weight::Bold : Weight::Regular),
+                     item_fs, scaled(15), iw - scaled(58) - (toggle_row ? scaled(128) : scaled(20)),
+                     danger ? kDangerText : (f || hov ? kText : kTextSoft), f ? Weight::Bold : Weight::Regular);
+            if (toggle_row) {
+                const bool on = k == 3 ? hud_on : k == 4 ? logs_on : local_coop_on;
+                const int sw = scaled(48), sh = scaled(28);
+                const int toggle_x = ix + iw - scaled(20) - sw;
+                draw_toggle(ui, toggle_x, iy + (ih - sh) / 2, on);
+                const char *st = T(on ? "On" : "Off");
+                const int st_fs = scaled(16);
+                const int sw_w = ui.measure(st, st_fs, Weight::Regular);
+                ui.text(st, toggle_x - scaled(10) - sw_w, vcenter(ui, iy, ih, st_fs, Weight::Regular), st_fs,
+                        on ? kTextSoft : muted_color(ui), Weight::Regular);
+            }
+        }
+
+        if (!modal) {
+            const char *note = local_coop_pending ? T("Restart the session to apply Local co-op.")
+                                                  : T("Local co-op applies on the next session.");
+            const int note_y = iy0 + count * (ih + igap) + scaled(6);
+            fit_text(ui, note, px + pad, note_y, scaled(15), scaled(12), iw,
+                     local_coop_pending ? kWarning : muted_color(ui), Weight::Regular);
+        }
     }
 
     if (modal) {
@@ -232,6 +282,7 @@ void stream_menu(Ui &ui, int focus, bool hud_on, bool logs_on, bool local_coop_o
         hints[hn++] = {"A", "Confirm"};
         hints[hn++] = {"B", "Cancel"};
     } else {
+        hints[hn++] = {"LB / RB", "Tabs"};
         hints[hn++] = {"A", "Select"};
         hints[hn++] = {"B", "Resume"};
     }
@@ -248,7 +299,7 @@ void stream_hint(Ui &ui, const std::string &text) {
     const int h = scaled_even(50), x = (W - w) / 2, y = H - scaled(96);
     soft_shadow(ui, x, y, w, h, 100);
     ui.rounded(x, y, w, h, kRadiusPill, alpha(kOverlay, 238));
-    ui.icon(Icon::Controller, x + pad + icon / 2, y + h / 2, icon, kTextMuted);
+    ui.icon(Icon::Controller, x + pad + icon / 2, y + h / 2, icon, muted_color(ui));
     fit_text(ui, text, x + pad + icon + gap, vcenter(ui, y, h, fs, Weight::Regular), fs, scaled(15),
              w - 2 * pad - icon - gap, kText, Weight::Regular, Align::Left);
 }
@@ -288,7 +339,7 @@ void log_overlay(Ui &ui, const std::vector<std::string> &lines) {
     const int y = H - scaled(24) - h;
     const int pad_x = scaled(20);
     ds::sheet_panel(ui, x, y, w, h, kRadiusTile, alpha(kOverlay, 238), 0);
-    ui.text(T("Session log"), x + pad_x, y + scaled(8), fs, kTextMuted, Weight::Bold);
+    ui.text(T("Session log"), x + pad_x, y + scaled(8), fs, muted_color(ui), Weight::Bold);
     int ly = y + scaled(42);
     for (int i = static_cast<int>(lines.size()) - n; i < static_cast<int>(lines.size()); i++) {
         fit_text_raw(ui, lines[static_cast<size_t>(i)], x + pad_x, ly, fs, scaled(13), w - 2 * pad_x, kTextSoft,

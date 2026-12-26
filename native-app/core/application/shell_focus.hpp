@@ -7,7 +7,19 @@
 
 namespace xs::application {
 
+constexpr int kConsolesFocusRefresh = -1;
+
 enum class ShellFocusScreen { Home, Library, Consoles, Other };
+
+inline int social_visible_rows(int list_h, int item_h, int gap) {
+    if (list_h <= 0 || item_h <= 0) return 1;
+    return std::max(1, (list_h + gap) / (item_h + gap));
+}
+
+inline int clamp_social_scroll(int scroll, int total, int visible) {
+    const int max_scroll = std::max(0, total - std::max(1, visible));
+    return std::clamp(scroll, 0, max_scroll);
+}
 
 struct ShellFocusState {
     ShellFocusScreen screen = ShellFocusScreen::Other;
@@ -47,11 +59,15 @@ inline void normalize_shell_focus(ShellFocusState &s) {
         }
     } else if (s.screen == ShellFocusScreen::Consoles) {
         if (s.consoles_count <= 0) {
-            s.consoles_focus = 0;
-            s.consoles_saved_focus = 0;
-            if (!s.modal_open) {
-                s.header_focused = true;
-                s.header_cursor = s.consoles_header_cursor;
+            if (s.consoles_focus == kConsolesFocusRefresh) {
+                s.consoles_saved_focus = 0;
+            } else {
+                s.consoles_focus = 0;
+                s.consoles_saved_focus = 0;
+                if (!s.modal_open) {
+                    s.header_focused = true;
+                    s.header_cursor = s.consoles_header_cursor;
+                }
             }
         } else {
             s.consoles_focus = std::clamp(s.consoles_focus, 0, s.consoles_count - 1);

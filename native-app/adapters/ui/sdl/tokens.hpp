@@ -19,6 +19,7 @@ constexpr Color kCard{18, 20, 23};
 constexpr Color kOverlay{22, 24, 28};
 constexpr Color kOverlayBar{14, 16, 19};
 constexpr Color kHairline{42, 49, 57};        // #2A3139 crisp 1px OLED border hairline
+constexpr Color kHairlineHighContrast{78, 90, 104};  // #4E5A68 high-contrast border hairline
 constexpr Color kShimmerBase{16, 19, 23};     // #101317 OLED skeleton tile base
 constexpr Color kShimmerBand{26, 31, 38};     // #1A1F26 OLED skeleton shimmer sweep
 constexpr Color kShimmerStatic{18, 21, 25};   // #121519 OLED static skeleton placeholder
@@ -33,7 +34,17 @@ constexpr Color kButtonHover{78, 80, 83};
 constexpr Color kText{255, 255, 255};
 constexpr Color kTextSoft{210, 213, 218};
 constexpr Color kTextMuted{137, 145, 159};
+constexpr Color kTextMutedHighContrast{194, 203, 214};  // #C2CBD6 high-contrast muted ink
 constexpr Color kTextDim{107, 117, 132};
+
+// Subscription badge accents (trademark-safe typographic pills with 3px left accent bars).
+constexpr Color kBadgeOffWhite{244, 247, 251};     // #F4F7FB
+constexpr Color kBadgeDarkBg{24, 29, 36};          // #181D24
+constexpr Color kBadgeEaRed{255, 90, 95};          // #FF5A5F
+constexpr Color kBadgeUbisoftBlue{59, 130, 246};   // #3B82F6
+
+inline Color border_color(const Ui &ui) { return ui.high_contrast() ? kHairlineHighContrast : kHairline; }
+inline Color muted_color(const Ui &ui) { return ui.high_contrast() ? kTextMutedHighContrast : kTextMuted; }
 
 // OpenXCloud Signal Lime stays on Xbox's green-accent roles: Play/primary, On, Online.
 constexpr Color kAccent{124, 242, 90};

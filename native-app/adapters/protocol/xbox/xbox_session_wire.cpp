@@ -443,6 +443,7 @@ SessionStatus parse_session_status(const json &state, const std::string &raw) {
     }
     if (state.contains("transferUri") && state["transferUri"].is_string())
         out.transfer_uri = state["transferUri"].get<std::string>();
+    out.remaining_playtime_seconds = parse_remaining_playtime_seconds(state);
     return out;
 }
 

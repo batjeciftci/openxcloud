@@ -75,6 +75,7 @@
 #include "core/ports/http_port.hpp"
 #include "core/ports/media_ports.hpp"
 #include "core/ports/platform_port.hpp"
+#include "core/ports/social_port.hpp"
 #include "core/ports/storage_port.hpp"
 #include "core/ports/update_port.hpp"
 #include "core/ports/window_port.hpp"
@@ -103,7 +104,7 @@ public:
         ports::StoragePort &storage, ports::ClockPort &clock, ports::WindowPort &window, ports::HttpPort &http,
         ports::ArtworkPort &artwork, ports::MediaSinkPort &sink, ports::UpdatePort &update_port, ui::Ui &ui,
         diagnostics::LocalDiagnostics *diagnostics, VirtualInputSource *virtual_input,
-        std::string platform_release, std::string current_version);
+        std::string platform_release, std::string current_version, ports::SocialPort *social = nullptr);
     ~App();
     enum class Screen { BootIntro, SignIn, Busy, Home, Library, Consoles, GameDetail, Settings, Pair, Streaming, Error };
     static const char *screen_id(Screen s);
@@ -177,6 +178,15 @@ private:
     void guide_timer_loop();
     void stop_guide_timer();
     void open_stream_menu();
+    void start_social_worker_locked();
+    void stop_social_worker();
+    void maybe_fetch_achievements_locked();
+    void maybe_fetch_friends_locked();
+    void maybe_fetch_playtime_locked(const std::string &title_id);
+    void switch_guide_tab_locked(int tab);
+    void switch_stream_menu_tab_locked(int tab);
+    const AchievementSummary *find_running_game_achievement_locked() const;
+    void sync_accessibility_locked();
     void mark_stream_dirty() { stream_dirty_.store(true, std::memory_order_release); }
     SDL_Texture *art_texture(const std::string &product_id, bool hero) const;
     static bool has_display_name(const Game &t);
@@ -349,6 +359,7 @@ private:
     ports::HttpPort &http_;
     ports::MediaSinkPort &sink_;
     ports::UpdatePort &update_port_;
+    ports::SocialPort *social_ = nullptr;
     ui::Ui &ui_;
     diagnostics::LocalDiagnostics *diagnostics_ = nullptr;
     VirtualInputSource *virtual_input_ = nullptr;
@@ -519,6 +530,37 @@ private:
     std::string drawn_menu_title_;
     bool drawn_menu_cloud_ = true;
     int drawn_menu_confirm_ = 0, drawn_menu_confirm_focus_ = 0;
+    int drawn_menu_tab_ = 0;
+    int drawn_menu_social_scroll_ = 0;
+    int drawn_menu_remaining_s_ = 0;
+    size_t drawn_menu_ach_count_ = 0;
+    size_t drawn_menu_friends_count_ = 0;
+    bool drawn_menu_ach_loading_ = false;
+    bool drawn_menu_ach_unavail_ = false;
+    bool drawn_menu_friends_loading_ = false;
+    bool drawn_menu_friends_unavail_ = false;
+    bool drawn_menu_tab_bar_focused_ = false;
+    int stream_menu_tab_ = screens::guide_tab::kPrimary;
+    screens::SocialListView stream_social_view_;
+    int stream_remaining_playtime_s_ = 0;
+    std::string stream_game_id_;
+    enum class SocialJobKind { Achievements, Friends, Playtime };
+    struct SocialJob {
+        SocialJobKind kind = SocialJobKind::Achievements;
+        uint32_t epoch = 0;
+        std::string title_id;
+    };
+    std::thread social_thread_;
+    std::mutex social_mutex_;
+    std::condition_variable social_cv_;
+    std::deque<SocialJob> social_jobs_;
+    bool social_stop_ = false;
+    std::atomic<bool> social_cancel_{false};
+    std::atomic<uint32_t> social_epoch_{0};
+    int64_t achievements_fetched_ms_ = 0;
+    int64_t friends_fetched_ms_ = 0;
+    std::unordered_map<std::string, int> playtime_minutes_cache_;
+    std::set<std::string> playtime_attempted_;
     uint32_t pointer_revision_ = 0;
     uint32_t drawn_menu_pointer_revision_ = 0;
     // Separate gameplay and shell input paths: neither shares a mutex with the other.

@@ -102,7 +102,9 @@ struct SessionStatus {
     std::string transfer_uri;
     std::string queue_detail;
     std::string failure;
+    int remaining_playtime_seconds = 0;
 };
+int parse_remaining_playtime_seconds(const nlohmann::json &state);
 SessionStatus parse_session_status(const nlohmann::json &state, const std::string &raw);
 int parse_keepalive_seconds(const nlohmann::json &configuration, int fallback = 20);
 bool keepalive_reports_session_ended(long status, const std::string &body);

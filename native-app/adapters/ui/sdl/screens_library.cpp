@@ -27,7 +27,7 @@ int library_visible_rows(int screen_h, bool keyboard_open) {
 
 const char *library_filter_name(int f) {
     static const char *const names[] = {"Recently played", "All games", "Game Pass", "Cloud gaming",
-                                        "Free to play", "Owned"};
+                                        "Free to play", "Owned (BYOG)"};
     return T(names[std::clamp(f, 0, 5)]);
 }
 
@@ -124,7 +124,7 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
         snprintf(meta, sizeof meta, "%d %s", n, T("Games"));
         ui.text(meta, right,
                 vcenter(ui, kPageTitleY, ui.line_height(kTypeTitle, Weight::Bold), kTypeSmall, Weight::Regular),
-                kTypeSmall, kTextMuted, Weight::Regular, Align::Right);
+                kTypeSmall, muted_color(ui), Weight::Regular, Align::Right);
     }
 
     // Inline search field (query retained across screen changes; keyboard opens as an overlay).
@@ -133,16 +133,16 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
     const bool search_active = !sh.header_focused && (l.focus == kLibraryFocusSearch || l.keyboard_open);
     const bool hov_search = ui.hover(hit::kSearchField, M, sy, sw, shh);
     ui.rounded(M, sy, sw, shh, kRadiusPill, search_active ? kText : (hov_search ? kPill : kSurfaceRaised));
-    const Color sicon = search_active ? Color{17, 18, 19} : kTextMuted;
+    const Color sicon = search_active ? Color{17, 18, 19} : muted_color(ui);
     ui.icon(Icon::Search, M + scaled(30), sy + shh / 2, scaled(23), sicon);
     const int qx = M + scaled(62);
     const int clear_s = scaled(34), clear_x = M + sw - scaled(14) - clear_s, clear_y = sy + (shh - clear_s) / 2;
     const int qmax = std::max(scaled(80), clear_x - scaled(12) - qx);
     const int cursor_y = sy + scaled(17), cursor_h = shh - 2 * scaled(17);
-    const Color qc = search_active ? Color{17, 18, 19} : (l.query.empty() ? kTextMuted : kText);
+    const Color qc = search_active ? Color{17, 18, 19} : (l.query.empty() ? muted_color(ui) : kText);
     if (l.query.empty()) {
         ui.text(T("Search games"), qx, vcenter(ui, sy, shh, scaled(24), Weight::Regular), scaled(24),
-                search_active ? Color{17, 18, 19, 145} : kTextMuted, Weight::Regular);
+                search_active ? Color{17, 18, 19, 145} : muted_color(ui), Weight::Regular);
         if (search_active) ui.fill(qx, cursor_y, 2, cursor_h, qc);
     } else {
         const int qw = fit_text(ui, l.query, qx, vcenter(ui, sy, shh, kTypeSearch, Weight::Regular), kTypeSearch,
@@ -183,7 +183,7 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
                 sel ? Weight::Bold : Weight::Regular);
         if (count[0]) {
             ui.text(count, fx + w - fpad, vcenter(ui, fy, fh, count_fs, Weight::Regular), count_fs,
-                    sel ? Color{17, 18, 19, 160} : (focused ? kTextSoft : kTextMuted), Weight::Regular,
+                    sel ? Color{17, 18, 19, 160} : (focused ? kTextSoft : muted_color(ui)), Weight::Regular,
                     Align::Right);
         }
         fx += w + fgap;
@@ -207,6 +207,7 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
         const int end = std::min(n, start + visible_rows * kLibraryColumns);
         const bool cards_interactive = !l.keyboard_open;
         int focus_local = -1;
+        const bool show_recency = (l.filters & catalog_filter::kRecent) != 0 && l.now_epoch > 0;
         for (int i = start; i < end; i++) {
             const int row = i / kLibraryColumns;
             const int col = i % kLibraryColumns;
@@ -218,8 +219,17 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
                 continue;
             }
             const bool hov = cards_interactive && ui.hover(hit::kTitleBase + i, x, y, kLibraryCardW, kLibraryCardH);
-            home_jump_card(ui, l.titles[static_cast<size_t>(i)], x, y, kLibraryCardW, kLibraryCardH, false, hov,
-                           kBase, motion, t);
+            const auto &tile = l.titles[static_cast<size_t>(i)];
+            home_jump_card(ui, tile, x, y, kLibraryCardW, kLibraryCardH, false, hov, kBase, motion, t);
+            if (show_recency) {
+                const char *bucket = recency_bucket_label(tile.last_played_epoch, l.now_epoch);
+                if (bucket && *bucket) {
+                    const int bh = scaled(22);
+                    const int bw = ui.measure_raw(bucket, kTypeBadge, Weight::Bold) + scaled(18);
+                    ds::pill_badge(ui, bucket, x + kLibraryCardW - scaled(10) - bw, y + scaled(10), bh,
+                                   alpha(kOverlay, 224), kTextSoft, kTypeBadge, scaled(9), Weight::Bold);
+                }
+            }
         }
         if (focus_local >= 0) {
             const int row = focus_local / kLibraryColumns;
@@ -227,16 +237,48 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
             const int x = M + col * (kLibraryCardW + kLibraryGapX);
             const int y = kLibraryGridY + (row - scroll_row) * kLibraryRowPitch;
             ui.hover(hit::kTitleBase + focus_local, x, y, kLibraryCardW, kLibraryCardH);
-            home_jump_card(ui, l.titles[static_cast<size_t>(focus_local)], x, y, kLibraryCardW, kLibraryCardH, true,
-                           false, kBase, motion, t);
+            const auto &tile = l.titles[static_cast<size_t>(focus_local)];
+            home_jump_card(ui, tile, x, y, kLibraryCardW, kLibraryCardH, true, false, kBase, motion, t);
+            if (show_recency) {
+                const char *bucket = recency_bucket_label(tile.last_played_epoch, l.now_epoch);
+                if (bucket && *bucket) {
+                    const int bh = scaled(22);
+                    const int bw = ui.measure_raw(bucket, kTypeBadge, Weight::Bold) + scaled(18);
+                    ds::pill_badge(ui, bucket, x + kLibraryCardW - scaled(10) - bw, y + scaled(10), bh,
+                                   alpha(kOverlay, 232), kAccent, kTypeBadge, scaled(9), Weight::Bold);
+                }
+            }
         }
     }
 
     if (l.keyboard_open) {
         const int kh = kLibraryKeyboardH;
         const int ky = H - kHintBottom - kHintKeyH - kLibraryKeyboardGap - kh;
-        const int fade_top = ky - scaled(24);
-        ui.gradient(0, fade_top, W, H - fade_top, alpha(kStage, 0), alpha(kStage, 232), false);
+        const int fade_top = ky - scaled(64);
+        ui.gradient(0, fade_top, W, H - fade_top, alpha(kStage, 0), alpha(kStage, 238), false);
+        if (l.query.empty() && !l.titles.empty()) {
+            const int bar_h = scaled(40);
+            const int bar_y = ky - bar_h - scaled(10);
+            ui.rounded(M - 1, bar_y - 1, cw + 2, bar_h + 2, kRadiusPill, border_color(ui));
+            ui.rounded(M, bar_y, cw, bar_h, kRadiusPill, alpha(kOverlay, 236));
+            int dx = M + scaled(18);
+            const int label_w = ui.text(T("Popular & recently played"), dx,
+                                        vcenter(ui, bar_y, bar_h, kTypeCaption, Weight::Bold), kTypeCaption,
+                                        kAccent, Weight::Bold);
+            dx += label_w + scaled(16);
+            for (size_t i = 0; i < l.titles.size() && i < 4; i++) {
+                const std::string &name = l.titles[i].name;
+                if (name.empty()) continue;
+                const int pw = std::min(scaled(220), ui.measure_raw(name, kTypeCaption, Weight::Regular) + scaled(22));
+                if (dx + pw > M + cw - scaled(14)) break;
+                ui.rounded(dx, bar_y + scaled(6), pw, bar_h - scaled(12), kRadiusPill, kSurfaceRaised);
+                fit_text_raw(ui, name, dx + pw / 2,
+                             vcenter(ui, bar_y + scaled(6), bar_h - scaled(12), kTypeCaption, Weight::Regular),
+                             kTypeCaption, scaled(11), pw - scaled(14), kTextSoft, Weight::Regular,
+                             Align::Center);
+                dx += pw + scaled(8);
+            }
+        }
         draw_keyboard_panel(ui, l.key_focus, M, ky, cw, kh);
     }
 
@@ -290,6 +332,7 @@ uint64_t library_backdrop_key(Ui &ui, const LibraryState &l, const Shell &sh) {
     hash_mix(k, l.keyboard_open ? 1u : 0u);
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.key_focus)));
     hash_mix(k, static_cast<uint64_t>(l.filters));
+    hash_mix(k, static_cast<uint64_t>(l.now_epoch / 60));
     hash_mix(k, static_cast<uint64_t>(n));
     for (int i = 0; i < 6; i++)
         hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.facet_counts[i])));

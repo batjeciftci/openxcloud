@@ -252,11 +252,25 @@ void App::sign_out() {
 }
 
 void App::clear_account_state_locked() {
+    social_cancel_.store(true, std::memory_order_release);
+    social_epoch_.fetch_add(1, std::memory_order_acq_rel);
+    {
+        std::lock_guard<std::mutex> slock(social_mutex_);
+        social_jobs_.clear();
+    }
     home_ = {};
     library_ = {};
     consoles_view_ = {};
     shell_ = {};
     signin_ = {};
+    stream_social_view_ = {};
+    stream_menu_tab_ = screens::guide_tab::kPrimary;
+    stream_remaining_playtime_s_ = 0;
+    stream_game_id_.clear();
+    achievements_fetched_ms_ = 0;
+    friends_fetched_ms_ = 0;
+    playtime_minutes_cache_.clear();
+    playtime_attempted_.clear();
     recent_titles_.clear();
     library_titles_.clear();
     all_titles_.clear();
@@ -1093,6 +1107,7 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
             stream_kind_cloud_ = cloud;
             stream_console_id_ = cloud ? ConsoleId{} : console_id;
             stream_desc_ = desc;
+            stream_remaining_playtime_s_ = cloud ? stream_adapter_.remaining_playtime_seconds() : 0;
             session_overlay_ = false;
             pip_live_ = false;
             pip_paused_ = false;
@@ -1141,6 +1156,11 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
 
 // Worker: start a cloud session for title `t` -> Streaming.
 void App::job_connect_cloud(const Game &t) {
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        stream_game_id_ = t.id;
+        stream_remaining_playtime_s_ = 0;
+    }
     StreamOptions opts = make_stream_options(false);
     LOGI("main", "Cloud session locale %s, UTC offset %d min, %dx%d (%s), max %d fps, res %s", opts.locale.c_str(),
          opts.tz_offset_minutes, opts.width, opts.height, opts.os_name.c_str(), opts.max_fps,
@@ -1443,6 +1463,11 @@ void App::stop_stream() {
     stream_dialog_focus_ = 1;
     stream_kind_cloud_ = true;
     stream_console_id_.clear();
+    stream_game_id_.clear();
+    stream_remaining_playtime_s_ = 0;
+    stream_menu_tab_ = screens::guide_tab::kPrimary;
+    stream_social_view_.scroll = 0;
+    stream_social_view_.tab_bar_focused = false;
     stream_desc_.clear();
     stream_started_ = {};
     stream_toast_lines_.clear();
@@ -1473,6 +1498,195 @@ void App::stop_stream() {
         stream_session_checks_ = 0;
     }
     wake_ui();
+}
+
+void App::sync_accessibility_locked() {
+    ui_.set_accessibility(settings_.high_contrast != 0, settings_.text_scale);
+}
+
+void App::start_social_worker_locked() {
+    if (!social_ || social_thread_.joinable()) return;
+    social_stop_ = false;
+    social_thread_ = std::thread([this] {
+        for (;;) {
+            SocialJob job;
+            {
+                std::unique_lock<std::mutex> slock(social_mutex_);
+                social_cv_.wait(slock, [this] { return social_stop_ || !social_jobs_.empty(); });
+                if (social_stop_) return;
+                job = std::move(social_jobs_.front());
+                social_jobs_.pop_front();
+            }
+            if (job.epoch != social_epoch_.load(std::memory_order_acquire)) continue;
+            http::CancelScope cancel_scope([this, epoch = job.epoch] {
+                return social_cancel_.load(std::memory_order_acquire) ||
+                       epoch != social_epoch_.load(std::memory_order_acquire);
+            });
+            if (job.kind == SocialJobKind::Achievements) {
+                auto res = social_->fetch_recent_achievements(25);
+                std::lock_guard<std::mutex> lock(m_);
+                if (job.epoch != social_epoch_.load(std::memory_order_acquire)) continue;
+                shell_.social.achievements_loading = false;
+                if (res) {
+                    shell_.social.achievements = *res;
+                    shell_.social.achievements_loaded = true;
+                    shell_.social.achievements_unavailable = false;
+                    achievements_fetched_ms_ = clock_.monotonic_ms();
+                } else {
+                    shell_.social.achievements_unavailable = true;
+                }
+                stream_social_view_.achievements = shell_.social.achievements;
+                stream_social_view_.achievements_loading = shell_.social.achievements_loading;
+                stream_social_view_.achievements_loaded = shell_.social.achievements_loaded;
+                stream_social_view_.achievements_unavailable = shell_.social.achievements_unavailable;
+                if (streaming_screen_.load(std::memory_order_acquire)) mark_stream_dirty();
+                wake_ui();
+            } else if (job.kind == SocialJobKind::Friends) {
+                auto res = social_->fetch_friends(40);
+                std::lock_guard<std::mutex> lock(m_);
+                if (job.epoch != social_epoch_.load(std::memory_order_acquire)) continue;
+                shell_.social.friends_loading = false;
+                if (res) {
+                    shell_.social.friends = *res;
+                    shell_.social.friends_loaded = true;
+                    shell_.social.friends_unavailable = false;
+                    friends_fetched_ms_ = clock_.monotonic_ms();
+                } else {
+                    shell_.social.friends_unavailable = true;
+                }
+                stream_social_view_.friends = shell_.social.friends;
+                stream_social_view_.friends_loading = shell_.social.friends_loading;
+                stream_social_view_.friends_loaded = shell_.social.friends_loaded;
+                stream_social_view_.friends_unavailable = shell_.social.friends_unavailable;
+                if (streaming_screen_.load(std::memory_order_acquire)) mark_stream_dirty();
+                wake_ui();
+            } else if (job.kind == SocialJobKind::Playtime && !job.title_id.empty()) {
+                auto res = social_->fetch_playtimes({job.title_id});
+                std::lock_guard<std::mutex> lock(m_);
+                if (job.epoch != social_epoch_.load(std::memory_order_acquire)) continue;
+                if (res) {
+                    for (const auto &pt : *res) {
+                        if (pt.title_id.empty()) continue;
+                        playtime_minutes_cache_[pt.title_id] = pt.minutes_played;
+                        if (screen_ == Screen::GameDetail && detail_game_.id == pt.title_id) {
+                            detail_.total_playtime_minutes = pt.minutes_played;
+                            mark_ui_dirty();
+                        }
+                    }
+                }
+                wake_ui();
+            }
+        }
+    });
+}
+
+void App::stop_social_worker() {
+    social_cancel_.store(true, std::memory_order_release);
+    social_epoch_.fetch_add(1, std::memory_order_acq_rel);
+    {
+        std::lock_guard<std::mutex> slock(social_mutex_);
+        social_stop_ = true;
+        social_jobs_.clear();
+    }
+    social_cv_.notify_all();
+    if (social_thread_.joinable()) social_thread_.join();
+}
+
+void App::maybe_fetch_achievements_locked() {
+    if (!social_) {
+        shell_.social.achievements_unavailable = true;
+        stream_social_view_.achievements_unavailable = true;
+        return;
+    }
+    if (shell_.social.achievements_loading) return;
+    const int64_t now_ms = clock_.monotonic_ms();
+    if (shell_.social.achievements_loaded && achievements_fetched_ms_ > 0 &&
+        now_ms - achievements_fetched_ms_ < 60000)
+        return;
+    shell_.social.achievements_loading = true;
+    shell_.social.achievements_unavailable = false;
+    stream_social_view_.achievements_loading = true;
+    stream_social_view_.achievements_unavailable = false;
+    const uint32_t epoch = social_epoch_.load(std::memory_order_acquire);
+    {
+        std::lock_guard<std::mutex> slock(social_mutex_);
+        if (social_stop_) return;
+        social_cancel_.store(false, std::memory_order_release);
+        social_jobs_.push_back({SocialJobKind::Achievements, epoch, {}});
+    }
+    start_social_worker_locked();
+    social_cv_.notify_one();
+}
+
+void App::maybe_fetch_friends_locked() {
+    if (!social_) {
+        shell_.social.friends_unavailable = true;
+        stream_social_view_.friends_unavailable = true;
+        return;
+    }
+    if (shell_.social.friends_loading) return;
+    const int64_t now_ms = clock_.monotonic_ms();
+    if (shell_.social.friends_loaded && friends_fetched_ms_ > 0 &&
+        now_ms - friends_fetched_ms_ < 60000)
+        return;
+    shell_.social.friends_loading = true;
+    shell_.social.friends_unavailable = false;
+    stream_social_view_.friends_loading = true;
+    stream_social_view_.friends_unavailable = false;
+    const uint32_t epoch = social_epoch_.load(std::memory_order_acquire);
+    {
+        std::lock_guard<std::mutex> slock(social_mutex_);
+        if (social_stop_) return;
+        social_cancel_.store(false, std::memory_order_release);
+        social_jobs_.push_back({SocialJobKind::Friends, epoch, {}});
+    }
+    start_social_worker_locked();
+    social_cv_.notify_one();
+}
+
+void App::maybe_fetch_playtime_locked(const std::string &title_id) {
+    if (!social_ || title_id.empty()) return;
+    if (playtime_minutes_cache_.find(title_id) != playtime_minutes_cache_.end()) return;
+    if (playtime_attempted_.count(title_id) > 0) return;
+    playtime_attempted_.insert(title_id);
+    const uint32_t epoch = social_epoch_.load(std::memory_order_acquire);
+    {
+        std::lock_guard<std::mutex> slock(social_mutex_);
+        if (social_stop_) return;
+        social_cancel_.store(false, std::memory_order_release);
+        social_jobs_.push_back({SocialJobKind::Playtime, epoch, title_id});
+    }
+    start_social_worker_locked();
+    social_cv_.notify_one();
+}
+
+void App::switch_guide_tab_locked(int tab) {
+    shell_.guide_tab = std::clamp(tab, 0, screens::guide_tab::kCount - 1);
+    shell_.social.scroll = 0;
+    if (shell_.guide_tab == screens::guide_tab::kAchievements) maybe_fetch_achievements_locked();
+    else if (shell_.guide_tab == screens::guide_tab::kFriends) maybe_fetch_friends_locked();
+}
+
+void App::switch_stream_menu_tab_locked(int tab) {
+    stream_menu_tab_ = std::clamp(tab, 0, screens::guide_tab::kCount - 1);
+    stream_social_view_.scroll = 0;
+    if (stream_menu_tab_ == screens::guide_tab::kAchievements) maybe_fetch_achievements_locked();
+    else if (stream_menu_tab_ == screens::guide_tab::kFriends) maybe_fetch_friends_locked();
+}
+
+const AchievementSummary *App::find_running_game_achievement_locked() const {
+    if (stream_social_view_.achievements.empty()) return nullptr;
+    if (!stream_game_id_.empty()) {
+        for (const auto &a : stream_social_view_.achievements) {
+            if (a.title_id == stream_game_id_) return &a;
+        }
+    }
+    if (!stream_desc_.empty()) {
+        for (const auto &a : stream_social_view_.achievements) {
+            if (a.title_name == stream_desc_) return &a;
+        }
+    }
+    return nullptr;
 }
 
 }  // namespace xs::tv::app_detail

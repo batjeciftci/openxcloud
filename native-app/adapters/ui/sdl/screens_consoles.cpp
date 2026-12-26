@@ -1,6 +1,7 @@
 // screens_consoles
 #include "adapters/ui/sdl/screens_internal.hpp"
 #include "adapters/ui/sdl/design_system.hpp"
+#include "core/application/shell_focus.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <string>
@@ -32,7 +33,7 @@ void console_card(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool
     ui.glow(ax + aw / 2, ay + art_h / 2, aw * 30 / 100, art_h * 46 / 100, Color{255, 255, 255, 16});
     ui.icon(console_type_icon(c.type), ax + aw / 2, ay + art_h / 2, scaled(92), focused ? kText : kTextSoft);
 
-    const PowerInfo pi = pretty_power(c.status);
+    const PowerInfo pi = pretty_power(ui, c.status);
     const int pill_h = scaled(32), pill_pad = scaled(14), pill_dot = scaled(8), pill_gap = scaled(8);
     const int pill_fs = kTypeCaption;
     const int pill_w = 2 * pill_pad + pill_dot + pill_gap + ui.measure(pi.label, pill_fs, Weight::Regular);
@@ -46,12 +47,12 @@ void console_card(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool
     fit_optional(ui, c.name, "Xbox console", tx, ay + art_h + scaled(16), scaled(28), scaled(19),
                  cw - scaled(48), kText, Weight::Bold);
     fit_text(ui, console_type_label(c.type), tx, ay + art_h + scaled(54), scaled(18), scaled(14), cw - scaled(48),
-             kTextMuted, Weight::Regular);
+             muted_color(ui), Weight::Regular);
 
     const int bh = scaled(48), bw = scaled(132), bx = cx + cw - scaled(24) - bw, by = cy + ch - scaled(22) - bh;
     const int label_fs = scaled(16);
     fit_text(ui, T("Remote play"), tx, vcenter(ui, by, bh, label_fs), label_fs, scaled(12),
-             std::max(scaled(60), bx - scaled(16) - tx), kTextMuted, Weight::Regular);
+             std::max(scaled(60), bx - scaled(16) - tx), muted_color(ui), Weight::Regular);
     ui.rounded(bx, by, bw, bh, bh / 2, focused ? kAccent : kButton);
     const char *play = T("Play");
     const int play_fs = scaled(19);
@@ -71,20 +72,64 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
     draw_header(ui, sh, 2);
 
     ui.text(T("Consoles"), M, kPageTitleY, kTypeTitle, kText, Weight::Bold);
-    ui.text(T("Play from your Xbox console on this TV."), M, kPageSubtitleY, scaled(20), kTextMuted,
+    ui.text(T("Play from your Xbox console on this TV."), M, kPageSubtitleY, scaled(20), muted_color(ui),
             Weight::Regular);
     {
         char meta[64];
         snprintf(meta, sizeof meta, "%d %s", static_cast<int>(c.consoles.size()), T("Consoles"));
         ui.text(meta, right,
                 vcenter(ui, kPageTitleY, ui.line_height(kTypeTitle, Weight::Bold), kTypeSmall, Weight::Regular),
-                kTypeSmall, kTextMuted, Weight::Regular, Align::Right);
+                kTypeSmall, muted_color(ui), Weight::Regular, Align::Right);
     }
 
     const int n = static_cast<int>(c.consoles.size());
     if (n == 0) {
-        empty_panel(ui, Icon::Console, "No consoles found", "Enable Remote features on your Xbox.", M, kConsolesTop,
-                    cw, scaled(420));
+        const int card_h = scaled(470);
+        const int card_y = kConsolesTop;
+        const int card_w = std::min(cw, scaled_even(1080));
+        const int card_x = M + (cw - card_w) / 2;
+        ds::sheet_panel(ui, card_x, card_y, card_w, card_h, kRadiusSheet, kSurface, 120);
+        const int cx = card_x + scaled(44);
+        const int content_w = card_w - scaled(88);
+        int cy = card_y + scaled(34);
+        ui.icon(Icon::Console, cx + scaled(22), cy + scaled(22), scaled(40), kAccent);
+        ui.text(T("Set up Remote Play"), cx + scaled(58), cy + scaled(2), kTypeHeading, kText, Weight::Bold);
+        cy += scaled(68);
+        const char *steps[3] = {
+            "On your Xbox, open Settings > Devices & connections > Remote features.",
+            "Turn on Enable remote features and set Power options to Sleep.",
+            "Press Refresh below to find your console.",
+        };
+        for (int i = 0; i < 3; i++) {
+            const int step_h = scaled(66);
+            ui.rounded(cx - 1, cy - 1, content_w + 2, step_h + 2, kRadiusMd + 1, border_color(ui));
+            ui.rounded(cx, cy, content_w, step_h, kRadiusMd, kOverlayBar);
+            const int badge_s = scaled(34);
+            const int bx = cx + scaled(16);
+            const int by = cy + (step_h - badge_s) / 2;
+            ui.rounded(bx, by, badge_s, badge_s, badge_s / 2, kAccent);
+            ui.text_raw(std::to_string(i + 1), bx + badge_s / 2,
+                        vcenter(ui, by, badge_s, scaled(18), Weight::Bold), scaled(18), kAccentInk,
+                        Weight::Bold, Align::Center);
+            fit_text(ui, T(steps[i]), bx + badge_s + scaled(16),
+                     vcenter(ui, cy, step_h, kTypeBody, Weight::Regular), kTypeBody, scaled(14),
+                     content_w - badge_s - scaled(48), kTextSoft, Weight::Regular);
+            cy += step_h + scaled(12);
+        }
+        const int bw = scaled(220), bh = scaled(54);
+        const int rbx = card_x + (card_w - bw) / 2;
+        const int rby = card_y + card_h - scaled(32) - bh;
+        const bool hov = ui.hover(hit::kConsolesRefresh, rbx, rby, bw, bh);
+        const bool focused = !sh.header_focused && c.focus == application::kConsolesFocusRefresh;
+        ui.rounded(rbx, rby, bw, bh, kRadiusPill, focused ? kAccent : (hov ? kButtonHover : kButton));
+        const Color fg = focused ? kAccentInk : kText;
+        const std::string lbl = T("Refresh");
+        const int icon_s = scaled(18), gap = scaled(8);
+        const int lw = ui.measure_raw(lbl, kTypeCard, Weight::Bold);
+        const int sx = rbx + (bw - (icon_s + gap + lw)) / 2;
+        ui.icon(Icon::Reset, sx + icon_s / 2, rby + bh / 2, icon_s, fg);
+        ui.text_raw(lbl, sx + icon_s + gap, vcenter(ui, rby, bh, kTypeCard, Weight::Bold), kTypeCard, fg,
+                    Weight::Bold);
     } else {
         const int card_w = kConsolesCardW;
         const int card_h = kConsolesCardH;
@@ -125,9 +170,11 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
         if (sh.header_focused) {
             hints[hn++] = {ok, "Select"};
             hints[hn++] = {"LEFT / RIGHT", "Switch"};
-            if (n > 0) hints[hn++] = {"DOWN", "Consoles"};
+            hints[hn++] = {"DOWN", n > 0 ? "Consoles" : "Refresh"};
             hints[hn++] = {back, "Back"};
         } else if (n == 0) {
+            hints[hn++] = {ok, "Refresh"};
+            hints[hn++] = {"UP", "Header"};
             hints[hn++] = {back, "Back"};
         } else {
             hints[hn++] = {ok, "Play"};

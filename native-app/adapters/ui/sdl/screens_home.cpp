@@ -50,10 +50,9 @@ void home_jump_card(Ui &ui, const TitleTile &t, int x, int y, int w, int h, bool
         ds::focus_frame(ui, x, y, w, h, kHomeCardRadius, fp, ring, fluid, hovered, base_bg);
     const int cx = fb.x, cy = fb.y, cw = fb.w, ch = fb.h, r = fb.radius;
     art_rounded(ui, t.art, cx, cy, cw, ch, r, base_bg, Icon::Cloud, motion, time_s);
-    const std::string bl = badge_label(t.badges);
     const int pad = scaled(12);
     const int badge_h = scaled(24);
-    if (!bl.empty()) badge_chip(ui, bl, cx + pad, cy + ch - pad - badge_h, badge_h);
+    draw_tile_badge(ui, t.badges, cx + pad, cy + ch - pad - badge_h, badge_h);
     home_status_icon(ui, cx + cw - pad, cy + ch - pad, t.badges.cloud_playable);
     if (focused && t.badges.cloud_playable) play_chip(ui, cx + pad, cy + pad, scaled(34));
 }
@@ -72,12 +71,12 @@ void console_tile(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool
     ui.icon(console_type_icon(c.type), cx + cw / 2, cy + art_h / 2, icon_sz, focused ? kText : kTextSoft);
     const int footer_y = cy + art_h;
     ui.fill(cx, footer_y, cw, ch - art_h, kSurfaceRaised);
-    const PowerInfo pi = pretty_power(c.status);
+    const PowerInfo pi = pretty_power(ui, c.status);
     status_dot(ui, pi.color, cx + cw - scaled(20), footer_y + scaled(24), scaled(4));
     fit_optional(ui, c.name, "Xbox console", cx + scaled(16), footer_y + scaled(10), scaled(19), scaled(14),
                  cw - scaled(48), kText, Weight::Bold);
     fit_text(ui, console_type_label(c.type), cx + scaled(16), footer_y + scaled(38), scaled(16), scaled(12),
-             cw - scaled(32), kTextMuted, Weight::Regular);
+             cw - scaled(32), muted_color(ui), Weight::Regular);
     ui.mask_corners(cx, cy, cw, ch, r, base_bg);
     if (focused) play_chip(ui, cx + scaled(12), cy + scaled(12), scaled(34));
 }
@@ -110,13 +109,12 @@ void featured_tile(Ui &ui, const TitleTile &t, int x, int y, int w, int h, bool 
                        kSurfaceRaised);
             art_rounded(ui, t.art, ax, ay, tw, th, kRadiusXs, kSurfaceRaised, Icon::Cloud, motion, time_s);
         } else {
-            ui.icon(Icon::Cloud, cx + cw / 2, cy + art_h / 2, std::min(cw, art_h) * 26 / 100, kTextMuted);
+            ui.icon(Icon::Cloud, cx + cw / 2, cy + art_h / 2, std::min(cw, art_h) * 26 / 100, muted_color(ui));
         }
     }
-    const std::string bl = badge_label(t.badges);
     const int pad = scaled(12);
     const int badge_h = scaled(24);
-    if (!bl.empty()) badge_chip(ui, bl, cx + pad, cy + art_h - pad - badge_h, badge_h);
+    draw_tile_badge(ui, t.badges, cx + pad, cy + art_h - pad - badge_h, badge_h);
     home_status_icon(ui, cx + cw - pad, cy + art_h - pad, t.badges.cloud_playable);
     const int footer_y = cy + art_h;
     ui.fill(cx, footer_y, cw, ch - art_h, kSurfaceRaised);
@@ -131,11 +129,11 @@ void empty_panel(Ui &ui, Icon icon, const char *title, const char *line, int x, 
     if (w <= 0 || h <= 0) return;
     ds::sheet_panel(ui, x, y, w, h, kRadiusPanel, alpha(kSurface, 210), 0);
     const int cy = y + h / 2;
-    ui.icon(icon, x + w / 2, cy - scaled(56), scaled(44), kTextMuted);
+    ui.icon(icon, x + w / 2, cy - scaled(56), scaled(44), muted_color(ui));
     fit_text(ui, T(title), x + w / 2, cy - scaled(14), kTypeSection, scaled(20), w - scaled(100), kText,
              Weight::Bold, Align::Center);
     draw_wrapped(ui, T(line), x + w / 2, cy + scaled(30), scaled(19), std::min(w - scaled(140), scaled(820)),
-                 scaled(4), kTextMuted, Weight::Regular, Align::Center, 2);
+                 scaled(4), muted_color(ui), Weight::Regular, Align::Center, 2);
 }
 
 void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
@@ -185,7 +183,18 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
     }
 
     // Jump back in: square art-only cards in the shared five-column grid with symmetric gutters.
-    ui.text(T("Jump back in"), M, kJumpHeadingY, kTypeHeading, kText, Weight::Bold);
+    const int jhw = ui.text(T("Jump back in"), M, kJumpHeadingY, kTypeHeading, kText, Weight::Bold);
+    if (jump_focus_idx >= 0 && jump_focus_idx < titles_n && h.now_epoch > 0) {
+        const auto &ft = h.titles[static_cast<size_t>(jump_focus_idx)];
+        const std::string rel = format_relative_played_ui(ft.last_played_epoch, h.now_epoch);
+        if (!rel.empty()) {
+            const std::string meta = (ft.name.empty() ? std::string() : ft.name + " \xC2\xB7 ") + rel;
+            const int hy = vcenter(ui, kJumpHeadingY, ui.line_height(kTypeHeading, Weight::Bold),
+                                   kTypeSmall, Weight::Regular);
+            fit_text_raw(ui, meta, M + jhw + scaled(18), hy, kTypeSmall, scaled(13),
+                         std::max(scaled(120), cw - jhw - scaled(24)), muted_color(ui), Weight::Regular);
+        }
+    }
     const int card_y = kJumpCardsY;
     if (titles_n == 0) {
         empty_panel(ui, Icon::Cloud, "No recently played games", "Play a cloud game and it will appear here.", M,
@@ -284,6 +293,7 @@ uint64_t home_backdrop_key(Ui &ui, const Home &h, const Shell &sh) {
     hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(h.lower_focus)));
     hash_mix(k, static_cast<uint64_t>(titles_n));
     hash_mix(k, static_cast<uint64_t>(lower_n));
+    hash_mix(k, static_cast<uint64_t>(h.now_epoch / 60));
     if (const TitleTile *hero = hero_tile(h)) {
         hash_text(k, hero->product_id);
         hash_mix(k, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(hero->hero_art)));

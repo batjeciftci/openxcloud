@@ -262,24 +262,29 @@ void App::dispatch_pointer(int hit_id) {
             return;
         }
         if (shell_.overlay == screens::Overlay::Guide) {
-            if (hit_id == kGuideClose) {
+            if (hit_id >= kGuideTabBase && hit_id < kGuideTabBase + screens::guide_tab::kCount) {
+                switch_guide_tab_locked(hit_id - kGuideTabBase);
+                shell_.social.tab_bar_focused = false;
+            } else if (hit_id == kGuideClose) {
                 shell_.overlay = screens::Overlay::None;
+                shell_.social.tab_bar_focused = false;
                 normalize_shell_focus_locked();
             } else if (hit_id == kGuideProfile) {
                 shell_.overlay = screens::Overlay::Profile;
                 shell_.overlay_focus = screens::profile_focus::kConsoles;
-            } else if (hit_id == kGuidePlay) {
+            } else if (shell_.guide_tab == screens::guide_tab::kPrimary && hit_id == kGuidePlay) {
                 activate_guide_locked(screens::guide_focus::kLastPlayed, lock);
-            } else if (hit_id >= kGuideRowBase && hit_id < kGuideRowBase + 5) {
+            } else if (shell_.guide_tab == screens::guide_tab::kPrimary &&
+                       hit_id >= kGuideRowBase && hit_id < kGuideRowBase + 5) {
                 static const int map[5] = {screens::guide_focus::kHome, screens::guide_focus::kLibrary,
                                            screens::guide_focus::kConsoles, screens::guide_focus::kRecent,
                                            screens::guide_focus::kSearch};
                 activate_guide_locked(map[hit_id - kGuideRowBase], lock);
-            } else if (hit_id == kGuideConsolesBottom) {
+            } else if (shell_.guide_tab == screens::guide_tab::kPrimary && hit_id == kGuideConsolesBottom) {
                 activate_guide_locked(screens::guide_focus::kBottomConsoles, lock);
-            } else if (hit_id == kGuideControllers) {
+            } else if (shell_.guide_tab == screens::guide_tab::kPrimary && hit_id == kGuideControllers) {
                 activate_guide_locked(screens::guide_focus::kControllers, lock);
-            } else if (hit_id == kGuideSettings) {
+            } else if (shell_.guide_tab == screens::guide_tab::kPrimary && hit_id == kGuideSettings) {
                 activate_guide_locked(screens::guide_focus::kSettings, lock);
             }
             return;
@@ -367,6 +372,13 @@ void App::dispatch_pointer(int hit_id) {
             return;
         }
         if (cur == Screen::Consoles) {
+            if (hit_id == kConsolesRefresh) {
+                consoles_view_.focus = application::kConsolesFocusRefresh;
+                shell_.header_focused = false;
+                lock.unlock();
+                request_refresh();
+                return;
+            }
             if (hit_id >= kConsoleCardBase &&
                 hit_id < kConsoleCardBase + screens::hit::kConsoleCardCapacity) {
                 const int i = hit_id - kConsoleCardBase;
@@ -496,9 +508,17 @@ void App::dispatch_pointer(int hit_id) {
                 }
                 return;
             }
+            if (hit_id >= kStreamTabBase && hit_id < kStreamTabBase + screens::guide_tab::kCount) {
+                switch_stream_menu_tab_locked(hit_id - kStreamTabBase);
+                stream_social_view_.tab_bar_focused = false;
+                mark_stream_dirty();
+                return;
+            }
+            if (stream_menu_tab_ != screens::guide_tab::kPrimary) return;
             const int menu_count = stream_kind_cloud_ ? 7 : 8;
             if (hit_id >= kStreamItemBase && hit_id < kStreamItemBase + menu_count) {
                 menu_focus_ = hit_id - kStreamItemBase;
+                stream_social_view_.tab_bar_focused = false;
                 lock.unlock();
                 on_key(UiAction::Confirm);
             }

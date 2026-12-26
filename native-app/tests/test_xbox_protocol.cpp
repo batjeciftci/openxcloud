@@ -379,6 +379,18 @@ static void test_wait_time_and_queue() {
     CHECK(d.find("queue position 3") != std::string::npos);
     CHECK(d.find("playtime remaining 60 min") != std::string::npos);
     CHECK_EQ(queue_detail(json{{"state", "WaitingForResources"}}), std::string(""));
+
+    // Remaining playtime bounds: finite values clamp to INT_MAX; invalid/negative/NaN yield 0.
+    CHECK_EQ(parse_remaining_playtime_seconds(json{{"remainingPlaytimeInSeconds", 1e20}}),
+             std::numeric_limits<int>::max());
+    CHECK_EQ(parse_remaining_playtime_seconds(json{{"remainingPlaytimeInSeconds", 1e300}}),
+             std::numeric_limits<int>::max());
+    CHECK_EQ(parse_remaining_playtime_seconds(json{{"remainingPlaytimeInSeconds", -10}}), 0);
+    CHECK_EQ(parse_remaining_playtime_seconds(json{{"remainingPlaytimeInSeconds", 0}}), 0);
+    CHECK_EQ(parse_remaining_playtime_seconds(json{{"remainingPlaytimeInSeconds", "nan"}}), 0);
+    CHECK_EQ(parse_remaining_playtime_seconds(json{{"remainingPlaytimeInSeconds", "3600"}}), 3600);
+    CHECK_EQ(parse_remaining_playtime_seconds(json{{"waitingTimes", {{"remainingPlaytimeInSeconds", 2640}}}}),
+             2640);
 }
 
 static void test_failure() {

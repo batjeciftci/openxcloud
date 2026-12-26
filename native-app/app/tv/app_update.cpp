@@ -157,8 +157,7 @@ void App::poll_browser_launch() {
     } else {
         update_dialog_ = screens::update_dialog::kBrowserError;
         update_dialog_focus_ = 0;
-        update_latest_version_.clear();
-        update_dialog_url_.clear();
+        // Retain update_dialog_url_ and update_latest_version_ so the QR code remains actionable.
     }
     mark_ui_dirty();
 }
@@ -231,11 +230,20 @@ void App::activate_update_dialog_locked(std::unique_lock<std::mutex> &lock) {
     if (kind == screens::update_dialog::kAvailable) {
         if (browser_running_.load(std::memory_order_acquire)) return;
         const std::string url = update_dialog_url_;
+        if (!application::is_release_page_url(url)) {
+            update_dialog_ = screens::update_dialog::kBrowserError;
+            update_dialog_focus_ = 0;
+            return;
+        }
+        const bool try_store = platform_.capabilities().supports_store_update;
         if (browser_thread_.joinable()) browser_thread_.join();
         browser_running_.store(true, std::memory_order_release);
         browser_result_pending_.store(false, std::memory_order_release);
-        browser_thread_ = std::thread([this, url] {
-            browser_result_ = platform_.open_url(url);
+        browser_thread_ = std::thread([this, url, try_store] {
+            bool ok = false;
+            if (try_store) ok = platform_.open_update_store();
+            if (!ok) ok = platform_.open_url(url);
+            browser_result_ = ok;
             browser_result_pending_.store(true, std::memory_order_release);
             wake_ui();
         });

@@ -46,6 +46,15 @@ void load_settings_text(const std::string &text, SettingsState &state) {
     for (int i = 0; i < SettingsState::kUiAnimationCount; i++)
         if (anim == SettingsState::kUiAnimationCodes[i]) state.ui_animations = i;
     state.startup_sound = j.value("startup_sound", true) ? 1 : 0;
+    auto read_toggle_or_int = [&](const char *key) -> int {
+        auto it = j.find(key);
+        if (it == j.end()) return 0;
+        if (it->is_boolean()) return it->get<bool>() ? 1 : 0;
+        if (it->is_number_integer()) return std::clamp(it->get<int>(), 0, 1);
+        return 0;
+    };
+    state.high_contrast = read_toggle_or_int("high_contrast");
+    state.text_scale = read_toggle_or_int("text_scale");
     state.prefer_ipv6 = j.value("prefer_ipv6", false) ? 1 : 0;
     state.local_coop = j.value("local_coop", false) ? 1 : 0;
     state.region = j.value("cloud_region", "");
@@ -65,6 +74,8 @@ std::string save_settings_text(const SettingsState &state) {
                 {"video_codec", SettingsState::kCodecCodes[std::clamp(state.codec_profile, 0, 2)]},
                 {"ui_animations", SettingsState::kUiAnimationCodes[std::clamp(state.ui_animations, 0, SettingsState::kUiAnimationCount - 1)]},
                 {"startup_sound", state.startup_sound != 0},
+                {"high_contrast", std::clamp(state.high_contrast, 0, 1)},
+                {"text_scale", std::clamp(state.text_scale, 0, 1)},
                 {"prefer_ipv6", state.prefer_ipv6 != 0},
                 {"local_coop", state.local_coop != 0},
                 {"cloud_region", state.region}}

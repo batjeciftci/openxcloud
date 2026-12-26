@@ -17,6 +17,7 @@
 #include "adapters/ui/sdl/screens.hpp"
 #include "core/application/hud_format.hpp"
 #include "core/application/preview_identity.hpp"
+#include "core/application/shell_focus.hpp"
 
 using namespace xs;
 
@@ -224,6 +225,12 @@ int main(int argc, char *argv[]) {
             {"Check for updates", screens::app_version(),
              "Checks the latest Homebrew release. OpenXCloud only notifies you and never downloads or installs updates.",
              true, ui::Icon::Info, screens::kGroupAccount, -1, 0},
+            {"High contrast", "Off",
+             "Increases border, muted text and focus ring contrast.",
+             false, ui::Icon::Display, screens::kGroupAccount, -1, 0, true},
+            {"Text size", "Normal",
+             "Increases UI text size for easier reading from the couch.",
+             false, ui::Icon::Display, screens::kGroupAccount, 0, 2},
             {"Restore defaults", "Reset", "Reset all settings to their recommended values.", true, ui::Icon::Reset,
              screens::kGroupAccount, -1, 0},
             {"Sign out", "Sign out", "Remove your Microsoft account from this TV.", true, ui::Icon::SignOut,
@@ -900,14 +907,100 @@ int main(int argc, char *argv[]) {
                            1);
         }});
         shots.push_back({"idle", [&] { screens::idle_warning(ui, 117); }});
+        screens::SocialListView base_social;
+        base_social.achievements_loaded = true;
+        base_social.friends_loaded = true;
+        base_social.achievements = {
+            {"TITLE0", "Sea of Thieves", 62, 100, 1240, 2000, 62, 1735170000},
+            {"TITLE1", "Forza Horizon 5", 48, 80, 960, 1500, 60, 1735160000},
+            {"TITLE2", "Halo Infinite", 35, 110, 420, 1500, 32, 1735100000},
+            {"TITLE3", "Avowed", 12, 40, 210, 1000, 30, 1734900000},
+            {"TITLE4", "Starfield", 28, 50, 560, 1000, 56, 1734500000},
+        };
+        base_social.friends = {
+            {"1", "CaptainNova", "CaptainNova", "", true, true, "Sea of Thieves", "Sailing in The Wilds"},
+            {"2", "SpartanK", "SpartanK", "", true, true, "Halo Infinite", "Big Team Battle"},
+            {"3", "ApexDriver", "ApexDriver", "", true, false, "", "Online on Xbox Series X"},
+            {"4", "NightOwl", "NightOwl", "", false, false, "", "Last seen 2h ago"},
+            {"5", "PixelForge", "PixelForge", "", false, false, "", "Offline"},
+        };
+
+        shots.push_back({"home-guide-achievements", [&] {
+            screens::Shell sh = base_shell;
+            sh.overlay = screens::Overlay::Guide;
+            sh.guide_tab = screens::guide_tab::kAchievements;
+            sh.social = base_social;
+            sh.social.tab_bar_focused = true;
+            screens::home(ui, base_home, sh);
+        }});
+        shots.push_back({"home-guide-friends", [&] {
+            screens::Shell sh = base_shell;
+            sh.overlay = screens::Overlay::Guide;
+            sh.guide_tab = screens::guide_tab::kFriends;
+            sh.social = base_social;
+            sh.social.tab_bar_focused = true;
+            screens::home(ui, base_home, sh);
+        }});
+        shots.push_back({"stream-menu-unified", [&] {
+            screens::stream_menu(ui, 1, true, false, false, false, "Sea of Thieves", true, 0, 1, 2640,
+                                 screens::guide_tab::kPrimary, &base_social, &base_social.achievements[0]);
+        }});
+        shots.push_back({"update-available-qr", [&] {
+            screens::SettingsState v;
+            v.focus = 16;
+            v.category = screens::kGroupAccount;
+            v.update_dialog = screens::update_dialog::kAvailable;
+            v.update_dialog_focus = 0;
+            v.update_latest_version = "0.5.0";
+            v.update_dialog_url = "https://github.com/batjeciftci/openxcloud/releases/tag/v0.5.0";
+            v.supports_store_update = true;
+            screens::settings(ui, settings_rows, v, &base_home, &base_shell);
+        }});
+        shots.push_back({"consoles-empty-onboarding", [&] {
+            screens::ConsolesState c;
+            c.focus = application::kConsolesFocusRefresh;
+            screens::Shell sh = base_shell;
+            sh.header_cursor = screens::shell_focus::kConsoles;
+            screens::consoles(ui, c, sh);
+        }});
+        shots.push_back({"game-detail-playtime", [&] {
+            screens::GameDetailState d;
+            d.tile = all_tiles[0];
+            d.tile.name = "Sea of Thieves";
+            d.tile.publisher = "Xbox Game Studios";
+            d.tile.genre = "Action & Adventure";
+            d.tile.age_rating = "PEGI 12";
+            d.tile.supported_language_count = 14;
+            d.tile.last_played_epoch = 1735170000 - 7200;
+            d.tile.description =
+                "Set sail in a shared-world pirate adventure filled with treasure voyages, naval battles, "
+                "and legendary tales across an expansive ocean sandbox.";
+            d.tile.badges.game_pass = true;
+            d.tile.badges.ea_play = true;
+            d.tile.badges.ubisoft_plus = true;
+            d.tile.badges.owned = true;
+            d.tile.badges.cloud_playable = true;
+            d.tile.capabilities.optimized_nextgen = true;
+            d.tile.capabilities.smart_delivery = true;
+            d.tile.capabilities.achievements = true;
+            d.tile.capabilities.cloud_saves = true;
+            d.total_playtime_minutes = 750;
+            d.now_epoch = 1735170000;
+            d.focus = screens::detail_focus::kPlay;
+            d.pad_present = true;
+            d.pad_name = "Xbox Wireless Controller";
+            d.hint_pad = true;
+            screens::game_detail(ui, d);
+        }});
+
         shots.push_back({"stream-menu", [&] {
-            screens::stream_menu(ui, 1, true, false, false, false, "Sea of Thieves", true);
+            screens::stream_menu(ui, 2, true, false, false, false, "Sea of Thieves", true);
         }});
         shots.push_back({"stream-menu-coop-pending", [&] {
-            screens::stream_menu(ui, 4, true, false, true, true, "Sea of Thieves", true);
+            screens::stream_menu(ui, 5, true, false, true, true, "Sea of Thieves", true);
         }});
         shots.push_back({"stream-menu-confirm", [&] {
-            screens::stream_menu(ui, 5, true, false, false, false, "Sea of Thieves", true, 1, 1);
+            screens::stream_menu(ui, 1, true, false, false, false, "Sea of Thieves", true, 1, 1);
         }});
         shots.push_back({"stream-menu-quit-confirm", [&] {
             screens::stream_menu(ui, 6, true, false, false, false, "Sea of Thieves", true, 2, 1);

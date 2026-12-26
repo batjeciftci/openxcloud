@@ -21,6 +21,7 @@
 #include "adapters/protocol/xbox/auth.hpp"
 #include "adapters/protocol/xbox/catalog.hpp"
 #include "adapters/protocol/xbox/http.hpp"
+#include "adapters/protocol/xbox/social_client.hpp"
 #include "adapters/storage/file/file_storage.hpp"
 #include "adapters/transport/webrtc/audio_decoder.hpp"
 #include "adapters/transport/webrtc/stream_session_adapter.hpp"
@@ -247,6 +248,8 @@ int main(int argc, char *argv[]) {
         XboxAuthClient auth_client(auth);
         CurlHttpClient http_client;
         XboxCatalogClient catalog_client(http_client, auth_client);
+        XboxSocialClient social_client(http_client, auth_client,
+                                       [&auth_client] { return auth_client.xbl_credential(); });
         application::CatalogUseCase catalog_use_case(catalog_client);
         application::SignInUseCase sign_in_use_case(auth_client);
 
@@ -287,7 +290,8 @@ int main(int argc, char *argv[]) {
         EvdevGamepadPort gamepads;
         App app(platform_port, gamepads, auth_client, auth_client, sign_in_use_case, catalog_use_case,
                 session_use_case, stream_adapter, storage, clock, window, http_client, artwork_client, sink,
-                update_client, ui, diagnostics.get(), virtual_input.get(), release, std::string(XC_APP_VERSION));
+                update_client, ui, diagnostics.get(), virtual_input.get(), release, std::string(XC_APP_VERSION),
+                &social_client);
         app_ptr = &app;
         app.set_boot_chime_hooks([&boot_chime] { boot_chime.prepare(); },
                                  [&boot_chime] { return boot_chime.try_play(); },

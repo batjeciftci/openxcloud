@@ -39,12 +39,13 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
          StreamSessionAdapter &stream_adapter, ports::StoragePort &storage, ports::ClockPort &clock,
          ports::WindowPort &window, ports::HttpPort &http, ports::ArtworkPort &artwork, ports::MediaSinkPort &sink,
          ports::UpdatePort &update_port, ui::Ui &ui, diagnostics::LocalDiagnostics *diagnostics,
-         VirtualInputSource *virtual_input, std::string platform_release, std::string current_version)
+         VirtualInputSource *virtual_input, std::string platform_release, std::string current_version,
+         ports::SocialPort *social)
         : platform_(platform), gamepads_(gamepads), auth_(auth), console_control_(console_control),
           sign_in_(sign_in), catalog_(catalog),
           session_use_case_(session_use_case),
           stream_adapter_(stream_adapter), storage_(storage), clock_(clock), window_(window), http_(http),
-          sink_(sink), update_port_(update_port), ui_(ui), diagnostics_(diagnostics),
+          sink_(sink), update_port_(update_port), social_(social), ui_(ui), diagnostics_(diagnostics),
           virtual_input_(virtual_input), platform_release_(std::move(platform_release)),
           current_version_(std::move(current_version)),
           art_(artwork, storage_.cache_path("titles.json"),
@@ -65,6 +66,7 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
     last_refresh_ms_ = clock_.monotonic_ms();
     sync_controller_settings();
     sync_motion_tier_locked();
+    sync_accessibility_locked();
     apply_language();
     refresh_settings_rows();
     stream_adapter_.set_stream_observer([this](Stream *stream) { on_stream_created(stream); });
@@ -177,8 +179,13 @@ void App::open_stream_menu() {
         menu_open_ = true;
         drew_stream_menu_ = false;
         menu_focus_ = 0;
+        stream_menu_tab_ = screens::guide_tab::kPrimary;
+        stream_social_view_.scroll = 0;
+        stream_social_view_.tab_bar_focused = false;
         stream_confirm_ = 0;
         stream_dialog_focus_ = 1;
+        const int live_rem = stream_adapter_.remaining_playtime_seconds();
+        if (live_rem > 0) stream_remaining_playtime_s_ = live_rem;
         refresh_input_live_locked();
     }
     mark_stream_dirty();
@@ -658,7 +665,7 @@ bool App::process_shell_frame(double t, bool toast_due) {
     if (housekeeping_due) {
         last_shell_housekeeping_ms_ = now_ms;
         if (pip_active) service_stream_events();
-        if (screen == Screen::Home && bg_allowed) maybe_refresh();
+        if ((screen == Screen::Home || screen == Screen::Consoles) && bg_allowed) maybe_refresh();
         if (bg_allowed) update_art();
         if (screen == Screen::Home && bg_allowed) maybe_auto_update_check();
     } else if ((art_pending || dirty) && bg_allowed) {
@@ -963,7 +970,10 @@ void App::service_deferred_background_work() {
     if (started_ui) mark_ui_dirty();
 }
 
-void App::request_refresh() { last_refresh_ms_ = clock_.monotonic_ms() - 60000; }
+void App::request_refresh() {
+    last_refresh_ms_ = clock_.monotonic_ms() - 60000;
+    wake_ui();
+}
 
 application::ControllerInputUpdate App::update_pad_input(int index, const GamepadState &raw, bool present,
                                                         const std::string &name, bool playstation) {
@@ -1050,6 +1060,7 @@ void App::shutdown() {
     stop_boot_chime();
     gamepads_.stop();
     stop_guide_timer();
+    stop_social_worker();
     {
         std::lock_guard<std::mutex> lock(m_);
         cancel_ = true;
@@ -1320,31 +1331,84 @@ void App::on_key(UiAction k) {
             const int menu_count = stream_kind_cloud_ ? 7 : 8;
             const int quit_index = stream_kind_cloud_ ? 6 : 7;
             const int restart_index = stream_kind_cloud_ ? -1 : 6;
-            if (k == UiAction::Up) menu_focus_ = std::max(0, menu_focus_ - 1);
-            else if (k == UiAction::Down) menu_focus_ = std::min(menu_count - 1, menu_focus_ + 1);
-            else if (k == UiAction::Back || k == UiAction::Exit) {
+            if (k == UiAction::PageUp || k == UiAction::PageDown) {
+                std::lock_guard<std::mutex> lock(m_);
+                const int dir = k == UiAction::PageDown ? 1 : -1;
+                switch_stream_menu_tab_locked(
+                    (stream_menu_tab_ + dir + screens::guide_tab::kCount) % screens::guide_tab::kCount);
+                mark_stream_dirty();
+                break;
+            }
+            if (k == UiAction::Back || k == UiAction::Exit) {
                 std::lock_guard<std::mutex> lock(m_);
                 menu_open_ = false;
                 refresh_input_live_locked();
+                break;
+            }
+            if (stream_social_view_.tab_bar_focused) {
+                std::lock_guard<std::mutex> lock(m_);
+                if (k == UiAction::Left || k == UiAction::Right) {
+                    const int dir = k == UiAction::Right ? 1 : -1;
+                    switch_stream_menu_tab_locked(
+                        (stream_menu_tab_ + dir + screens::guide_tab::kCount) % screens::guide_tab::kCount);
+                } else if (k == UiAction::Down || k == UiAction::Confirm) {
+                    stream_social_view_.tab_bar_focused = false;
+                }
+                mark_stream_dirty();
+                break;
+            }
+            if (stream_menu_tab_ != screens::guide_tab::kPrimary) {
+                std::lock_guard<std::mutex> lock(m_);
+                const int total = static_cast<int>(
+                    stream_menu_tab_ == screens::guide_tab::kAchievements
+                        ? stream_social_view_.achievements.size()
+                        : stream_social_view_.friends.size());
+                const int visible = screens::guide_social_visible_rows(stream_menu_tab_, ui_.height(), true);
+                if (k == UiAction::Up) {
+                    if (stream_social_view_.scroll > 0)
+                        stream_social_view_.scroll =
+                            application::clamp_social_scroll(stream_social_view_.scroll - 1, total, visible);
+                    else
+                        stream_social_view_.tab_bar_focused = true;
+                } else if (k == UiAction::Down) {
+                    stream_social_view_.scroll =
+                        application::clamp_social_scroll(stream_social_view_.scroll + 1, total, visible);
+                }
+                mark_stream_dirty();
+                break;
+            }
+            if (k == UiAction::Up) {
+                if (menu_focus_ == 0) {
+                    std::lock_guard<std::mutex> lock(m_);
+                    stream_social_view_.tab_bar_focused = true;
+                    mark_stream_dirty();
+                } else {
+                    menu_focus_ = std::max(0, menu_focus_ - 1);
+                }
+            } else if (k == UiAction::Down) {
+                menu_focus_ = std::min(menu_count - 1, menu_focus_ + 1);
             } else if (k == UiAction::Confirm) {
                 if (menu_focus_ == 0) {
                     std::lock_guard<std::mutex> lock(m_);
                     menu_open_ = false;
                     refresh_input_live_locked();
                 } else if (menu_focus_ == 1) {
-                    enter_pip_browse();
+                    stream_confirm_ = 1;
+                    stream_dialog_focus_ = 1;
                 } else if (menu_focus_ == 2) {
+                    enter_pip_browse();
+                } else if (menu_focus_ == 3) {
                     settings_.hud ^= 1;
                     settings_.save(storage_);
                     hud_lines_.clear();
                     drawn_hud_lines_.clear();
                     last_hud_ = {};
-                } else if (menu_focus_ == 3) {
+                } else if (menu_focus_ == 4) {
                     settings_.logs ^= 1;
                     settings_.save(storage_);
                     drawn_log_lines_.clear();
                     drew_log_ = false;
-                } else if (menu_focus_ == 4) {
+                } else if (menu_focus_ == 5) {
                     settings_.local_coop = (settings_.local_coop + 1) % 2;
                     settings_.save(storage_);
                     LOGI("input",
@@ -1356,9 +1420,6 @@ void App::on_key(UiAction k) {
                                  i18n::tr("Local co-op changed. Restart the session to apply the new input mode."),
                                  clock_.monotonic_ms(), 10000);
                     shell_events_.fetch_or(shell_event::kCoop, std::memory_order_acq_rel);
-                } else if (menu_focus_ == 5) {
-                    stream_confirm_ = 1;
-                    stream_dialog_focus_ = 1;
                 } else if (menu_focus_ == restart_index) {
                     stream_confirm_ = 3;
                     stream_dialog_focus_ = 1;
@@ -1510,8 +1571,8 @@ void App::maybe_refresh() {
             std::lock_guard<std::mutex> lock(m_);
             if (!startup_background_cancelled(epoch) &&
                 !application::session_is_active(session_activity_locked())) {
-                if (screen_ == Screen::Home) {
-                    if (cloud_available && catalog_error.empty()) set_titles(titles);
+                if (screen_ == Screen::Home || screen_ == Screen::Consoles) {
+                    if (screen_ == Screen::Home && cloud_available && catalog_error.empty()) set_titles(titles);
                     if (consoles_ok) set_consoles(consoles);
                 }
             }

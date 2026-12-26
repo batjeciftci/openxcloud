@@ -122,6 +122,30 @@ ports::DiagnosticState App::build_diagnostics_state() {
         }
         if (shell_.overlay == screens::Overlay::Guide) {
             st.modal = "guide";
+            static const char *const tab_ids[screens::guide_tab::kCount] = {
+                "guide:tab:home", "guide:tab:achievements", "guide:tab:friends"};
+            static const char *const tab_labels[screens::guide_tab::kCount] = {
+                "Home", "Achievements", "Friends"};
+            const int active_tab = std::clamp(shell_.guide_tab, 0, screens::guide_tab::kCount - 1);
+            for (int i = 0; i < screens::guide_tab::kCount; i++) {
+                add_action(tab_ids[i], i18n::tr(tab_labels[i]), "tab", active_tab == i,
+                           shell_.social.tab_bar_focused && active_tab == i);
+            }
+            add_action("guide:close", i18n::tr("Close"), "action", false, false);
+            if (shell_.social.tab_bar_focused) {
+                st.focus.kind = "guide_tab";
+                st.focus.id = tab_ids[active_tab];
+                st.focus.label = i18n::tr(tab_labels[active_tab]);
+                st.focus.path = prefix + "/guide/" + st.focus.id;
+                return true;
+            }
+            if (active_tab != screens::guide_tab::kPrimary) {
+                st.focus.kind = "guide_tab";
+                st.focus.id = tab_ids[active_tab];
+                st.focus.label = i18n::tr(tab_labels[active_tab]);
+                st.focus.path = prefix + "/guide/" + st.focus.id;
+                return true;
+            }
             add_action("guide:profile", shell_.gamertag.empty() ? i18n::tr("Profile") : shell_.gamertag,
                        "profile", shell_.overlay_focus == screens::guide_focus::kProfile,
                        shell_.overlay_focus == screens::guide_focus::kProfile);
@@ -145,7 +169,6 @@ ports::DiagnosticState App::build_diagnostics_state() {
                        shell_.overlay_focus == screens::guide_focus::kControllers);
             add_action("guide:settings", i18n::tr("Settings"), "nav", false,
                        shell_.overlay_focus == screens::guide_focus::kSettings);
-            add_action("guide:close", i18n::tr("Close"), "action", false, false);
             static const char *const ids[screens::guide_focus::kCount] = {
                 "guide:profile", "guide:play", "guide:home", "guide:library", "guide:consoles",
                 "guide:recent", "guide:search", "guide:bottom_consoles", "guide:controllers", "guide:settings"};
@@ -342,8 +365,18 @@ ports::DiagnosticState App::build_diagnostics_state() {
                 add_action("console:" + std::to_string(i), console_label(c), "console",
                            consoles_view_.focus == i, consoles_view_.focus == i);
             }
+            if (console_n == 0) {
+                const bool refresh_focused =
+                    !shell_.header_focused && consoles_view_.focus == application::kConsolesFocusRefresh;
+                add_action("consoles:refresh", i18n::tr("Refresh"), "action", refresh_focused, refresh_focused);
+            }
             if (shell_.header_focused) {
                 set_header_focus("consoles");
+            } else if (console_n == 0 && consoles_view_.focus == application::kConsolesFocusRefresh) {
+                st.focus.kind = "action";
+                st.focus.id = "consoles:refresh";
+                st.focus.label = i18n::tr("Refresh");
+                st.focus.path = "consoles/action/consoles:refresh";
             } else if (consoles_view_.focus >= 0 &&
                        consoles_view_.focus < static_cast<int>(consoles_.size())) {
                 const Console &c = consoles_[static_cast<size_t>(consoles_view_.focus)];
@@ -361,8 +394,8 @@ ports::DiagnosticState App::build_diagnostics_state() {
             st.modal = update_dialog_modal_name(update_dialog_);
             const bool two = screens::update_dialog::two_buttons(update_dialog_);
             const int focus = two ? (update_dialog_focus_ == 1 ? 1 : 0) : 0;
-            const std::string primary_label =
-                i18n::tr(screens::update_dialog::primary_action_label(update_dialog_));
+            const std::string primary_label = i18n::tr(screens::update_dialog::primary_action_label(
+                update_dialog_, platform_.capabilities().supports_store_update));
             add_action("dialog:confirm", primary_label, "dialog", focus == 0, focus == 0);
             if (two) add_action("dialog:cancel", i18n::tr("Close"), "dialog", focus == 1, focus == 1);
             st.focus.kind = "dialog";
@@ -491,19 +524,34 @@ ports::DiagnosticState App::build_diagnostics_state() {
     } else if (screen_ == Screen::Streaming) {
         if (menu_open_) {
             st.stream.menu_open = true;
-            static const char *const ids[] = {"menu:resume", "menu:pip", "menu:hud", "menu:logs", "menu:local_coop",
-                                              "menu:end_session", "menu:restart_console", "menu:quit_app"};
-            static const char *const labels[] = {"Resume", "Browse while playing", "Performance HUD",
-                                                 "Session logs", "Local co-op", "End session", "Restart Xbox",
-                                                 "Quit app"};
-            auto item_at = [&](int i) { return stream_kind_cloud_ && i >= 6 ? i + 1 : i; };
-            const int menu_count = stream_kind_cloud_ ? 7 : 8;
+            static const char *const tab_ids[screens::guide_tab::kCount] = {
+                "menu:tab:session", "menu:tab:achievements", "menu:tab:friends"};
+            static const char *const tab_labels[screens::guide_tab::kCount] = {
+                "Session", "Achievements", "Friends"};
+            const int active_tab = std::clamp(stream_menu_tab_, 0, screens::guide_tab::kCount - 1);
             if (stream_confirm_ != 0) {
                 st.modal = stream_confirm_ == 1 ? "stream_end_session"
                          : stream_confirm_ == 2 ? "stream_quit_app" : "stream_restart_console";
                 add_dialog(stream_confirm_ == 1 ? "End" : stream_confirm_ == 2 ? "Quit" : "Restart",
                            stream_dialog_focus_);
+            } else if (stream_social_view_.tab_bar_focused || active_tab != screens::guide_tab::kPrimary) {
+                for (int i = 0; i < screens::guide_tab::kCount; i++) {
+                    add_action(tab_ids[i], i18n::tr(tab_labels[i]), "tab", active_tab == i,
+                               stream_social_view_.tab_bar_focused && active_tab == i);
+                }
+                st.focus.kind = "menu_tab";
+                st.focus.id = tab_ids[active_tab];
+                st.focus.label = i18n::tr(tab_labels[active_tab]);
+                st.focus.path = "streaming/menu/" + st.focus.id;
             } else {
+                static const char *const ids[] = {"menu:resume", "menu:end_session", "menu:pip", "menu:hud",
+                                                  "menu:logs", "menu:local_coop", "menu:restart_console",
+                                                  "menu:quit_app"};
+                static const char *const labels[] = {"Resume", "End session", "Browse while playing",
+                                                     "Performance HUD", "Session logs", "Local co-op",
+                                                     "Restart Xbox", "Quit app"};
+                auto item_at = [&](int i) { return stream_kind_cloud_ && i >= 6 ? i + 1 : i; };
+                const int menu_count = stream_kind_cloud_ ? 7 : 8;
                 for (int i = 0; i < menu_count; i++) {
                     const int k = item_at(i);
                     add_action(ids[k], i18n::tr(labels[k]), "menu", i == menu_focus_, i == menu_focus_);

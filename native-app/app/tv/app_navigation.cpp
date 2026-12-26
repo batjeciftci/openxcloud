@@ -185,12 +185,50 @@ bool App::shell_modal_key_locked(UiAction k, std::unique_lock<std::mutex> &lock)
     if (shell_.overlay == screens::Overlay::Guide) {
         if (k == UiAction::Back || k == UiAction::Exit) {
             shell_.overlay = screens::Overlay::None;
+            shell_.social.tab_bar_focused = false;
             normalize_shell_focus_locked();
             return true;
         }
-        if (k == UiAction::Up || k == UiAction::Down || k == UiAction::Left || k == UiAction::Right ||
-            k == UiAction::PageUp || k == UiAction::PageDown) {
-            const int dir = (k == UiAction::Up || k == UiAction::Left || k == UiAction::PageUp) ? -1 : 1;
+        if (k == UiAction::PageUp || k == UiAction::PageDown) {
+            const int dir = k == UiAction::PageDown ? 1 : -1;
+            switch_guide_tab_locked((shell_.guide_tab + dir + screens::guide_tab::kCount) %
+                                    screens::guide_tab::kCount);
+            return true;
+        }
+        if (shell_.social.tab_bar_focused) {
+            if (k == UiAction::Left || k == UiAction::Right) {
+                const int dir = k == UiAction::Right ? 1 : -1;
+                switch_guide_tab_locked((shell_.guide_tab + dir + screens::guide_tab::kCount) %
+                                        screens::guide_tab::kCount);
+            } else if (k == UiAction::Down || k == UiAction::Confirm) {
+                shell_.social.tab_bar_focused = false;
+            }
+            return true;
+        }
+        if (shell_.guide_tab != screens::guide_tab::kPrimary) {
+            const int total = static_cast<int>(
+                shell_.guide_tab == screens::guide_tab::kAchievements
+                    ? shell_.social.achievements.size()
+                    : shell_.social.friends.size());
+            const int visible = screens::guide_social_visible_rows(shell_.guide_tab, ui_.height(), false);
+            if (k == UiAction::Up) {
+                if (shell_.social.scroll > 0)
+                    shell_.social.scroll =
+                        application::clamp_social_scroll(shell_.social.scroll - 1, total, visible);
+                else
+                    shell_.social.tab_bar_focused = true;
+            } else if (k == UiAction::Down) {
+                shell_.social.scroll =
+                    application::clamp_social_scroll(shell_.social.scroll + 1, total, visible);
+            }
+            return true;
+        }
+        if (k == UiAction::Up || k == UiAction::Down || k == UiAction::Left || k == UiAction::Right) {
+            const int dir = (k == UiAction::Up || k == UiAction::Left) ? -1 : 1;
+            if (k == UiAction::Up && shell_.overlay_focus == screens::guide_focus::kProfile) {
+                shell_.social.tab_bar_focused = true;
+                return true;
+            }
             int f = shell_.overlay_focus;
             for (int step = 0; step < screens::guide_focus::kCount; step++) {
                 f = (f + dir + screens::guide_focus::kCount) % screens::guide_focus::kCount;
@@ -586,6 +624,9 @@ void App::consoles_key(UiAction k) {
         if (n > 0) {
             shell_.header_focused = false;
             c.focus = std::clamp(c.saved_focus, 0, n - 1);
+        } else {
+            shell_.header_focused = false;
+            c.focus = application::kConsolesFocusRefresh;
         }
         return;
     }
@@ -605,8 +646,16 @@ void App::consoles_key(UiAction k) {
         return;
     }
     if (n == 0) {
-        shell_.header_focused = true;
-        shell_.header_cursor = screens::shell_focus::kConsoles;
+        if (k == UiAction::Confirm && c.focus == application::kConsolesFocusRefresh) {
+            lock.unlock();
+            request_refresh();
+            return;
+        }
+        if (k == UiAction::Up) {
+            c.focus = 0;
+            shell_.header_focused = true;
+            shell_.header_cursor = screens::shell_focus::kConsoles;
+        }
         return;
     }
     c.focus = std::clamp(c.focus, 0, n - 1);
@@ -649,6 +698,10 @@ void App::open_game_detail(const Game &t) {
         detail_.tile.art = art_texture(t.product_id, false);
         detail_.tile.hero_art = art_texture(t.product_id, true);
         detail_.focus = screens::detail_layout::initial_focus(t.cloud_playable);
+        detail_.now_epoch = static_cast<int64_t>(clock_.unix_seconds());
+        auto pt_it = playtime_minutes_cache_.find(t.id);
+        detail_.total_playtime_minutes = pt_it == playtime_minutes_cache_.end() ? 0 : pt_it->second;
+        maybe_fetch_playtime_locked(t.id);
         shell_.overlay = screens::Overlay::None;
         shell_.confirm = screens::kConfirmNone;
         shell_.header_focused = false;

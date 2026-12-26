@@ -60,7 +60,14 @@ void App::cycle_setting(int dir) {
             (settings_.ui_animations + dir + Settings::kUiAnimationCount) % Settings::kUiAnimationCount;
         sync_motion_tier_locked();
     } else if (label == "Startup sound") settings_.startup_sound = (settings_.startup_sound + dir + 2) % 2;
-    else if (label == "Local co-op") settings_.local_coop = (settings_.local_coop + dir + 2) % 2;
+    else if (label == "High contrast") {
+        settings_.high_contrast = (settings_.high_contrast + dir + 2) % 2;
+        sync_accessibility_locked();
+    } else if (label == "Text size") {
+        settings_.text_scale =
+            (settings_.text_scale + dir + Settings::kTextScaleCount) % Settings::kTextScaleCount;
+        sync_accessibility_locked();
+    } else if (label == "Local co-op") settings_.local_coop = (settings_.local_coop + dir + 2) % 2;
 }
 
 void App::cycle_controller_setting(int dir) {
@@ -151,6 +158,7 @@ void App::restore_defaults() {
     settings_.save(storage_);
     sync_controller_settings();
     sync_motion_tier_locked();
+    sync_accessibility_locked();
     apply_language();
     settings_category_ = screens::kGroupAudioVideo;
     settings_focus_ = 0;

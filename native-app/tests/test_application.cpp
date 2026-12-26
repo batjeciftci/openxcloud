@@ -911,6 +911,19 @@ static void test_shell_focus_normalization() {
     empty_consoles.modal_open = false;
     normalize_shell_focus(empty_consoles);
     CHECK(empty_consoles.header_focused);
+    // Empty Consoles onboarding Refresh button keeps content focus when explicitly selected.
+    empty_consoles.header_focused = false;
+    empty_consoles.consoles_focus = kConsolesFocusRefresh;
+    normalize_shell_focus(empty_consoles);
+    CHECK(!empty_consoles.header_focused);
+    CHECK_EQ(empty_consoles.consoles_focus, kConsolesFocusRefresh);
+    CHECK_EQ(empty_consoles.consoles_saved_focus, 0);
+    // Social scroll clamping never advances when list fits inside visible rows.
+    CHECK_EQ(social_visible_rows(400, 98, 10), 3);
+    CHECK_EQ(clamp_social_scroll(0, 2, 3), 0);
+    CHECK_EQ(clamp_social_scroll(1, 3, 3), 0);
+    CHECK_EQ(clamp_social_scroll(5, 5, 3), 2);
+    CHECK_EQ(clamp_social_scroll(-2, 5, 3), 0);
     // Non-empty Consoles clamps card focus and keeps content focus.
     ShellFocusState consoles;
     consoles.screen = ShellFocusScreen::Consoles;

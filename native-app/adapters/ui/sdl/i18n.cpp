@@ -650,6 +650,49 @@ const ExtraRow kExtraRows[] = {
         {"Status", {"Status", "Durum", "État", "Status", "Estado", "Stato", "Estado", "Stan", "Статус"}},
         {"Controller rumble", {"Controllertrilling", "Kumanda titreşimi", "Vibrations de la manette", "Controller-Vibration", "Vibración del mando", "Vibrazione controller", "Vibração do comando", "Wibracje kontrolera", "Вибрация геймпада"}},
         {"Enable haptic vibration feedback on supported controllers while streaming.", {"Schakel trillingsfeedback in op ondersteunde controllers tijdens streamen.", "Yayın sırasında desteklenen kumandalarda titreşim geri bildirimini etkinleştir.", "Activer le retour haptique sur les manettes compatibles en streaming.", "Haptisches Vibrationsfeedback auf unterstützten Controllern beim Streaming aktivieren.", "Activar la vibración háptica en mandos compatibles al transmitir.", "Abilita la vibrazione aptica sui controller supportati durante lo streaming.", "Ativar vibração háptica em comandos compatíveis durante a transmissão.", "Włącz wibracje na obsługiwanych kontrolerach podczas strumieniowania.", "Включить виброотклик на поддерживаемых геймпадах во время потока."}},
+        {"Friends", {"Vrienden", "Arkadaşlar", "Amis", "Freunde", "Amigos", "Amici", "Amigos", "Znajomi", "Друзья"}},
+        {"No recent achievements yet", {"Nog geen recente prestaties", "Henüz yeni başarım yok", "Aucun succès récent", "Noch keine aktuellen Erfolge", "Aún no hay logros recientes", "Nessun obiettivo recente", "Ainda sem conquistas recentes", "Brak ostatnich osiągnięć", "Пока нет недавних достижений"}},
+        {"No friends online right now", {"Momenteel geen vrienden online", "Şu anda çevrimiçi arkadaş yok", "Aucun ami en ligne pour le moment", "Derzeit keine Freunde online", "No hay amigos en línea ahora", "Nessun amico online al momento", "Nenhum amigo online de momento", "Brak znajomych online", "Сейчас нет друзей в сети"}},
+        {"Xbox Live social info unavailable", {"Xbox Live sociale info niet beschikbaar", "Xbox Live sosyal bilgileri kullanılamıyor", "Infos sociales Xbox Live indisponibles", "Xbox Live-Sozialdaten nicht verfügbar", "Info social de Xbox Live no disponible", "Info social Xbox Live non disponibili", "Info social do Xbox Live indisponível", "Dane społecznościowe Xbox Live niedostępne", "Социальные данные Xbox Live недоступны"}},
+        {"Loading achievements\xE2\x80\xA6", {"Prestaties laden\xE2\x80\xA6", "Başarımlar yükleniyor\xE2\x80\xA6", "Chargement des succès\xE2\x80\xA6", "Erfolge werden geladen\xE2\x80\xA6", "Cargando logros\xE2\x80\xA6", "Caricamento obiettivi\xE2\x80\xA6", "A carregar conquistas\xE2\x80\xA6", "Ładowanie osiągnięć\xE2\x80\xA6", "Загрузка достижений\xE2\x80\xA6"}},
+        {"Loading friends\xE2\x80\xA6", {"Vrienden laden\xE2\x80\xA6", "Arkadaşlar yükleniyor\xE2\x80\xA6", "Chargement des amis\xE2\x80\xA6", "Freunde werden geladen\xE2\x80\xA6", "Cargando amigos\xE2\x80\xA6", "Caricamento amici\xE2\x80\xA6", "A carregar amigos\xE2\x80\xA6", "Ładowanie znajomych\xE2\x80\xA6", "Загрузка друзей\xE2\x80\xA6"}},
+        {"Just now", {"Zojuist", "Az önce", "À l'instant", "Gerade eben", "Ahora mismo", "Proprio ora", "Agora mesmo", "Przed chwilą", "Только что"}},
+        {"{n}m ago", {"{n}m geleden", "{n} dk önce", "Il y a {n} min", "Vor {n} Min.", "Hace {n} min", "{n} min fa", "Há {n} min", "{n} min temu", "{n} мин назад"}},
+        {"{n}h ago", {"{n}u geleden", "{n} sa önce", "Il y a {n} h", "Vor {n} Std.", "Hace {n} h", "{n} h fa", "Há {n} h", "{n} godz. temu", "{n} ч назад"}},
+        {"{n}d ago", {"{n}d geleden", "{n} gün önce", "Il y a {n} j", "Vor {n} Tg.", "Hace {n} d", "{n} g fa", "Há {n} d", "{n} dn. temu", "{n} д назад"}},
+        {"{n}w ago", {"{n}w geleden", "{n} hf önce", "Il y a {n} sem.", "Vor {n} Wo.", "Hace {n} sem.", "{n} sett. fa", "Há {n} sem.", "{n} tyg. temu", "{n} нед. назад"}},
+        {"{n}m played", {"{n}m gespeeld", "{n} dk oynandı", "{n} min jouées", "{n} Min. gespielt", "{n} min jugados", "{n} min giocati", "{n} min jogados", "{n} min gry", "{n} мин в игре"}},
+        {"{h}h played", {"{h}u gespeeld", "{h} sa oynandı", "{h} h jouées", "{h} Std. gespielt", "{h} h jugadas", "{h} h giocate", "{h} h jogadas", "{h} godz. gry", "{h} ч в игре"}},
+        {"{h}h {m}m played", {"{h}u {m}m gespeeld", "{h} sa {m} dk oynandı", "{h} h {m} min jouées", "{h} Std. {m} Min. gespielt", "{h} h {m} min jugados", "{h} h {m} min giocati", "{h} h {m} min jogados", "{h} godz. {m} min gry", "{h} ч {m} мин в игре"}},
+        {"< 1m left", {"< 1m over", "< 1 dk kaldı", "< 1 min restante", "< 1 Min. übrig", "< 1 min restante", "< 1 min rimanente", "< 1 min restante", "< 1 min zostało", "осталось < 1 мин"}},
+        {"{n}m left", {"{n}m over", "{n} dk kaldı", "{n} min restantes", "{n} Min. übrig", "{n} min restantes", "{n} min rimanenti", "{n} min restantes", "{n} min zostało", "осталось {n} мин"}},
+        {"{h}h left", {"{h}u over", "{h} sa kaldı", "{h} h restantes", "{h} Std. übrig", "{h} h restantes", "{h} h rimanenti", "{h} h restantes", "{h} godz. zostało", "осталось {h} ч"}},
+        {"{h}h {m}m left", {"{h}u {m}m over", "{h} sa {m} dk kaldı", "{h} h {m} min restantes", "{h} Std. {m} Min. übrig", "{h} h {m} min restantes", "{h} h {m} min rimanenti", "{h} h {m} min restantes", "{h} godz. {m} min zostało", "осталось {h} ч {m} мин"}},
+        {"Today", {"Vandaag", "Bugün", "Aujourd'hui", "Heute", "Hoy", "Oggi", "Hoje", "Dzisiaj", "Сегодня"}},
+        {"Past week", {"Afgelopen week", "Geçen hafta", "Semaine passée", "Letzte Woche", "Última semana", "Ultima settimana", "Última semana", "Ostatni tydzień", "За неделю"}},
+        {"Past month", {"Afgelopen maand", "Geçen ay", "Mois passé", "Letzter Monat", "Último mes", "Ultimo mese", "Último mês", "Ostatni miesiąc", "За месяц"}},
+        {"Older", {"Ouder", "Daha eski", "Plus ancien", "Älter", "Anterior", "Più vecchi", "Mais antigo", "Starsze", "Старые"}},
+        {"Open Homebrew Channel", {"Homebrew Channel openen", "Homebrew Channel'ı aç", "Ouvrir Homebrew Channel", "Homebrew Channel öffnen", "Abrir Homebrew Channel", "Apri Homebrew Channel", "Abrir Homebrew Channel", "Otwórz Homebrew Channel", "Открыть Homebrew Channel"}},
+        {"Open releases", {"Releases openen", "Sürümleri aç", "Ouvrir les versions", "Releases öffnen", "Abrir versiones", "Apri rilasci", "Abrir versões", "Otwórz wydania", "Открыть релизы"}},
+        {"Scan the QR code or install the new .wgt from your PC.", {"Scan de QR-code of installeer de nieuwe .wgt vanaf je pc.", "QR kodu tarayın veya yeni .wgt dosyasını bilgisayarınızdan yükleyin.", "Scannez le QR code ou installez le nouveau .wgt depuis votre PC.", "Scanne den QR-Code oder installiere die neue .wgt vom PC.", "Escanea el código QR o instala el nuevo .wgt desde tu PC.", "Scansiona il codice QR o installa il nuovo .wgt dal PC.", "Leia o código QR ou instale o novo .wgt a partir do PC.", "Zeskanuj kod QR lub zainstaluj nowy .wgt z komputera.", "Отсканируйте QR-код или установите новый .wgt с ПК."}},
+        {"Scan the QR code or open Homebrew Channel to update.", {"Scan de QR-code of open Homebrew Channel om bij te werken.", "Güncellemek için QR kodu tarayın veya Homebrew Channel'ı açın.", "Scannez le QR code ou ouvrez Homebrew Channel pour mettre à jour.", "Scanne den QR-Code oder öffne den Homebrew Channel zum Aktualisieren.", "Escanea el código QR o abre Homebrew Channel para actualizar.", "Scansiona il codice QR o apri Homebrew Channel per aggiornare.", "Leia o código QR ou abra o Homebrew Channel para atualizar.", "Zeskanuj kod QR lub otwórz Homebrew Channel, aby zaktualizować.", "Отсканируйте QR-код или откройте Homebrew Channel для обновления."}},
+        {"Version {version} is available. Scan the QR code or open Homebrew Channel to update.", {"Versie {version} is beschikbaar. Scan de QR-code of open Homebrew Channel om bij te werken.", "{version} sürümü kullanılabilir. Güncellemek için QR kodu tarayın veya Homebrew Channel'ı açın.", "La version {version} est disponible. Scannez le QR code ou ouvrez Homebrew Channel pour mettre à jour.", "Version {version} ist verfügbar. Scanne den QR-Code oder öffne den Homebrew Channel zum Aktualisieren.", "La versión {version} está disponible. Escanea el código QR o abre Homebrew Channel para actualizar.", "La versione {version} è disponibile. Scansiona il codice QR o apri Homebrew Channel per aggiornare.", "A versão {version} está disponível. Leia o código QR ou abra o Homebrew Channel para atualizar.", "Dostępna jest wersja {version}. Zeskanuj kod QR lub otwórz Homebrew Channel, aby zaktualizować.", "Доступна версия {version}. Отсканируйте QR-код или откройте Homebrew Channel для обновления."}},
+        {"Version {version} is available. Scan the QR code or open the release page to update.", {"Versie {version} is beschikbaar. Scan de QR-code of open de releasepagina om bij te werken.", "{version} sürümü kullanılabilir. Güncellemek için QR kodu tarayın veya sürüm sayfasını açın.", "La version {version} est disponible. Scannez le QR code ou ouvrez la page de version pour mettre à jour.", "Version {version} ist verfügbar. Scanne den QR-Code oder öffne die Release-Seite zum Aktualisieren.", "La versión {version} está disponible. Escanea el código QR o abre la página de la versión para actualizar.", "La versione {version} è disponibile. Scansiona il codice QR o apri la pagina di rilascio per aggiornare.", "A versão {version} está disponível. Leia o código QR ou abra a página de lançamento para atualizar.", "Dostępna jest wersja {version}. Zeskanuj kod QR lub otwórz stronę wydania, aby zaktualizować.", "Доступна версия {version}. Отсканируйте QR-код или откройте страницу релиза для обновления."}},
+        {"EA Play", {"EA Play", "EA Play", "EA Play", "EA Play", "EA Play", "EA Play", "EA Play", "EA Play", "EA Play"}},
+        {"Ubisoft+", {"Ubisoft+", "Ubisoft+", "Ubisoft+", "Ubisoft+", "Ubisoft+", "Ubisoft+", "Ubisoft+", "Ubisoft+", "Ubisoft+"}},
+        {"Owned (BYOG)", {"In bezit (BYOG)", "Sahip olunan (BYOG)", "Possédés (BYOG)", "Im Besitz (BYOG)", "En propiedad (BYOG)", "Posseduti (BYOG)", "Possuídos (BYOG)", "Posiadane (BYOG)", "В собственности (BYOG)"}},
+        {"Popular & recently played", {"Populair en recent gespeeld", "Popüler ve son oynananlar", "Populaires et joués récemment", "Beliebt & zuletzt gespielt", "Populares y jugados recientemente", "Popolari e giocati di recente", "Populares e jogados recentemente", "Popularne i ostatnio grane", "Популярные и недавние"}},
+        {"Refresh", {"Vernieuwen", "Yenile", "Actualiser", "Aktualisieren", "Actualizar", "Aggiorna", "Atualizar", "Odśwież", "Обновить"}},
+        {"Set up Remote Play", {"Remote Play instellen", "Uzaktan oynatmayı kur", "Configurer Remote Play", "Remote Play einrichten", "Configurar juego remoto", "Configura gioco remoto", "Configurar jogo remoto", "Skonfiguruj grę zdalną", "Настройка удалённой игры"}},
+        {"On your Xbox, open Settings > Devices & connections > Remote features.", {"Open op je Xbox Instellingen > Apparaten en verbindingen > Externe functies.", "Xbox'ınızda Ayarlar > Cihazlar ve bağlantılar > Uzak özellikler'i açın.", "Sur votre Xbox, ouvrez Paramètres > Appareils et connexions > Fonctionnalités à distance.", "Öffne auf deiner Xbox Einstellungen > Geräte & Verbindungen > Remotefeatures.", "En tu Xbox, abre Configuración > Dispositivos y conexiones > Características remotas.", "Sulla tua Xbox, apri Impostazioni > Dispositivi e connessioni > Funzionalità remote.", "Na sua Xbox, abra Definições > Dispositivos e ligações > Funcionalidades remotas.", "Na konsoli Xbox otwórz Ustawienia > Urządzenia i połączenia > Funkcje zdalne.", "На консоли Xbox откройте Настройки > Устройства и подключения > Удалённые функции."}},
+        {"Turn on Enable remote features and set Power options to Sleep.", {"Schakel Externe functies in en zet Energieopties op Slaapstand.", "Uzak özellikleri etkinleştirin ve Güç seçeneklerini Uyku olarak ayarlayın.", "Activez les fonctionnalités à distance et réglez l'alimentation sur Veille.", "Aktiviere Remotefeatures und stelle die Energieoptionen auf Standby.", "Activa las características remotas y pon las opciones de energía en Suspender.", "Attiva le funzionalità remote e imposta le opzioni di alimentazione su Sospensione.", "Ative as funcionalidades remotas e defina as opções de energia como Suspender.", "Włącz funkcje zdalne i ustaw opcje zasilania na Uśpienie.", "Включите удалённые функции и выберите режим питания Сон."}},
+        {"Press Refresh below to find your console.", {"Druk hieronder op Vernieuwen om je console te zoeken.", "Konsolunuzu bulmak için aşağıdaki Yenile'ye basın.", "Appuyez sur Actualiser ci-dessous pour trouver votre console.", "Drücke unten auf Aktualisieren, um deine Konsole zu finden.", "Pulsa Actualizar abajo para encontrar tu consola.", "Premi Aggiorna qui sotto per trovare la console.", "Prima Atualizar abaixo para encontrar a sua consola.", "Naciśnij Odśwież poniżej, aby znaleźć konsolę.", "Нажмите Обновить ниже, чтобы найти консоль."}},
+        {"High contrast", {"Hoog contrast", "Yüksek kontrast", "Contraste élevé", "Hoher Kontrast", "Alto contraste", "Alto contrasto", "Alto contraste", "Wysoki kontrast", "Высокая контрастность"}},
+        {"Increases border, muted text and focus ring contrast.", {"Verhoogt het contrast van randen, gedempte tekst en focusringen.", "Kenarlık, soluk metin ve odak halkası kontrastını artırır.", "Augmente le contraste des bordures, du texte atténué et de l'anneau de focus.", "Erhöht den Kontrast von Rahmen, gedämpftem Text und Fokusrahmen.", "Aumenta el contraste de bordes, texto atenuado y anillo de enfoque.", "Aumenta il contrasto di bordi, testo attenuato e anello di selezione.", "Aumenta o contraste de contornos, texto esbatido e anel de foco.", "Zwiększa kontrast ramek, przygaszonego tekstu i obwódki fokusu.", "Повышает контраст рамок, приглушённого текста и контура фокуса."}},
+        {"Text size", {"Tekstgrootte", "Metin boyutu", "Taille du texte", "Textgröße", "Tamaño de texto", "Dimensione testo", "Tamanho do texto", "Rozmiar tekstu", "Размер текста"}},
+        {"Normal", {"Normaal", "Normal", "Normal", "Normal", "Normal", "Normale", "Normal", "Normalny", "Обычный"}},
+        {"Large", {"Groot", "Büyük", "Grand", "Groß", "Grande", "Grande", "Grande", "Duży", "Крупный"}},
+        {"Increases UI text size for easier reading from the couch.", {"Vergroot de tekst voor beter lezen vanaf de bank.", "Koltuktan daha rahat okuma için arayüz metin boyutunu büyütür.", "Agrandit le texte de l'interface pour mieux lire depuis le canapé.", "Vergrößert den UI-Text für besseres Lesen vom Sofa.", "Aumenta el tamaño del texto para leer mejor desde el sofá.", "Aumenta il testo dell'interfaccia per leggere meglio dal divano.", "Aumenta o texto da interface para ler melhor do sofá.", "Powiększa tekst interfejsu, ułatwiając czytanie z kanapy.", "Увеличивает размер текста интерфейса для удобного чтения с дивана."}},
 };
 
 const std::unordered_map<std::string, Table> &extra_tables() {
@@ -702,13 +745,32 @@ const char *tr(const char *english) {
     return english;
 }
 
-std::string tr_format(const char *english, const std::string &version) {
-    std::string out = tr(english);
-    const std::string token = "{version}";
-    for (size_t pos = 0; (pos = out.find(token, pos)) != std::string::npos; pos += version.size()) {
-        out.replace(pos, token.size(), version);
+std::string tr_replace(const char *english, const char *token, const std::string &value) {
+    const std::string src = tr(english);
+    if (!token || !*token) return src;
+    const std::string tok(token);
+    std::string out;
+    out.reserve(src.size());
+    size_t pos = 0;
+    while (pos < src.size()) {
+        const size_t found = src.find(tok, pos);
+        if (found == std::string::npos) {
+            out.append(src, pos, std::string::npos);
+            break;
+        }
+        out.append(src, pos, found - pos);
+        out.append(value);
+        pos = found + tok.size();
     }
     return out;
+}
+
+std::string tr_format(const char *english, const std::string &version) {
+    return tr_replace(english, "{version}", version);
+}
+
+std::string tr_count(const char *english, int value) {
+    return tr_replace(english, "{n}", std::to_string(value));
 }
 
 }  // namespace xs::i18n

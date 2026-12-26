@@ -10,6 +10,7 @@
 #include "adapters/ui/sdl/i18n.hpp"
 #include "adapters/ui/sdl/wrap_cache.hpp"
 #include "core/application/text_wrap.hpp"
+#include "core/application/time_format.hpp"
 
 #ifndef XC_APP_VERSION
 #define XC_APP_VERSION "dev"
@@ -208,10 +209,8 @@ void hash_title_tile(uint64_t &h, const TitleTile &t) {
     hash_text(h, t.name);
     hash_mix(h, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(t.art)));
     hash_mix(h, static_cast<uint64_t>(reinterpret_cast<uintptr_t>(t.hero_art)));
-    const uint32_t badges = (t.badges.game_pass ? 1u : 0u) | (t.badges.free_to_play ? 2u : 0u) |
-                            (t.badges.owned ? 4u : 0u) | (t.badges.early_access ? 8u : 0u) |
-                            (t.badges.cloud_playable ? 16u : 0u);
-    hash_mix(h, badges);
+    hash_mix(h, badge_hash_bits(t.badges));
+    hash_mix(h, static_cast<uint64_t>(t.last_played_epoch));
     hash_mix(h, t.meta_loaded ? 1u : 0u);
 }
 
@@ -360,23 +359,144 @@ void preview_watermark(Ui &ui) {
 // ---------------------------------------------------------------------------------------------
 // Entitlement badges, cards, focus chips
 // ---------------------------------------------------------------------------------------------
+BadgeStyle primary_badge_style(const Badges &b) {
+    if (!b.cloud_playable) return BadgeStyle::Unavailable;
+    if (b.game_pass) return BadgeStyle::GamePass;
+    if (b.ea_play) return BadgeStyle::EaPlay;
+    if (b.ubisoft_plus) return BadgeStyle::UbisoftPlus;
+    if (b.early_access) return BadgeStyle::Neutral;
+    if (b.owned) return BadgeStyle::Neutral;
+    if (b.free_to_play) return BadgeStyle::Neutral;
+    return BadgeStyle::Cloud;
+}
+
 std::string badge_label(const Badges &b) {
     if (!b.cloud_playable) return T("Unavailable");
-    if (b.game_pass) return T("Game Pass");
+    if (b.game_pass) return "GAME PASS";
+    if (b.ea_play) return "EA PLAY";
+    if (b.ubisoft_plus) return "UBISOFT+";
     if (b.early_access) return T("Early access");
     if (b.owned) return T("Owned");
     if (b.free_to_play) return T("Free to play");
     return "";
 }
 
-int badge_chip(Ui &ui, const std::string &label, int x, int y, int h) {
-    if (label.empty()) return 0;
-    const int fs = kTypeBadge;
-    const int w = std::max(scaled(40), ui.measure(label, fs, Weight::Bold) + scaled(14));
-    ui.rounded(x, y, w, h, scaled(5), Color{255, 255, 255, 245});
-    ui.text(label, x + w / 2, vcenter(ui, y, h, fs, Weight::Bold), fs, Color{17, 18, 19}, Weight::Bold,
-            Align::Center);
+int draw_styled_badge(Ui &ui, BadgeStyle style, const std::string &label, int x, int y, int h,
+                      int font_size) {
+    if (label.empty() || h <= 0) return 0;
+    const bool accent_bar =
+        style == BadgeStyle::GamePass || style == BadgeStyle::EaPlay || style == BadgeStyle::UbisoftPlus;
+    const int bar_w = accent_bar ? std::max(3, scaled(3)) : 0;
+    const int pad_l = accent_bar ? bar_w + scaled(9) : scaled(10);
+    const int pad_r = scaled(10);
+    const int w = std::max(scaled(44), ui.measure_raw(label, font_size, Weight::Bold) + pad_l + pad_r);
+    const int r = scaled(5);
+    Color bg = kBadgeDarkBg;
+    Color fg = kBadgeOffWhite;
+    Color bar = kAccent;
+    bool border = false;
+    switch (style) {
+        case BadgeStyle::GamePass:
+            bg = kBadgeOffWhite;
+            fg = Color{17, 18, 19};
+            bar = kAccent;
+            break;
+        case BadgeStyle::EaPlay:
+            bg = kBadgeDarkBg;
+            fg = kBadgeOffWhite;
+            bar = kBadgeEaRed;
+            border = true;
+            break;
+        case BadgeStyle::UbisoftPlus:
+            bg = kBadgeDarkBg;
+            fg = kBadgeOffWhite;
+            bar = kBadgeUbisoftBlue;
+            border = true;
+            break;
+        case BadgeStyle::Cloud:
+            bg = alpha(kAccent, 42);
+            fg = kAccent;
+            break;
+        case BadgeStyle::Unavailable:
+            bg = alpha(kDanger, 68);
+            fg = kDangerText;
+            break;
+        case BadgeStyle::Neutral:
+            bg = Color{24, 29, 36, 238};
+            fg = kBadgeOffWhite;
+            border = true;
+            break;
+    }
+    if (border) ui.rounded(x - 1, y - 1, w + 2, h + 2, r + 1, border_color(ui));
+    ui.rounded(x, y, w, h, r, bg);
+    if (accent_bar) {
+        ui.rounded(x, y, bar_w + r, h, r, bar);
+        ui.fill(x + bar_w, y, r, h, bg);
+    }
+    const int tx = x + pad_l + (w - pad_l - pad_r) / 2;
+    ui.text_raw(label, tx, vcenter(ui, y, h, font_size, Weight::Bold), font_size, fg, Weight::Bold,
+                Align::Center);
     return w;
+}
+
+int draw_tile_badge(Ui &ui, const Badges &b, int x, int y, int h) {
+    const std::string label = badge_label(b);
+    if (label.empty()) return 0;
+    return draw_styled_badge(ui, primary_badge_style(b), label, x, y, h);
+}
+
+std::string format_relative_played_ui(int64_t played_epoch, int64_t now_epoch) {
+    const auto rel = application::format_relative_played(played_epoch, now_epoch);
+    switch (rel.kind) {
+        case application::RelativePlayedKind::JustNow: return T("Just now");
+        case application::RelativePlayedKind::MinutesAgo: return i18n::tr_count("{n}m ago", rel.value);
+        case application::RelativePlayedKind::HoursAgo: return i18n::tr_count("{n}h ago", rel.value);
+        case application::RelativePlayedKind::DaysAgo: return i18n::tr_count("{n}d ago", rel.value);
+        case application::RelativePlayedKind::WeeksAgo: return i18n::tr_count("{n}w ago", rel.value);
+        default: return {};
+    }
+}
+
+std::string format_total_playtime_ui(int minutes) {
+    if (minutes <= 0) return {};
+    if (minutes < 60) return i18n::tr_count("{n}m played", minutes);
+    const int h = minutes / 60;
+    const int m = minutes % 60;
+    if (m == 0) return i18n::tr_replace("{h}h played", "{h}", std::to_string(h));
+    std::string out = i18n::tr_replace("{h}h {m}m played", "{h}", std::to_string(h));
+    const std::string tok = "{m}";
+    for (size_t pos = 0; (pos = out.find(tok, pos)) != std::string::npos;) {
+        const std::string ms = std::to_string(m);
+        out.replace(pos, tok.size(), ms);
+        pos += ms.size();
+    }
+    return out;
+}
+
+std::string format_remaining_ui(int seconds) {
+    const auto r = application::split_remaining_seconds(seconds);
+    if (!r.valid) return {};
+    if (r.less_than_minute) return T("< 1m left");
+    if (r.hours <= 0) return i18n::tr_count("{n}m left", r.minutes);
+    if (r.minutes == 0) return i18n::tr_replace("{h}h left", "{h}", std::to_string(r.hours));
+    std::string out = i18n::tr_replace("{h}h {m}m left", "{h}", std::to_string(r.hours));
+    const std::string tok = "{m}";
+    for (size_t pos = 0; (pos = out.find(tok, pos)) != std::string::npos;) {
+        const std::string ms = std::to_string(r.minutes);
+        out.replace(pos, tok.size(), ms);
+        pos += ms.size();
+    }
+    return out;
+}
+
+const char *recency_bucket_label(int64_t played_epoch, int64_t now_epoch) {
+    switch (application::classify_recency_bucket(played_epoch, now_epoch)) {
+        case application::RecencyBucket::Today: return T("Today");
+        case application::RecencyBucket::PastWeek: return T("Past week");
+        case application::RecencyBucket::PastMonth: return T("Past month");
+        case application::RecencyBucket::Older: return T("Older");
+        default: return "";
+    }
 }
 
 int fit_optional(Ui &ui, const std::string &primary, const char *fallback, int x, int y, int size, int min_size,
