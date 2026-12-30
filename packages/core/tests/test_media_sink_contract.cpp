@@ -36,14 +36,20 @@ using xs::android::classify_dequeue_input_result;
 using xs::android::decimate_pcm_linear;
 using xs::android::mediacodec_configure_attempts;
 using xs::android::surface_swap_action;
+using xs::tizen::EmssAttachRetry;
 using xs::tizen::EmssAudioDecision;
 using xs::tizen::EmssCloseRetry;
+using xs::tizen::EmssFailureSurfacePolicy;
 using xs::tizen::EmssMediaSinkPolicy;
 using xs::tizen::EmssVideoDecision;
+using xs::tizen::EmssVideoLimits;
 using xs::tizen::emss_aspect_object_fit;
 using xs::tizen::emss_audio_accepted;
+using xs::tizen::emss_inferred_level_idc;
 using xs::tizen::emss_normalize_aspect_mode;
+using xs::tizen::emss_resolution_within_limits;
 using xs::tizen::emss_should_latch_sync_append;
+using xs::tizen::emss_tizen_video_limits;
 using xs::tizen::emss_video_accepted;
 using xs::tizen::emss_video_mime_for_stream;
 
@@ -539,6 +545,20 @@ void test_aspect_close_retry_and_teardown_parity() {
              std::string("video/mp4; codecs=\"avc1.64002A\""));
     CHECK_EQ(std::string(emss_video_mime_for_stream(2560, 1440, 51)),
              std::string("video/mp4; codecs=\"avc1.640033\""));
+    const EmssVideoLimits t55 = emss_tizen_video_limits(false);
+    CHECK_EQ(std::string(emss_video_mime_for_stream(2560, 1440, 51, t55)),
+             std::string("video/mp4; codecs=\"avc1.64002A\""));
+    CHECK(!emss_resolution_within_limits(2560, 1440, 51, t55));
+    CHECK(emss_resolution_within_limits(1920, 1080, 42, t55));
+    CHECK_EQ(emss_inferred_level_idc(1920, 1080, 0, t55), uint8_t{42});
+    EmssAttachRetry attach;
+    CHECK(attach.should_retry(100));
+    CHECK(!attach.should_retry(100 + EmssAttachRetry::kWindowMs));
+    EmssFailureSurfacePolicy fail_surface;
+    CHECK(fail_surface.note_failure(1000));
+    CHECK(!fail_surface.can_surface(false, 1100));
+    CHECK(fail_surface.can_surface(true, 1100));
+    CHECK(fail_surface.can_surface(false, 1000 + EmssFailureSurfacePolicy::kMaxDeferMs));
 
     // Android configure tier ladder and dequeue input classification.
     const auto api30 = mediacodec_configure_attempts(30);

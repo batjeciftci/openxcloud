@@ -42,6 +42,8 @@ bool tizen_version_at_least(const TizenVersion &version, int major, int minor) {
 
 bool tizen_version_supported(const TizenVersion &version) { return tizen_version_at_least(version, 5, 5); }
 
+bool tizen_supports_1440p_emss(const TizenVersion &version) { return tizen_version_at_least(version, 6, 0); }
+
 ports::PlatformCapabilities tizen_capabilities(const TizenVersion &version) {
     ports::PlatformCapabilities caps;
     const bool supported = tizen_version_supported(version);

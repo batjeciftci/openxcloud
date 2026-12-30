@@ -16,6 +16,7 @@
 #include "audio_rtp_handoff.hpp"
 #include "rtcp_feedback_handler.hpp"
 #include "rtp_recovery.hpp"
+#include "sdp_video_offer.hpp"
 #include "stream_clock.hpp"
 #include "application/controller_input.hpp"
 #include "ports/log_port.hpp"
@@ -523,12 +524,14 @@ void Stream::setup_peer() {
         [this](AudioIncomingPacket packet) { enqueue_audio_rtp(std::move(packet)); });
     audio_->setMediaHandler(audio_handoff_);
 
-    std::string fps_hint = options_.max_fps > 0 ? ";max-fr=" + std::to_string(options_.max_fps) : "";
     rtc::Description::Video video("1", rtc::Description::Direction::RecvOnly);
-    const std::vector<H264OfferSpec> offers = select_h264_offers(
-        capable_1080p60_, options_.h264_profile, options_.max_fps, options_.width, options_.height);
+    const auto *sink_port = dynamic_cast<const ports::MediaSinkPort *>(&sink_);
+    const bool sink_supports_1440p = !sink_port || sink_port->supports_video_resolution(2560, 1440);
+    const std::vector<SdpVideoOffer> offers = build_sdp_video_h264_offers(
+        capable_1080p60_, options_.h264_profile, options_.max_fps, options_.width, options_.height,
+        sink_supports_1440p, !home_mode_);
     for (const auto &o : offers) {
-        video.addH264Codec(o.pt, std::string(o.fmtp) + fps_hint);
+        video.addH264Codec(o.pt, o.fmtp);
     }
     // Offer all RTX (RFC 4588) payloads after the H264 codecs so the m=video payload order matches
     // the historical offer (all H264, then all RTX); the service can resend packets we NACK.

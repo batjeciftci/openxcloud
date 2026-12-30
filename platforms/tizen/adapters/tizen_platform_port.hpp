@@ -7,6 +7,7 @@
 #include <string>
 
 #include "ports/platform_port.hpp"
+#include "adapters/tizen_platform_info.hpp"
 
 namespace xs::tizen {
 
@@ -15,6 +16,8 @@ public:
     TizenPlatformPort();
 
     const std::string &release() const { return release_; }
+    const TizenVersion &version() const { return version_; }
+    bool supports_1440p_emss() const { return tizen_supports_1440p_emss(version_); }
     const char *platform_id() const override { return "tizen"; }
     ports::PlatformCapabilities capabilities() const override { return caps_; }
     bool is_wifi() const override { return link_hint() == LinkHint::Wifi; }
@@ -29,6 +32,7 @@ public:
 
 private:
     std::string release_;
+    TizenVersion version_{5, 5};
     ports::PlatformCapabilities caps_;
     std::string system_locale_;
     int tz_offset_minutes_ = 0;

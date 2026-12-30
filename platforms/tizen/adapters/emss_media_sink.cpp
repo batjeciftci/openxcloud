@@ -45,6 +45,24 @@ int64_t steady_ms() {
         .count();
 }
 
+// Main-thread check over Emscripten's PThread.runningWorkers: returns false while any spawned
+// Worker is still waiting for its browser "loaded" message (so pthread_join on the main thread
+// would deadlock permanently).
+bool all_emscripten_workers_loaded() {
+    if (!emscripten_is_main_browser_thread()) return false;
+    return EM_ASM_INT({
+        var pt = (typeof PThread !== "undefined") ? PThread
+               : ((typeof Module !== "undefined" && Module && Module.PThread) ? Module.PThread : null);
+        if (!pt || !Array.isArray(pt.runningWorkers)) return 1;
+        var running = pt.runningWorkers;
+        for (var i = 0; i < running.length; i++) {
+            var w = running[i];
+            if (!w || w.loaded !== true || typeof w.runPthread === "function") return 0;
+        }
+        return 1;
+    }) != 0;
+}
+
 // AppendPacketAsync validates clear packets synchronously (same result contract as AppendPacket)
 // but blocks the caller for shorter periods; async failures surface via OnAppendError. If legacy
 // firmware lacks it, the first failing async append latches synchronous AppendPacket and retries
@@ -157,11 +175,13 @@ private:
     std::shared_ptr<std::atomic<bool>> alive_;
 };
 
-EmssMediaSink::EmssMediaSink(ports::AudioDecoderPort &audio, std::string element_id)
+EmssMediaSink::EmssMediaSink(ports::AudioDecoderPort &audio, std::string element_id, bool supports_1440p)
     : audio_(audio),
       element_id_(std::move(element_id)),
       alive_(std::make_shared<std::atomic<bool>>(true)),
-      media_(element_id_.c_str()) {
+      media_(element_id_.c_str()),
+      video_limits_(emss_tizen_video_limits(supports_1440p)) {
+    policy_.set_video_limits(video_limits_);
     if (!media_.IsValid()) {
         fail("xc-video element is missing or invalid");
         return;
@@ -202,6 +222,7 @@ void EmssMediaSink::recycle_source() {
         }
     }
     source_.reset();
+    attach_retry_.reset();
     // Invalidate the previous generation token before creating the next source so queued
     // JS/IPC callbacks from retired source/track listeners cannot reach the new pipeline.
     rotate_alive_token();
@@ -333,29 +354,48 @@ void EmssMediaSink::notify_wake() {
 }
 
 void EmssMediaSink::fail(const std::string &reason) {
-    if (failed_.exchange(true)) return;
+    const int64_t now_ms = steady_ms();
+    const bool loaded = emscripten_is_main_browser_thread() && all_emscripten_workers_loaded();
+    bool first = false;
+    bool wake_now = false;
+    {
+        std::lock_guard<std::mutex> lock(policy_mutex_);
+        first = failure_surface_.note_failure(now_ms);
+        if (first) wake_now = failure_surface_.should_wake(loaded, now_ms);
+    }
+    if (!first) return;
+    failed_.store(true, std::memory_order_release);
+    failed_surface_ready_.store(wake_now, std::memory_order_release);
     LOGE("video", "EMSS sink failed: %s", reason.c_str());
-    notify_wake();
+    if (wake_now) {
+        notify_wake();
+    } else if (emscripten_is_main_browser_thread()) {
+        LOGW("video", "EMSS deferring failure teardown until newly spawned workers finish loading");
+    }
 }
 
 void EmssMediaSink::set_video_info(int width, int height, int fps) {
+    int clamped_w = std::max(1, width);
+    int clamped_h = std::max(1, height);
+    if (video_limits_.max_width > 0) clamped_w = std::min(clamped_w, static_cast<int>(video_limits_.max_width));
+    if (video_limits_.max_height > 0) clamped_h = std::min(clamped_h, static_cast<int>(video_limits_.max_height));
     {
         std::lock_guard<std::mutex> lock(config_mutex_);
-        fallback_width_ = std::max(1, width);
-        fallback_height_ = std::max(1, height);
+        fallback_width_ = clamped_w;
+        fallback_height_ = clamped_h;
         video_fps_ = fps > 0 ? fps : 60;
         video_info_received_ = true;
     }
     {
         std::lock_guard<std::mutex> lock(policy_mutex_);
-        policy_.set_video_info(width, height, fps);
+        policy_.set_video_info(clamped_w, clamped_h, fps);
     }
 }
 
 bool EmssMediaSink::supports_video_resolution(int width, int height) const {
-    (void)width;
-    (void)height;
-    return true;
+    if (width <= 0 || height <= 0) return false;
+    return emss_resolution_within_limits(static_cast<uint32_t>(width), static_cast<uint32_t>(height),
+                                         0u, video_limits_);
 }
 
 void EmssMediaSink::set_audio_target_ms(int ms) {
@@ -405,7 +445,15 @@ bool EmssMediaSink::take_keyframe_request() {
     return policy_.take_keyframe_request();
 }
 
-bool EmssMediaSink::failed() const { return failed_.load(std::memory_order_acquire); }
+bool EmssMediaSink::failed() const {
+    if (!failed_.load(std::memory_order_acquire)) return false;
+    if (!emscripten_is_main_browser_thread()) {
+        return failed_surface_ready_.load(std::memory_order_acquire);
+    }
+    const bool loaded = all_emscripten_workers_loaded();
+    std::lock_guard<std::mutex> lock(policy_mutex_);
+    return failure_surface_.can_surface(loaded, steady_ms());
+}
 
 uint64_t EmssMediaSink::fed() const {
     std::lock_guard<std::mutex> lock(policy_mutex_);
@@ -463,6 +511,9 @@ void EmssMediaSink::close() {
         video_info_received_ = false;
         pending_open_ = false;
         reopen_requested_ = false;
+        cached_sps_width_ = 0;
+        cached_sps_height_ = 0;
+        cached_sps_level_idc_ = 0;
         pending_open_width_ = 0;
         pending_open_height_ = 0;
         pending_open_level_idc_ = 0;
@@ -488,15 +539,18 @@ void EmssMediaSink::close() {
         audio_append_trace_ = {};
         std::lock_guard<std::mutex> policy_lock(policy_mutex_);
         policy_.reset();
+        failure_surface_.reset();
         audio_dropped_not_ready_ = 0;
     }
     failed_.store(false, std::memory_order_release);
+    failed_surface_ready_.store(false, std::memory_order_release);
     video_session_id_.store(samsung::wasm::kIgnoreSessionId, std::memory_order_release);
     audio_session_id_.store(samsung::wasm::kIgnoreSessionId, std::memory_order_release);
     audio_feed_errors_.store(0, std::memory_order_release);
     video_append_error_logs_.store(0, std::memory_order_relaxed);
     audio_append_error_logs_.store(0, std::memory_order_relaxed);
     reopen_suppressed_logs_.store(0, std::memory_order_relaxed);
+    unsupported_res_logs_.store(0, std::memory_order_relaxed);
     audio_fed_wall_.store(0, std::memory_order_release);
     audio_start_us_.store(0, std::memory_order_release);
     video_feed_timing_.reset();
@@ -763,6 +817,7 @@ void EmssMediaSink::pump() {
         }
         close_requested_.store(false, std::memory_order_release);
         reopen_close_retried_ = false;
+        attach_retry_.reset();
         detach_listeners();
         {
             std::lock_guard<std::mutex> video_lock(video_track_mutex_);
@@ -773,7 +828,20 @@ void EmssMediaSink::pump() {
         if (source_used_) recycle_source();
         return;
     }
-    if (failed_.load(std::memory_order_acquire)) return;
+    if (failed_.load(std::memory_order_acquire)) {
+        const bool loaded = all_emscripten_workers_loaded();
+        bool can_surface = false;
+        bool wake_now = false;
+        {
+            std::lock_guard<std::mutex> lock(policy_mutex_);
+            const int64_t now_ms = steady_ms();
+            can_surface = failure_surface_.can_surface(loaded, now_ms);
+            wake_now = failure_surface_.should_wake(loaded, now_ms);
+        }
+        failed_surface_ready_.store(can_surface, std::memory_order_release);
+        if (wake_now) notify_wake();
+        return;
+    }
     if (closing_.load(std::memory_order_acquire)) return;
 
     bool want_reopen = false;
@@ -858,21 +926,45 @@ void EmssMediaSink::pump() {
     if (!source_listener_ || !media_listener_ || !video_listener_ || !audio_listener_) attach_listeners();
 
     if (!has_active_tracks) {
-        const char *video_mime = emss_video_mime_for_stream(width, height, level_idc);
+        const auto ready_state = source_->GetReadyState();
+        if (result_ok(ready_state) &&
+            *ready_state == samsung::wasm::ElementaryMediaStreamSource::ReadyState::kDetached) {
+            if (attach_retry_.should_retry(steady_ms())) return;
+            {
+                std::lock_guard<std::mutex> lock(config_mutex_);
+                pending_open_ = false;
+            }
+            fail("EMSS source remained detached after SetSrc");
+            return;
+        }
+        const char *video_mime = emss_video_mime_for_stream(width, height, level_idc, video_limits_);
         LOGI("video", "EMSS AddTrack video %ux%u@%d level=%u mime=%s", width, height, std::max(1, fps),
              static_cast<unsigned>(level_idc), video_mime);
         samsung::wasm::ElementaryVideoTrackConfig video_config(
             video_mime, std::vector<uint8_t>{}, width, height, static_cast<uint32_t>(std::max(1, fps)), 1);
         auto video_result = source_->AddTrack(video_config);
         if (!result_ok(video_result)) {
+            if (video_result.operation_result == samsung::wasm::OperationResult::kSourceNotAttached &&
+                attach_retry_.should_retry(steady_ms())) {
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> lock(config_mutex_);
+                pending_open_ = false;
+            }
             fail("EMSS AddTrack(video) failed: " + std::to_string(static_cast<int>(video_result.operation_result)));
             return;
         }
+        attach_retry_.reset();
         samsung::wasm::ElementaryAudioTrackConfig audio_config(
             kAudioMime, std::vector<uint8_t>{}, samsung::wasm::SampleFormat::kS16,
             samsung::wasm::ChannelLayout::kStereo, kAudioSampleRate);
         auto audio_result = source_->AddTrack(audio_config);
         if (!result_ok(audio_result)) {
+            {
+                std::lock_guard<std::mutex> lock(config_mutex_);
+                pending_open_ = false;
+            }
             fail("EMSS AddTrack(audio) failed: " + std::to_string(static_cast<int>(audio_result.operation_result)));
             return;
         }
@@ -968,9 +1060,11 @@ bool EmssMediaSink::video_frame(const std::byte *data, size_t size, bool keyfram
     uint32_t frame_width = 0;
     uint32_t frame_height = 0;
     uint8_t frame_level_idc = 0;
-    // Inspect incoming IDR SPS even before source_open_ so deferred AddTrack/Open latches the
-    // real stream dimensions and H.264 level from the very first keyframe.
-    if (keyframe && data && size > 0 && !background_.load(std::memory_order_acquire)) {
+    // Inspect incoming IDR SPS (and pre-open non-IDR packets in case SPS/PPS arrives in a
+    // separate access unit before the first IDR) so deferred AddTrack/Open latches the real
+    // stream dimensions and H.264 level from the very first keyframe.
+    const bool pre_open = !source_open_.load(std::memory_order_acquire);
+    if ((keyframe || pre_open) && data && size > 0 && !background_.load(std::memory_order_acquire)) {
         const H264AccessUnitInfo info =
             inspect_h264_access_unit(reinterpret_cast<const uint8_t *>(data), size);
         if (info.width > 0 && info.height > 0) {
@@ -984,6 +1078,11 @@ bool EmssMediaSink::video_frame(const std::byte *data, size_t size, bool keyfram
     bool open_armed = false;
     {
         std::lock_guard<std::mutex> lock(config_mutex_);
+        if (frame_width > 0 && frame_height > 0) {
+            cached_sps_width_ = frame_width;
+            cached_sps_height_ = frame_height;
+            cached_sps_level_idc_ = frame_level_idc;
+        }
         target_fps = video_fps_ > 0 ? static_cast<uint32_t>(video_fps_) : 0u;
         video_info_ready = video_info_received_;
         open_armed = pending_open_ || reopen_requested_;
@@ -995,6 +1094,7 @@ bool EmssMediaSink::video_frame(const std::byte *data, size_t size, bool keyfram
     bool track_open = false;
     bool epoch_ok = false;
     bool schedule_reopen = false;
+    bool unsupported_res_escalate = false;
     uint32_t reopen_w = 0;
     uint32_t reopen_h = 0;
     uint8_t reopen_level = 0;
@@ -1007,7 +1107,7 @@ bool EmssMediaSink::video_frame(const std::byte *data, size_t size, bool keyfram
         epoch_ok = policy_.feed_epoch_current(feed_epoch) && !policy_.background();
         fallback = policy_.poll_track_open_fallback(now_ms);
         offer = policy_.offer_video(feed_epoch, keyframe, rtp_ts, frame_width, frame_height,
-                                    target_fps);
+                                    target_fps, frame_level_idc);
         if (offer.decision == EmssVideoDecision::DropNotOpen) {
             not_open_drops = policy_.video_dropped_not_open();
             source_open = policy_.source_open();
@@ -1024,38 +1124,100 @@ bool EmssMediaSink::video_frame(const std::byte *data, size_t size, bool keyfram
             schedule_reopen = policy_.try_schedule_reopen(frame_width, frame_height, frame_level_idc,
                                                           now_ms, reopen_w, reopen_h, reopen_level);
             reopen_count = policy_.reopen_count();
+        } else if (offer.decision == EmssVideoDecision::DropUnsupportedResolution && keyframe) {
+            unsupported_res_escalate = policy_.note_unsupported_resolution_idr(now_ms);
         }
     }
     log_track_open_fallback(fallback);
+    if (offer.decision == EmssVideoDecision::DropUnsupportedResolution) {
+        if (unsupported_res_logs_.fetch_add(1, std::memory_order_relaxed) < kAsyncAppendErrorLogs) {
+            LOGW("video",
+                 "EMSS incoming %ux%u level=%u exceeds TV %ux%u L%u.%u limit; dropping frame and requesting keyframe",
+                 frame_width, frame_height, static_cast<unsigned>(frame_level_idc),
+                 video_limits_.max_width, video_limits_.max_height,
+                 static_cast<unsigned>(video_limits_.max_level_idc / 10u),
+                 static_cast<unsigned>(video_limits_.max_level_idc % 10u));
+        }
+        if (unsupported_res_escalate) {
+            fail("Incoming video resolution exceeds TV 1080p H.264 L4.2 hardware limit");
+        }
+        return false;
+    }
     if (offer.decision == EmssVideoDecision::DropNotOpen && epoch_ok && keyframe && video_info_ready &&
         !pipeline_started_.load(std::memory_order_acquire) &&
         !closing_.load(std::memory_order_acquire) &&
         !close_requested_.load(std::memory_order_acquire) &&
         !background_.load(std::memory_order_acquire)) {
         bool armed_open = false;
+        bool pre_open_unsupported = false;
         uint32_t latched_w = 0;
         uint32_t latched_h = 0;
         uint8_t latched_level = 0;
+        const char *source_label = "fallback";
         {
             std::lock_guard<std::mutex> lock(config_mutex_);
             if (video_info_received_ && !pending_open_ && !reopen_requested_ &&
                 !background_.load(std::memory_order_acquire) &&
                 !close_requested_.load(std::memory_order_acquire)) {
-                const bool have_sps = frame_width > 0 && frame_height > 0;
-                latched_w = have_sps ? frame_width : static_cast<uint32_t>(fallback_width_);
-                latched_h = have_sps ? frame_height : static_cast<uint32_t>(fallback_height_);
-                latched_level = have_sps ? frame_level_idc : 0u;
-                pending_open_width_ = latched_w;
-                pending_open_height_ = latched_h;
-                pending_open_level_idc_ = latched_level;
-                pending_open_ = true;
-                armed_open = true;
+                const bool have_inline_sps = frame_width > 0 && frame_height > 0;
+                const bool have_cached_sps = !have_inline_sps && cached_sps_width_ > 0 && cached_sps_height_ > 0;
+                if (have_inline_sps) {
+                    latched_w = frame_width;
+                    latched_h = frame_height;
+                    latched_level = frame_level_idc;
+                    source_label = "sps";
+                } else if (have_cached_sps) {
+                    latched_w = cached_sps_width_;
+                    latched_h = cached_sps_height_;
+                    latched_level = cached_sps_level_idc_;
+                    source_label = "cached-sps";
+                } else {
+                    latched_w = static_cast<uint32_t>(fallback_width_);
+                    latched_h = static_cast<uint32_t>(fallback_height_);
+                    latched_level = 0u;
+                    source_label = "fallback";
+                }
+                if ((have_inline_sps || have_cached_sps) &&
+                    !emss_resolution_within_limits(latched_w, latched_h, latched_level, video_limits_)) {
+                    pre_open_unsupported = true;
+                } else {
+                    latched_level = emss_inferred_level_idc(latched_w, latched_h, latched_level, video_limits_);
+                    pending_open_width_ = latched_w;
+                    pending_open_height_ = latched_h;
+                    pending_open_level_idc_ = latched_level;
+                    pending_open_ = true;
+                    armed_open = true;
+                }
             }
         }
+        if (pre_open_unsupported) {
+            bool escalate = false;
+            {
+                std::lock_guard<std::mutex> lock(policy_mutex_);
+                policy_.note_awaiting_initial_idr();
+                escalate = policy_.note_unsupported_resolution_idr(now_ms);
+            }
+            if (unsupported_res_logs_.fetch_add(1, std::memory_order_relaxed) < kAsyncAppendErrorLogs) {
+                LOGW("video",
+                     "EMSS pre-open IDR %ux%u level=%u (%s) exceeds TV %ux%u L%u.%u limit; requesting keyframe",
+                     latched_w, latched_h, static_cast<unsigned>(latched_level), source_label,
+                     video_limits_.max_width, video_limits_.max_height,
+                     static_cast<unsigned>(video_limits_.max_level_idc / 10u),
+                     static_cast<unsigned>(video_limits_.max_level_idc % 10u));
+            }
+            if (escalate) {
+                fail("Incoming video resolution exceeds TV 1080p H.264 L4.2 hardware limit");
+            }
+            return false;
+        }
         if (armed_open) {
-            LOGI("video", "EMSS deferred open armed from first IDR: %ux%u level=%u mime=%s",
-                 latched_w, latched_h, static_cast<unsigned>(latched_level),
-                 emss_video_mime_for_stream(latched_w, latched_h, latched_level));
+            {
+                std::lock_guard<std::mutex> lock(policy_mutex_);
+                policy_.clear_unsupported_resolution_streak();
+            }
+            LOGI("video", "EMSS deferred open armed from first IDR: %ux%u level=%u source=%s mime=%s",
+                 latched_w, latched_h, static_cast<unsigned>(latched_level), source_label,
+                 emss_video_mime_for_stream(latched_w, latched_h, latched_level, video_limits_));
             notify_wake();
             return false;
         }
@@ -1079,7 +1241,7 @@ bool EmssMediaSink::video_frame(const std::byte *data, size_t size, bool keyfram
                      "EMSS upward resolution jump %ux%u exceeds track max %ux%u; reopening track %ux%u level=%u mime=%s (reopen %d/%d)",
                      frame_width, frame_height, prev_max_w, prev_max_h, reopen_w, reopen_h,
                      static_cast<unsigned>(reopen_level),
-                     emss_video_mime_for_stream(reopen_w, reopen_h, reopen_level),
+                     emss_video_mime_for_stream(reopen_w, reopen_h, reopen_level, video_limits_),
                      reopen_count, EmssMediaSinkPolicy::kMaxTrackReopens);
                 notify_wake();
             } else {
