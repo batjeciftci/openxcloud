@@ -2008,6 +2008,13 @@ static void test_library_grid_layout() {
             CHECK(gp.x == cx + 12 && gp.y == cy + 12);
             CHECK(fav.x == cx + cw - 12 - 30 && fav.y == cy + 12);
         }
+        // Long localized Extra-Large badge on narrow/tablet favorited tile clamps cleanly before the star.
+        for (int narrow_w : {160, 256, 280}) {
+            const auto fav = application::tile_favorite_badge_rect(80, 292, narrow_w);
+            const auto long_badge = application::tile_status_badge_rect(80, 292, narrow_w, 240, 26, true);
+            CHECK(!long_badge.overlaps(fav));
+            CHECK(long_badge.x + long_badge.w <= fav.x - 8);
+        }
     }
 }
 

@@ -206,7 +206,7 @@ void draw_search_poster_tile(Ui &ui, const TitleTile &t, int x, int y, int w, in
     // Top-left status badge stays clear of the bottom focused title bar and top-right favorite star.
     if (has_badge) {
         const auto br = application::tile_status_badge_rect(cx, cy, cw, cw, 26, t.favorite);
-        draw_tile_badge(ui, t.badges, br.x, br.y, br.h, true);
+        draw_tile_badge(ui, t.badges, br.x, br.y, br.h, true, br.w);
     }
     if (t.favorite) draw_favorite_badge(ui, cx, cy, cw);
     ui.mask_corners(cx, cy, cw, ch, r, base_bg);

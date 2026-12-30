@@ -418,7 +418,7 @@ int draw_styled_badge(Ui &ui, BadgeStyle style, const std::string &label, int x,
     return ui.text_raw(label, x, ty, fs, fg, Weight::Bold, Align::Left);
 }
 
-int draw_tile_badge(Ui &ui, const Badges &b, int x, int y, int h, bool dark_tag) {
+int draw_tile_badge(Ui &ui, const Badges &b, int x, int y, int h, bool dark_tag, int max_w) {
     const std::string label = badge_label(b);
     if (label.empty() || h <= 0) return 0;
     const BadgeStyle style = primary_badge_style(b);
@@ -426,6 +426,7 @@ int draw_tile_badge(Ui &ui, const Badges &b, int x, int y, int h, bool dark_tag)
         // Corner pill over arbitrary cover art: crisp contrast on both dark and bright artwork.
         if (style == BadgeStyle::GamePass) {
             const int cw = 42, ch = 26;
+            if (max_w > 0 && cw > max_w) return 0;
             ui.rounded(x, y, cw, ch, 4, kText);
             ui.rounded_outline(x, y, cw, ch, 4, 1, Color{12, 14, 18, 160});
             ui.text_raw("GAME", x + cw / 2, y + 1, 10, kTextOnLight, Weight::Bold, Align::Center);
@@ -435,6 +436,7 @@ int draw_tile_badge(Ui &ui, const Badges &b, int x, int y, int h, bool dark_tag)
         if (style == BadgeStyle::EaPlay || style == BadgeStyle::UbisoftPlus) {
             const int iw = (style == BadgeStyle::EaPlay) ? 68 : 48;
             const int pw = iw + 12;
+            if (max_w > 0 && pw > max_w) return 0;
             const int ph = std::max(h, 28);
             ui.rounded(x, y, pw, ph, kRadiusPill, Color{12, 14, 18, 204});
             ui.rounded_outline(x, y, pw, ph, kRadiusPill, 1, Color{255, 255, 255, 42});
@@ -445,13 +447,17 @@ int draw_tile_badge(Ui &ui, const Badges &b, int x, int y, int h, bool dark_tag)
         const int fs = std::max(14, kTypeBadge);
         const int pad_x = 10;
         const int ph = std::max(h, 26);
-        const int w = std::max(ph, ui.measure_raw(label, fs, Weight::Bold) + 2 * pad_x);
+        int w = std::max(ph, ui.measure_raw(label, fs, Weight::Bold) + 2 * pad_x);
+        if (max_w > 0) w = std::min(w, max_w);
+        if (w <= 0) return 0;
+        const int inner_pad = std::min(pad_x, std::max(0, (w - 4) / 2));
+        const int text_max_w = std::max(1, w - 2 * inner_pad);
         const Color bg = style == BadgeStyle::Unavailable ? Color{66, 20, 24, 224} : Color{12, 14, 18, 214};
         const Color fg = style == BadgeStyle::Unavailable ? kDangerText : kText;
         ui.rounded(x, y, w, ph, kRadiusPill, bg);
         ui.rounded_outline(x, y, w, ph, kRadiusPill, 1, Color{255, 255, 255, 42});
-        ui.text_raw(label, x + w / 2, vcenter(ui, y, ph, fs, Weight::Bold), fs, fg, Weight::Bold,
-                    Align::Center);
+        fit_text_raw(ui, label, x + w / 2, vcenter(ui, y, ph, fs, Weight::Bold), fs, 11, text_max_w,
+                     fg, Weight::Bold, Align::Center);
         return w;
     }
     return draw_styled_badge(ui, style, label, x, y, h, kTypeBadge, false);

@@ -72,7 +72,8 @@ enum class BadgeStyle { Neutral, GamePass, EaPlay, UbisoftPlus, Cloud, Unavailab
 BadgeStyle primary_badge_style(const Badges &b);
 int draw_styled_badge(Ui &ui, BadgeStyle style, const std::string &label, int x, int y,
                       int h = scaled(24), int font_size = kTypeBadge, bool dark_tag = false);
-int draw_tile_badge(Ui &ui, const Badges &b, int x, int y, int h = scaled(24), bool dark_tag = false);
+int draw_tile_badge(Ui &ui, const Badges &b, int x, int y, int h = scaled(24), bool dark_tag = false,
+                    int max_w = 0);
 void draw_favorite_badge(Ui &ui, int x, int y, int w);
 const char *library_sort_pill_label(LibrarySort sort);
 std::string format_relative_played_ui(int64_t played_epoch, int64_t now_epoch);
