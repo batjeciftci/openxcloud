@@ -819,6 +819,62 @@ static void test_detail_and_launch_guards() {
         CHECK(wraps >= 1);
         const auto static_seg = evaluate_indeterminate_sweep(1.2, false);
         CHECK(static_seg.end > static_seg.start && static_seg.start >= 0.0f && static_seg.end <= 1.0f);
+
+        // Both Fluid and Reduced (webOS 4 Auto) animate smoothly; only Minimal freezes at {0.28, 0.62}.
+        const auto fluid_a = evaluate_indeterminate_sweep(0.2, MotionTier::Fluid);
+        const auto fluid_b = evaluate_indeterminate_sweep(0.9, MotionTier::Fluid);
+        CHECK(std::fabs(fluid_a.start - fluid_b.start) > 0.05f ||
+              std::fabs(fluid_a.end - fluid_b.end) > 0.05f);
+
+        const auto reduced_a = evaluate_indeterminate_sweep(0.2, MotionTier::Reduced);
+        const auto reduced_b = evaluate_indeterminate_sweep(0.9, MotionTier::Reduced);
+        CHECK(std::fabs(reduced_a.start - reduced_b.start) > 0.05f ||
+              std::fabs(reduced_a.end - reduced_b.end) > 0.05f);
+
+        const auto minimal_a = evaluate_indeterminate_sweep(0.2, MotionTier::Minimal);
+        const auto minimal_b = evaluate_indeterminate_sweep(0.9, MotionTier::Minimal);
+        CHECK(std::fabs(minimal_a.start - 0.28f) < 1e-5f && std::fabs(minimal_a.end - 0.62f) < 1e-5f);
+        CHECK(std::fabs(minimal_b.start - 0.28f) < 1e-5f && std::fabs(minimal_b.end - 0.62f) < 1e-5f);
+
+        // Launch progress bar travelling shimmer + breathing comet glow animate on Fluid & Reduced.
+        const auto bar_fluid_a = evaluate_launch_bar_motion(0.2, MotionTier::Fluid);
+        const auto bar_fluid_b = evaluate_launch_bar_motion(0.9, MotionTier::Fluid);
+        CHECK(bar_fluid_a.shimmer_phase >= -0.25f && bar_fluid_b.shimmer_phase >= -0.25f);
+        CHECK(std::fabs(bar_fluid_a.shimmer_phase - bar_fluid_b.shimmer_phase) > 0.05f);
+        CHECK(bar_fluid_a.outer_glow_alpha != bar_fluid_b.outer_glow_alpha);
+        CHECK(bar_fluid_a.inner_glow_alpha != bar_fluid_b.inner_glow_alpha);
+
+        const auto bar_reduced_a = evaluate_launch_bar_motion(0.2, MotionTier::Reduced);
+        const auto bar_reduced_b = evaluate_launch_bar_motion(0.9, MotionTier::Reduced);
+        CHECK(bar_reduced_a.shimmer_phase >= -0.25f && bar_reduced_b.shimmer_phase >= -0.25f);
+        CHECK(std::fabs(bar_reduced_a.shimmer_phase - bar_reduced_b.shimmer_phase) > 0.05f);
+        CHECK(bar_reduced_a.outer_glow_alpha != bar_reduced_b.outer_glow_alpha);
+        CHECK(bar_reduced_a.inner_glow_alpha != bar_reduced_b.inner_glow_alpha);
+
+        // Preview frames (t <= 0) and Minimal tier remain static and deterministic.
+        const auto bar_preview = evaluate_launch_bar_motion(0.0, MotionTier::Fluid);
+        const auto bar_minimal_a = evaluate_launch_bar_motion(0.2, MotionTier::Minimal);
+        const auto bar_minimal_b = evaluate_launch_bar_motion(0.9, MotionTier::Minimal);
+        CHECK(bar_preview.shimmer_phase < -0.5f && bar_preview.outer_glow_alpha == 195 &&
+              bar_preview.inner_glow_alpha == 240);
+        CHECK(bar_minimal_a.shimmer_phase < -0.5f && bar_minimal_a.outer_glow_alpha == 195 &&
+              bar_minimal_a.inner_glow_alpha == 240);
+        CHECK(bar_minimal_b.shimmer_phase < -0.5f && bar_minimal_b.outer_glow_alpha == 195 &&
+              bar_minimal_b.inner_glow_alpha == 240);
+
+        // Minimal stays static on both launch and non-launch Busy paths, while Reduced & Fluid animate.
+        const auto min_bar = evaluate_launch_bar_motion(0.7, MotionTier::Minimal);
+        const auto min_sw = evaluate_indeterminate_sweep(0.7, MotionTier::Minimal);
+        CHECK(min_bar.shimmer_phase < -0.5f && min_bar.outer_glow_alpha == 195);
+        CHECK(std::fabs(min_sw.start - 0.28f) < 1e-5f && std::fabs(min_sw.end - 0.62f) < 1e-5f);
+
+        // Guide / skeleton shimmer_phase honors Minimal (static 0.5) vs Reduced vs Fluid.
+        CHECK(std::fabs(motion::shimmer_phase(0.2, MotionTier::Minimal) - 0.5f) < 1e-5f);
+        CHECK(std::fabs(motion::shimmer_phase(0.9, MotionTier::Minimal) - 0.5f) < 1e-5f);
+        CHECK(std::fabs(motion::shimmer_phase(0.2, MotionTier::Reduced) -
+                        motion::shimmer_phase(0.9, MotionTier::Reduced)) > 0.05f);
+        CHECK(std::fabs(motion::shimmer_phase(0.2, MotionTier::Fluid) -
+                        motion::shimmer_phase(0.9, MotionTier::Fluid)) > 0.05f);
     }
 
     // Regression: pad-lost overlay never leaves drew_transparent_ false (no 0ms polling spin),

@@ -540,7 +540,10 @@ void companion_cast_modal(Ui &ui, const CastModalState &s, double t) {
     const int hdr_cy = close_y + close_s / 2;
     ui.icon(Icon::Controller, inner_x + 16, hdr_cy, 30, kAccentHighlight);
     int title_max_w = std::max(120, close_x - (inner_x + 44) - 16);
-    if (s.scanning || s.busy) {
+    const bool show_spinner =
+        s.scanning ||
+        (s.view == CastModalView::WaitingApproval ? (s.busy && s.error.empty()) : s.busy);
+    if (show_spinner) {
         ui.spinner(close_x - 24, hdr_cy, 14, t, kAccentHighlight);
         title_max_w = std::max(100, title_max_w - 40);
     }

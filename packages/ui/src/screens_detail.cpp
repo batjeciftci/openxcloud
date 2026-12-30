@@ -59,11 +59,11 @@ void draw_detail_button(Ui &ui, const detail_layout::Rect &r, int hit_id, const 
     if (focused) ds::focus_ring(ui, fb.x, fb.y, fb.w, fb.h, fb.radius, focus_p, kFocusRing);
 }
 
-void draw_detail_loading(Ui &ui, const Shell *shell, double t, bool fluid) {
+void draw_detail_loading(Ui &ui, const Shell *shell, double t, MotionTier tier) {
     const int W = ui.width(), H = ui.height();
     const SafeInsets safe = ui.safe_insets();
     const LayoutMode mode = ui.layout_mode();
-    const float shimmer = motion::shimmer_phase(t, fluid ? MotionTier::Fluid : MotionTier::Minimal);
+    const float shimmer = motion::shimmer_phase(t, tier);
 
     if (mode == LayoutMode::PhonePortrait || mode == LayoutMode::TabletPortrait) {
         const ShellChromeMetrics cm = shell_chrome_metrics(ui);
@@ -288,7 +288,9 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
     const bool is_portrait = (mode == LayoutMode::PhonePortrait || mode == LayoutMode::TabletPortrait);
     const bool is_phone_land = (mode == LayoutMode::PhoneLandscape);
     const TitleTile &tile = d.tile;
+    const MotionTier tier = motion ? motion->tier : MotionTier::Fluid;
     const bool fluid = motion && motion->is_fluid(t);
+    const bool allows_fade = motion && motion->allows_fade(t);
     const float page_p = motion ? motion->detail_enter_progress(t) : 1.0f;
     const float focus_p = fluid ? motion->focus_progress(t) : 1.0f;
 
@@ -297,11 +299,11 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
     const bool modal = shell && (shell->overlay != Overlay::None || shell->confirm != kConfirmNone);
     if (d.loading) {
         if (modal) ui.set_hover_enabled(false);
-        draw_detail_loading(ui, shell, t, fluid);
+        draw_detail_loading(ui, shell, t, tier);
         if (modal) {
             ui.set_hover_enabled(true);
             const float op = (motion && shell->confirm == kConfirmNone) ? motion->overlay_progress(t) : 1.0f;
-            draw_shell_overlay(ui, *shell, t, op);
+            draw_shell_overlay(ui, *shell, t, op, tier);
         }
         return;
     }
@@ -345,9 +347,9 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
                 ScopedClipRect hero_clip(ui, 0, 0, W, std::max(0, clip_bottom));
                 if (bg && hero_y + hero_h > 0) {
                     const float art_alpha =
-                        fluid ? motion->art_fades.sample(reinterpret_cast<uintptr_t>(bg), t, motion->tier)
-                              : 1.0f;
-                    ds::cover_image(ui, bg, 0, hero_y, W, hero_h, 0, art_alpha, t, fluid, kStage,
+                        allows_fade ? motion->art_fades.sample(reinterpret_cast<uintptr_t>(bg), t, tier)
+                                    : 1.0f;
+                    ds::cover_image(ui, bg, 0, hero_y, W, hero_h, 0, art_alpha, t, tier, kStage,
                                     Icon::Cloud);
                     ui.vertical_scrim(0, 0, W, 160, 0.0f, 0.55f, 1.0f, 195, 95, 0);
                     ui.vertical_scrim(0, hero_y + hero_h * 40 / 100, W, hero_h * 60 / 100 + 2, 0.0f,
@@ -535,8 +537,8 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
             const int card_x = right - card_w_r;
             if (bg) {
                 const float art_alpha =
-                    fluid ? motion->art_fades.sample(reinterpret_cast<uintptr_t>(bg), t, motion->tier) : 1.0f;
-                ds::cover_image(ui, bg, W / 5, 0, W - W / 5, H, 0, art_alpha, t, fluid, kStage, Icon::Cloud);
+                    allows_fade ? motion->art_fades.sample(reinterpret_cast<uintptr_t>(bg), t, tier) : 1.0f;
+                ds::cover_image(ui, bg, W / 5, 0, W - W / 5, H, 0, art_alpha, t, tier, kStage, Icon::Cloud);
                 ui.horizontal_scrim(0, 0, W * 72 / 100, H, kStage, 0.22f, 0.58f, 1.0f, 255, 200, 0);
                 ui.vertical_scrim(0, H / 3, W, H - H / 3, 0.0f, 0.58f, 0.92f, 0, 175, 255);
                 ui.vertical_scrim(0, 0, W, 120, 0.0f, 0.55f, 1.0f, 185, 85, 0);
@@ -690,7 +692,7 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         if (modal) {
             ui.set_hover_enabled(true);
             const float op = (motion && shell->confirm == kConfirmNone) ? motion->overlay_progress(t) : 1.0f;
-            draw_shell_overlay(ui, *shell, t, op);
+            draw_shell_overlay(ui, *shell, t, op, tier);
         }
         return;
     }
@@ -705,10 +707,10 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
     SDL_Texture *bg = tile.hero_art ? tile.hero_art : tile.art;
     if (bg) {
         const float art_alpha =
-            fluid ? motion->art_fades.sample(reinterpret_cast<uintptr_t>(bg), t, motion->tier) : 1.0f;
+            allows_fade ? motion->art_fades.sample(reinterpret_cast<uintptr_t>(bg), t, tier) : 1.0f;
         const int hero_x = std::min(320, W / 6);
         const int scrim_w = std::min(1360, W * 71 / 100);
-        ds::cover_image(ui, bg, hero_x, 0, W - hero_x, 900, 0, art_alpha, t, fluid, kStage, Icon::Cloud);
+        ds::cover_image(ui, bg, hero_x, 0, W - hero_x, 900, 0, art_alpha, t, tier, kStage, Icon::Cloud);
         ui.horizontal_scrim(0, 0, scrim_w, 960, kStage, 0.22f, 0.56f, 1.0f, 255, 200, 0);
         ui.vertical_scrim(0, 320, W, H - 320, 0.0f, 0.55f, 0.90f, 0, 165, 255);
         ui.vertical_scrim(0, 0, W, 180, 0.0f, 0.55f, 1.0f, 185, 90, 0);
@@ -959,7 +961,7 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
     if (modal) {
         ui.set_hover_enabled(true);
         const float op = (motion && shell->confirm == kConfirmNone) ? motion->overlay_progress(t) : 1.0f;
-        draw_shell_overlay(ui, *shell, t, op);
+        draw_shell_overlay(ui, *shell, t, op, tier);
     }
 }
 

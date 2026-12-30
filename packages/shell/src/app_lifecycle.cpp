@@ -447,17 +447,48 @@ bool App::shell_animating_locked(Screen s, double t) const {
     if (s == Screen::Streaming || s == Screen::CompanionController ||
         s == Screen::GoogleCastController)
         return false;
-    if (cast_modal_.open && (cast_modal_.scanning || cast_modal_.busy)) return true;
+    const bool cast_waiting_view =
+        (cast_modal_.view == screens::CastModalView::WaitingApproval);
+    if (cast_modal_.open &&
+        (cast_modal_.scanning ||
+         (cast_waiting_view ? (cast_modal_.busy && cast_modal_.error.empty()) : cast_modal_.busy)))
+        return true;
     if (google_cast_modal_.open && (google_cast_modal_.scanning || google_cast_modal_.connecting))
         return true;
     if (s == Screen::BootIntro) return boot_intro_.active;
     if (motion_.active(t)) return true;
+
+    ui::LoadingAnimationWakeInputs loading_wake;
+    loading_wake.tier = motion_.tier;
+    loading_wake.home_loading = (s == Screen::Home) && startup_refreshing_ &&
+                                home_.titles.empty() && home_.consoles.empty();
+    loading_wake.library_loading = (s == Screen::Library) && startup_refreshing_ &&
+                                   all_titles_.empty();
+    loading_wake.consoles_loading = (s == Screen::Consoles) && startup_refreshing_ &&
+                                    consoles_.empty();
+    loading_wake.detail_loading = (s == Screen::GameDetail) && !detail_.tile.meta_loaded &&
+                                  detail_.tile.name.empty() && detail_.tile.description.empty() &&
+                                  !detail_.tile.product_id.empty() &&
+                                  art_.is_meta_pending(detail_.tile.product_id);
+    loading_wake.guide_open = (shell_.overlay == screens::Overlay::Guide);
+    loading_wake.guide_achievements_loading =
+        (shell_.guide_tab == screens::guide_tab::kAchievements) &&
+        shell_.social.achievements_loading && shell_.social.achievements.empty();
+    loading_wake.guide_friends_loading =
+        (shell_.guide_tab == screens::guide_tab::kFriends) &&
+        shell_.social.friends_loading && shell_.social.friends.empty();
+    loading_wake.cast_modal_open = cast_modal_.open;
+    loading_wake.cast_waiting_approval = cast_waiting_view;
+    loading_wake.cast_waiting_busy = cast_modal_.busy;
+    loading_wake.cast_waiting_has_error = !cast_modal_.error.empty();
+    if (ui::should_animate_loading_shell(loading_wake)) return true;
+
     switch (s) {
         case Screen::SignIn:
             // Spinner while requesting/confirming the code; a code + error is fully static.
             return signin_.error.empty() || signin_.code.empty();
         case Screen::Busy:
-            return true;
+            return motion_.tier != ui::MotionTier::Minimal;
         case Screen::Pair: {
             if (pair_state_.scanning || pair_state_.busy) return true;
             if (!last_pad_test_label_.empty() && last_pad_test_ms_ > 0 &&

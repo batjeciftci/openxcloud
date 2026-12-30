@@ -139,7 +139,8 @@ inline void draw_slim_scrollbar(Ui &ui, int x, int track_y, int track_h, int vie
     ui.rounded(x, sb.thumb_y, kBarW, sb.thumb_h, kBarW / 2, muted_color(ui));
 }
 void draw_header(Ui &ui, const Shell &sh, int active_nav);
-void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progress = 1.0f);
+void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progress = 1.0f,
+                        MotionTier tier = MotionTier::Fluid);
 void empty_panel(Ui &ui, Icon icon, const char *title, const char *line, int x, int y, int w, int h);
 void home_jump_card(Ui &ui, const TitleTile &t, int x, int y, int w, int h, bool focused, bool hovered,
                     Color base_bg, MotionState *motion = nullptr, double time_s = 0.0);

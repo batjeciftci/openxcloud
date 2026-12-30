@@ -358,7 +358,7 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
           const std::vector<std::string> &log_lines, const BusyContext *ctx) {
     (void)log_lines;
     const int W = ui.width(), H = ui.height(), CX = W / 2;
-    const bool fluid = ctx ? ctx->fluid : true;
+    const MotionTier motion_tier = ctx ? ctx->motion_tier : MotionTier::Fluid;
     const bool remote = ctx && ctx->is_remote_play;
     const bool cloud_launch = !remote && ctx && (!ctx->display_name.empty() || ctx->hero_art);
     const bool launch = cloud_launch || remote;
@@ -377,7 +377,7 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
             fit_text_raw(ui, translated_detail, CX, 532, kTypeTitle, 18, W - 320, muted_color(ui),
                          Weight::Regular, Align::Center);
         }
-        const ui::IndeterminateSweepSegment seg = ui::evaluate_indeterminate_sweep(t, fluid);
+        const ui::IndeterminateSweepSegment seg = ui::evaluate_indeterminate_sweep(t, motion_tier);
         ui.indeterminate_comet_bar(CX - 340, 608, 680, 12, seg.start, seg.end);
         return;
     }
@@ -463,7 +463,7 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
         ui::evaluate_launch_progress(ctx->is_remote_play, title, detail, ctx->queue_detail);
     float bar_p = (ctx->progress >= 0.0f) ? ctx->progress : progress.progress;
     bar_p = std::clamp(bar_p, 0.06f, 1.0f);
-    ui.comet_progress_bar(m_l, y_bar, cw, 16, bar_p);
+    ui.comet_progress_bar(m_l, y_bar, cw, 16, bar_p, t, motion_tier);
 
     // 6. Live cloud queue wait-time indicator cleanly below the monotonic progress bar.
     if (!remote && !queue_detail.empty()) {

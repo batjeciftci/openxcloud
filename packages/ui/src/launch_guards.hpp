@@ -9,6 +9,8 @@
 #include <string>
 #include <string_view>
 
+#include "motion.hpp"
+
 namespace xs::ui {
 
 // Launch-screen backdrop metadata carried into run() so stop_stream() cannot wipe it.
@@ -156,17 +158,66 @@ struct IndeterminateSweepSegment {
     float end = 0.34f;
 };
 
-inline IndeterminateSweepSegment evaluate_indeterminate_sweep(double t, bool fluid) {
+inline IndeterminateSweepSegment evaluate_indeterminate_sweep(double t, MotionTier tier) noexcept {
     constexpr float kWidth = 0.34f;
-    if (!fluid) return {0.28f, 0.28f + kWidth};
-    constexpr double kPeriodS = 1.5;
-    const double phase = std::fmod(std::max(0.0, t) + 0.35, kPeriodS) / kPeriodS;
+    if (tier == MotionTier::Minimal) return {0.28f, 0.28f + kWidth};
+    const double period_s = (tier == MotionTier::Reduced) ? 2.2 : 1.5;
+    const double phase = std::fmod(std::max(0.0, t) + 0.35, period_s) / period_s;
     const float u = static_cast<float>(phase);
     const float eased = u * u * (3.0f - 2.0f * u);
     const float raw_start = -kWidth + (1.0f + kWidth) * eased;
     const float start = std::clamp(raw_start, 0.0f, 1.0f);
     const float end = std::clamp(raw_start + kWidth, 0.0f, 1.0f);
     return {start, std::max(start, end)};
+}
+
+inline IndeterminateSweepSegment evaluate_indeterminate_sweep(double t, bool fluid) noexcept {
+    return evaluate_indeterminate_sweep(t, fluid ? MotionTier::Fluid : MotionTier::Minimal);
+}
+
+// Smooth travelling shimmer + breathing comet-glow parameters for determinate launch progress bars.
+// Stays deterministic and static for t <= 0.0 (preview screenshots) or MotionTier::Minimal.
+struct LaunchBarMotion {
+    float shimmer_phase = -1.0f;  // < 0 disables travelling highlight
+    uint8_t outer_glow_alpha = 195;
+    uint8_t inner_glow_alpha = 240;
+};
+
+inline LaunchBarMotion evaluate_launch_bar_motion(double t, MotionTier tier) noexcept {
+    LaunchBarMotion out;
+    if (tier == MotionTier::Minimal || t <= 0.0) return out;
+    const double period_s = (tier == MotionTier::Reduced) ? 2.4 : 1.45;
+    const double cycle = std::fmod(std::max(0.0, t), period_s) / period_s;
+    out.shimmer_phase = static_cast<float>(-0.25 + cycle * 1.50);
+    const float p = motion::pulse_factor(t, tier);
+    out.outer_glow_alpha = static_cast<uint8_t>(std::lround(150.0f + 75.0f * p));
+    out.inner_glow_alpha = static_cast<uint8_t>(std::lround(205.0f + 50.0f * p));
+    return out;
+}
+
+// Pure animation-wakeup policy for loading skeletons, Guide social loaders, and approval modals.
+struct LoadingAnimationWakeInputs {
+    MotionTier tier = MotionTier::Fluid;
+    bool home_loading = false;
+    bool library_loading = false;
+    bool consoles_loading = false;
+    bool detail_loading = false;
+    bool guide_open = false;
+    bool guide_achievements_loading = false;
+    bool guide_friends_loading = false;
+    bool cast_modal_open = false;
+    bool cast_waiting_approval = false;
+    bool cast_waiting_busy = false;
+    bool cast_waiting_has_error = false;
+};
+
+inline bool should_animate_loading_shell(const LoadingAnimationWakeInputs &in) noexcept {
+    if (in.cast_modal_open && in.cast_waiting_approval && in.cast_waiting_busy &&
+        !in.cast_waiting_has_error)
+        return true;
+    if (in.tier == MotionTier::Minimal) return false;
+    if (in.guide_open && (in.guide_achievements_loading || in.guide_friends_loading)) return true;
+    return in.home_loading || in.library_loading || in.consoles_loading || in.detail_loading;
 }
 
 // Pure transition helper for the mid-stream controller-disconnected overlay draw state.

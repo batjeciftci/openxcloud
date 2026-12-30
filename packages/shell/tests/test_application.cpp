@@ -15,6 +15,7 @@
 #include "settings_store.hpp"
 #include "boot_intro.hpp"
 #include "i18n.hpp"
+#include "launch_guards.hpp"
 #include "application/update_check.hpp"
 #include "app_worker.hpp"
 #include "background_write_gate.hpp"
@@ -4459,7 +4460,124 @@ void test_google_cast_settings_and_ui_policy() {
     i18n::set_language("en");
 }
 
+static void test_animated_loading_policies() {
+    using ui::LoadingAnimationWakeInputs;
+    using ui::MotionTier;
+
+    // 1. Indeterminate sweep animates for both Fluid and Reduced (webOS 4 Auto), freezes only on Minimal.
+    const auto sw_fluid_a = ui::evaluate_indeterminate_sweep(0.2, MotionTier::Fluid);
+    const auto sw_fluid_b = ui::evaluate_indeterminate_sweep(0.9, MotionTier::Fluid);
+    CHECK(std::fabs(sw_fluid_a.start - sw_fluid_b.start) > 0.05f ||
+          std::fabs(sw_fluid_a.end - sw_fluid_b.end) > 0.05f);
+
+    const auto sw_red_a = ui::evaluate_indeterminate_sweep(0.2, MotionTier::Reduced);
+    const auto sw_red_b = ui::evaluate_indeterminate_sweep(0.9, MotionTier::Reduced);
+    CHECK(std::fabs(sw_red_a.start - sw_red_b.start) > 0.05f ||
+          std::fabs(sw_red_a.end - sw_red_b.end) > 0.05f);
+
+    const auto sw_min_a = ui::evaluate_indeterminate_sweep(0.2, MotionTier::Minimal);
+    const auto sw_min_b = ui::evaluate_indeterminate_sweep(0.9, MotionTier::Minimal);
+    CHECK(std::fabs(sw_min_a.start - 0.28f) < 1e-5f && std::fabs(sw_min_a.end - 0.62f) < 1e-5f);
+    CHECK(std::fabs(sw_min_b.start - 0.28f) < 1e-5f && std::fabs(sw_min_b.end - 0.62f) < 1e-5f);
+
+    // 2. Launch bar motion helper produces distinct shimmer phase & glow pulse on Fluid and Reduced.
+    const auto lb_fluid_a = ui::evaluate_launch_bar_motion(0.2, MotionTier::Fluid);
+    const auto lb_fluid_b = ui::evaluate_launch_bar_motion(0.9, MotionTier::Fluid);
+    CHECK(std::fabs(lb_fluid_a.shimmer_phase - lb_fluid_b.shimmer_phase) > 0.05f);
+    CHECK(lb_fluid_a.outer_glow_alpha != lb_fluid_b.outer_glow_alpha);
+    CHECK(lb_fluid_a.inner_glow_alpha != lb_fluid_b.inner_glow_alpha);
+
+    const auto lb_red_a = ui::evaluate_launch_bar_motion(0.2, MotionTier::Reduced);
+    const auto lb_red_b = ui::evaluate_launch_bar_motion(0.9, MotionTier::Reduced);
+    CHECK(std::fabs(lb_red_a.shimmer_phase - lb_red_b.shimmer_phase) > 0.05f);
+    CHECK(lb_red_a.outer_glow_alpha != lb_red_b.outer_glow_alpha);
+    CHECK(lb_red_a.inner_glow_alpha != lb_red_b.inner_glow_alpha);
+
+    const auto lb_min = ui::evaluate_launch_bar_motion(0.9, MotionTier::Minimal);
+    const auto lb_preview = ui::evaluate_launch_bar_motion(0.0, MotionTier::Fluid);
+    CHECK(lb_min.shimmer_phase < -0.5f && lb_preview.shimmer_phase < -0.5f);
+
+    // 3. Shell loading animation wake policy covers all loading skeletons, Guide social loaders,
+    //    and Cast WaitingApproval, while staying dormant on idle screens or Minimal skeletons.
+    for (MotionTier tier : {MotionTier::Fluid, MotionTier::Reduced}) {
+        LoadingAnimationWakeInputs idle;
+        idle.tier = tier;
+        CHECK(!ui::should_animate_loading_shell(idle));
+
+        LoadingAnimationWakeInputs home = idle;
+        home.home_loading = true;
+        CHECK(ui::should_animate_loading_shell(home));
+
+        LoadingAnimationWakeInputs lib = idle;
+        lib.library_loading = true;
+        CHECK(ui::should_animate_loading_shell(lib));
+
+        LoadingAnimationWakeInputs cons = idle;
+        cons.consoles_loading = true;
+        CHECK(ui::should_animate_loading_shell(cons));
+
+        LoadingAnimationWakeInputs det = idle;
+        det.detail_loading = true;
+        CHECK(ui::should_animate_loading_shell(det));
+
+        LoadingAnimationWakeInputs guide_ach = idle;
+        guide_ach.guide_open = true;
+        guide_ach.guide_achievements_loading = true;
+        CHECK(ui::should_animate_loading_shell(guide_ach));
+
+        LoadingAnimationWakeInputs guide_fr = idle;
+        guide_fr.guide_open = true;
+        guide_fr.guide_friends_loading = true;
+        CHECK(ui::should_animate_loading_shell(guide_fr));
+
+        // Closed guide must not keep the shell awake for social loaders.
+        LoadingAnimationWakeInputs guide_closed = idle;
+        guide_closed.guide_open = false;
+        guide_closed.guide_achievements_loading = true;
+        guide_closed.guide_friends_loading = true;
+        CHECK(!ui::should_animate_loading_shell(guide_closed));
+
+        LoadingAnimationWakeInputs cast_wait = idle;
+        cast_wait.cast_modal_open = true;
+        cast_wait.cast_waiting_approval = true;
+        cast_wait.cast_waiting_busy = true;
+        CHECK(ui::should_animate_loading_shell(cast_wait));
+
+        // Denied/timed-out WaitingApproval modal (busy == false or error set) must NOT wake the shell.
+        LoadingAnimationWakeInputs cast_wait_done = cast_wait;
+        cast_wait_done.cast_waiting_busy = false;
+        CHECK(!ui::should_animate_loading_shell(cast_wait_done));
+
+        LoadingAnimationWakeInputs cast_wait_err = cast_wait;
+        cast_wait_err.cast_waiting_has_error = true;
+        CHECK(!ui::should_animate_loading_shell(cast_wait_err));
+    }
+
+    // Minimal tier disables skeleton wakeups, while active WaitingApproval spinner still animates.
+    LoadingAnimationWakeInputs min_skel;
+    min_skel.tier = MotionTier::Minimal;
+    min_skel.home_loading = true;
+    min_skel.library_loading = true;
+    min_skel.consoles_loading = true;
+    min_skel.detail_loading = true;
+    min_skel.guide_open = true;
+    min_skel.guide_achievements_loading = true;
+    min_skel.guide_friends_loading = true;
+    CHECK(!ui::should_animate_loading_shell(min_skel));
+
+    LoadingAnimationWakeInputs min_cast;
+    min_cast.tier = MotionTier::Minimal;
+    min_cast.cast_modal_open = true;
+    min_cast.cast_waiting_approval = true;
+    min_cast.cast_waiting_busy = true;
+    CHECK(ui::should_animate_loading_shell(min_cast));
+
+    min_cast.cast_waiting_busy = false;
+    CHECK(!ui::should_animate_loading_shell(min_cast));
+}
+
 int main() {
+    test_animated_loading_policies();
     test_companion_cast_ui_policies_and_settings();
     test_companion_wireless_controller_ui_lifecycle();
     test_google_cast_settings_and_ui_policy();

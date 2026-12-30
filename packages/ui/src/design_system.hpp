@@ -12,29 +12,42 @@
 namespace xs::ui::ds {
 
 // XDS dark loading skeleton tile with smooth diagonal shimmer band (#FFFFFF1A -> #FFFFFF3A).
-inline void shimmer_tile(Ui &ui, int x, int y, int w, int h, int radius, double t, bool fluid,
-                         Color mask_bg = tok::kBase) {
+inline void shimmer_tile(Ui &ui, int x, int y, int w, int h, int radius, double t, MotionTier tier,
+                         Color mask_bg = tok::kBase, float phase_offset = 0.0f) {
     if (w <= 0 || h <= 0) return;
     ui.rounded(x, y, w, h, radius, tok::kCard);
-    const float phase = fluid ? motion::shimmer_phase(t, MotionTier::Fluid) : 0.5f;
+    const float phase =
+        (tier == MotionTier::Minimal || t <= 0.0) ? 0.5f : (motion::shimmer_phase(t, tier) + phase_offset);
     ui.shimmer_rect(x, y, w, h, radius, phase, mask_bg);
+}
+
+inline void shimmer_tile(Ui &ui, int x, int y, int w, int h, int radius, double t, bool fluid,
+                         Color mask_bg = tok::kBase) {
+    shimmer_tile(ui, x, y, w, h, radius, t, fluid ? MotionTier::Fluid : MotionTier::Minimal, mask_bg);
 }
 
 // Cover-art renderer with XDS shimmer placeholder and smooth alpha fade-in (restores alpha 255).
 inline void cover_image(Ui &ui, SDL_Texture *tex, int x, int y, int w, int h, int radius,
-                        float alpha_01, double t, bool fluid, Color mask_bg = tok::kBase,
+                        float alpha_01, double t, MotionTier tier, Color mask_bg = tok::kBase,
                         Icon fallback = Icon::Cloud) {
     if (w <= 0 || h <= 0) return;
     if (!tex) {
-        shimmer_tile(ui, x, y, w, h, radius, t, fluid, mask_bg);
+        shimmer_tile(ui, x, y, w, h, radius, t, tier, mask_bg);
         ui.icon(fallback, x + w / 2, y + h / 2, std::min(w, h) * 24 / 100, Color{150, 160, 174, 150});
         return;
     }
     const float clamped = motion::clamp01(alpha_01);
     const uint8_t a = static_cast<uint8_t>(std::lround(clamped * 255.0f));
-    if (a < 255) shimmer_tile(ui, x, y, w, h, radius, t, fluid, mask_bg);
+    if (a < 255) shimmer_tile(ui, x, y, w, h, radius, t, tier, mask_bg);
     ui.image_cover_alpha(tex, x, y, w, h, a);
     if (radius > 0) ui.mask_corners(x, y, w, h, radius, mask_bg);
+}
+
+inline void cover_image(Ui &ui, SDL_Texture *tex, int x, int y, int w, int h, int radius,
+                        float alpha_01, double t, bool fluid, Color mask_bg = tok::kBase,
+                        Icon fallback = Icon::Cloud) {
+    cover_image(ui, tex, x, y, w, h, radius, alpha_01, t,
+                fluid ? MotionTier::Fluid : MotionTier::Minimal, mask_bg, fallback);
 }
 
 struct FocusBox {

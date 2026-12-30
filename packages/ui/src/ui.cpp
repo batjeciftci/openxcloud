@@ -1,4 +1,5 @@
 #include "ui.hpp"
+#include "launch_guards.hpp"
 
 #include "brand_logo_data.hpp"
 #include "fluent_icons_data.hpp"
@@ -1361,17 +1362,33 @@ void Ui::progress_bar(int x, int y, int w, int h, float progress01, Color track,
     if (fw > 1) rounded(x, y, std::max(h, fw), h, r, fill);
 }
 
-void Ui::comet_progress_bar(int x, int y, int w, int h, float progress01) {
+void Ui::comet_progress_bar(int x, int y, int w, int h, float progress01, double t,
+                            MotionTier tier) {
     if (w <= 0 || h <= 0) return;
     const int r = h / 2;
     rounded(x, y, w, h, r, Color{255, 255, 255, 51});
     const float p = xds_clamp01(progress01);
     const int fill_w = std::min(w, std::max(24, static_cast<int>(std::lround(static_cast<float>(w) * p))));
     rounded(x, y, fill_w, h, r, Color{255, 255, 255, 255});
+    const LaunchBarMotion bm = evaluate_launch_bar_motion(t, tier);
+    if (bm.shimmer_phase >= -0.25f && fill_w > h) {
+        // Subtle travelling highlight across the filled bar using cached 1D gradients (zero per-frame alloc).
+        const int band_w = std::max(36, fill_w * 32 / 100);
+        const int cx = x + static_cast<int>(std::lround(bm.shimmer_phase * static_cast<float>(fill_w)));
+        const int lx0 = std::max(x + r, cx - band_w / 2);
+        const int mid = std::clamp(cx, x + r, x + fill_w - r);
+        const int rx1 = std::min(x + fill_w - r, cx + band_w / 2);
+        const Color sheen_edge{111, 220, 148, 0};
+        const Color sheen_peak{111, 220, 148, 86};
+        if (mid > lx0) gradient(lx0, y, mid - lx0, h, sheen_edge, sheen_peak, true);
+        if (rx1 > mid) gradient(mid, y, rx1 - mid, h, sheen_peak, sheen_edge, true);
+    }
     const int lead_x = x + fill_w;
     const int cy = y + h / 2;
-    radial_wash(lead_x - 64, cy - 22, 128, 44, 0.50f, 0.50f, 0.48f, 0.48f, Color{255, 255, 255, 195});
-    radial_wash(lead_x - 36, cy - 11, 56, 22, 0.58f, 0.50f, 0.46f, 0.46f, Color{255, 255, 255, 240});
+    radial_wash(lead_x - 64, cy - 22, 128, 44, 0.50f, 0.50f, 0.48f, 0.48f,
+                Color{255, 255, 255, bm.outer_glow_alpha});
+    radial_wash(lead_x - 36, cy - 11, 56, 22, 0.58f, 0.50f, 0.46f, 0.46f,
+                Color{255, 255, 255, bm.inner_glow_alpha});
 }
 
 void Ui::indeterminate_comet_bar(int x, int y, int w, int h, float start01, float end01) {
