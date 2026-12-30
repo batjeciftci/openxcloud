@@ -35,18 +35,20 @@ Stream::Stream(ports::SessionAuthPort &auth, MediaSink &sink, StreamOptions opti
     auth_.begin_session();
     auth_pinned_ = true;
     const bool high_resolution_1440p = options_.width >= 2560 && options_.height >= 1440;
+    const bool hq_profile = options_.os_name == "tizen";
     capable_1080p60_ =
         high_resolution_1440p || (options_.width >= 1920 && options_.height >= 1080 && options_.max_fps >= 60);
-    network_policy_.configure(
-        options_.max_kbps, options_.link_hint,
-        application::auto_policy_for_profile(capable_1080p60_, high_resolution_1440p));
-    bitrate_cap_kbps_.store(network_policy_.effective_cap_kbps());
-    cap_reason_.store(network_policy_.reason());
+    const unsigned initial_ceiling = application::resolve_bitrate_ceiling_kbps(
+        options_.adaptive_bitrate_mode, options_.max_kbps, options_.width, options_.height, hq_profile);
+    bitrate_controller_.configure(options_.adaptive_bitrate_mode, initial_ceiling);
+    bitrate_cap_kbps_.store(bitrate_controller_.target_kbps());
+    cap_reason_.store(options_.max_kbps ? CapReason::User : CapReason::Auto);
     const char *link_name = options_.link_hint == LinkHint::Wifi   ? "wifi"
                             : options_.link_hint == LinkHint::Ethernet ? "ethernet"
                                                                        : "unknown";
     const char *cap_source = options_.max_kbps ? "user" : "auto";
-    LOGI("stream", "Initial bitrate cap %u kbit/s (target %s %s)", bitrate_cap_kbps_.load(), link_name, cap_source);
+    LOGI("stream", "Initial bitrate cap %u kbit/s (mode %s, target %s %s)", bitrate_cap_kbps_.load(),
+         adaptive_bitrate_mode_name(options_.adaptive_bitrate_mode), link_name, cap_source);
 }
 
 Stream::~Stream() { stop(); }
@@ -173,10 +175,12 @@ void Stream::notify_wake() {
 
 // REMB to the service: the receiver's estimate of the bandwidth available, which the encoder keeps under.
 // Wait for video RTP/RTX so libdatachannel's receiving session has learned the media SSRC.
-bool Stream::send_bitrate_cap_locked() {
-    if (!pause_control_.media_allowed()) return false;
-    unsigned kbps = bitrate_cap_kbps_.load();
-    if (!kbps || !video_ || !video_->isOpen()) return false;
+// Called with zero Stream mutexes held so video_->requestBitrate() never blocks under a lock.
+bool Stream::send_bitrate_cap(unsigned kbps, uint32_t expected_pause_gen) {
+    if (!kbps || !pause_control_.media_allowed() ||
+        pause_control_.pause_generation() != expected_pause_gen)
+        return false;
+    if (!video_ || !video_->isOpen()) return false;
     auto recovery = recovery_shared();
     if (!recovery || (recovery->stats().packets.load() == 0 && recovery->stats().rtx.load() == 0)) return false;
     bool sent = false;
@@ -187,7 +191,9 @@ bool Stream::send_bitrate_cap_locked() {
         return false;
     }
     if (!sent) return false;
-    pause_control_.note_cap_sent();
+    if (pause_control_.pause_generation() == expected_pause_gen) {
+        pause_control_.note_cap_sent();
+    }
     return true;
 }
 
@@ -375,7 +381,7 @@ void Stream::set_background(bool enabled) {
             if (transition == StreamPauseControl::Transition::Paused) {
                 keyframe_state_.clear();
                 cap_send_wanted_.store(false, std::memory_order_release);
-                network_policy_.reset_clean_window();
+                bitrate_controller_.on_pause();
             }
             if (transition == StreamPauseControl::Transition::Resumed) {
                 last_keyframe_request_ms_.store(0);
@@ -408,7 +414,11 @@ void Stream::set_picture_in_picture(bool enabled) { picture_in_picture_.store(en
 void Stream::background_loop() {
     // Align the first window with the RtpRecovery metrics baseline established during setup.
     if (auto recovery = recovery_shared()) (void)recovery->take_window_metrics(steady_ms());
+    const bool adaptive_enabled = options_.adaptive_bitrate_mode != AdaptiveBitrateMode::Quality;
+    const auto abr_interval = adaptive_enabled ? 500ms : 1000ms;
+    const int64_t rtt_interval_ms = adaptive_enabled ? 500 : application::kRttSampleIntervalMs;
     auto last_window = std::chrono::steady_clock::now();
+    auto last_abr = last_window;
     auto keyframe_retry_at = std::chrono::steady_clock::time_point{};
     auto cap_retry_at = std::chrono::steady_clock::time_point{};
     application::BackgroundKeyframeRetry keyframe_retry;
@@ -416,6 +426,10 @@ void Stream::background_loop() {
     auto last_stats_at = std::chrono::steady_clock::now();
     uint64_t last_stats_frames = 0, last_stats_bytes = 0;
     bool stats_baseline_valid = false;
+    bool abr_baseline_valid = false;
+    RecoveryCounters prev_abr_counters{};
+    uint64_t prev_abr_video_bytes = 0;
+    int64_t prev_abr_ms = 0;
     bool rtt_sampled = false;
     int64_t last_rtt_sample_ms = 0;
     if (ports::log_debug_enabled()) {
@@ -427,6 +441,8 @@ void Stream::background_loop() {
     while (running_ && !ended_) {
         try {
             auto wait_until = last_window + 1s;
+            if (adaptive_enabled && !pause_control_.paused() && last_abr + abr_interval < wait_until)
+                wait_until = last_abr + abr_interval;
             if (keyframe_retry.pending && keyframe_retry_at < wait_until)
                 wait_until = keyframe_retry_at;
             if (cap_retry_at.time_since_epoch().count() != 0 && cap_retry_at < wait_until)
@@ -452,8 +468,11 @@ void Stream::background_loop() {
             const bool resync_wake = resync_keyframe_wake_.exchange(false, std::memory_order_acq_rel);
             if (!running_ || ended_) break;
             const int64_t rtt_now_ms = steady_ms();
+            const int64_t active_rtt_interval_ms =
+                pause_control_.paused() ? application::kRttSampleIntervalMs : rtt_interval_ms;
             if (application::should_sample_rtt(rtt_now_ms, last_rtt_sample_ms, rtt_sampled,
-                                               rtt_ms_.load(std::memory_order_acquire) >= 0)) {
+                                               rtt_ms_.load(std::memory_order_acquire) >= 0,
+                                               active_rtt_interval_ms)) {
                 sample_rtt();
                 rtt_sampled = true;
                 last_rtt_sample_ms = rtt_now_ms;
@@ -476,6 +495,8 @@ void Stream::background_loop() {
                     cap_retry_at = {};
                     cap_send_wanted_.store(false, std::memory_order_release);
                     last_window = now;
+                    last_abr = now;
+                    abr_baseline_valid = false;
                     if (ports::log_debug_enabled()) {
                         last_stats_at = now;
                         stats_baseline_valid = false;
@@ -538,61 +559,134 @@ void Stream::background_loop() {
                 if (resync_wake) service_pending_resync_keyframe();
                 const bool window_reset = pause_control_.window_reset_pending();
                 const bool window_due = now - last_window >= 1s;
+                const bool abr_due = adaptive_enabled ? (now - last_abr >= abr_interval) : window_due;
                 const bool reapply = pause_control_.cap_reapply_pending();
                 const bool cap_wanted = reapply || cap_send_wanted_.load(std::memory_order_acquire);
-                if (window_reset || window_due || cap_wanted) {
-                    std::lock_guard<std::mutex> pause_lock(pause_mutex_);
-                    if (pause_control_.media_allowed()) {
-                        bool cap_changed = false;
-                        if (pause_control_.take_window_reset()) {
-                            if (auto recovery = recovery_shared())
-                                (void)recovery->take_window_metrics(steady_ms());
-                            last_window = std::chrono::steady_clock::now();
-                        } else if (window_due) {
-                            if (auto recovery = recovery_shared()) {
-                                const WindowMetrics window = recovery->take_window_metrics(steady_ms());
-                                const application::CapDecision decision = network_policy_.observe(window);
-                                if (decision.changed) {
-                                    bitrate_cap_kbps_.store(decision.effective_kbps);
-                                    cap_reason_.store(decision.reason);
-                                    cap_changed = true;
+                if (window_reset || window_due || abr_due || cap_wanted) {
+                    bool do_send_cap = false;
+                    unsigned kbps_to_send = 0;
+                    uint32_t send_pause_gen = 0;
+                    bool media_allowed = false;
+                    {
+                        std::lock_guard<std::mutex> pause_lock(pause_mutex_);
+                        media_allowed = pause_control_.media_allowed();
+                        if (media_allowed) {
+                            send_pause_gen = pause_control_.pause_generation();
+                            bool cap_changed = false;
+                            if (pause_control_.take_window_reset()) {
+                                if (auto recovery = recovery_shared())
+                                    (void)recovery->take_window_metrics(steady_ms());
+                                last_window = std::chrono::steady_clock::now();
+                                last_abr = last_window;
+                                abr_baseline_valid = false;
+                            } else {
+                                WindowMetrics window{};
+                                bool have_window = false;
+                                auto recovery = recovery_shared();
+                                if (window_due) {
+                                    if (recovery) {
+                                        window = recovery->take_window_metrics(steady_ms());
+                                        have_window = true;
+                                    }
+                                    last_window = now;
                                 }
-                                const char *cap_source =
-                                    decision.reason == CapReason::User ? "user" : "auto";
-                                if (decision.loss_reduction) {
-                                    LOGI("stream",
-                                         "Adaptive bitrate: loss %u / %u RTP packets, gap max %u ms -> "
-                                         "cap %u kbit/s (%s)",
-                                         window.lost, window.packets, window.max_gap_ms,
-                                         decision.effective_kbps, cap_source);
-                                } else if (decision.gap_reduction) {
-                                    LOGI("stream",
-                                         "Adaptive bitrate: delivery gap max %u / p95 %u ms (%u RTP "
-                                         "packets) -> cap %u kbit/s (%s)",
-                                         window.max_gap_ms, window.p95_gap_ms, window.packets,
-                                         decision.effective_kbps, cap_source);
-                                } else if (decision.ramped) {
-                                    LOGI("stream",
-                                         "Adaptive bitrate: clean window (gap max %u / p95 %u ms, "
-                                         "%u RTP packets) -> cap %u kbit/s (%s)",
-                                         window.max_gap_ms, window.p95_gap_ms, window.packets,
-                                         decision.effective_kbps, cap_source);
+                                if (abr_due) {
+                                    const int64_t now_ms = steady_ms();
+                                    if (recovery) {
+                                        const RecoveryCounters cur = recovery->counters_snapshot();
+                                        const uint64_t cur_bytes =
+                                            video_bytes_.load(std::memory_order_relaxed);
+                                        if (cur.packets > 0 || cur.rtx > 0) {
+                                            if (!abr_baseline_valid) {
+                                                prev_abr_counters = cur;
+                                                prev_abr_video_bytes = cur_bytes;
+                                                prev_abr_ms = now_ms;
+                                                abr_baseline_valid = true;
+                                            } else {
+                                                const uint64_t dp = cur.packets >= prev_abr_counters.packets
+                                                                        ? cur.packets - prev_abr_counters.packets
+                                                                        : 0;
+                                                const uint64_t dl = cur.lost >= prev_abr_counters.lost
+                                                                        ? cur.lost - prev_abr_counters.lost
+                                                                        : 0;
+                                                const uint64_t dn = cur.nacks >= prev_abr_counters.nacks
+                                                                        ? cur.nacks - prev_abr_counters.nacks
+                                                                        : 0;
+                                                const uint64_t db = cur_bytes >= prev_abr_video_bytes
+                                                                        ? cur_bytes - prev_abr_video_bytes
+                                                                        : 0;
+                                                const int64_t dt_ms =
+                                                    now_ms > prev_abr_ms ? now_ms - prev_abr_ms : 0;
+                                                const unsigned rx_kbps =
+                                                    dt_ms > 0
+                                                        ? static_cast<unsigned>(std::min<uint64_t>(
+                                                              1000000ull,
+                                                              (db * 8ull) / static_cast<uint64_t>(dt_ms)))
+                                                        : 0u;
+                                                application::BitrateSample sample;
+                                                sample.now_ms = now_ms;
+                                                sample.rtt_ms = rtt_ms_.load(std::memory_order_acquire);
+                                                sample.packets =
+                                                    static_cast<uint32_t>(std::min<uint64_t>(dp, UINT32_MAX));
+                                                sample.lost =
+                                                    static_cast<uint32_t>(std::min<uint64_t>(dl, UINT32_MAX));
+                                                sample.nacks =
+                                                    static_cast<uint32_t>(std::min<uint64_t>(dn, UINT32_MAX));
+                                                if (have_window) {
+                                                    sample.max_gap_ms = window.max_gap_ms;
+                                                    sample.p95_gap_ms = window.p95_gap_ms;
+                                                }
+                                                sample.received_kbps = rx_kbps;
+                                                const application::BitrateDecision decision =
+                                                    bitrate_controller_.update(sample);
+                                                prev_abr_counters = cur;
+                                                prev_abr_video_bytes = cur_bytes;
+                                                prev_abr_ms = now_ms;
+                                                if (decision.should_emit) {
+                                                    bitrate_cap_kbps_.store(decision.target_kbps);
+                                                    cap_reason_.store(options_.max_kbps ? CapReason::User
+                                                                                        : CapReason::Auto);
+                                                    cap_changed = true;
+                                                    LOGI("stream",
+                                                         "Adaptive REMB: %u -> %u kbit/s (rtt=%d ms, "
+                                                         "base=%d ms, loss=%.1f%%)",
+                                                         decision.previous_emitted_kbps,
+                                                         decision.target_kbps, sample.rtt_ms,
+                                                         decision.baseline_rtt_ms, decision.loss_pct);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    last_abr = now;
                                 }
                             }
-                            last_window = now;
+                            if (cap_wanted || cap_changed) {
+                                kbps_to_send = bitrate_cap_kbps_.load();
+                                if (kbps_to_send == 0) {
+                                    cap_send_wanted_.store(false, std::memory_order_release);
+                                    pause_control_.note_cap_sent();
+                                    cap_retry_at = {};
+                                } else {
+                                    do_send_cap = true;
+                                }
+                            }
                         }
-                        if (cap_wanted || cap_changed) {
-                            if (send_bitrate_cap_locked()) {
+                    }
+                    // Send RTCP REMB outside all mutexes so transportSend never blocks under lock.
+                    if (do_send_cap) {
+                        if (send_bitrate_cap(kbps_to_send, send_pause_gen)) {
+                            if (pause_control_.pause_generation() == send_pause_gen) {
                                 cap_send_wanted_.store(false, std::memory_order_release);
                                 cap_retry_at = {};
-                            } else {
-                                cap_send_wanted_.store(true, std::memory_order_release);
-                                cap_retry_at = now + std::chrono::milliseconds(250);
                             }
+                        } else if (pause_control_.pause_generation() == send_pause_gen) {
+                            cap_send_wanted_.store(true, std::memory_order_release);
+                            cap_retry_at = now + std::chrono::milliseconds(250);
                         }
-                    } else {
+                    } else if (!media_allowed) {
                         if (cap_wanted) cap_retry_at = now + std::chrono::milliseconds(250);
                         if (window_due) last_window = now;
+                        if (abr_due) last_abr = now;
                     }
                 }
                 if (ports::log_debug_enabled()) {

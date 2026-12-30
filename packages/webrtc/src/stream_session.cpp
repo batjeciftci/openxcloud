@@ -62,10 +62,14 @@ void Stream::fallback_to_1080p() {
     options_.os_name = "windows";
     options_.width = 1920;
     options_.height = 1080;
-    network_policy_.configure(options_.max_kbps, options_.link_hint,
-                              application::auto_policy_for_profile(capable_1080p60_, false));
-    bitrate_cap_kbps_.store(network_policy_.effective_cap_kbps());
-    cap_reason_.store(network_policy_.reason());
+    const unsigned fallback_ceiling = application::resolve_bitrate_ceiling_kbps(
+        options_.adaptive_bitrate_mode, options_.max_kbps, options_.width, options_.height, false);
+    {
+        std::lock_guard<std::mutex> pause_lock(pause_mutex_);
+        bitrate_controller_.set_ceiling_kbps(fallback_ceiling);
+        bitrate_cap_kbps_.store(bitrate_controller_.target_kbps());
+        cap_reason_.store(options_.max_kbps ? CapReason::User : CapReason::Auto);
+    }
     if (options_.on_resolution_changed) {
         try {
             options_.on_resolution_changed(options_.width, options_.height);
@@ -549,6 +553,11 @@ void Stream::setup_peer() {
         rc.rtx_to_media[static_cast<uint8_t>(o.rtx)] = static_cast<uint8_t>(o.pt);
     }
     rc.max_queue_packets = capable_1080p60_ ? 1024 : 512;
+    const AdaptiveBitrateMode abr_mode = options_.adaptive_bitrate_mode;
+    const int max_nacks = rc.max_nacks;
+    rc.timing_policy = [abr_mode, max_nacks](int rtt_ms, int observed_gap_ms) {
+        return application::recovery_timing_for_mode(abr_mode, rtt_ms, observed_gap_ms, max_nacks);
+    };
     auto recovery = std::make_shared<RtpRecovery>(rc);
     recovery->set_metrics_enabled(true, steady_ms());
     if (pause_control_.paused()) recovery->set_paused(true, steady_ms());

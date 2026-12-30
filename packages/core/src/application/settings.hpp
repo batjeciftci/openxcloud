@@ -44,6 +44,9 @@ struct SettingsState {
     static constexpr int kLibrarySortCount = 5;
     static constexpr const char *kRegionBypassLabels[] = {"Off", "Brazil", "Japan", "Korea", "Poland", "United States"};
     static constexpr const char *kRegionBypassCodes[] = {"off", "br", "jp", "kr", "pl", "us"};
+    static constexpr const char *kAdaptiveBitrateLabels[] = {"Balanced (Auto)", "Performance", "Quality (Fixed)"};
+    static constexpr const char *kAdaptiveBitrateCodes[] = {"balanced", "performance", "quality"};
+    static constexpr int kAdaptiveBitrateCount = 3;
     static constexpr int kResolutionCount = 5;
     static constexpr int kBitrateCount = static_cast<int>(sizeof(kBitrates) / sizeof(kBitrates[0]));
     static constexpr int kAudioCount = 5;
@@ -52,6 +55,7 @@ struct SettingsState {
     static constexpr int kRegionBypassCount = 6;
 
     int bitrate = 0;     // index into kBitrates
+    int adaptive_bitrate = 0;  // 0 Balanced (Auto), 1 Performance, 2 Quality (Fixed)
     int audio = 1;       // index into kAudio
     int resolution = 0;  // 0 Auto, 1 720p, 2 1080p, 3 1080p HQ (Tizen), 4 1440p (modern TV only)
     int fps_mode = 0;    // 0 Auto, 1 60 fps, 2 30 fps

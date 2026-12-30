@@ -34,6 +34,7 @@
 #include "rtp_recovery.hpp"
 #include "stream_keyframe_state.hpp"
 #include "stream_pause_control.hpp"
+#include "application/bitrate_controller.hpp"
 #include "application/control_bootstrap.hpp"
 #include "application/input_queue.hpp"
 #include "application/media_policy.hpp"
@@ -58,6 +59,7 @@ struct StreamOptions {
     std::string resolution_alias;
     bool modern_web_profile = false;
     unsigned max_kbps = 0;            // user video bitrate cap sent as REMB; 0 = Auto (policy ceiling)
+    AdaptiveBitrateMode adaptive_bitrate_mode = AdaptiveBitrateMode::Balanced;
     int width = 1280, height = 720;   // display size reported to the cloud service
     int max_fps = 30;                 // SDP max-fr hint (webOS 4 NDL API1 policy <= 30 fps); 0 = omit
     std::string locale = "en-US";     // UI language hint
@@ -197,7 +199,7 @@ private:
     void request_keyframe_impl(bool require_item_epoch, uint64_t item_epoch,
                                uint64_t resync_generation);
     void arm_cap_send();
-    bool send_bitrate_cap_locked();
+    bool send_bitrate_cap(unsigned kbps, uint32_t expected_pause_gen);
     void sample_rtt();
     void update_selected_candidate_pair(const std::shared_ptr<rtc::PeerConnection> &pc);
     std::shared_ptr<RtpRecovery> recovery_shared() const;
@@ -299,7 +301,7 @@ private:
     std::atomic<bool> running_{false}, ended_{false}, cancelled_{false};
     std::atomic<int> keepalive_s_{20};
     std::atomic<unsigned> bitrate_cap_kbps_{0};
-    application::NetworkPolicy network_policy_;
+    application::BitrateController bitrate_controller_;
     std::atomic<CapReason> cap_reason_{CapReason::Auto};
     std::atomic<int> rtt_ms_{-1};
     std::atomic<bool> rtt_from_ice_{false};

@@ -51,6 +51,10 @@ if (XC_BUILD_HOST_TESTS)
         INCLUDES ${CMAKE_SOURCE_DIR}/packages/webrtc/src
         LIBS xc_core)
 
+    xc_add_host_test(test_bitrate_controller
+        SOURCES tests/test_bitrate_controller.cpp
+        LIBS xc_core)
+
     xc_add_host_test(test_media_queue
         SOURCES tests/test_media_queue.cpp
         INCLUDES ${CMAKE_SOURCE_DIR}/packages/webrtc/src
