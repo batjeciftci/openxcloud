@@ -3,6 +3,12 @@
 // Route B local LAN UDP input (libdatachannel 20-byte LE) with automatic Route A Cast JSON
 // fallback, rumble forwarding, and tracked SessionTeardown DELETE off the UI thread.
 // Zero 64-bit atomics, zero thread_local, zero secrets over Cast, <= 50 ms cancel/shutdown.
+//
+// Explicit lock order (never invert; never invoke callbacks, blocking I/O, or .join() while
+// holding any mutex):
+//   lifecycle_mutex_ -> mutex_ -> local_peer_mutex_ / ctx_mutex_ / http_mutex_
+// Leaf-only:
+//   AtomicCastPad::mutex_ is never nested with any GoogleCastService mutex.
 #pragma once
 
 #include <atomic>
@@ -30,6 +36,11 @@ class DataChannel;
 
 namespace xs::cast {
 
+// Caps low-power Cast receivers (e.g. 1024x600 / 1280x800 Nest Hub) to 1280x720,
+// modern_web = false, and max_kbps <= 8000 while preserving full settings on 1080p/4K TVs.
+bool apply_receiver_display_cap(int screen_w, int screen_h, CastSessionRequest &req,
+                                bool &modern_web);
+
 struct GoogleCastServiceOptions {
     std::function<void(bool)> set_multicast_lock;
     std::function<std::string()> locale_provider;
@@ -47,7 +58,7 @@ struct GoogleCastServiceOptions {
     int keepalive_interval_override_ms = 0;
 };
 
-// Thread-safe gamepad snapshot guarded by a tiny mutex with 32-bit atomic generation counters
+// Thread-safe gamepad snapshot guarded by a tiny leaf mutex with 32-bit atomic generation counters
 // (zero 64-bit atomics, multi-writer safe, ARMv7/ARM64 weak-memory safe).
 class AtomicCastPad {
 public:
@@ -168,6 +179,8 @@ private:
     // Session synchronization state guarded by mutex_.
     std::string current_nonce_;
     bool receiver_ready_ = false;
+    int receiver_screen_w_ = 0;
+    int receiver_screen_h_ = 0;
     bool sdp_offer_received_ = false;
     std::string receiver_sdp_offer_;
     std::string receiver_ice_ufrag_;
@@ -203,10 +216,12 @@ private:
     std::string local_input_offer_sdp_;
 
     // Session lifecycle & worker state.
-    // Lock order: lifecycle_mutex_ -> ctx_mutex_ (session_worker_loop never acquires lifecycle_mutex_).
+    // Lock order: lifecycle_mutex_ -> mutex_ -> local_peer_mutex_ / ctx_mutex_ / http_mutex_.
+    // session_worker_loop() and http_worker_loop() never acquire lifecycle_mutex_.
     std::mutex lifecycle_mutex_;
     std::condition_variable lifecycle_cv_;
     bool start_in_progress_ = false;
+    bool stop_in_progress_ = false;
     std::atomic<uint32_t> session_epoch_{0};
     std::atomic<bool> stop_requested_{false};
     std::atomic<bool> active_{false};

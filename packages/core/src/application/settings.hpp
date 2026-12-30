@@ -3,6 +3,7 @@
 
 #include <string>
 
+#include "domain/feature_flags.hpp"
 #include "domain/google_cast.hpp"
 
 namespace xs {
@@ -74,8 +75,15 @@ struct SettingsState {
     std::string region;     // preferred xCloud region name, empty = Auto
     std::string region_bypass = "off";  // stable code into kRegionBypassCodes
     std::string cast_app_id;            // optional Google Cast Custom Receiver App ID (8 uppercase hex chars)
+    bool experimental_google_cast = default_feature_flags().google_cast;
 
     void defaults() { *this = SettingsState{}; }
+
+    FeatureFlags feature_flags() const {
+        FeatureFlags flags = default_feature_flags();
+        flags.google_cast = experimental_google_cast;
+        return flags;
+    }
 
     bool effective_companion_receiver(bool supports_receiver) const {
         return supports_receiver && (companion_receiver != 0);

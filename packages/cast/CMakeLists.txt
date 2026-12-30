@@ -14,7 +14,12 @@ target_link_libraries(xc_cast_proto PUBLIC xc_core PRIVATE xc_json OpenSSL::SSL 
 target_compile_options(xc_cast_proto PRIVATE ${XC_WARN_FLAGS})
 
 if (XC_HAVE_LIBDATACHANNEL)
-    add_library(xc_cast STATIC src/google_cast_service.cpp)
+    add_library(xc_cast STATIC
+        src/google_cast_service.cpp
+        src/cast_discovery.cpp
+        src/cast_xbox_http.cpp
+        src/cast_xbox_signaler.cpp
+        src/cast_input_worker.cpp)
     target_include_directories(xc_cast PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_link_libraries(xc_cast
         PUBLIC xc_core xc_cast_proto
