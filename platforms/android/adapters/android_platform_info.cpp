@@ -1,5 +1,9 @@
 #include "adapters/android_platform_info.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+
 namespace xs::android {
 
 bool android_api_supported(int api_level) { return api_level >= kAndroidMinSdk; }
@@ -8,11 +12,52 @@ bool android_is_tv_mode(const AndroidDeviceInfo &info) { return info.is_tv; }
 
 bool android_is_touch_mode(const AndroidDeviceInfo &info) { return !info.is_tv && info.has_touchscreen; }
 
+bool android_display_is_tablet_sized(const AndroidDeviceInfo &info) {
+    if (info.screen_width_px <= 0 || info.screen_height_px <= 0) return false;
+    const int short_px = std::min(info.screen_width_px, info.screen_height_px);
+    const int long_px = std::max(info.screen_width_px, info.screen_height_px);
+
+    // Physical DPI path: require plausible square-pixel xdpi/ydpi that agree with density_dpi
+    // (when reported) so broken OEM HALs reporting bogus 160 dpi on a phone never misclassify.
+    const bool dpi_in_range =
+        info.xdpi >= 100 && info.xdpi <= 800 && info.ydpi >= 100 && info.ydpi <= 800;
+    const bool dpi_square =
+        dpi_in_range && std::max(info.xdpi, info.ydpi) * 4 <= std::min(info.xdpi, info.ydpi) * 5;
+    const bool dpi_matches_density =
+        info.density_dpi <= 0 ||
+        (info.xdpi * 100 >= info.density_dpi * 55 && info.xdpi * 100 <= info.density_dpi * 165 &&
+         info.ydpi * 100 >= info.density_dpi * 55 && info.ydpi * 100 <= info.density_dpi * 165);
+    if (dpi_square && dpi_matches_density) {
+        const double phys_w_in =
+            static_cast<double>(info.screen_width_px) / static_cast<double>(info.xdpi);
+        const double phys_h_in =
+            static_cast<double>(info.screen_height_px) / static_cast<double>(info.ydpi);
+        const double short_in = std::min(phys_w_in, phys_h_in);
+        const double diag_in = std::hypot(phys_w_in, phys_h_in);
+        // 7"+ 16:9/16:10 handhelds & compact tablets (e.g. Logitech G Cloud: 3.43" short edge,
+        // 7.0" diagonal) use the native 1080p Tablet layout, while tall 20:9 flagship phones
+        // (e.g. 6.8" Pixel 9 Pro XL: 2.77" short edge) remain Phone.
+        return short_in >= 3.25 && diag_in >= 6.5;
+    }
+
+    // Fallback when physical xdpi/ydpi are absent or implausible: 1080p+ 16:9/16:10 handhelds
+    // shipping at <=320 dpi report sw540dp+ (1080p phones ship at 400-480 dpi -> sw360-432dp).
+    return info.smallest_width_dp >= 540 && short_px >= 1080 &&
+           static_cast<int64_t>(long_px) * 100 <= static_cast<int64_t>(short_px) * 185;
+}
+
 ports::FormFactor android_form_factor(bool is_tv, bool has_touchscreen, int smallest_width_dp) {
     (void)has_touchscreen;
     if (is_tv) return ports::FormFactor::Tv;
     // Android WindowSizeClass / Material compact vs medium tablet breakpoint.
     if (smallest_width_dp >= 600) return ports::FormFactor::Tablet;
+    return ports::FormFactor::Phone;
+}
+
+ports::FormFactor android_form_factor(const AndroidDeviceInfo &info) {
+    if (info.is_tv) return ports::FormFactor::Tv;
+    if (info.smallest_width_dp >= 600) return ports::FormFactor::Tablet;
+    if (android_display_is_tablet_sized(info)) return ports::FormFactor::Tablet;
     return ports::FormFactor::Phone;
 }
 
@@ -30,7 +75,7 @@ ports::PlatformCapabilities android_capabilities(const AndroidDeviceInfo &info) 
     caps.supports_remote_exit_menu = true;
     caps.supports_fluid_motion = supported;
     caps.supports_rumble = supported;
-    caps.form_factor = android_form_factor(info.is_tv, info.has_touchscreen, info.smallest_width_dp);
+    caps.form_factor = android_form_factor(info);
     caps.supports_companion_receiver = supported && caps.form_factor == ports::FormFactor::Tv;
     caps.supports_companion_sender =
         supported && (caps.form_factor == ports::FormFactor::Phone ||

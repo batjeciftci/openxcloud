@@ -139,6 +139,82 @@ static void test_platform_info() {
     CHECK(!c19.supports_companion_sender);
     CHECK(!c19.supports_external_display_settings);
     CHECK(c19.form_factor == ports::FormFactor::Tv);
+
+    // Issue #143: 7-inch 1920x1080 gaming handhelds (e.g. Logitech G Cloud, Android 11,
+    // 315 ppi, densityDpi=320 -> sw540dp) must resolve to FormFactor::Tablet so they render on
+    // the native 1920x1080 TabletLandscape canvas instead of PhoneLandscape's 1.5x zoomed 1280x720.
+    const AndroidDeviceInfo g_cloud{30, false, true, 540, 1920, 1080, 315, 315, 320};
+    CHECK(android_display_is_tablet_sized(g_cloud));
+    const auto c_gcloud = android_capabilities(g_cloud);
+    CHECK(c_gcloud.form_factor == ports::FormFactor::Tablet);
+    CHECK(c_gcloud.has_touchscreen);
+    CHECK(c_gcloud.supports_companion_sender);
+    CHECK(c_gcloud.supports_external_display_settings);
+    CHECK(c_gcloud.supports_google_cast);
+    const auto vp_gcloud = ui::compute_logical_viewport(c_gcloud.form_factor, 1920, 1080);
+    CHECK_EQ(vp_gcloud.width, 1920);
+    CHECK_EQ(vp_gcloud.height, 1080);
+    CHECK(!vp_gcloud.portrait);
+    CHECK(!vp_gcloud.compact);
+    const auto lm_gcloud = ui::compute_layout_mode(c_gcloud.form_factor, vp_gcloud.width, vp_gcloud.height);
+    CHECK(lm_gcloud == ui::LayoutMode::TabletLandscape);
+    const auto hl_gcloud = ui::home_layout_for_mode(lm_gcloud);
+    CHECK_EQ(hl_gcloud.jump_cols, 6);
+    CHECK_EQ(hl_gcloud.lower_cols, 3);
+    CHECK(!hl_gcloud.responsive);
+    CHECK_EQ(ui::library_columns_for_viewport(lm_gcloud, 1760), 6);
+    CHECK_EQ(ui::compute_shell_chrome_metrics(lm_gcloud, vp_gcloud.width, {}).margin_x, 80);
+
+    // Logitech G Cloud still resolves to Tablet if user raises Android Display Size (sw480/411dp)
+    // or if firmware omits/corrupts xdpi/ydpi while reporting sw540dp at 1920x1080.
+    const AndroidDeviceInfo g_cloud_large_font{30, false, true, 480, 1920, 1080, 315, 315, 360};
+    CHECK(android_form_factor(g_cloud_large_font) == ports::FormFactor::Tablet);
+    const AndroidDeviceInfo g_cloud_largest_font{30, false, true, 411, 1920, 1080, 315, 315, 420};
+    CHECK(android_form_factor(g_cloud_largest_font) == ports::FormFactor::Tablet);
+    const AndroidDeviceInfo g_cloud_no_dpi{30, false, true, 540, 1920, 1080, 0, 0, 320};
+    CHECK(android_form_factor(g_cloud_no_dpi) == ports::FormFactor::Tablet);
+    const AndroidDeviceInfo g_cloud_bogus_dpi{30, false, true, 540, 1920, 1080, 160, 160, 320};
+    CHECK(android_form_factor(g_cloud_bogus_dpi) == ports::FormFactor::Tablet);
+
+    // 7-inch 16:10 handheld/compact tablet (1920x1200, 323 dpi, sw540dp) also resolves to Tablet.
+    const AndroidDeviceInfo handheld_16x10{33, false, true, 540, 1920, 1200, 323, 323, 320};
+    CHECK(android_form_factor(handheld_16x10) == ports::FormFactor::Tablet);
+    const auto vp_h1610 = ui::compute_logical_viewport(ports::FormFactor::Tablet, 1920, 1200);
+    CHECK_EQ(vp_h1610.width, 1728);
+    CHECK_EQ(vp_h1610.height, 1080);
+
+    // True flagship 20:9 / 19.5:9 phones (even 6.8" diagonal!) stay Phone because their physical
+    // short edge is < 3.25" (~2.52"-2.85").
+    const AndroidDeviceInfo pixel9_pro_xl{35, false, true, 448, 1344, 2992, 486, 486, 480};
+    CHECK(android_form_factor(pixel9_pro_xl) == ports::FormFactor::Phone);
+    const auto vp_p9_port = ui::compute_logical_viewport(ports::FormFactor::Phone, 1344, 2992);
+    CHECK_EQ(vp_p9_port.width, 720);
+    CHECK(vp_p9_port.portrait);
+    CHECK(vp_p9_port.compact);
+    const auto vp_p9_land = ui::compute_logical_viewport(ports::FormFactor::Phone, 2992, 1344);
+    CHECK_EQ(vp_p9_land.height, 720);
+    CHECK(!vp_p9_land.portrait);
+    CHECK(vp_p9_land.compact);
+
+    const AndroidDeviceInfo s24_ultra{34, false, true, 411, 1440, 3120, 505, 505, 480};
+    CHECK(android_form_factor(s24_ultra) == ports::FormFactor::Phone);
+    const AndroidDeviceInfo phone_62{34, false, true, 411, 1080, 2400, 428, 428, 420};
+    CHECK(android_form_factor(phone_62) == ports::FormFactor::Phone);
+    const AndroidDeviceInfo phone_55_16x9{30, false, true, 411, 1080, 1920, 401, 401, 420};
+    CHECK(android_form_factor(phone_55_16x9) == ports::FormFactor::Phone);
+    // 6.0" 16:9 handheld with valid physical DPI (2.94" short edge) stays Phone for readable text.
+    const AndroidDeviceInfo handheld_6in{33, false, true, 540, 1920, 1080, 367, 367, 320};
+    CHECK(android_form_factor(handheld_6in) == ports::FormFactor::Phone);
+    // Buggy phone HAL reporting 160 dpi alongside 420 densityDpi must never misclassify as Tablet.
+    const AndroidDeviceInfo buggy_phone_hal{31, false, true, 411, 1080, 2400, 160, 160, 420};
+    CHECK(android_form_factor(buggy_phone_hal) == ports::FormFactor::Phone);
+    // Android TV stays strictly FormFactor::Tv regardless of physical DPI or resolution.
+    const AndroidDeviceInfo tv_4k{34, true, false, 960, 3840, 2160, 80, 80, 320};
+    CHECK(android_form_factor(tv_4k) == ports::FormFactor::Tv);
+    const auto vp_tv = ui::compute_logical_viewport(ports::FormFactor::Tv, 3840, 2160);
+    CHECK_EQ(vp_tv.width, 1920);
+    CHECK_EQ(vp_tv.height, 1080);
+    CHECK(ui::compute_layout_mode(ports::FormFactor::Tv, vp_tv.width, vp_tv.height) == ui::LayoutMode::Tv);
 }
 
 static void test_input_map() {

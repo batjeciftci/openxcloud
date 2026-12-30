@@ -58,7 +58,16 @@ bool open_url(const std::string &url);
 bool copy_to_clipboard(const std::string &text);
 bool is_tv();
 bool has_touchscreen();
+struct DisplayMetrics {
+    int width_px = 0;
+    int height_px = 0;
+    int xdpi = 0;
+    int ydpi = 0;
+    int density_dpi = 0;
+};
+
 int get_smallest_screen_width_dp();
+DisplayMetrics get_display_metrics();
 int get_api_level();
 std::string get_device_model();
 bool is_debug_build();

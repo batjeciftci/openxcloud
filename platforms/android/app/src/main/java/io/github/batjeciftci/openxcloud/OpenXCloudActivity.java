@@ -16,6 +16,7 @@ import android.content.res.Resources;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.PixelFormat;
+import android.graphics.Rect;
 import android.hardware.display.DisplayManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -670,6 +671,60 @@ public class OpenXCloudActivity extends SDLActivity {
         } catch (Exception e) {
             Log.w(TAG, "getSmallestScreenWidthDp failed: " + e.getMessage());
             return 0;
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean readLegacyRealMetrics(OpenXCloudActivity act, DisplayMetrics out) {
+        WindowManager wm = (WindowManager) act.getSystemService(Context.WINDOW_SERVICE);
+        Display display = (wm != null) ? wm.getDefaultDisplay() : null;
+        if (display == null) return false;
+        display.getRealMetrics(out);
+        return out.widthPixels > 0 && out.heightPixels > 0;
+    }
+
+    public static int[] getDisplayMetrics() {
+        OpenXCloudActivity act = sInstance;
+        if (act == null) return new int[] {0, 0, 0, 0, 0};
+        try {
+            Resources res = act.getResources();
+            DisplayMetrics resDm = (res != null) ? res.getDisplayMetrics() : null;
+            int widthPx = 0;
+            int heightPx = 0;
+            float xdpi = (resDm != null) ? resDm.xdpi : 0f;
+            float ydpi = (resDm != null) ? resDm.ydpi : 0f;
+            int densityDpi = (resDm != null) ? resDm.densityDpi : 0;
+
+            if (Build.VERSION.SDK_INT >= 30) {
+                int[] bounds = Api30InsetsHelper.readMaxWindowSize(act);
+                if (bounds != null && bounds.length == 2) {
+                    widthPx = bounds[0];
+                    heightPx = bounds[1];
+                }
+            } else {
+                DisplayMetrics realDm = new DisplayMetrics();
+                if (readLegacyRealMetrics(act, realDm)) {
+                    widthPx = realDm.widthPixels;
+                    heightPx = realDm.heightPixels;
+                    if (realDm.xdpi > 0f) xdpi = realDm.xdpi;
+                    if (realDm.ydpi > 0f) ydpi = realDm.ydpi;
+                    if (realDm.densityDpi > 0) densityDpi = realDm.densityDpi;
+                }
+            }
+            if ((widthPx <= 0 || heightPx <= 0) && resDm != null) {
+                widthPx = resDm.widthPixels;
+                heightPx = resDm.heightPixels;
+            }
+            return new int[] {
+                Math.max(0, widthPx),
+                Math.max(0, heightPx),
+                Math.max(0, Math.round(xdpi)),
+                Math.max(0, Math.round(ydpi)),
+                Math.max(0, densityDpi)
+            };
+        } catch (Exception e) {
+            Log.w(TAG, "getDisplayMetrics failed: " + e.getMessage());
+            return new int[] {0, 0, 0, 0, 0};
         }
     }
 
@@ -1773,6 +1828,13 @@ public class OpenXCloudActivity extends SDLActivity {
                 Math.max(cutout.bottom, bars.bottom),
                 Math.max(cutout.left, bars.left)
             };
+        }
+
+        static int[] readMaxWindowSize(OpenXCloudActivity activity) {
+            WindowManager wm = (WindowManager) activity.getSystemService(Context.WINDOW_SERVICE);
+            if (wm == null) return null;
+            Rect bounds = wm.getMaximumWindowMetrics().getBounds();
+            return new int[] {bounds.width(), bounds.height()};
         }
     }
 

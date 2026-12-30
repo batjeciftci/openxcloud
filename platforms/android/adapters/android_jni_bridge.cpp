@@ -424,6 +424,41 @@ bool has_touchscreen() { return call_static_bool("hasTouchscreen", false); }
 
 int get_smallest_screen_width_dp() { return call_static_int("getSmallestScreenWidthDp", 0); }
 
+DisplayMetrics get_display_metrics() {
+    DisplayMetrics out;
+    ScopedJniEnv scoped;
+    JNIEnv *env = scoped.get();
+    jclass cls = get_activity_class(env);
+    if (!env || !cls) return out;
+    jmethodID mid = env->GetStaticMethodID(cls, "getDisplayMetrics", "()[I");
+    if (!mid) {
+        if (env->ExceptionCheck()) env->ExceptionClear();
+        return out;
+    }
+    jintArray arr = static_cast<jintArray>(env->CallStaticObjectMethod(cls, mid));
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        if (arr) env->DeleteLocalRef(arr);
+        return out;
+    }
+    if (!arr) return out;
+    if (env->GetArrayLength(arr) >= 5) {
+        jint vals[5] = {};
+        env->GetIntArrayRegion(arr, 0, 5, vals);
+        if (!env->ExceptionCheck()) {
+            out.width_px = vals[0];
+            out.height_px = vals[1];
+            out.xdpi = vals[2];
+            out.ydpi = vals[3];
+            out.density_dpi = vals[4];
+        } else {
+            env->ExceptionClear();
+        }
+    }
+    env->DeleteLocalRef(arr);
+    return out;
+}
+
 int get_api_level() { return call_static_int("getApiLevel", 21); }
 
 std::string get_device_model() { return call_static_string("getDeviceModel", ""); }
