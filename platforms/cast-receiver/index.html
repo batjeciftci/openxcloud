@@ -49,7 +49,21 @@
       font-size: 36px;
       font-weight: 700;
       letter-spacing: 0.04em;
-      margin: 0 0 12px 0;
+      margin: 0 0 18px 0;
+    }
+    .spinner {
+      width: 36px;
+      height: 36px;
+      margin: 0 0 18px 0;
+      border-radius: 50%;
+      border: 3px solid rgba(242, 245, 247, 0.18);
+      border-top-color: #6fdc94;
+      box-sizing: border-box;
+      animation: xc-spin 1s linear infinite;
+    }
+    @keyframes xc-spin {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
     }
     #status {
       font-size: 20px;
@@ -65,6 +79,7 @@
   <audio id="audioStream" autoplay></audio>
   <div id="overlay">
     <h1 class="brand">OpenXCloud</h1>
+    <div class="spinner" aria-hidden="true"></div>
     <p id="status">Waiting for OpenXCloud...</p>
   </div>
   <script src="receiver.js"></script>

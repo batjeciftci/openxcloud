@@ -323,14 +323,18 @@ void draw_guide_tabs(Ui &ui, int x, int y, int w, int active_tab, bool bar_focus
     }
 }
 
-void draw_achievements_list(Ui &ui, const SocialListView &social, int x, int y, int w, int h) {
+namespace {
+
+void draw_achievements_list_impl(Ui &ui, const SocialListView &social, int x, int y, int w, int h,
+                                 double t, MotionTier tier) {
     if (h <= 0 || w <= 0) return;
     if (social.achievements_loading && social.achievements.empty()) {
         // Exact xbox-tv-ui-port dark shimmer skeletons for Achievements loading
         for (int i = 0; i < 5; i++) {
             const int sy = y + i * (kGuideAchCardH + kGuideAchGap);
             if (sy + kGuideAchCardH > y + h) break;
-            ds::shimmer_tile(ui, x, sy, w, kGuideAchCardH, kRadiusTile, 0.5, false, kElevation2);
+            ds::shimmer_tile(ui, x, sy, w, kGuideAchCardH, kRadiusTile, t, tier, kElevation2,
+                             -static_cast<float>(i) * 0.06f);
         }
         return;
     }
@@ -395,13 +399,15 @@ void draw_achievements_list(Ui &ui, const SocialListView &social, int x, int y, 
     }
 }
 
-void draw_friends_list(Ui &ui, const SocialListView &social, int x, int y, int w, int h) {
+void draw_friends_list_impl(Ui &ui, const SocialListView &social, int x, int y, int w, int h,
+                            double t, MotionTier tier) {
     if (h <= 0 || w <= 0) return;
     if (social.friends_loading && social.friends.empty()) {
         for (int i = 0; i < 5; i++) {
             const int sy = y + i * (kGuideFriendRowH + kGuideFriendGap);
             if (sy + kGuideFriendRowH > y + h) break;
-            ds::shimmer_tile(ui, x, sy, w, kGuideFriendRowH, kRadiusTile, 0.5, false, kElevation2);
+            ds::shimmer_tile(ui, x, sy, w, kGuideFriendRowH, kRadiusTile, t, tier, kElevation2,
+                             -static_cast<float>(i) * 0.06f);
         }
         return;
     }
@@ -460,7 +466,17 @@ void draw_friends_list(Ui &ui, const SocialListView &social, int x, int y, int w
     }
 }
 
-void draw_guide_overlay(Ui &ui, const Shell &sh, float progress = 1.0f) {
+}  // namespace
+
+void draw_achievements_list(Ui &ui, const SocialListView &social, int x, int y, int w, int h) {
+    draw_achievements_list_impl(ui, social, x, y, w, h, 0.0, MotionTier::Minimal);
+}
+
+void draw_friends_list(Ui &ui, const SocialListView &social, int x, int y, int w, int h) {
+    draw_friends_list_impl(ui, social, x, y, w, h, 0.0, MotionTier::Minimal);
+}
+
+void draw_guide_overlay(Ui &ui, const Shell &sh, double t, float progress = 1.0f) {
     const float p = motion::clamp01(progress);
     const SafeInsets safe = ui.safe_insets();
     ds::sheet_scrim(ui, p, 158);
@@ -495,10 +511,13 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, float progress = 1.0f) {
 
     const int bottom_div_y = py + ph - (compact_h ? 76 : 104);
     const int list_top_y = py + (compact_h ? 132 : 184);
+    const MotionTier shimmer_tier = (t > 0.0) ? MotionTier::Fluid : MotionTier::Minimal;
     if (sh.guide_tab == guide_tab::kAchievements) {
-        draw_achievements_list(ui, sh.social, rx, list_top_y, inner_w, bottom_div_y - (list_top_y + 10));
+        draw_achievements_list_impl(ui, sh.social, rx, list_top_y, inner_w,
+                                    bottom_div_y - (list_top_y + 10), t, shimmer_tier);
     } else if (sh.guide_tab == guide_tab::kFriends) {
-        draw_friends_list(ui, sh.social, rx, list_top_y, inner_w, bottom_div_y - (list_top_y + 10));
+        draw_friends_list_impl(ui, sh.social, rx, list_top_y, inner_w,
+                               bottom_div_y - (list_top_y + 10), t, shimmer_tier);
     } else {
         int ry = list_top_y;
         const int row_gap = compact_h ? 6 : 12;
@@ -800,7 +819,6 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progr
 }
 
 void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progress) {
-    (void)t;
     if (sh.confirm != kConfirmNone) {
         if (sh.overlay == Overlay::Profile) {
             ui.set_hover_enabled(false);
@@ -808,7 +826,7 @@ void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progres
             ui.set_hover_enabled(true);
         } else if (sh.overlay == Overlay::Guide) {
             ui.set_hover_enabled(false);
-            draw_guide_overlay(ui, sh, 1.0f);
+            draw_guide_overlay(ui, sh, t, 1.0f);
             ui.set_hover_enabled(true);
         }
         if (sh.confirm == kConfirmQuit) {
@@ -826,7 +844,7 @@ void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progres
         return;
     }
     if (sh.overlay == Overlay::Guide) {
-        draw_guide_overlay(ui, sh, overlay_progress);
+        draw_guide_overlay(ui, sh, t, overlay_progress);
     } else if (sh.overlay == Overlay::Profile) {
         draw_profile_overlay(ui, sh, true, overlay_progress);
     }

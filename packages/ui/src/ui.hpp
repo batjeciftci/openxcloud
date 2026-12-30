@@ -14,6 +14,7 @@
 
 #include "bounded_lru.hpp"
 #include "layer_cache_state.hpp"
+#include "motion.hpp"
 #include "viewport_policy.hpp"
 
 namespace xs::ui {
@@ -140,7 +141,8 @@ public:
     void shimmer_rect(int x, int y, int w, int h, int radius, float phase, Color mask_bg = {6, 7, 9, 255});
     // Rounded progress bar, determinate comet-glow bar, and one-way indeterminate sweep bar.
     void progress_bar(int x, int y, int w, int h, float progress01, Color track, Color fill);
-    void comet_progress_bar(int x, int y, int w, int h, float progress01);
+    void comet_progress_bar(int x, int y, int w, int h, float progress01, double t = 0.0,
+                            MotionTier tier = MotionTier::Fluid);
     void indeterminate_comet_bar(int x, int y, int w, int h, float start01, float end01);
     // Small corner masks matching rounded radii: covers the square corners outside r with bg.
     void mask_corners(int x, int y, int w, int h, int r, Color bg);

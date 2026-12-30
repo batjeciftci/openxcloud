@@ -452,6 +452,31 @@ bool App::shell_animating_locked(Screen s, double t) const {
         return true;
     if (s == Screen::BootIntro) return boot_intro_.active;
     if (motion_.active(t)) return true;
+
+    ui::LoadingAnimationWakeInputs loading_wake;
+    loading_wake.tier = motion_.tier;
+    loading_wake.home_loading = (s == Screen::Home) && startup_refreshing_ &&
+                                home_.titles.empty() && home_.consoles.empty();
+    loading_wake.library_loading = (s == Screen::Library) && startup_refreshing_ &&
+                                   all_titles_.empty();
+    loading_wake.consoles_loading = (s == Screen::Consoles) && startup_refreshing_ &&
+                                    consoles_.empty();
+    loading_wake.detail_loading = (s == Screen::GameDetail) && !detail_.tile.meta_loaded &&
+                                  detail_.tile.name.empty() && detail_.tile.description.empty() &&
+                                  !detail_.tile.product_id.empty() &&
+                                  art_.is_meta_pending(detail_.tile.product_id);
+    loading_wake.guide_open = (shell_.overlay == screens::Overlay::Guide);
+    loading_wake.guide_achievements_loading =
+        (shell_.guide_tab == screens::guide_tab::kAchievements) &&
+        shell_.social.achievements_loading && shell_.social.achievements.empty();
+    loading_wake.guide_friends_loading =
+        (shell_.guide_tab == screens::guide_tab::kFriends) &&
+        shell_.social.friends_loading && shell_.social.friends.empty();
+    loading_wake.cast_modal_open = cast_modal_.open;
+    loading_wake.cast_waiting_approval =
+        (cast_modal_.view == screens::CastModalView::WaitingApproval);
+    if (ui::should_animate_loading_shell(loading_wake)) return true;
+
     switch (s) {
         case Screen::SignIn:
             // Spinner while requesting/confirming the code; a code + error is fully static.
