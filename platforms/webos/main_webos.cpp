@@ -249,8 +249,8 @@ int main(int argc, char *argv[]) {
 
     SS4S_Config config = {};
     auto [video_module, audio_module] = pick_output_modules();
-    config.videoDriver = video_module.c_str();
-    config.audioDriver = audio_module.c_str();
+    config.videoDriver = video_module.empty() ? nullptr : video_module.c_str();
+    config.audioDriver = audio_module.empty() ? nullptr : audio_module.c_str();
     config.loggingFunction = xcloud_ss4s_log;
     if (SS4S_Init(argc, argv, &config) != 0) {
         LOGE("main", "SS4S_Init failed");

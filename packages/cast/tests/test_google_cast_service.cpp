@@ -22,6 +22,7 @@
 #include <cassert>
 #include <chrono>
 #include <condition_variable>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -1797,6 +1798,9 @@ void test_send_input_prompt_wakeup_route_b(const EphemeralTlsCert &cert) {
 }  // namespace
 
 int main() {
+#ifndef _WIN32
+    std::signal(SIGPIPE, SIG_IGN);
+#endif
     EphemeralTlsCert cert;
     test_validation_and_multicast_lock_raii();
     test_loopback_cloud_route_b_rumble_and_teardown(cert);

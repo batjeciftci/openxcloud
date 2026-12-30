@@ -24,3 +24,8 @@ xc_add_host_test(test_webos_ca_bundle
     SOURCES test_webos_ca_bundle.cpp
     INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/..
     LIBS xc_core)
+
+xc_add_host_test(test_webos_output_modules
+    SOURCES test_webos_output_modules.cpp
+    INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/..
+    LIBS xc_core)

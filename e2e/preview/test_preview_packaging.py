@@ -167,6 +167,12 @@ def stage_preview_and_check(root, env, td):
     for name in preview_assets:
         assert files[app_prefix + name] == preview_assets[name], name
     assert files[app_prefix + "ca-certificates.crt"] == expected_ca
+    for module in ("ndl-webos4", "ndl-webos5", "lgnc", "pulse"):
+        assert files[app_prefix + f"lib/ss4s-{module}.so"] == module.encode("utf-8"), module
+    staged_ini = files[app_prefix + "lib/ss4s_modules.ini"].decode("utf-8")
+    for module in ("ndl-webos4", "ndl-webos5", "lgnc", "pulse"):
+        assert f"[{module}]" in staged_ini, module
+    assert "[ndl-esplayer]" not in staged_ini
     assert f"Package: {PREVIEW_ID}" in control
     assert f"Version: {NEXT_VERSION}" in control
     assert f"Description: {PREVIEW_TITLE}" in control
@@ -230,6 +236,12 @@ def stage_release_and_check(root, env, td):
     for name in ("icon.png", "icon_large.png", "logo.png"):
         assert files[app_prefix + name] == (root / "platforms" / "webos" / "app" / name).read_bytes(), name
     assert files[app_prefix + "ca-certificates.crt"] == expected_ca
+    for module in ("ndl-webos4", "ndl-webos5", "lgnc", "pulse"):
+        assert files[app_prefix + f"lib/ss4s-{module}.so"] == module.encode("utf-8"), module
+    staged_ini = files[app_prefix + "lib/ss4s_modules.ini"].decode("utf-8")
+    for module in ("ndl-webos4", "ndl-webos5", "lgnc", "pulse"):
+        assert f"[{module}]" in staged_ini, module
+    assert "[ndl-esplayer]" not in staged_ini
     assert f"Package: {RELEASE_ID}" in control
     assert not any(n.startswith(f"usr/palm/applications/{PREVIEW_ID}/") for n in list(files) + list(dirs))
     for text in (control, files[f"usr/palm/applications/{RELEASE_ID}/appinfo.json"].decode()):
@@ -477,11 +489,13 @@ def main():
         modules = build / "ss4s" / "modules" / "lib"
         modules.mkdir(parents=True)
         (build / "xcloud-native").write_bytes(b"fake-binary")
-        for module in ("ndl-webos4", "ndl-webos5"):
+        for module in ("ndl-webos4", "ndl-webos5", "lgnc", "pulse"):
             (modules / f"ss4s-{module}.so").write_bytes(module.encode("utf-8"))
         (modules / "ss4s_modules.ini").write_text(
             "[ndl-webos4]\npath=ss4s-ndl-webos4.so\n"
             "[ndl-webos5]\npath=ss4s-ndl-webos5.so\n"
+            "[lgnc]\npath=ss4s-lgnc.so\n"
+            "[pulse]\npath=ss4s-pulse.so\n"
             "[ndl-esplayer]\npath=ignored.so\n",
             encoding="utf-8",
         )
