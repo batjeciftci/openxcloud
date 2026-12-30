@@ -131,7 +131,27 @@ export PKG_CONFIG_LIBDIR="$sysroot/usr/lib/pkgconfig:$sysroot/usr/share/pkgconfi
 export PKG_CONFIG_PATH=""
 
 echo "== Configuring ($build)"
-config_key="$version|$preview|$preview_label|$tc|Release|-O2"
+if [[ ${XC_USE_CCACHE:-} == 1 ]] && command -v ccache >/dev/null 2>&1; then
+    ccache_cmake_args=(
+        -DCMAKE_C_COMPILER_LAUNCHER=ccache
+        -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+    )
+    ccache_flag=on
+elif [[ ${XC_USE_CCACHE:-} == 0 ]]; then
+    ccache_cmake_args=(
+        -UCMAKE_C_COMPILER_LAUNCHER
+        -UCMAKE_CXX_COMPILER_LAUNCHER
+        -DXC_USE_CCACHE=OFF
+    )
+    ccache_flag=off
+else
+    ccache_cmake_args=(
+        -UCMAKE_C_COMPILER_LAUNCHER
+        -UCMAKE_CXX_COMPILER_LAUNCHER
+    )
+    ccache_flag=auto
+fi
+config_key="$version|$preview|$preview_label|$tc|Release|-O2|$ccache_flag"
 if [[ -f "$build/build.ninja" && -f "$build/CMakeCache.txt" &&
       "$(cat "$build/.xc-build-config" 2>/dev/null || true)" == "$config_key" ]]; then
     echo "== Reusing configured build ($build)"
@@ -145,7 +165,8 @@ else
         -DWEBOS_TOOLCHAIN="$tc" \
         -DXC_APP_VERSION="$version" \
         -DXC_PREVIEW_BUILD="$preview" \
-        -DXC_PREVIEW_LABEL="$preview_label"
+        -DXC_PREVIEW_LABEL="$preview_label" \
+        "${ccache_cmake_args[@]}"
     printf '%s\n' "$config_key" > "$build/.xc-build-config"
 fi
 

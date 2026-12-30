@@ -1,0 +1,57 @@
+name: Setup host dependencies
+description: Install host build tools, configure ccache, and restore or build cached host RTP dependencies.
+
+runs:
+  using: composite
+  steps:
+    - name: Install host toolchain and ccache
+      shell: bash
+      run: sudo apt-get update -qq && sudo apt-get install -y -qq clang cmake ninja-build pkg-config libcurl4-openssl-dev libopus-dev libssl-dev zlib1g-dev ccache
+    - name: Cache host ccache
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/ccache
+        key: ccache-host-${{ github.sha }}
+        restore-keys: |
+          ccache-host-
+    - name: Configure ccache
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$HOME/.cache/ccache"
+        {
+          echo "CCACHE_DIR=$HOME/.cache/ccache"
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+          echo "CCACHE_COMPRESS=1"
+          echo "CCACHE_COMPRESSLEVEL=6"
+          echo "CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime"
+          echo "XC_USE_CCACHE=1"
+        } >> "$GITHUB_ENV"
+        CCACHE_DIR="$HOME/.cache/ccache" ccache -M 200M
+        CCACHE_DIR="$HOME/.cache/ccache" ccache -z
+    - name: Cache host RTP dependencies
+      id: cache-host-deps
+      uses: actions/cache@v4
+      with:
+        path: third_party
+        key: host-deps-v2-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
+    - name: Fetch and build host RTP dependencies
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [[ "${{ steps.cache-host-deps.outputs.cache-hit }}" != "true" ||
+              ! -f third_party/install-host/lib/libdatachannel.a ||
+              ! -f third_party/install-host/lib/libusrsctp.a ||
+              ! -f third_party/install-host/lib/libsrtp2.a ||
+              ! -f third_party/install-host/lib/libjuice.a ||
+              ! -f third_party/libdatachannel/deps/json/include/nlohmann/json.hpp ||
+              ! -f third_party/ss4s/include/ss4s.h ||
+              ! -f third_party/stb/stb_truetype.h ||
+              ! -f third_party/qrcodegen/c/qrcodegen.c ]]; then
+          rm -rf third_party
+          ci/scripts/fetch-deps.sh
+          ci/scripts/build-deps.sh host
+          rm -rf third_party/libdatachannel/build-host
+        else
+          echo "Using cached host RTP dependencies"
+        fi

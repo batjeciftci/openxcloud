@@ -45,6 +45,15 @@ DOCS_PREFIXES = (
     ".github/ISSUE_TEMPLATE/",
 )
 
+RELEASE_METADATA_EXACT = frozenset((
+    "VERSION",
+    "CHANGELOG.md",
+))
+
+RELEASE_METADATA_PREFIXES = (
+    "homebrew/",
+)
+
 WEBOS_EXACT = frozenset((
     "release/scripts/build-webos.sh",
     "release/scripts/make-ipk.sh",
@@ -149,6 +158,19 @@ def classify_path(path):
     return None
 
 
+def _is_release_metadata_only(paths):
+    """Return True when every changed path is release/Homebrew metadata or docs."""
+    if not paths:
+        return False
+    for path in paths:
+        if path in RELEASE_METADATA_EXACT or path.startswith(RELEASE_METADATA_PREFIXES):
+            continue
+        if path in DOCS_EXACT or path.startswith(DOCS_PREFIXES) or path.endswith(".md"):
+            continue
+        return False
+    return True
+
+
 def route_changes(paths, event="pull_request", ref="", draft=False, publish_preview=False, fail_closed=False):
     """Compute CI job routing outputs from changed paths and GitHub event metadata."""
     all_targets = {"host", "webos", "tizen", "android"}
@@ -174,8 +196,13 @@ def route_changes(paths, event="pull_request", ref="", draft=False, publish_prev
     app = host or webos or tizen or android
 
     is_main = ref == "refs/heads/main"
+    skip_preview_for_metadata = (
+        event == "push"
+        and not fail_closed
+        and _is_release_metadata_only(normalized)
+    )
     preview = webos and (
-        (event == "push" and is_main)
+        (event == "push" and is_main and not skip_preview_for_metadata)
         or (event == "workflow_dispatch" and is_main and publish_preview)
     )
 
