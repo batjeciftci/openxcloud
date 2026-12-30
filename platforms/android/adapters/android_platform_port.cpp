@@ -14,6 +14,12 @@ AndroidPlatformPort::AndroidPlatformPort() {
     device_info_.is_tv = jni::is_tv();
     device_info_.has_touchscreen = jni::has_touchscreen();
     device_info_.smallest_width_dp = jni::get_smallest_screen_width_dp();
+    const jni::DisplayMetrics dm = jni::get_display_metrics();
+    device_info_.screen_width_px = dm.width_px;
+    device_info_.screen_height_px = dm.height_px;
+    device_info_.xdpi = dm.xdpi;
+    device_info_.ydpi = dm.ydpi;
+    device_info_.density_dpi = dm.density_dpi;
     capabilities_ = android_capabilities(device_info_);
     release_ = format_android_release(device_info_);
 }
