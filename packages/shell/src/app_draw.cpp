@@ -381,6 +381,7 @@ void App::draw(App::Screen screen, double t) {
             ctx.is_remote_play = busy_meta_.is_remote_play;
             ctx.console_type = busy_meta_.console_type;
             ctx.fluid = motion_.is_fluid(t);
+            ctx.motion_tier = motion_.tier;
             ctx.hint_pad = shell_.hint_pad;
             ctx.remaining_playtime_seconds = stream_remaining_playtime_s_;
             ctx.guide_focused = true;
@@ -389,12 +390,10 @@ void App::draw(App::Screen screen, double t) {
             ctx.progress = launch_progress_.sample(progress, t, ctx.fluid);
             ctx.step_index = progress.step_index;
             ctx.step_count = progress.step_count;
-            const bool has_ctx = ctx.hero_art || !ctx.display_name.empty() || !ctx.queue_detail.empty() ||
-                                 ctx.is_remote_play;
             lock.unlock();
             screens::busy(ui_, title, detail, t,
                           show_log ? ports::log_tail(10) : std::vector<std::string>{},
-                          has_ctx ? &ctx : nullptr);
+                          &ctx);
             break;
         }
         case Screen::Home: {

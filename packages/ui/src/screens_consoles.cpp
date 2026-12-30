@@ -447,7 +447,7 @@ void consoles(Ui &ui, const ConsolesState &c, const Shell &sh, bool pip, MotionS
     }
     ui.set_hover_enabled(true);
     const float op = (motion && sh.confirm == kConfirmNone) ? motion->overlay_progress(t) : 1.0f;
-    draw_shell_overlay(ui, sh, t, op);
+    draw_shell_overlay(ui, sh, t, op, motion ? motion->tier : MotionTier::Fluid);
 }
 
 }  // namespace xs::screens

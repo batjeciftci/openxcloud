@@ -207,10 +207,14 @@ struct LoadingAnimationWakeInputs {
     bool guide_friends_loading = false;
     bool cast_modal_open = false;
     bool cast_waiting_approval = false;
+    bool cast_waiting_busy = false;
+    bool cast_waiting_has_error = false;
 };
 
 inline bool should_animate_loading_shell(const LoadingAnimationWakeInputs &in) noexcept {
-    if (in.cast_modal_open && in.cast_waiting_approval) return true;
+    if (in.cast_modal_open && in.cast_waiting_approval && in.cast_waiting_busy &&
+        !in.cast_waiting_has_error)
+        return true;
     if (in.tier == MotionTier::Minimal) return false;
     if (in.guide_open && (in.guide_achievements_loading || in.guide_friends_loading)) return true;
     return in.home_loading || in.library_loading || in.consoles_loading || in.detail_loading;

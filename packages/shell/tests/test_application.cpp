@@ -4540,10 +4540,20 @@ static void test_animated_loading_policies() {
         LoadingAnimationWakeInputs cast_wait = idle;
         cast_wait.cast_modal_open = true;
         cast_wait.cast_waiting_approval = true;
+        cast_wait.cast_waiting_busy = true;
         CHECK(ui::should_animate_loading_shell(cast_wait));
+
+        // Denied/timed-out WaitingApproval modal (busy == false or error set) must NOT wake the shell.
+        LoadingAnimationWakeInputs cast_wait_done = cast_wait;
+        cast_wait_done.cast_waiting_busy = false;
+        CHECK(!ui::should_animate_loading_shell(cast_wait_done));
+
+        LoadingAnimationWakeInputs cast_wait_err = cast_wait;
+        cast_wait_err.cast_waiting_has_error = true;
+        CHECK(!ui::should_animate_loading_shell(cast_wait_err));
     }
 
-    // Minimal tier disables skeleton wakeups, while WaitingApproval modal spinner still animates.
+    // Minimal tier disables skeleton wakeups, while active WaitingApproval spinner still animates.
     LoadingAnimationWakeInputs min_skel;
     min_skel.tier = MotionTier::Minimal;
     min_skel.home_loading = true;
@@ -4559,7 +4569,11 @@ static void test_animated_loading_policies() {
     min_cast.tier = MotionTier::Minimal;
     min_cast.cast_modal_open = true;
     min_cast.cast_waiting_approval = true;
+    min_cast.cast_waiting_busy = true;
     CHECK(ui::should_animate_loading_shell(min_cast));
+
+    min_cast.cast_waiting_busy = false;
+    CHECK(!ui::should_animate_loading_shell(min_cast));
 }
 
 int main() {

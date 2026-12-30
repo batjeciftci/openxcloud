@@ -785,6 +785,7 @@ struct BusyContext {
     int remaining_playtime_seconds = 0;  // optional right-aligned remaining playtime (0 = hidden)
     bool guide_focused = false;        // top-left frosted Guide button focus state
     bool fluid = true;                 // smooth motion enabled; false renders static loading bar
+    ui::MotionTier motion_tier = ui::MotionTier::Fluid;  // active motion tier (Minimal stays static)
     bool hint_pad = false;             // true when controller prompts (B) should be shown
 };
 

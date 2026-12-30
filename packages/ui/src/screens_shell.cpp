@@ -476,7 +476,8 @@ void draw_friends_list(Ui &ui, const SocialListView &social, int x, int y, int w
     draw_friends_list_impl(ui, social, x, y, w, h, 0.0, MotionTier::Minimal);
 }
 
-void draw_guide_overlay(Ui &ui, const Shell &sh, double t, float progress = 1.0f) {
+void draw_guide_overlay(Ui &ui, const Shell &sh, double t, float progress = 1.0f,
+                        MotionTier tier = MotionTier::Fluid) {
     const float p = motion::clamp01(progress);
     const SafeInsets safe = ui.safe_insets();
     ds::sheet_scrim(ui, p, 158);
@@ -511,7 +512,7 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, double t, float progress = 1.0f
 
     const int bottom_div_y = py + ph - (compact_h ? 76 : 104);
     const int list_top_y = py + (compact_h ? 132 : 184);
-    const MotionTier shimmer_tier = (t > 0.0) ? MotionTier::Fluid : MotionTier::Minimal;
+    const MotionTier shimmer_tier = (t > 0.0) ? tier : MotionTier::Minimal;
     if (sh.guide_tab == guide_tab::kAchievements) {
         draw_achievements_list_impl(ui, sh.social, rx, list_top_y, inner_w,
                                     bottom_div_y - (list_top_y + 10), t, shimmer_tier);
@@ -818,7 +819,7 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progr
     }
 }
 
-void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progress) {
+void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progress, MotionTier tier) {
     if (sh.confirm != kConfirmNone) {
         if (sh.overlay == Overlay::Profile) {
             ui.set_hover_enabled(false);
@@ -826,7 +827,7 @@ void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progres
             ui.set_hover_enabled(true);
         } else if (sh.overlay == Overlay::Guide) {
             ui.set_hover_enabled(false);
-            draw_guide_overlay(ui, sh, t, 1.0f);
+            draw_guide_overlay(ui, sh, t, 1.0f, tier);
             ui.set_hover_enabled(true);
         }
         if (sh.confirm == kConfirmQuit) {
@@ -844,7 +845,7 @@ void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progres
         return;
     }
     if (sh.overlay == Overlay::Guide) {
-        draw_guide_overlay(ui, sh, t, overlay_progress);
+        draw_guide_overlay(ui, sh, t, overlay_progress, tier);
     } else if (sh.overlay == Overlay::Profile) {
         draw_profile_overlay(ui, sh, true, overlay_progress);
     }

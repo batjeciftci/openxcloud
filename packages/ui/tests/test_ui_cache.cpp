@@ -853,11 +853,28 @@ static void test_detail_and_launch_guards() {
 
         // Preview frames (t <= 0) and Minimal tier remain static and deterministic.
         const auto bar_preview = evaluate_launch_bar_motion(0.0, MotionTier::Fluid);
-        const auto bar_minimal = evaluate_launch_bar_motion(0.9, MotionTier::Minimal);
+        const auto bar_minimal_a = evaluate_launch_bar_motion(0.2, MotionTier::Minimal);
+        const auto bar_minimal_b = evaluate_launch_bar_motion(0.9, MotionTier::Minimal);
         CHECK(bar_preview.shimmer_phase < -0.5f && bar_preview.outer_glow_alpha == 195 &&
               bar_preview.inner_glow_alpha == 240);
-        CHECK(bar_minimal.shimmer_phase < -0.5f && bar_minimal.outer_glow_alpha == 195 &&
-              bar_minimal.inner_glow_alpha == 240);
+        CHECK(bar_minimal_a.shimmer_phase < -0.5f && bar_minimal_a.outer_glow_alpha == 195 &&
+              bar_minimal_a.inner_glow_alpha == 240);
+        CHECK(bar_minimal_b.shimmer_phase < -0.5f && bar_minimal_b.outer_glow_alpha == 195 &&
+              bar_minimal_b.inner_glow_alpha == 240);
+
+        // Minimal stays static on both launch and non-launch Busy paths, while Reduced & Fluid animate.
+        const auto min_bar = evaluate_launch_bar_motion(0.7, MotionTier::Minimal);
+        const auto min_sw = evaluate_indeterminate_sweep(0.7, MotionTier::Minimal);
+        CHECK(min_bar.shimmer_phase < -0.5f && min_bar.outer_glow_alpha == 195);
+        CHECK(std::fabs(min_sw.start - 0.28f) < 1e-5f && std::fabs(min_sw.end - 0.62f) < 1e-5f);
+
+        // Guide / skeleton shimmer_phase honors Minimal (static 0.5) vs Reduced vs Fluid.
+        CHECK(std::fabs(motion::shimmer_phase(0.2, MotionTier::Minimal) - 0.5f) < 1e-5f);
+        CHECK(std::fabs(motion::shimmer_phase(0.9, MotionTier::Minimal) - 0.5f) < 1e-5f);
+        CHECK(std::fabs(motion::shimmer_phase(0.2, MotionTier::Reduced) -
+                        motion::shimmer_phase(0.9, MotionTier::Reduced)) > 0.05f);
+        CHECK(std::fabs(motion::shimmer_phase(0.2, MotionTier::Fluid) -
+                        motion::shimmer_phase(0.9, MotionTier::Fluid)) > 0.05f);
     }
 
     // Regression: pad-lost overlay never leaves drew_transparent_ false (no 0ms polling spin),

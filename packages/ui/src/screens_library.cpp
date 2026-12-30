@@ -999,7 +999,7 @@ void library(Ui &ui, const LibraryState &l, const Shell &sh, bool pip, MotionSta
     }
     ui.set_hover_enabled(true);
     const float op = (motion && sh.confirm == kConfirmNone) ? motion->overlay_progress(t) : 1.0f;
-    draw_shell_overlay(ui, sh, t, op);
+    draw_shell_overlay(ui, sh, t, op, motion ? motion->tier : MotionTier::Fluid);
 }
 
 // Exact xbox-tv-ui-port 4-row TV OSK layout (40 keys: 1..0, Q..P, A..L + BKSP, Z..M + SPACE + CLEAR + DONE).

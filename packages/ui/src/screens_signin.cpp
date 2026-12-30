@@ -358,8 +358,7 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
           const std::vector<std::string> &log_lines, const BusyContext *ctx) {
     (void)log_lines;
     const int W = ui.width(), H = ui.height(), CX = W / 2;
-    const bool fluid = ctx ? ctx->fluid : true;
-    const MotionTier motion_tier = fluid ? MotionTier::Fluid : MotionTier::Reduced;
+    const MotionTier motion_tier = ctx ? ctx->motion_tier : MotionTier::Fluid;
     const bool remote = ctx && ctx->is_remote_play;
     const bool cloud_launch = !remote && ctx && (!ctx->display_name.empty() || ctx->hero_art);
     const bool launch = cloud_launch || remote;

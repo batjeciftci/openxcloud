@@ -303,7 +303,7 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         if (modal) {
             ui.set_hover_enabled(true);
             const float op = (motion && shell->confirm == kConfirmNone) ? motion->overlay_progress(t) : 1.0f;
-            draw_shell_overlay(ui, *shell, t, op);
+            draw_shell_overlay(ui, *shell, t, op, tier);
         }
         return;
     }
@@ -692,7 +692,7 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         if (modal) {
             ui.set_hover_enabled(true);
             const float op = (motion && shell->confirm == kConfirmNone) ? motion->overlay_progress(t) : 1.0f;
-            draw_shell_overlay(ui, *shell, t, op);
+            draw_shell_overlay(ui, *shell, t, op, tier);
         }
         return;
     }
@@ -961,7 +961,7 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
     if (modal) {
         ui.set_hover_enabled(true);
         const float op = (motion && shell->confirm == kConfirmNone) ? motion->overlay_progress(t) : 1.0f;
-        draw_shell_overlay(ui, *shell, t, op);
+        draw_shell_overlay(ui, *shell, t, op, tier);
     }
 }
 

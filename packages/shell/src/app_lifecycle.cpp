@@ -447,7 +447,12 @@ bool App::shell_animating_locked(Screen s, double t) const {
     if (s == Screen::Streaming || s == Screen::CompanionController ||
         s == Screen::GoogleCastController)
         return false;
-    if (cast_modal_.open && (cast_modal_.scanning || cast_modal_.busy)) return true;
+    const bool cast_waiting_view =
+        (cast_modal_.view == screens::CastModalView::WaitingApproval);
+    if (cast_modal_.open &&
+        (cast_modal_.scanning ||
+         (cast_waiting_view ? (cast_modal_.busy && cast_modal_.error.empty()) : cast_modal_.busy)))
+        return true;
     if (google_cast_modal_.open && (google_cast_modal_.scanning || google_cast_modal_.connecting))
         return true;
     if (s == Screen::BootIntro) return boot_intro_.active;
@@ -473,8 +478,9 @@ bool App::shell_animating_locked(Screen s, double t) const {
         (shell_.guide_tab == screens::guide_tab::kFriends) &&
         shell_.social.friends_loading && shell_.social.friends.empty();
     loading_wake.cast_modal_open = cast_modal_.open;
-    loading_wake.cast_waiting_approval =
-        (cast_modal_.view == screens::CastModalView::WaitingApproval);
+    loading_wake.cast_waiting_approval = cast_waiting_view;
+    loading_wake.cast_waiting_busy = cast_modal_.busy;
+    loading_wake.cast_waiting_has_error = !cast_modal_.error.empty();
     if (ui::should_animate_loading_shell(loading_wake)) return true;
 
     switch (s) {
@@ -482,7 +488,7 @@ bool App::shell_animating_locked(Screen s, double t) const {
             // Spinner while requesting/confirming the code; a code + error is fully static.
             return signin_.error.empty() || signin_.code.empty();
         case Screen::Busy:
-            return true;
+            return motion_.tier != ui::MotionTier::Minimal;
         case Screen::Pair: {
             if (pair_state_.scanning || pair_state_.busy) return true;
             if (!last_pad_test_label_.empty() && last_pad_test_ms_ > 0 &&
