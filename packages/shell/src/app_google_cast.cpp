@@ -13,7 +13,7 @@ std::string App::resolved_google_cast_app_id_locked() const {
 }
 
 void App::init_google_cast() {
-    if (!google_cast_enabled()) return;
+    if (!google_cast_supported()) return;
     google_cast_->set_status_callback([this](const cast::CastSessionStatus &st) {
         {
             std::lock_guard<std::mutex> rlock(google_cast_rpc_mutex_);
@@ -77,7 +77,7 @@ void App::shutdown_google_cast(bool &detached) {
 }
 
 void App::set_google_cast_background(bool background) {
-    if (!google_cast_enabled()) return;
+    if (!google_cast_supported()) return;
     if (background) {
         // Immediately neutralize gamepad input so characters never keep running while paused.
         if (google_cast_controller_active_.load(std::memory_order_acquire)) {
@@ -116,6 +116,19 @@ void App::set_google_cast_background(bool background) {
             }
         }
     }
+}
+
+void App::on_experimental_google_cast_disabled_locked() {
+    if (google_cast_modal_.open) {
+        close_google_cast_modal_locked();
+    }
+    consoles_view_.cast_subfocus = false;
+    if (google_cast_controller_active_.load(std::memory_order_acquire) ||
+        (google_cast_ && google_cast_->active())) {
+        google_cast_stop_pending_.store(true, std::memory_order_release);
+        request_shell_event(shell_event::kGoogleCast);
+    }
+    mark_ui_dirty();
 }
 
 void App::sync_google_cast_modal_anim_atomic_locked() {
@@ -429,7 +442,7 @@ void App::enqueue_google_cast_stop_async() {
 }
 
 void App::stop_google_cast_session(bool return_to_home) {
-    if (!google_cast_enabled()) return;
+    if (!google_cast_supported()) return;
 
     // Invalidate any in-flight picker RPC.
     {
@@ -471,7 +484,7 @@ void App::stop_google_cast_session(bool return_to_home) {
 }
 
 void App::service_google_cast_events() {
-    if (!google_cast_enabled()) return;
+    if (!google_cast_supported()) return;
 
     if (google_cast_stop_pending_.exchange(false, std::memory_order_acq_rel)) {
         stop_google_cast_session(false);

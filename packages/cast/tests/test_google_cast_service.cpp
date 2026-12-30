@@ -125,12 +125,18 @@ public:
     std::string stage4_xbox_error;
     bool answer_route_b = true;
     bool send_early_route_b_ice = false;
+    int screen_w = 1920;
+    int screen_h = 1080;
     std::string expected_app_id = "A1B2C3D4";
 
     std::mutex mutex;
     std::condition_variable cv;
     bool saw_launch = false;
     bool saw_session_init = false;
+    int last_init_width = 0;
+    int last_init_height = 0;
+    int last_init_max_kbps = -1;
+    std::string last_init_resolution_alias;
     bool saw_sdp_answer = false;
     bool saw_session_stop = false;
     bool saw_receiver_stop = false;
@@ -428,7 +434,10 @@ private:
                 std::lock_guard<std::mutex> lock(mutex);
                 app_sender_id_ = msg.source_id;
             }
-            queue_app_json({{"type", "receiver_ready"}, {"proto", 1}, {"screenW", 1920}, {"screenH", 1080}});
+            queue_app_json({{"type", "receiver_ready"},
+                            {"proto", 1},
+                            {"screenW", screen_w},
+                            {"screenH", screen_h}});
             return;
         }
 
@@ -478,6 +487,10 @@ private:
                     std::lock_guard<std::mutex> lock(mutex);
                     saw_session_init = true;
                     last_session_nonce = nonce;
+                    last_init_width = obj.value("width", 0);
+                    last_init_height = obj.value("height", 0);
+                    last_init_max_kbps = obj.value("maxKbps", -1);
+                    last_init_resolution_alias = obj.value("resolutionAlias", "");
                     app_sender_id_ = msg.source_id;
                     cv.notify_all();
                 }
@@ -1483,6 +1496,219 @@ void test_stage4_sdp_offer_failure_no_deadlock_and_redacted_log(const EphemeralT
     }
 }
 
+void test_receiver_display_cap_and_stats(const EphemeralTlsCert &cert) {
+    // 1. Pure unit assertions for apply_receiver_display_cap().
+    {
+        CastSessionRequest req;
+        req.width = 2560;
+        req.height = 1440;
+        req.max_kbps = 0;  // Auto
+        req.resolution_alias = "1440";
+        bool modern_web = true;
+        assert(apply_receiver_display_cap(1024, 600, req, modern_web));
+        assert(req.width == 1280 && req.height == 720);
+        assert(req.resolution_alias == "720");
+        assert(!modern_web);
+        assert(req.max_kbps == 8000);
+    }
+    {
+        CastSessionRequest req;
+        req.width = 1920;
+        req.height = 1080;
+        req.max_kbps = 5000;  // Manual lower cap preserved.
+        req.resolution_alias = "1080";
+        bool modern_web = false;
+        assert(apply_receiver_display_cap(1280, 800, req, modern_web));
+        assert(req.width == 1280 && req.height == 720);
+        assert(req.max_kbps == 5000);
+    }
+    {
+        // 1080p and 4K Cast TVs must NOT be capped.
+        CastSessionRequest req;
+        req.width = 2560;
+        req.height = 1440;
+        req.max_kbps = 20000;
+        req.resolution_alias = "1440";
+        bool modern_web = true;
+        assert(!apply_receiver_display_cap(1920, 1080, req, modern_web));
+        assert(!apply_receiver_display_cap(3840, 2160, req, modern_web));
+        assert(!apply_receiver_display_cap(0, 0, req, modern_web));
+        assert(req.width == 2560 && req.height == 1440);
+        assert(req.max_kbps == 20000);
+        assert(modern_web);
+    }
+
+    // 2. Full loopback E2E: Nest Hub 1024x600 receiver triggers 720p/8000kbps cap and logs PII-free stats.
+    struct CaptureInfoLog final : ports::LogPort {
+        std::mutex m;
+        std::condition_variable cv;
+        std::vector<std::string> infos;
+        void log(ports::LogLevel level, const char *tag, const std::string &message) override {
+            if (level == ports::LogLevel::Info && tag && std::string(tag) == "cast") {
+                std::lock_guard<std::mutex> lock(m);
+                infos.push_back(message);
+                cv.notify_all();
+            }
+        }
+    };
+
+    CaptureInfoLog log_sink;
+    ports::LogPort *prev_sink = ports::log_port();
+    ports::set_log_port(&log_sink);
+
+    MockCastReceiverServer server(cert);
+    server.answer_route_b = false;
+    server.screen_w = 1024;
+    server.screen_h = 600;
+    server.start();
+
+    FakeSessionAuth auth;
+    MockXboxSignaling xbox;
+    GoogleCastServiceOptions opts;
+    opts.http_fn = xbox.make_handler();
+    opts.disable_route_b_for_tests = true;
+    opts.receiver_ready_wait_ms = 500;
+    GoogleCastService svc(auth, std::move(opts));
+
+    CastSessionRequest req;
+    req.device.id = "nest-hub";
+    req.device.friendly_name = "Nest Hub";
+    req.device.ip = "127.0.0.1";
+    req.device.port = server.port();
+    req.device.capabilities = caps::kVideoOut;
+    req.target_id = "TITLE_CAP";
+    req.title = "Cap Test";
+    req.width = 2560;
+    req.height = 1440;
+    req.max_kbps = 20000;
+    req.resolution_alias = "1440";
+
+    CastConfig cfg;
+    cfg.app_id = "A1B2C3D4";
+    cfg.allow_loopback_for_tests = true;
+
+    assert(svc.start_session(req, cfg));
+    std::string nonce;
+    {
+        std::lock_guard<std::mutex> lock(server.mutex);
+        assert(server.saw_session_init);
+        assert(server.last_init_width == 1280);
+        assert(server.last_init_height == 720);
+        assert(server.last_init_max_kbps == 8000);
+        assert(server.last_init_resolution_alias == "720");
+        nonce = server.last_session_nonce;
+    }
+
+    // Send malformed receiver_stats (wrong types / nulls) followed by valid receiver_stats.
+    server.queue_app_json({{"type", "receiver_stats"},
+                           {"sessionNonce", nonce},
+                           {"decoder", nullptr},
+                           {"fps", "not-a-number"},
+                           {"width", nullptr}});
+    server.queue_app_json({{"type", "receiver_stats"},
+                           {"sessionNonce", nonce},
+                           {"decoder", "MediaCodec\nHW"},
+                           {"fps", 59.8},
+                           {"width", 1280},
+                           {"height", 720},
+                           {"decodeMs", 1.4},
+                           {"videoJbMs", 8.2},
+                           {"audioJbMs", 35.0},
+                           {"xboxRttMs", 18.5},
+                           {"lanRttMs", 0.6}});
+
+    bool saw_cap_log = false;
+    bool saw_stats_log = false;
+    {
+        std::unique_lock<std::mutex> lock(log_sink.m);
+        log_sink.cv.wait_for(lock, std::chrono::seconds(2), [&]() {
+            for (const auto &line : log_sink.infos) {
+                if (line.find("Capping Cast stream to 720p for 1024x600 receiver") != std::string::npos) {
+                    saw_cap_log = true;
+                }
+                if (line.find("Cast receiver stats: 1280x720") != std::string::npos &&
+                    line.find("decoder=MediaCodecHW") != std::string::npos) {
+                    saw_stats_log = true;
+                }
+            }
+            return saw_cap_log && saw_stats_log;
+        });
+    }
+
+    ports::set_log_port(prev_sink);
+    assert(saw_cap_log);
+    assert(saw_stats_log);
+
+    svc.stop_session();
+    server.stop();
+}
+
+void test_send_input_prompt_wakeup_route_b(const EphemeralTlsCert &cert) {
+    MockCastReceiverServer server(cert);
+    server.answer_route_b = true;
+    server.start();
+
+    FakeSessionAuth auth;
+    MockXboxSignaling xbox;
+    GoogleCastServiceOptions opts;
+    opts.http_fn = xbox.make_handler();
+    opts.receiver_ready_wait_ms = 500;
+    GoogleCastService svc(auth, std::move(opts));
+
+    CastSessionRequest req;
+    req.device.id = "wake-hub";
+    req.device.friendly_name = "Wake Hub";
+    req.device.ip = "127.0.0.1";
+    req.device.port = server.port();
+    req.device.capabilities = caps::kVideoOut;
+    req.target_id = "TITLE_WAKE";
+    req.title = "Wake Test";
+
+    CastConfig cfg;
+    cfg.app_id = "A1B2C3D4";
+    cfg.allow_loopback_for_tests = true;
+    cfg.local_input_timeout_ms = 3000;
+
+    assert(svc.start_session(req, cfg));
+
+    // Wait for Route B channel to open and receive the first input packet.
+    GamepadState init_pad{};
+    init_pad.buttons = GamepadButton::kA;
+    svc.send_input(init_pad);
+    {
+        std::unique_lock<std::mutex> lock(server.mutex);
+        assert(server.cv.wait_for(lock, std::chrono::seconds(4), [&]() {
+            return !server.route_b_inputs.empty();
+        }));
+    }
+
+    // Send 25 sequential distinct states and wait for each echo; synchronized notify prevents
+    // repeated 10 ms lost-wakeup stalls from accumulating.
+    int slow_wakes = 0;
+    for (int i = 1; i <= 25; ++i) {
+        GamepadState g{};
+        g.buttons = (i & 1) ? GamepadButton::kX : GamepadButton::kY;
+        g.lx = static_cast<int16_t>(i * 1000);
+        const int64_t t0 = steady_ms();
+        svc.send_input(g);
+        bool got = false;
+        {
+            std::unique_lock<std::mutex> lock(server.mutex);
+            got = server.cv.wait_for(lock, std::chrono::milliseconds(250), [&]() {
+                return !server.route_b_inputs.empty() &&
+                       server.route_b_inputs.back().state.lx == g.lx;
+            });
+        }
+        const int64_t dt = steady_ms() - t0;
+        assert(got);
+        if (dt >= 25) ++slow_wakes;
+    }
+    assert(slow_wakes <= 2);
+
+    svc.stop_session();
+    server.stop();
+}
+
 }  // namespace
 
 int main() {
@@ -1496,6 +1722,8 @@ int main() {
     test_nonblocking_stop_during_stalled_http(cert);
     test_app_connection_close_and_remote_cleanup(cert);
     test_stage4_sdp_offer_failure_no_deadlock_and_redacted_log(cert);
+    test_receiver_display_cap_and_stats(cert);
+    test_send_input_prompt_wakeup_route_b(cert);
     std::printf("google-cast-service: all tests passed\n");
     return 0;
 }

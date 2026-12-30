@@ -39,6 +39,7 @@
 #include "application/navigation.hpp"
 #include "application/spatial_navigation.hpp"
 #include "domain/console.hpp"
+#include "domain/feature_flags.hpp"
 #include "application/preview_identity.hpp"
 #include "application/session_use_case.hpp"
 #include "application/settings.hpp"
@@ -4148,6 +4149,56 @@ static void test_companion_wireless_controller_ui_lifecycle() {
 }
 
 void test_google_cast_settings_and_ui_policy() {
+    // 0. FeatureFlags & experimental_google_cast default Off, persistence round-trip, and gating.
+    {
+        const FeatureFlags def_flags = default_feature_flags();
+        CHECK(!def_flags.google_cast);
+        CHECK(!is_google_cast_enabled(true, true, def_flags));
+        CHECK(!is_google_cast_enabled(false, true, FeatureFlags{true}));
+        CHECK(!is_google_cast_enabled(true, false, FeatureFlags{true}));
+        CHECK(is_google_cast_enabled(true, true, FeatureFlags{true}));
+
+        SettingsState st;
+        CHECK(!st.experimental_google_cast);
+        CHECK(!st.feature_flags().google_cast);
+        const std::string def_json = storage::save_settings_text(st);
+        CHECK(def_json.find("experimental_google_cast") == std::string::npos);
+
+        // Legacy settings.json without experimental_google_cast defaults cleanly to false.
+        SettingsState legacy_loaded;
+        legacy_loaded.experimental_google_cast = true;
+        storage::load_settings_text(R"({"max_kbps": 10000})", legacy_loaded);
+        CHECK(!legacy_loaded.experimental_google_cast);
+        CHECK(!is_google_cast_enabled(true, true, legacy_loaded.feature_flags()));
+
+        // Round-trip when enabled.
+        st.experimental_google_cast = true;
+        CHECK(st.feature_flags().google_cast);
+        const std::string on_json = storage::save_settings_text(st);
+        CHECK(on_json.find("\"experimental_google_cast\": true") != std::string::npos);
+
+        SettingsState loaded;
+        storage::load_settings_text(on_json, loaded);
+        CHECK(loaded.experimental_google_cast);
+        CHECK(is_google_cast_enabled(true, true, loaded.feature_flags()));
+
+        // Wrong-type JSON values must default safely to false without throwing.
+        for (const char *bad_json : {R"({"experimental_google_cast": null})",
+                                     R"({"experimental_google_cast": "true"})",
+                                     R"({"experimental_google_cast": []})",
+                                     R"({"experimental_google_cast": false})",
+                                     R"({"experimental_google_cast": 0})"}) {
+            SettingsState bad_loaded;
+            bad_loaded.experimental_google_cast = true;
+            storage::load_settings_text(bad_json, bad_loaded);
+            CHECK(!bad_loaded.experimental_google_cast);
+        }
+
+        // defaults() resets experimental_google_cast back to false.
+        loaded.defaults();
+        CHECK(!loaded.experimental_google_cast);
+    }
+
     // 1. cast_app_id settings.json persistence: valid 8-hex saved & reloaded, empty omitted, invalid rejected.
     {
         SettingsState st;
@@ -4291,6 +4342,8 @@ void test_google_cast_settings_and_ui_policy() {
         "Stop casting to {device} and end the Xbox session?",
         "Cast session ended",
         "Cast failed",
+        "Google Cast (Experimental)",
+        "Experimental: stream Xbox games to nearby Google Cast displays using this device as a controller. Hidden by default.",
     };
     for (const char *loc : kLocales) {
         i18n::set_language(loc);

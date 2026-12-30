@@ -575,8 +575,12 @@
             (typeof RTCRtpReceiver !== 'undefined' ? RTCRtpReceiver : null);
 
         var videoEl = opts.videoEl || (doc ? doc.getElementById('stream') : null);
+        var audioEl = opts.audioEl || (doc ? doc.getElementById('audioStream') : null);
         var overlayEl = opts.overlayEl || (doc ? doc.getElementById('overlay') : null);
         var statusEl = opts.statusEl || (doc ? doc.getElementById('status') : null);
+        var statsIntervalMs = typeof opts.statsIntervalMs === 'number' && opts.statsIntervalMs > 0
+            ? opts.statsIntervalMs
+            : 5000;
 
         var castContext = null;
         var activeSenderId = null;
@@ -619,6 +623,15 @@
         var pendingRepeats = 0;
         var hasSeenAck = false;
         var tickTimer = null;
+        var statsTimer = null;
+        var prevStats = {
+            decodeTime: 0,
+            framesDecoded: 0,
+            vJbDelay: 0,
+            vJbCount: 0,
+            aJbDelay: 0,
+            aJbCount: 0
+        };
 
         // Local P2P Route B input peer and receiver-scoped timers.
         var localInputPc = null;
@@ -1082,6 +1095,151 @@
             }
         }
 
+        function round1(val) {
+            return Math.round(val * 10) / 10;
+        }
+
+        function extractRttMs(report) {
+            if (!report || typeof report.forEach !== 'function') return -1;
+            var selectedId = '';
+            var fallbackRtt = -1;
+            var selectedRtt = -1;
+            report.forEach(function (stat) {
+                if (!stat) return;
+                if (stat.type === 'transport' && stat.selectedCandidatePairId) {
+                    selectedId = stat.selectedCandidatePairId;
+                }
+            });
+            report.forEach(function (stat) {
+                if (!stat || stat.type !== 'candidate-pair') return;
+                if (typeof stat.currentRoundTripTime !== 'number' || !isFinite(stat.currentRoundTripTime)) {
+                    return;
+                }
+                var ms = round1(stat.currentRoundTripTime * 1000);
+                if (selectedId && stat.id === selectedId) {
+                    selectedRtt = ms;
+                } else if (stat.nominated === true && stat.state === 'succeeded') {
+                    if (selectedRtt < 0) selectedRtt = ms;
+                } else if (stat.state === 'succeeded') {
+                    if (fallbackRtt < 0) fallbackRtt = ms;
+                }
+            });
+            return selectedRtt >= 0 ? selectedRtt : fallbackRtt;
+        }
+
+        function sampleStats() {
+            var pc = xboxPc;
+            var lpc = localInputPc;
+            var nonce = sessionNonce;
+            if (!pc || typeof pc.getStats !== 'function') {
+                return Promise.resolve(null);
+            }
+            var xboxPromise = pc.getStats().catch(function () { return null; });
+            var lanPromise = (lpc && typeof lpc.getStats === 'function')
+                ? lpc.getStats().catch(function () { return null; })
+                : Promise.resolve(null);
+
+            return Promise.all([xboxPromise, lanPromise]).then(function (reports) {
+                if (xboxPc !== pc || sessionNonce !== nonce) return null;
+                var xboxReport = reports[0];
+                var lanReport = reports[1];
+                if (!xboxReport || typeof xboxReport.forEach !== 'function') return null;
+
+                var decoder = 'unknown';
+                var fps = 0;
+                var width = 0;
+                var height = 0;
+                var decodeMs = -1;
+                var videoJbMs = -1;
+                var audioJbMs = -1;
+
+                xboxReport.forEach(function (stat) {
+                    if (!stat || stat.type !== 'inbound-rtp') return;
+                    var kind = stat.kind || stat.mediaType || '';
+                    if (kind === 'video') {
+                        if (typeof stat.decoderImplementation === 'string' && stat.decoderImplementation.length > 0) {
+                            decoder = stat.decoderImplementation;
+                        }
+                        if (typeof stat.framesPerSecond === 'number' && isFinite(stat.framesPerSecond)) {
+                            fps = round1(stat.framesPerSecond);
+                        }
+                        if (typeof stat.frameWidth === 'number' && stat.frameWidth > 0) {
+                            width = Math.round(stat.frameWidth);
+                        }
+                        if (typeof stat.frameHeight === 'number' && stat.frameHeight > 0) {
+                            height = Math.round(stat.frameHeight);
+                        }
+                        if (typeof stat.totalDecodeTime === 'number' && typeof stat.framesDecoded === 'number') {
+                            var dFrames = stat.framesDecoded - prevStats.framesDecoded;
+                            var dDecode = stat.totalDecodeTime - prevStats.decodeTime;
+                            if (dFrames > 0 && dDecode >= 0) {
+                                decodeMs = round1((dDecode / dFrames) * 1000);
+                            } else if (stat.framesDecoded > 0 && stat.totalDecodeTime >= 0) {
+                                decodeMs = round1((stat.totalDecodeTime / stat.framesDecoded) * 1000);
+                            }
+                            prevStats.decodeTime = stat.totalDecodeTime;
+                            prevStats.framesDecoded = stat.framesDecoded;
+                        }
+                        if (typeof stat.jitterBufferDelay === 'number' &&
+                            typeof stat.jitterBufferEmittedCount === 'number') {
+                            var dVCount = stat.jitterBufferEmittedCount - prevStats.vJbCount;
+                            var dVDelay = stat.jitterBufferDelay - prevStats.vJbDelay;
+                            if (dVCount > 0 && dVDelay >= 0) {
+                                videoJbMs = round1((dVDelay / dVCount) * 1000);
+                            } else if (stat.jitterBufferEmittedCount > 0 && stat.jitterBufferDelay >= 0) {
+                                videoJbMs = round1((stat.jitterBufferDelay / stat.jitterBufferEmittedCount) * 1000);
+                            }
+                            prevStats.vJbDelay = stat.jitterBufferDelay;
+                            prevStats.vJbCount = stat.jitterBufferEmittedCount;
+                        }
+                    } else if (kind === 'audio') {
+                        if (typeof stat.jitterBufferDelay === 'number' &&
+                            typeof stat.jitterBufferEmittedCount === 'number') {
+                            var dACount = stat.jitterBufferEmittedCount - prevStats.aJbCount;
+                            var dADelay = stat.jitterBufferDelay - prevStats.aJbDelay;
+                            if (dACount > 0 && dADelay >= 0) {
+                                audioJbMs = round1((dADelay / dACount) * 1000);
+                            } else if (stat.jitterBufferEmittedCount > 0 && stat.jitterBufferDelay >= 0) {
+                                audioJbMs = round1((stat.jitterBufferDelay / stat.jitterBufferEmittedCount) * 1000);
+                            }
+                            prevStats.aJbDelay = stat.jitterBufferDelay;
+                            prevStats.aJbCount = stat.jitterBufferEmittedCount;
+                        }
+                    }
+                });
+
+                var payload = {
+                    type: 'receiver_stats',
+                    sessionNonce: nonce,
+                    decoder: decoder,
+                    fps: fps,
+                    width: width,
+                    height: height,
+                    decodeMs: decodeMs,
+                    videoJbMs: videoJbMs,
+                    audioJbMs: audioJbMs,
+                    xboxRttMs: extractRttMs(xboxReport),
+                    lanRttMs: extractRttMs(lanReport)
+                };
+                sendToPhone(payload);
+                return payload;
+            });
+        }
+
+        function buildTrackMediaStream(track, fallbackStreams) {
+            if (track && typeof MediaStream !== 'undefined') {
+                try {
+                    return new MediaStream([track]);
+                } catch (e) {
+                    // Fallback below for synthetic non-MediaStreamTrack unit test objects.
+                }
+            }
+            if (fallbackStreams && fallbackStreams[0]) {
+                return fallbackStreams[0];
+            }
+            return null;
+        }
+
         function closeXboxSession(statusText) {
             if (offerGatherTimer) {
                 clearTimeout(offerGatherTimer);
@@ -1095,6 +1253,18 @@
                 clearInterval(tickTimer);
                 tickTimer = null;
             }
+            if (statsTimer) {
+                clearInterval(statsTimer);
+                statsTimer = null;
+            }
+            prevStats = {
+                decodeTime: 0,
+                framesDecoded: 0,
+                vJbDelay: 0,
+                vJbCount: 0,
+                aJbDelay: 0,
+                aJbCount: 0
+            };
             var labels = Object.keys(xboxChannels);
             for (var i = 0; i < labels.length; i += 1) {
                 var ch = xboxChannels[labels[i]];
@@ -1116,6 +1286,9 @@
             closeLocalInputPeer();
             if (videoEl) {
                 try { videoEl.srcObject = null; } catch (e) {}
+            }
+            if (audioEl) {
+                try { audioEl.srcObject = null; } catch (e) {}
             }
             sessionNonce = '';
             handshakeDone = false;
@@ -1263,46 +1436,44 @@
                 }
             };
 
-            var mediaStream = typeof MediaStream !== 'undefined' ? new MediaStream() : null;
             pc.ontrack = function (ev) {
                 if (xboxPc !== pc) return;
                 var rx = ev.receiver;
                 var kind = ev.track && ev.track.kind ? ev.track.kind : '';
-                if (rx) {
-                    if (kind === 'video') {
-                        if ('jitterBufferTarget' in rx) rx.jitterBufferTarget = 0;
-                        if ('playoutDelayHint' in rx) rx.playoutDelayHint = 0;
-                    } else if (kind === 'audio') {
-                        if ('jitterBufferTarget' in rx) rx.jitterBufferTarget = 20;
-                        if ('playoutDelayHint' in rx) rx.playoutDelayHint = 0.02;
-                    }
+                if (rx && (kind === 'video' || kind === 'audio')) {
+                    if ('jitterBufferTarget' in rx) rx.jitterBufferTarget = 0;
+                    if ('playoutDelayHint' in rx) rx.playoutDelayHint = 0;
                 }
-                if (videoEl) {
-                    if (ev.streams && ev.streams[0]) {
-                        videoEl.srcObject = ev.streams[0];
-                    } else if (mediaStream && ev.track) {
-                        mediaStream.addTrack(ev.track);
-                        videoEl.srcObject = mediaStream;
-                    }
-                    if (typeof videoEl.play === 'function') {
-                        var playPromise = videoEl.play();
-                        if (playPromise && typeof playPromise.catch === 'function') {
-                            playPromise.catch(function () {
-                                // Desktop debugging fallback if browser blocks unmuted autoplay.
-                                if (xboxPc !== pc) return;
-                                videoEl.muted = true;
-                                var mutedPlay = videoEl.play();
-                                if (mutedPlay && typeof mutedPlay.catch === 'function') {
-                                    mutedPlay.catch(function () {});
-                                }
-                            });
+                if (kind === 'video' && ev.track) {
+                    if (videoEl) {
+                        videoEl.muted = true;
+                        var videoStream = buildTrackMediaStream(ev.track, ev.streams);
+                        if (videoStream) videoEl.srcObject = videoStream;
+                        if (typeof videoEl.play === 'function') {
+                            var videoPlay = videoEl.play();
+                            if (videoPlay && typeof videoPlay.catch === 'function') {
+                                videoPlay.catch(function () {});
+                            }
                         }
+                    } else {
+                        // DOM-less unit test fallback: wait for RTP track unmute instead of hiding overlay prematurely.
+                        ev.track.onunmute = function () {
+                            if (xboxPc === pc) markMediaFlowing();
+                        };
                     }
-                } else if (kind === 'video' && ev.track) {
-                    // DOM-less unit test fallback: wait for RTP track unmute instead of hiding overlay prematurely.
-                    ev.track.onunmute = function () {
-                        if (xboxPc === pc) markMediaFlowing();
-                    };
+                } else if (kind === 'audio' && ev.track) {
+                    if (audioEl) {
+                        var audioStream = buildTrackMediaStream(ev.track, ev.streams);
+                        if (audioStream) audioEl.srcObject = audioStream;
+                        if (typeof audioEl.play === 'function') {
+                            var audioPlay = audioEl.play();
+                            if (audioPlay && typeof audioPlay.catch === 'function') {
+                                audioPlay.catch(function () {});
+                            }
+                        }
+                    } else if (videoEl && !videoEl.srcObject && ev.streams && ev.streams[0]) {
+                        videoEl.srcObject = ev.streams[0];
+                    }
                 }
             };
 
@@ -1347,6 +1518,7 @@
             };
 
             tickTimer = setInterval(runInputTick, 16);
+            statsTimer = setInterval(function () { sampleStats(); }, statsIntervalMs);
 
             pc.createOffer().then(function (offer) {
                 if (xboxPc !== pc) return;
@@ -1678,6 +1850,7 @@
             sendReceiverReady: sendReceiverReady,
             applyIncomingInput: applyIncomingInput,
             runInputTick: runInputTick,
+            sampleStats: sampleStats,
             markMediaFlowing: markMediaFlowing,
             closeXboxSession: closeXboxSession,
             getState: function () {

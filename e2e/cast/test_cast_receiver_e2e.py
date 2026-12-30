@@ -64,6 +64,10 @@ def check_es2018_and_static_guards():
     for prop in ("top: 0;", "right: 0;", "bottom: 0;", "left: 0;"):
         if prop not in html_text:
             raise AssertionError(f"cast-receiver/index.html missing explicit {prop}")
+    if '<video id="stream" autoplay playsinline muted></video>' not in html_text:
+        raise AssertionError("cast-receiver/index.html must mute #stream video element")
+    if '<audio id="audioStream" autoplay></audio>' not in html_text:
+        raise AssertionError("cast-receiver/index.html missing decoupled #audioStream audio element")
     print(f"  [ok] ES2018 & static checks passed ({count} files)")
 
 
@@ -338,6 +342,12 @@ function makeMockPcFactory(opts) {
         return Promise.resolve();
     };
     MockPC.prototype.close = function () { this.closed = true; };
+    MockPC.prototype.getStats = function () {
+        if (typeof o.getStats === 'function') {
+            return Promise.resolve(o.getStats(this));
+        }
+        return Promise.resolve(new Map());
+    };
     return { MockPC, instances };
 }
 
@@ -624,6 +634,104 @@ function makeMockPcFactory(opts) {
         rcv.closeXboxSession('done');
     }
 
+    // Decoupled <audio>, 0 ms receiver hints on both tracks, and PII-free receiver_stats sampling.
+    {
+        let statsCall = 0;
+        const sentToPhone = [];
+        const factoryState = {
+            getStats: (pc) => {
+                const map = new Map();
+                if (pc === instances[0]) {
+                    statsCall += 1;
+                    map.set('v1', {
+                        type: 'inbound-rtp',
+                        kind: 'video',
+                        decoderImplementation: 'MediaCodec',
+                        framesPerSecond: 59.94,
+                        frameWidth: 1280,
+                        frameHeight: 720,
+                        totalDecodeTime: statsCall === 1 ? 0.12 : 0.24,
+                        framesDecoded: statsCall === 1 ? 60 : 120,
+                        jitterBufferDelay: statsCall === 1 ? 0.48 : 0.90,
+                        jitterBufferEmittedCount: statsCall === 1 ? 60 : 120
+                    });
+                    map.set('a1', {
+                        type: 'inbound-rtp',
+                        kind: 'audio',
+                        jitterBufferDelay: statsCall === 1 ? 1.50 : 3.00,
+                        jitterBufferEmittedCount: statsCall === 1 ? 50 : 100
+                    });
+                    map.set('t1', { type: 'transport', selectedCandidatePairId: 'cp1' });
+                    map.set('cp1', {
+                        type: 'candidate-pair',
+                        id: 'cp1',
+                        state: 'succeeded',
+                        nominated: true,
+                        currentRoundTripTime: 0.0184,
+                        localCandidateId: '192.168.1.99'
+                    });
+                } else {
+                    map.set('cp-lan', {
+                        type: 'candidate-pair',
+                        id: 'cp-lan',
+                        state: 'succeeded',
+                        nominated: true,
+                        currentRoundTripTime: 0.0007
+                    });
+                }
+                return map;
+            }
+        };
+        const { MockPC, instances } = makeMockPcFactory(factoryState);
+        const videoEl = { muted: false, srcObject: null, play: () => Promise.resolve() };
+        const audioEl = { srcObject: null, play: () => Promise.resolve() };
+        const rcv = rx.createReceiver({
+            RTCPeerConnection: MockPC,
+            videoEl,
+            audioEl,
+            sendCustomMessage: (sid, obj) => sentToPhone.push({ sid, obj })
+        });
+        rcv.handleCustomMessage('phone-1', { type: 'xbox_session_init', sessionNonce: 'sess-stats' });
+        const pc = instances[0];
+        const vRx = { jitterBufferTarget: 50, playoutDelayHint: 0.05 };
+        const aRx = { jitterBufferTarget: 50, playoutDelayHint: 0.05 };
+        const vStream = { kind: 'vstream' };
+        const aStream = { kind: 'astream' };
+        pc.ontrack({ track: { kind: 'video' }, receiver: vRx, streams: [vStream] });
+        pc.ontrack({ track: { kind: 'audio' }, receiver: aRx, streams: [aStream] });
+        assert.strictEqual(vRx.jitterBufferTarget, 0, 'video jitterBufferTarget=0');
+        assert.strictEqual(vRx.playoutDelayHint, 0, 'video playoutDelayHint=0');
+        assert.strictEqual(aRx.jitterBufferTarget, 0, 'audio jitterBufferTarget=0');
+        assert.strictEqual(aRx.playoutDelayHint, 0, 'audio playoutDelayHint=0');
+        assert.strictEqual(videoEl.muted, true, 'videoEl muted for decoupled audio');
+        assert.strictEqual(videoEl.srcObject, vStream, 'video routed to videoEl');
+        assert.strictEqual(audioEl.srcObject, aStream, 'audio routed to audioEl');
+
+        rcv.handleCustomMessage('phone-1', { type: 'local_input_offer', sessionNonce: 'sess-stats', sdp: 'v=0\r\n', candidates: [] });
+        const firstStats = await rcv.sampleStats();
+        assert.ok(firstStats, 'sampleStats emitted first sample');
+        assert.strictEqual(firstStats.type, 'receiver_stats');
+        assert.strictEqual(firstStats.decoder, 'MediaCodec');
+        assert.strictEqual(firstStats.width, 1280);
+        assert.strictEqual(firstStats.height, 720);
+        assert.strictEqual(firstStats.fps, 59.9);
+        assert.strictEqual(firstStats.decodeMs, 2);
+        assert.strictEqual(firstStats.videoJbMs, 8);
+        assert.strictEqual(firstStats.audioJbMs, 30);
+        assert.strictEqual(firstStats.xboxRttMs, 18.4);
+        assert.strictEqual(firstStats.lanRttMs, 0.7);
+        const serialized = JSON.stringify(firstStats);
+        assert.strictEqual(serialized.indexOf('192.168.1.99'), -1, 'zero IPs in receiver_stats');
+
+        const secondStats = await rcv.sampleStats();
+        assert.strictEqual(secondStats.videoJbMs, 7, 'delta videoJbMs computed on second sample');
+
+        rcv.closeXboxSession('done');
+        assert.strictEqual(videoEl.srcObject, null, 'videoEl.srcObject cleared on close');
+        assert.strictEqual(audioEl.srcObject, null, 'audioEl.srcObject cleared on close');
+        assert.strictEqual(await rcv.sampleStats(), null, 'sampleStats no-op after closeXboxSession');
+    }
+
     console.log('NODE_PARITY_OK');
 })().catch((err) => {
     console.error(err);
@@ -681,7 +789,8 @@ def run_headless_chromium_e2e(oracle):
 <html>
 <head><meta charset="utf-8"><title>OpenXCloud Cast Receiver E2E</title></head>
 <body>
-<video id="stream" autoplay playsinline></video>
+<video id="stream" autoplay playsinline muted></video>
+<audio id="audioStream" autoplay></audio>
 <div id="overlay"><p id="status">Waiting</p></div>
 <script>
 window.__OXC_CAST_NO_AUTOSTART__ = true;
@@ -926,13 +1035,24 @@ window.__OXC_CAST_NO_AUTOSTART__ = true;
             ctx2d.fillRect(0, 0, 64, 36);
             var realVideoStream = canvas.captureStream(10);
             var realVideoTrack = realVideoStream.getVideoTracks()[0];
+            var audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            var audioDest = audioCtx.createMediaStreamDestination();
+            var realAudioStream = audioDest.stream;
+            var realAudioTrack = realAudioStream.getAudioTracks()[0];
             var st = receiver.getState();
             st.xboxPc.ontrack({ track: realVideoTrack, receiver: fakeVideoReceiver, streams: [realVideoStream] });
-            st.xboxPc.ontrack({ track: { kind: 'audio' }, receiver: fakeAudioReceiver, streams: [realVideoStream] });
+            st.xboxPc.ontrack({ track: realAudioTrack, receiver: fakeAudioReceiver, streams: [realAudioStream] });
             assert(fakeVideoReceiver.playoutDelayHint === 0, 'video playoutDelayHint=0');
             assert(fakeVideoReceiver.jitterBufferTarget === 0, 'video jitterBufferTarget=0');
-            assert(fakeAudioReceiver.playoutDelayHint === 0.02, 'audio playoutDelayHint=0.02');
-            assert(fakeAudioReceiver.jitterBufferTarget === 20, 'audio jitterBufferTarget=20');
+            assert(fakeAudioReceiver.playoutDelayHint === 0, 'audio playoutDelayHint=0');
+            assert(fakeAudioReceiver.jitterBufferTarget === 0, 'audio jitterBufferTarget=0');
+            var streamVideoEl = document.getElementById('stream');
+            var streamAudioEl = document.getElementById('audioStream');
+            assert(streamVideoEl.muted === true, 'video element stays muted');
+            assert(streamVideoEl.srcObject && streamVideoEl.srcObject.getVideoTracks().length === 1, 'video track isolated on #stream');
+            assert(streamVideoEl.srcObject.getAudioTracks().length === 0, 'no audio track on #stream');
+            assert(streamAudioEl.srcObject && streamAudioEl.srcObject.getAudioTracks().length === 1, 'audio track isolated on #audioStream');
+            assert(streamAudioEl.srcObject.getVideoTracks().length === 0, 'no video track on #audioStream');
             assert(receiver.getState().mediaFlowing === false, 'ontrack did NOT prematurely mark mediaFlowing');
             assert(document.getElementById('overlay').style.display !== 'none', 'overlay stays visible until <video> plays');
 
@@ -1095,13 +1215,29 @@ window.__OXC_CAST_NO_AUTOSTART__ = true;
                                      lt: 40000, rt: 65535, lx: -32767, ly: 16384, rx: 1200, ry: -900 }
                         }])) === oracle.leg_v8, 'v8 leg_v8');
 
-                        phoneLocalPc.close();
-                        simXbox.close();
-                        receiver.closeXboxSession('Done');
-                        finish(true, {
-                            channels: createdChannels.map(function (c) { return c.label; }),
-                            envelopes: targets.length,
-                            unreliableReports: xboxUnrelRx.length
+                        // 8. Verify live Chromium getStats() emits PII-free receiver_stats and teardown clears #audioStream.
+                        return receiver.sampleStats().then(function (statsPayload) {
+                            assert(statsPayload && statsPayload.type === 'receiver_stats', 'Chromium receiver_stats emitted');
+                            assert(typeof statsPayload.decoder === 'string', 'decoder string present');
+                            assert(typeof statsPayload.fps === 'number', 'fps number present');
+                            assert(typeof statsPayload.decodeMs === 'number', 'decodeMs number present');
+                            assert(typeof statsPayload.videoJbMs === 'number', 'videoJbMs number present');
+                            assert(typeof statsPayload.audioJbMs === 'number', 'audioJbMs number present');
+                            assert(typeof statsPayload.xboxRttMs === 'number', 'xboxRttMs number present');
+                            assert(typeof statsPayload.lanRttMs === 'number', 'lanRttMs number present');
+                            assert(cafSent.some(function (m) { return m.data && m.data.type === 'receiver_stats'; }), 'receiver_stats sent via CAF');
+
+                            phoneLocalPc.close();
+                            simXbox.close();
+                            receiver.closeXboxSession('Done');
+                            assert(document.getElementById('stream').srcObject === null, '#stream cleared on close');
+                            assert(document.getElementById('audioStream').srcObject === null, '#audioStream cleared on close');
+                            finish(true, {
+                                channels: createdChannels.map(function (c) { return c.label; }),
+                                envelopes: targets.length,
+                                unreliableReports: xboxUnrelRx.length,
+                                statsKeys: Object.keys(statsPayload)
+                            });
                         });
                     });
                 });

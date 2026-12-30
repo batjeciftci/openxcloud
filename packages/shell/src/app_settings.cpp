@@ -12,7 +12,7 @@ void App::refresh_settings_rows() {
     settings_rows_ = settings_.rows(caps.modern_decoder, caps.in_app_bluetooth_pairing,
                                     auth_.selected_cloud_region(), auth_.cloud_regions(), current_version_,
                                     caps.supports_fluid_motion, rx, tx, paired_count,
-                                    caps.supports_external_display_settings);
+                                    caps.supports_external_display_settings, google_cast_supported());
     sync_settings_selection_locked();
 }
 
@@ -96,6 +96,12 @@ void App::cycle_setting(int dir) {
             (settings_.text_scale + dir + Settings::kTextScaleCount) % Settings::kTextScaleCount;
         sync_accessibility_locked();
     } else if (label == "Local co-op") settings_.local_coop = (settings_.local_coop + dir + 2) % 2;
+    else if (label == "Google Cast (Experimental)") {
+        settings_.experimental_google_cast = !settings_.experimental_google_cast;
+        if (!settings_.experimental_google_cast) {
+            on_experimental_google_cast_disabled_locked();
+        }
+    }
 }
 
 void App::cycle_controller_setting(int dir) {

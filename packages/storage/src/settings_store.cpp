@@ -189,6 +189,7 @@ void load_settings_text(const std::string &text, SettingsState &state) {
             state.cast_app_id = candidate;
         }
     }
+    state.experimental_google_cast = (read_toggle_or_int("experimental_google_cast") != 0);
 }
 
 std::string save_settings_text(const SettingsState &state) {
@@ -219,6 +220,9 @@ std::string save_settings_text(const SettingsState &state) {
     }
     if (cast::is_valid_cast_app_id(state.cast_app_id)) {
         out["cast_app_id"] = state.cast_app_id;
+    }
+    if (state.experimental_google_cast) {
+        out["experimental_google_cast"] = true;
     }
     return out.dump(2);
 }

@@ -88,7 +88,8 @@ struct Settings : SettingsState {
                                           bool supports_companion_receiver = false,
                                           bool supports_companion_sender = false,
                                           int companion_paired_count = 0,
-                                          bool supports_external_display_settings = false) const {
+                                          bool supports_external_display_settings = false,
+                                          bool supports_google_cast = false) const {
         std::string b = kBitrates[bitrate] ? std::to_string(kBitrates[bitrate] / 1000) + " Mbit/s"
                                            : std::string(i18n::tr("Auto"));
         std::string region_value = i18n::tr("Auto");
@@ -133,6 +134,16 @@ struct Settings : SettingsState {
                            "Open Android system cast or display settings to mirror or extend to an external TV or monitor.",
                            true, ui::Icon::Display, screens::kGroupStreaming, -1, 0});
         }
+#if defined(XC_ENABLE_GOOGLE_CAST) && XC_ENABLE_GOOGLE_CAST
+        if (supports_google_cast) {
+            out.push_back({"Google Cast (Experimental)",
+                           experimental_google_cast ? "On" : "Off",
+                           "Experimental: stream Xbox games to nearby Google Cast displays using this device as a controller. Hidden by default.",
+                           false, ui::Icon::Display, screens::kGroupStreaming, -1, 0, true});
+        }
+#else
+        (void)supports_google_cast;
+#endif
         out.push_back({"Controllers", "Manage",
                        bluetooth_pairing
                            ? "Scan and pair Bluetooth controllers directly from this app."

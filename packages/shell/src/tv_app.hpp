@@ -371,9 +371,16 @@ private:
     bool companion_receiver_active_setting() const {
         return settings_.effective_companion_receiver(companion_receiver_enabled());
     }
-    bool google_cast_enabled() const {
+    bool google_cast_supported() const {
 #if defined(XC_ENABLE_GOOGLE_CAST) && XC_ENABLE_GOOGLE_CAST
         return google_cast_ != nullptr && platform_.capabilities().supports_google_cast;
+#else
+        return false;
+#endif
+    }
+    bool google_cast_enabled() const {
+#if defined(XC_ENABLE_GOOGLE_CAST) && XC_ENABLE_GOOGLE_CAST
+        return is_google_cast_enabled(true, google_cast_supported(), settings_.feature_flags());
 #else
         return false;
 #endif
@@ -383,6 +390,7 @@ private:
     void init_google_cast();
     void shutdown_google_cast(bool &detached);
     void set_google_cast_background(bool background);
+    void on_experimental_google_cast_disabled_locked();
     void sync_google_cast_modal_anim_atomic_locked();
     void open_google_cast_modal_for_game(const Game &game);
     void open_google_cast_modal_for_console(const Console &console);
@@ -400,6 +408,7 @@ private:
     void init_google_cast() {}
     void shutdown_google_cast(bool &) {}
     void set_google_cast_background(bool) {}
+    void on_experimental_google_cast_disabled_locked() {}
     void open_google_cast_modal_for_game(const Game &) {}
     void open_google_cast_modal_for_console(const Console &) {}
     void close_google_cast_modal_locked() {}
