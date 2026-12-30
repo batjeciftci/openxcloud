@@ -106,7 +106,7 @@ struct Settings : SettingsState {
             {"Frame rate", fps_label(modern),
              "Auto uses this TV's maximum decoder rate: 60 fps on modern TVs, 30 fps on legacy TVs.", false, ui::Icon::Gauge, screens::kGroupAudioVideo, fps_mode, 3},
             {"Maximum bitrate", b,
-             "Auto uses the Xbox profile ceilings: up to 21 Mbit/s for 1080p60 (Wi-Fi starts at 12), 30 Mbit/s for 1440p (Wi-Fi starts at 15), and 15 Mbit/s Ethernet / 12 Mbit/s Wi-Fi on legacy 720p30. It gently lowers on sustained loss or delivery gaps and slowly recovers after three clean windows. Manual caps are a hard maximum: feedback may lower below them but never above, and low manual caps are never raised by the floor. Ethernet is recommended if Wi-Fi stutters.", false, ui::Icon::Signal, screens::kGroupAudioVideo, bitrate, kBitrateCount},
+             "Auto uses resolution ceilings (10 Mbit/s for 720p, 15 Mbit/s for 1080p, 20 Mbit/s for 1080p HQ, 30 Mbit/s for 1440p) with Adaptive bitrate, or leaves bitrate uncapped in Quality (Fixed). Manual caps set a hard maximum that adaptive control may lower during Wi-Fi bursts but never exceed.", false, ui::Icon::Signal, screens::kGroupAudioVideo, bitrate, kBitrateCount},
             {"Adaptive bitrate", kAdaptiveBitrateLabels[clamped_abr],
              "Balanced (Auto) lowers bitrate during Wi-Fi bursts and recovers when stable. Performance reacts faster for lower latency. Quality (Fixed) keeps the configured maximum.", false, ui::Icon::Signal, screens::kGroupAudioVideo, clamped_abr, kAdaptiveBitrateCount},
             {"Video codec", kCodecLabels[std::clamp(codec_profile, 0, 2)],

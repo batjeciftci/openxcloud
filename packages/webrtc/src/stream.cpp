@@ -441,7 +441,7 @@ void Stream::background_loop() {
     while (running_ && !ended_) {
         try {
             auto wait_until = last_window + 1s;
-            if (adaptive_enabled && last_abr + abr_interval < wait_until)
+            if (adaptive_enabled && !pause_control_.paused() && last_abr + abr_interval < wait_until)
                 wait_until = last_abr + abr_interval;
             if (keyframe_retry.pending && keyframe_retry_at < wait_until)
                 wait_until = keyframe_retry_at;
@@ -468,9 +468,11 @@ void Stream::background_loop() {
             const bool resync_wake = resync_keyframe_wake_.exchange(false, std::memory_order_acq_rel);
             if (!running_ || ended_) break;
             const int64_t rtt_now_ms = steady_ms();
+            const int64_t active_rtt_interval_ms =
+                pause_control_.paused() ? application::kRttSampleIntervalMs : rtt_interval_ms;
             if (application::should_sample_rtt(rtt_now_ms, last_rtt_sample_ms, rtt_sampled,
                                                rtt_ms_.load(std::memory_order_acquire) >= 0,
-                                               rtt_interval_ms)) {
+                                               active_rtt_interval_ms)) {
                 sample_rtt();
                 rtt_sampled = true;
                 last_rtt_sample_ms = rtt_now_ms;
@@ -677,7 +679,7 @@ void Stream::background_loop() {
                                 cap_send_wanted_.store(false, std::memory_order_release);
                                 cap_retry_at = {};
                             }
-                        } else {
+                        } else if (pause_control_.pause_generation() == send_pause_gen) {
                             cap_send_wanted_.store(true, std::memory_order_release);
                             cap_retry_at = now + std::chrono::milliseconds(250);
                         }
