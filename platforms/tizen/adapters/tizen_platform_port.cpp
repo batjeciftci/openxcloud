@@ -35,7 +35,8 @@ TizenPlatformPort::TizenPlatformPort() {
         stringToUTF8(String(value), $0, $1);
     }, version, static_cast<int>(sizeof version));
     release_ = version;
-    caps_ = parse_tizen_capabilities(release_);
+    if (!parse_tizen_version(release_, version_)) version_ = TizenVersion{5, 5};
+    caps_ = tizen_capabilities(version_);
 
     char locale[64] = {0};
     EM_ASM({

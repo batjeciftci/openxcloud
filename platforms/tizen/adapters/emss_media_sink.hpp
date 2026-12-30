@@ -33,7 +33,8 @@ namespace xs::tizen {
 
 class EmssMediaSink : public ports::MediaSinkPort {
 public:
-    explicit EmssMediaSink(ports::AudioDecoderPort &audio, std::string element_id = "xc-video");
+    explicit EmssMediaSink(ports::AudioDecoderPort &audio, std::string element_id = "xc-video",
+                           bool supports_1440p = false);
     ~EmssMediaSink() override;
 
     // Main-thread pump: opens/closes the EMSS source and adds tracks once video info is known.
@@ -126,18 +127,24 @@ private:
     samsung::html::HTMLMediaElement media_;
     std::optional<samsung::wasm::ElementaryMediaStreamSource> source_;
     EmssCloseRetry close_retry_;
+    EmssAttachRetry attach_retry_;
     bool source_used_ = false;  // Open() was requested on the current source
     bool reopen_close_retried_ = false;  // Pause+detach already ran for a mid-stream reopen close
 
     mutable std::mutex policy_mutex_;
     EmssMediaSinkPolicy policy_;
+    EmssFailureSurfacePolicy failure_surface_;
     uint64_t audio_dropped_not_ready_ = 0;  // guarded by policy_mutex_
+    const EmssVideoLimits video_limits_;
 
     std::mutex config_mutex_;
     int fallback_width_ = 1920;
     int fallback_height_ = 1080;
     int video_fps_ = 60;
     bool video_info_received_ = false;
+    uint32_t cached_sps_width_ = 0;
+    uint32_t cached_sps_height_ = 0;
+    uint8_t cached_sps_level_idc_ = 0;
     uint32_t pending_open_width_ = 0;
     uint32_t pending_open_height_ = 0;
     uint8_t pending_open_level_idc_ = 0;
@@ -163,6 +170,7 @@ private:
     std::atomic<int> video_append_error_logs_{0};
     std::atomic<int> audio_append_error_logs_{0};
     std::atomic<int> reopen_suppressed_logs_{0};
+    std::atomic<int> unsupported_res_logs_{0};
     // Legacy firmware without appendPacketAsync: latched once, then AppendPacket is used.
     std::atomic<bool> use_sync_append_{false};
     std::atomic<bool> async_append_succeeded_{false};
@@ -175,6 +183,7 @@ private:
     std::atomic<bool> closing_{false};
     std::atomic<bool> reopen_closing_{false};
     std::atomic<bool> failed_{false};
+    std::atomic<bool> failed_surface_ready_{false};
     std::atomic<bool> background_{false};
     std::atomic<bool> detach_pending_{false};
     std::atomic<bool> listeners_stale_{false};

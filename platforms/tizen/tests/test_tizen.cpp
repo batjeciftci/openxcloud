@@ -762,6 +762,14 @@ static void test_platform_info() {
     CHECK(tizen_version_supported({6, 0}));
     CHECK(tizen_version_supported({8, 0}));
 
+    // Tizen 5.5 (Chromium 69 / legacy EMSS 1.0) caps hardware decode at 1080p L4.2; Tizen 6.0+ unlocks 1440p.
+    CHECK(!tizen_supports_1440p_emss({5, 4}));
+    CHECK(!tizen_supports_1440p_emss({5, 5}));
+    CHECK(!tizen_supports_1440p_emss({5, 9}));
+    CHECK(tizen_supports_1440p_emss({6, 0}));
+    CHECK(tizen_supports_1440p_emss({6, 5}));
+    CHECK(tizen_supports_1440p_emss({8, 0}));
+
     auto c55 = tizen_capabilities({5, 5});
     CHECK(c55.modern_decoder);
     CHECK(c55.supports_fluid_motion);
@@ -1451,10 +1459,143 @@ static void test_emss_mime_and_upward_reopen() {
     CHECK_EQ(up.reopen_count(), 1);
 }
 
+// Regression tests for #90 (Samsung Tizen 5.5 UE65TU7090UXRU):
+// 1. Hardware 1080p L4.2 ceiling never emits avc1.640033 or attempts a 2560x1440 reopen.
+// 2. Fallback IDR without inline SPS infers standard level_idc instead of logging level=0.
+// 3. EmssAttachRetry waits through asynchronous SetSrc attachment (avoiding error 16).
+// 4. EmssFailureSurfacePolicy defers failed() while spawned Workers have loaded !== true
+//    so main-thread Stream::stop() -> pthread_join() cannot deadlock the WebView on error 23.
+static void test_emss_tizen55_caps_attach_and_failure_deferral() {
+    const EmssVideoLimits tizen55 = emss_tizen_video_limits(false);
+    const EmssVideoLimits tizen60 = emss_tizen_video_limits(true);
+    CHECK_EQ(tizen55.max_width, uint32_t{1920});
+    CHECK_EQ(tizen55.max_height, uint32_t{1080});
+    CHECK_EQ(tizen55.max_level_idc, uint8_t{42});
+    CHECK_EQ(tizen60.max_width, uint32_t{0});
+    CHECK_EQ(tizen60.max_height, uint32_t{0});
+    CHECK_EQ(tizen60.max_level_idc, uint8_t{0});
+
+    CHECK(emss_resolution_within_limits(1280, 720, 31, tizen55));
+    CHECK(emss_resolution_within_limits(1920, 1080, 42, tizen55));
+    CHECK(!emss_resolution_within_limits(2560, 1440, 51, tizen55));
+    CHECK(!emss_resolution_within_limits(2560, 1440, 0, tizen55));
+    CHECK(!emss_resolution_within_limits(1920, 1080, 51, tizen55));
+    CHECK(emss_resolution_within_limits(2560, 1440, 51, tizen60));
+
+    // Tizen 5.5 MIME selection MUST NEVER emit avc1.640033 even if passed >1080p or level 51.
+    CHECK_EQ(std::string(emss_video_mime_for_stream(2560, 1440, 51, tizen55)),
+             std::string("video/mp4; codecs=\"avc1.64002A\""));
+    CHECK_EQ(std::string(emss_video_mime_for_stream(1920, 1080, 51, tizen55)),
+             std::string("video/mp4; codecs=\"avc1.64002A\""));
+    CHECK_EQ(std::string(emss_video_mime_for_stream(2560, 1440, 51, tizen60)),
+             std::string("video/mp4; codecs=\"avc1.640033\""));
+
+    // Level inference avoids misleading level=0 when first IDR lacks an SPS.
+    CHECK_EQ(emss_inferred_level_idc(1920, 1080, 0, tizen55), uint8_t{42});
+    CHECK_EQ(emss_inferred_level_idc(1280, 720, 0, tizen55), uint8_t{31});
+    CHECK_EQ(emss_inferred_level_idc(2560, 1440, 0, tizen55), uint8_t{42});
+    CHECK_EQ(emss_inferred_level_idc(2560, 1440, 0, tizen60), uint8_t{51});
+    CHECK_EQ(emss_inferred_level_idc(1920, 1080, 41, tizen55), uint8_t{41});
+
+    // Tizen 5.5 policy drops mid-stream 2560x1440 L5.1 frames cleanly, keeps the 1080p track
+    // alive, refuses reopen above hardware limits, arms PLI, and recovers if 1080p returns.
+    EmssMediaSinkPolicy p;
+    p.set_video_limits(tizen55);
+    p.set_video_info(1920, 1080, 60);
+    p.note_video_track_configured(1920, 1080, 60);
+    open_all(p);
+    CHECK(p.take_keyframe_request());
+    auto v1080 = p.offer_video(0, true, 1000, 1920, 1080, 60, 42);
+    CHECK(v1080.decision == EmssVideoDecision::Accept);
+    p.note_video_fed(1000, v1080.timing, v1080.dimensions);
+
+    auto v1440 = p.offer_video(0, true, 2500, 2560, 1440, 60, 51);
+    CHECK(v1440.decision == EmssVideoDecision::DropUnsupportedResolution);
+    CHECK(!emss_video_accepted(v1440.decision));
+    CHECK(p.awaiting_keyframe());
+    CHECK(p.take_keyframe_request());
+    CHECK_EQ(p.video_dropped_unsupported_res(), uint64_t{1});
+    // Subsequent delta after an unsupported IDR hits DropGate so oversized deltas never leak in.
+    CHECK(p.offer_video(0, false, 4000, 0, 0, 60, 0).decision == EmssVideoDecision::DropGate);
+
+    // try_schedule_reopen MUST refuse 2560x1440 on Tizen 5.5, even after reset().
+    uint32_t rw = 0, rh = 0;
+    uint8_t rlvl = 0;
+    CHECK(!p.try_schedule_reopen(2560, 1440, 51, 10000, rw, rh, rlvl));
+    CHECK_EQ(p.reopen_count(), 0);
+    // Still allows within-limit upward reopen (e.g. 720p -> 1080p L4.2 on Tizen 5.5).
+    p.note_video_track_configured(1280, 720, 60);
+    CHECK(p.try_schedule_reopen(1920, 1080, 42, 10000, rw, rh, rlvl));
+    CHECK_EQ(rw, uint32_t{1920});
+    CHECK_EQ(rh, uint32_t{1080});
+    CHECK_EQ(rlvl, uint8_t{42});
+
+    // reset() preserves hardware video_limits_ across sessions.
+    p.reset();
+    CHECK_EQ(p.video_limits().max_width, uint32_t{1920});
+    CHECK_EQ(p.video_limits().max_height, uint32_t{1080});
+    CHECK_EQ(p.video_limits().max_level_idc, uint8_t{42});
+    CHECK_EQ(p.video_dropped_unsupported_res(), uint64_t{0});
+
+    // Unsupported resolution grace window: allows sender to step down, escalates after min IDRs + grace ms.
+    CHECK(!p.note_unsupported_resolution_idr(1000));
+    CHECK(!p.note_unsupported_resolution_idr(2000));
+    CHECK(!p.note_unsupported_resolution_idr(1000 + EmssMediaSinkPolicy::kUnsupportedResGraceMs - 1));
+    CHECK(p.note_unsupported_resolution_idr(1000 + EmssMediaSinkPolicy::kUnsupportedResGraceMs));
+    p.clear_unsupported_resolution_streak();
+    // Supported IDR fed clears any earlier streak (both count and start timestamp).
+    p.note_video_track_configured(1920, 1080, 60);
+    open_all(p);
+    CHECK(!p.note_unsupported_resolution_idr(20000));
+    CHECK(!p.note_unsupported_resolution_idr(21000));
+    auto recovered = p.offer_video(0, true, 5000, 1920, 1080, 60, 42);
+    CHECK(recovered.decision == EmssVideoDecision::Accept);
+    p.note_video_fed(5000, recovered.timing, recovered.dimensions);
+    CHECK(!p.note_unsupported_resolution_idr(30000));
+    CHECK(!p.note_unsupported_resolution_idr(31000));
+
+    // Attach retry window prevents premature error 16 (kSourceNotAttached) right after recycle_source().
+    EmssAttachRetry attach;
+    CHECK(attach.should_retry(5000));
+    CHECK(attach.should_retry(5000 + EmssAttachRetry::kWindowMs - 1));
+    CHECK(!attach.should_retry(5000 + EmssAttachRetry::kWindowMs));
+    attach.reset();
+    CHECK(attach.should_retry(9000));
+
+    // Failure surface policy: defers failed() while spawned Workers are still loading so
+    // main-thread Stream::stop() -> pthread_join() cannot deadlock, then wakes once loaded.
+    EmssFailureSurfacePolicy fs;
+    CHECK(!fs.internal_failed());
+    CHECK(!fs.can_surface(true, 1000));
+    CHECK(fs.note_failure(1000));
+    CHECK(!fs.note_failure(1050));
+    CHECK(fs.internal_failed());
+    // Unloaded worker blocks surfacing and wakeup before kMaxDeferMs.
+    CHECK(!fs.can_surface(false, 1000));
+    CHECK(!fs.should_wake(false, 1000));
+    CHECK(!fs.can_surface(false, 1000 + EmssFailureSurfacePolicy::kMaxDeferMs - 1));
+    // Once all workers finish loading, surfaces immediately and emits one wakeup.
+    CHECK(fs.can_surface(true, 1120));
+    CHECK(fs.should_wake(true, 1120));
+    CHECK(!fs.should_wake(true, 1140));
+    // If another newly spawned worker appears before teardown consumes the wakeup, defer again
+    // and emit a fresh wakeup once it finishes loading.
+    CHECK(!fs.can_surface(false, 1160));
+    CHECK(!fs.should_wake(false, 1160));
+    CHECK(fs.can_surface(true, 1200));
+    CHECK(fs.should_wake(true, 1200));
+    // Bounded timeout guarantees failure still surfaces even if a worker never loads.
+    CHECK(fs.can_surface(false, 1000 + EmssFailureSurfacePolicy::kMaxDeferMs));
+    fs.reset();
+    CHECK(!fs.internal_failed());
+    CHECK(!fs.can_surface(true, 99999));
+}
+
 int main() {
     test_emss_policy();
     test_emss_packet_dimensions();
     test_emss_mime_and_upward_reopen();
+    test_emss_tizen55_caps_attach_and_failure_deferral();
     test_emss_track_gating();
     test_emss_track_open_fallback();
     test_emss_duplicate_source_open();

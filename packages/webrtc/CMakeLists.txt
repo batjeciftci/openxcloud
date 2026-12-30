@@ -47,6 +47,10 @@ if (XC_BUILD_HOST_TESTS)
         SOURCES tests/test_session_teardown.cpp
         LIBS xc_core xc_webrtc_core Threads::Threads)
 
+    xc_add_host_test(test_sdp_video_offer
+        SOURCES tests/test_sdp_video_offer.cpp
+        LIBS xc_core xc_webrtc_core xc_xbox)
+
     if (XC_HAVE_OPUS)
         xc_add_host_test(test_audio_decoder
             SOURCES tests/test_audio_decoder.cpp

@@ -526,7 +526,7 @@ void initialize_runtime(Runtime *rt) {
     rt->catalog_use_case = std::make_unique<application::CatalogUseCase>(*rt->catalog_client);
     rt->sign_in_use_case = std::make_unique<application::SignInUseCase>(*rt->auth_client);
     rt->decoder = std::make_unique<AudioDecoder>();
-    rt->sink = std::make_unique<EmssMediaSink>(*rt->decoder);
+    rt->sink = std::make_unique<EmssMediaSink>(*rt->decoder, "xc-video", rt->platform->supports_1440p_emss());
     rt->artwork_client = std::make_unique<XboxArtworkClient>(*rt->http_client);
     rt->stream_adapter = std::make_unique<StreamSessionAdapter>(*rt->auth_client, *rt->sink);
     rt->session_use_case = std::make_unique<application::SessionUseCase>(*rt->stream_adapter, *rt->stream_adapter,
