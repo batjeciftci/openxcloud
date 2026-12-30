@@ -37,7 +37,8 @@ class TestCiRouting(unittest.TestCase):
             "docs/HEXAGONAL.md",
             "docs/nested/guide.txt",
             "LICENSE",
-            ".github/pull_request_template.md",
+            ".github/PULL_REQUEST_TEMPLATE.md",
+            ".github/ISSUE_TEMPLATE/bug_report.yml",
             "brand/README.md",
             "docs/NATIVE_APP.md",
         ]

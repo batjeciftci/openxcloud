@@ -1,0 +1,56 @@
+name: Hardware test report
+description: Share real-TV or device test results (webOS, Tizen, Android TV, Google Cast)
+title: '[Hardware]: '
+labels:
+  - hardware-report
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Real-device reports help validate hardware decoders, audio paths, and controllers
+        across TV models. Redact all personal data, tokens, and private IPs before posting.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - LG webOS 3.5-4.x (legacy ARMv7)
+        - LG webOS 5+ / 11.x
+        - Samsung Tizen 5.5+
+        - Android TV / Google TV / Android (API 21-36)
+        - Google Cast Receiver (Chromecast / Google TV / Nest Hub / webOS)
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: TV / device model and OS version
+      placeholder: Samsung QN55Q80C (Tizen 7.0) or Sony Bravia XR-65A80L (Android TV 12)
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version / channel
+      placeholder: v1.1.0 Stable or Preview (commit/date)
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: What worked on this device?
+      options:
+        - label: Install and launch
+        - label: Device-code sign-in and catalog load
+        - label: Xbox Cloud Gaming video and audio
+        - label: Xbox Remote Play video and audio
+        - label: Floating PiP and Background/Resume recovery
+        - label: Gamepad and TV remote navigation
+        - label: Google Cast or Wireless Phone Controller
+  - type: textarea
+    id: notes
+    attributes:
+      label: Observations, issues, or performance notes
+      description: Mention resolution/fps, Wi-Fi vs Ethernet, controller model, and any errors or glitches.
+    validations:
+      required: true

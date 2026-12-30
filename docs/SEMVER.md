@@ -30,8 +30,8 @@ first stable release.
 - Build metadata is not used in `VERSION` or tags.
 - Maintainers bump versions at release time; feature and fix PRs do not change `VERSION`,
   `appinfo.json` or `config.xml`.
-- `VERSION`, app tag `vX.Y.Z`, `native-app/webos/app/appinfo.json`,
-  `native-app/tizen/app/config.xml`, webOS IPK filename, Tizen `.wgt` filename and Homebrew
+- `VERSION`, app tag `vX.Y.Z`, `platforms/webos/app/appinfo.json`,
+  `platforms/tizen/app/config.xml`, webOS IPK filename, Tizen `.wgt` filename and Homebrew
   manifest version must agree.
 
 ## Branch model: trunk-based main
@@ -39,20 +39,21 @@ first stable release.
 - `main` is the single integration branch. Feature and fix PRs target `main`.
 - Merging app changes to `main` runs CI and publishes the rolling Preview channel (tag
   `preview`). Docs-only changes (`*.md`, `docs/**`, `LICENSE`,
-  `.github/pull_request_template.md`) skip ARMv7 builds and preview publishing.
+  `.github/PULL_REQUEST_TEMPLATE.md`, `.github/ISSUE_TEMPLATE/**`) skip ARMv7 builds and
+  preview publishing.
 - Releases are immutable `vX.Y.Z` tags on `main`, prepared with
-  `native-app/tools/prepare-release.sh <X.Y.Z>`. Only `v*` tags trigger the release workflow.
+  `release/scripts/prepare-release.sh <X.Y.Z>`. Only `v*` tags trigger the release workflow.
 - `pull_request` builds run CI only and never publish Preview. Manual `workflow_dispatch` on
   `ci.yml` can publish Preview when `publish_preview` is enabled.
 
 ## Release process
 
 1. Confirm `[Unreleased]` changelog entries are complete.
-2. Run `native-app/tools/prepare-release.sh X.Y.Z` (optionally `--date YYYY-MM-DD`); it
-   atomically updates `VERSION`, `native-app/webos/app/appinfo.json`,
-   `native-app/tizen/app/config.xml`, the changelog section, the bottom compare links and
+2. Run `release/scripts/prepare-release.sh X.Y.Z` (optionally `--date YYYY-MM-DD`); it
+   atomically updates `VERSION`, `platforms/webos/app/appinfo.json`,
+   `platforms/tizen/app/config.xml`, the changelog section, the bottom compare links and
    Homebrew HTML descriptions.
-3. Run `./tests/run-host-tests.sh`, commit the release prep and push to `main`.
+3. Run `make check`, commit the release prep and push to `main`.
 4. Create and push tag `vX.Y.Z` on that commit.
 5. `release.yml` verifies `VERSION == tag`, runs host tests, builds the release webOS IPK +
    Homebrew manifests and the signed Samsung Tizen `.wgt` (with containerized Tizen E2E smoke
@@ -60,7 +61,7 @@ first stable release.
    titled `OpenXCloud X.Y.Z` carrying one package per platform (webOS `.ipk` plus Homebrew
    assets, and Tizen `OpenXCloud_<version>_tizen.wgt`).
 6. Verify `ipkHash.sha256`, `ipkSize`, `installedSize`, `ipkUrl` and the relative
-   `fullDescriptionUrl` against the published assets using `tools/make-homebrew.sh`.
+   `fullDescriptionUrl` against the published assets using `release/scripts/make-homebrew.sh`.
 7. Publish the release. `releases/latest/download/apps.json` then serves the new release.
 
 Never replace a published release asset with different bytes. Fix a broken release with the
@@ -70,11 +71,11 @@ next patch tag.
 
 - Preview app id: `io.github.batjeciftci.openxcloud.preview`; title: `OpenXCloud Preview`.
   It installs beside the release app with separate `$HOME/conf` tokens and settings.
-- Local command: `tools/build-webos.sh --preview [version]`. Omitted version uses the next
+- Local command: `release/scripts/build-webos.sh --preview [version]`. Omitted version uses the next
   patch after `VERSION` (`X.Y.Z` -> `X.Y.(Z+1)`); explicit numeric versions set the base.
   `PREVIEW_SUFFIX` overrides the UTC timestamp suffix.
 - Preview builds stage the PREVIEW ribbon icons, logo and splash from
-  `native-app/tools/preview/`. The in-app logo mark stays monochrome white; only the ribbon
+  `e2e/preview/`. The in-app logo mark stays monochrome white; only the ribbon
   is coloured. Release assets, `appinfo.json`, `VERSION`, release manifests and release IPKs
   remain untouched.
 - webOS only registers numeric app/package versions (`X.Y.Z`, not `X.Y.Z-preview`). Preview
@@ -82,7 +83,7 @@ next patch tag.
   filename and on-screen watermark.
 - Preview builds compile `XC_PREVIEW_BUILD=1`: placeholder profile/console identity for
   PII-free preview UI, preview-channel update checks and separate preview `conf/`.
-- `tools/make-homebrew.sh` default mode validates and emits only the release id and rejects
+- `release/scripts/make-homebrew.sh` default mode validates and emits only the release id and rejects
   `.preview` IPKs. `--preview` accepts only preview IPKs, rejects release IPKs, uses the
   ribbon icon and emits `preview_full_description.html`.
 - `.github/workflows/ci.yml` publishes preview on push to `main` (app changes only) and on

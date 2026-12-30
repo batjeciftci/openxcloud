@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Minimal host-side CLI for the opt-in local OpenXCloud TV diagnostics bridge.
+
+Connects to the app's local Unix socket (e.g. via SSH Unix-socket forwarding),
+writes artifacts only under the git-ignored .local/ directory, and converts
+32-bit BMP UI readbacks to PNG.
+"""
+import argparse
+import base64
+import json
+import os
+import socket
+import struct
+import sys
+import zlib
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+LOCAL_ROOT = (REPO_ROOT / ".local").resolve()
+DEFAULT_SOCKET = LOCAL_ROOT / "tv-diag.sock"
+KNOWN_ACTIONS = (
+    "up", "down", "left", "right", "confirm", "back", "menu", "exit",
+    "page_up", "page_down", "tab", "filter", "pointer_move", "pointer_click",
+)
+
+
+class CliError(Exception):
+    def __init__(self, message, code="error"):
+        super().__init__(message)
+        self.code = code
+
+
+class Bridge:
+    def __init__(self, socket_path, timeout=20.0):
+        self.socket_path = Path(socket_path)
+        self.timeout = timeout
+        self._next_id = 1
+
+    def call(self, cmd, timeout=None, **fields):
+        req = {"id": self._next_id, "cmd": cmd}
+        self._next_id += 1
+        for key, value in fields.items():
+            if value is not None:
+                req[key] = value
+        payload = json.dumps(req, separators=(",", ":"), ensure_ascii=False).encode("utf-8") + b"\n"
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(5.0)
+        try:
+            sock.connect(str(self.socket_path))
+        except OSError as exc:
+            sock.close()
+            raise CliError(f"cannot connect to {self.socket_path}: {exc}", "connection_failed") from exc
+        try:
+            sock.settimeout(self.timeout if timeout is None else max(0.05, float(timeout)))
+            sock.sendall(payload)
+            buf = bytearray()
+            while b"\n" not in buf:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+        except OSError as exc:
+            raise CliError(f"bridge I/O failed: {exc}", "io_error") from exc
+        finally:
+            sock.close()
+        if b"\n" not in buf:
+            raise CliError("bridge closed the connection without a response", "protocol_error")
+        resp = json.loads(bytes(buf).split(b"\n", 1)[0].decode("utf-8"))
+        if not resp.get("ok", False):
+            raise CliError(resp.get("message", "bridge error"), resp.get("error", "error"))
+        return resp
+
+
+def ensure_local_path(path_str, default_name=None, default_suffix=".json"):
+    candidate = Path(path_str) if path_str else (LOCAL_ROOT / "diagnostics" / (default_name + default_suffix))
+    resolved = candidate.resolve() if candidate.is_absolute() else (Path.cwd() / candidate).resolve()
+    try:
+        resolved.relative_to(LOCAL_ROOT)
+    except ValueError:
+        alt = (REPO_ROOT / candidate).resolve()
+        try:
+            alt.relative_to(LOCAL_ROOT)
+            resolved = alt
+        except ValueError as exc:
+            raise CliError(f"refusing to write outside {LOCAL_ROOT}", "artifact_path") from exc
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    return resolved
+
+
+def bmp_to_png(data):
+    if len(data) < 54 or data[:2] != b"BM":
+        return None
+    offset = struct.unpack_from("<I", data, 10)[0]
+    width, height = struct.unpack_from("<ii", data, 18)
+    bpp, comp = struct.unpack_from("<HI", data, 28)
+    if width <= 0 or height == 0 or bpp != 32 or comp != 0:
+        return None
+    bottom_up, height = height > 0, abs(height)
+    stride = width * 4
+    if offset + stride * height > len(data):
+        return None
+    raw = bytearray()
+    for y in (range(height - 1, -1, -1) if bottom_up else range(height)):
+        start = offset + y * stride
+        raw.append(0)
+        for x in range(width):
+            b, g, r, a = data[start + x * 4 : start + x * 4 + 4]
+            raw.extend((r, g, b, a))
+
+    def chunk(tag, body):
+        return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body) & 0xFFFFFFFF)
+
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(bytes(raw), 6))
+        + chunk(b"IEND", b"")
+    )
+
+
+def pretty(obj):
+    return json.dumps(obj, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def build_parser():
+    p = argparse.ArgumentParser(description="Local OpenXCloud TV diagnostics CLI.")
+    p.add_argument("--socket", help=f"Unix socket path (default: $XC_DIAG_SOCKET or {DEFAULT_SOCKET})")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("ping")
+    st = sub.add_parser("state")
+    st.add_argument("--out", help="Write sanitized state JSON under .local/")
+    lg = sub.add_parser("logs")
+    lg.add_argument("--since", type=int)
+    lg.add_argument("--limit", type=int)
+    lg.add_argument("--level", choices=("debug", "info", "warn", "error"))
+    lg.add_argument("--tag")
+    lg.add_argument("--grep")
+    lg.add_argument("--out", help="Write logs JSON under .local/")
+    mk = sub.add_parser("marker")
+    mk.add_argument("name")
+    mk.add_argument("--detail")
+    sc = sub.add_parser("screenshot")
+    sc.add_argument("--mode", choices=("ui", "full"), default="ui")
+    sc.add_argument("--name", default="capture")
+    sc.add_argument("--out", help="Output PNG/BMP path under .local/")
+    ac = sub.add_parser("act")
+    ac.add_argument("action", choices=KNOWN_ACTIONS)
+    ac.add_argument("--value")
+    ac.add_argument("--x", type=int)
+    ac.add_argument("--y", type=int)
+    ac.add_argument("--lease")
+    lk = sub.add_parser("lock")
+    lk.add_argument("--owner", default="xc-diag")
+    lk.add_argument("--ttl", type=int, default=30)
+    ul = sub.add_parser("unlock")
+    ul.add_argument("--lease", required=True)
+    sub.add_parser("panic")
+    sub.add_parser("resume")
+    return p
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    sock = Path(args.socket) if args.socket else Path(os.environ.get("XC_DIAG_SOCKET", DEFAULT_SOCKET))
+    bridge = Bridge(sock)
+    try:
+        if args.cmd == "ping":
+            sys.stdout.write(pretty(bridge.call("ping")))
+        elif args.cmd == "state":
+            text = pretty(bridge.call("state")["state"])
+            if args.out:
+                out = ensure_local_path(args.out)
+                out.write_text(text, encoding="utf-8")
+                print(out)
+            else:
+                sys.stdout.write(text)
+        elif args.cmd == "logs":
+            resp = bridge.call("logs", since=args.since, limit=args.limit, level=args.level, tag=args.tag, grep=args.grep)
+            text = pretty(resp)
+            if args.out:
+                out = ensure_local_path(args.out)
+                out.write_text(text, encoding="utf-8")
+                print(out)
+            else:
+                sys.stdout.write(text)
+        elif args.cmd == "marker":
+            resp = bridge.call("marker", name=args.name, detail=args.detail)
+            sys.stdout.write(pretty({"seq": resp["seq"]}))
+        elif args.cmd == "screenshot":
+            resp = bridge.call("screenshot", mode=args.mode, timeout=12.0)
+            img = resp["image"]
+            raw = base64.b64decode(img["base64"])
+            out = ensure_local_path(args.out, default_name=args.name, default_suffix=".png")
+            if out.suffix.lower() == ".png" and img.get("mime") == "image/bmp":
+                raw = bmp_to_png(raw)
+                if raw is None:
+                    raise CliError("could not convert BMP screenshot to PNG", "image")
+            out.write_bytes(raw)
+            print(out)
+        elif args.cmd == "act":
+            sys.stdout.write(pretty(bridge.call("act", action=args.action, value=args.value, x=args.x, y=args.y, lease=args.lease)))
+        elif args.cmd == "lock":
+            sys.stdout.write(pretty(bridge.call("lock", owner=args.owner, ttl_ms=args.ttl * 1000)))
+        elif args.cmd == "unlock":
+            sys.stdout.write(pretty(bridge.call("unlock", lease=args.lease)))
+        elif args.cmd in ("panic", "resume"):
+            sys.stdout.write(pretty(bridge.call(args.cmd)))
+        return 0
+    except CliError as exc:
+        print(f"error ({exc.code}): {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

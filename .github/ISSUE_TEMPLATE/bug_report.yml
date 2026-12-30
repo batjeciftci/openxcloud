@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a problem with the app on a TV
+description: Report a reproducible bug on a TV, phone, or build
 title: '[Bug]: '
 labels:
   - bug
@@ -7,38 +7,40 @@ body:
   - type: markdown
     attributes:
       value: |
-        Use this form for reproducible bugs. Please write in English. Do not include tokens, account names/emails, or private IPs in logs/screenshots.
+        Use this form for reproducible bugs. Please write in English. Never include tokens,
+        emails, gamertags, private IPs, or personal avatars in logs or screenshots.
   - type: dropdown
     id: platform
     attributes:
-      label: Platform / TV
+      label: Platform
       options:
-        - LG webOS 4.x (legacy, ARMv7)
-        - LG webOS 5+ / 8.3+ / 24
-        - Samsung Tizen (planned)
-        - Android (planned)
-        - Other / build issue
+        - LG webOS 3.5-4.x (legacy ARMv7)
+        - LG webOS 5+ / 11.x
+        - Samsung Tizen 5.5+
+        - Android TV / Google TV / Android (API 21-36)
+        - Google Cast / Wireless Phone Controller
+        - Host / build issue
     validations:
       required: true
   - type: input
-    id: tv
+    id: device
     attributes:
-      label: TV model and webOS version
-      placeholder: LG OLED65G45LW, webOS 11.2.0
+      label: Device / TV model and OS version
+      placeholder: LG OLED65G45LW (webOS 11.2.0) or Sony Bravia X90L (Android TV 12)
     validations:
       required: true
   - type: input
     id: version
     attributes:
-      label: App version / IPK filename
-      placeholder: io.github.batjeciftci.openxcloud_1.0.0_arm.ipk
+      label: App version / package filename
+      placeholder: OpenXCloud_1.1.0_android.apk or io.github.batjeciftci.openxcloud_1.1.0_arm.ipk
     validations:
       required: true
   - type: textarea
     id: steps
     attributes:
       label: Steps to reproduce
-      description: Include what screen/tab you were on and whether a controller or only the remote was connected.
+      description: Include the screen/tab and whether a controller, TV remote, or touch was used.
     validations:
       required: true
   - type: textarea
@@ -56,7 +58,7 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: Logs or screenshots
-      description: Redact tokens, gamertags, emails, private IPs, account identifiers and personal avatar photos. Authoritative/reference captures use real catalog/library/console/game data with PII masked; host fixture renders are dev smoke only (see docs/DIAGNOSTICS.md).
+      label: Redacted logs or screenshots
+      description: Redact tokens, gamertags, emails, private IPs, account IDs, and personal avatars (see docs/DIAGNOSTICS.md).
     validations:
       required: false

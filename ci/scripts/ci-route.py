@@ -36,12 +36,13 @@ SHARED_PREFIXES = (
 
 DOCS_EXACT = frozenset((
     "LICENSE",
-    ".github/pull_request_template.md",
+    ".github/PULL_REQUEST_TEMPLATE.md",
     "brand/README.md",
 ))
 
 DOCS_PREFIXES = (
     "docs/",
+    ".github/ISSUE_TEMPLATE/",
 )
 
 WEBOS_EXACT = frozenset((
@@ -98,8 +99,8 @@ HOST_PREFIXES = (
     "platforms/host/",
     "platforms/cast-receiver/",
     "e2e/cast/",
+    "e2e/diagnostics/",
     "e2e/preview/",
-    "e2e/legacy/",
 )
 
 

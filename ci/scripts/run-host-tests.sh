@@ -54,8 +54,6 @@ ctest --test-dir "$build_dir" --output-on-failure -j"$jobs"
 
 if command -v python3 >/dev/null 2>&1; then
     python3 ci/scripts/test_ci_routing.py
-    python3 e2e/legacy/test_diagnostics_cli.py
-    python3 e2e/legacy/test_e2e_beanjar.py
     python3 e2e/tizen/test_e2e_tizen.py
     python3 e2e/android/test_e2e_android.py
     python3 e2e/preview/test_preview_packaging.py

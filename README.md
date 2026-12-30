@@ -93,7 +93,7 @@ OpenXCloud is an independent, non-commercial project.
 | TV platform | Package format | Recommended install | Root required |
 |---|---|---|---|
 | [LG webOS (3.5 to 11.x)](#lg-webos-35-to-11x) | `.ipk` (~4.7 MB ARMv7 ELF) | webOS Homebrew Channel | No |
-| [Samsung Tizen (5.5+, 2020+ TVs)](#samsung-tizen-55-2020-tvs) | `.wgt` (~2.7 MB signed WASM) | `tools/containers.sh tizen-install` or `sdb` / Tizen Studio CLI | No |
+| [Samsung Tizen (5.5+, 2020+ TVs)](#samsung-tizen-55-2020-tvs) | `.wgt` (~2.7 MB signed WASM) | `ci/scripts/containers.sh tizen-install` or `sdb` / Tizen Studio CLI | No |
 | [Android TV / Google TV / Android (5.0+)](#android-tv-google-tv-and-android-50) | `.apk` (~33 MB universal 3-ABI native) | `adb install` or sideload on TV / phone | No |
 
 ### LG webOS (3.5 to 11.x)
@@ -124,7 +124,7 @@ release build input, not a live preview manifest. See [docs/SEMVER.md](docs/SEMV
 
 Download `io.github.batjeciftci.openxcloud_<version>_arm.ipk` from
 [GitHub Releases](https://github.com/batjeciftci/openxcloud/releases) (or build it under
-`native-app/dist/`), then use any of the options below:
+`dist/`), then use any of the options below:
 
 - **webOS Dev Manager:** Open the **Apps** tab, click **Install**, and select the downloaded
   `.ipk`.
@@ -132,10 +132,10 @@ Download `io.github.batjeciftci.openxcloud_<version>_arm.ipk` from
   ```sh
   ares-install -d <tv-device-name> io.github.batjeciftci.openxcloud_<version>_arm.ipk
   ```
-- **Repository SSH helper (`luna-send`):** From `native-app/`, streams the package over SSH
+- **Repository SSH helper (`luna-send`):** From the repo root, streams the package over SSH
   and installs through `com.webos.appInstallService/dev/install`:
   ```sh
-  TV_HOST=<tv-ssh-alias-or-ip> ./tools/tv-install.sh dist/io.github.batjeciftci.openxcloud_<version>_arm.ipk
+  TV_HOST=<tv-ssh-alias-or-ip> release/scripts/tv-install.sh dist/io.github.batjeciftci.openxcloud_<version>_arm.ipk
   ```
 - **Direct `luna-send` on the TV:** Copy the `.ipk` to `/tmp/` on the TV and run:
   ```sh
@@ -157,12 +157,12 @@ filename prefix.
 1. **Enable Developer Mode on the TV:** Open **Apps**, press `12345` on the remote, turn
    **Developer Mode** on, enter your PC's IP address as the **Host PC IP**, and reboot the TV.
 2. **Get the signed widget:** Download `OpenXCloud_<version>_tizen.wgt` from
-   [GitHub Releases](https://github.com/batjeciftci/openxcloud/releases) into
-   `native-app/dist/`, or build it locally with `./tools/build-tizen.sh "$(cat ../VERSION)"`.
-3. **Install over the network** using the repository container helper from `native-app/`
+   [GitHub Releases](https://github.com/batjeciftci/openxcloud/releases) into `dist/`, or
+   build it locally with `release/scripts/build-tizen.sh "$(cat VERSION)"`.
+3. **Install over the network** using the repository container helper from the repo root
    (no local Tizen Studio installation required; requires Podman):
    ```sh
-   ./tools/containers.sh tizen-install <TV_IP> dist/OpenXCloud_<version>_tizen.wgt
+   ci/scripts/containers.sh tizen-install <TV_IP> dist/OpenXCloud_<version>_tizen.wgt
    ```
 4. **Launch OpenXCloud** from the TV's Apps screen.
 
@@ -178,7 +178,7 @@ tizen install -n OpenXCloud_<version>_tizen.wgt -s <TV_IP>:26101 -- <dir-contain
 
 - `<TV_IP>` is your Samsung TV's LAN IP address (`26101` is the default `sdb` port).
 - `<dir-containing-wgt>` is the **directory** that holds `OpenXCloud_<version>_tizen.wgt`
-  (for example `native-app/dist`), not the full path to the `.wgt` file.
+  (for example `dist`), not the full path to the `.wgt` file.
 - If you prefer a named device from `sdb devices`, pass `-t <target-name>` instead of
   `-s <TV_IP>:26101`.
 
@@ -249,7 +249,7 @@ a physical Samsung certificate are not hardware-verified yet.
 
 1. Download `OpenXCloud_<version>_android.apk` (~33 MB universal 3-ABI build) from
    [GitHub Releases](https://github.com/batjeciftci/openxcloud/releases) (or build locally
-   with `./tools/build-android.sh "$(cat ../VERSION)"`).
+   with `release/scripts/build-android.sh "$(cat VERSION)"`).
 2. Install using either method below:
    - **Sideload directly on TV or phone (no PC required):** Download the `.apk` using
      **Downloader** (short code **7092639**, redirecting via `aftv.news/7092639` to
@@ -270,9 +270,9 @@ cleanly in place without uninstalling.
 
 ### Built like a console app, not a web page
 
-One shared C++17 core (`core/domain`, `core/ports`, `core/application`) and platform-neutral
-TV shell (`app/tv/`) drive all three TV platforms behind strict adapter boundaries (see
-[docs/HEXAGONAL.md](docs/HEXAGONAL.md)).
+One shared C++17 core (`packages/core/`) and platform-neutral TV shell (`packages/shell/`)
+drive all three TV platforms behind strict adapter boundaries (see
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/HEXAGONAL.md](docs/HEXAGONAL.md)).
 
 | Layer | LG webOS (3.5 to 11.x) | Samsung Tizen (5.5+) | Android & Android TV (5.0+) |
 |---|---|---|---|
@@ -360,58 +360,74 @@ privately per [SECURITY.md](SECURITY.md).
 
 ## Build from source
 
-Run commands from `native-app/`:
+Run commands from the repository root:
 
 ```sh
-# Pure C++17 host tests + core boundary check (no TV or network required)
-./tests/run-host-tests.sh
+# Verify host toolchain and third_party/install-host readiness
+make doctor
 
-# Fetch and build third-party deps (host and/or webOS ARMv7)
-./tools/fetch-deps.sh
-./tools/build-deps.sh host
-./tools/build-deps.sh webos
+# Core boundary check + hygiene gate + C++ host tests + Python packaging/E2E suites
+make check
 
-# Build desktop protocol client
-cmake -S . -B build/host -G Ninja && cmake --build build/host --target xcloud-native-host
+# ASan+UBSan and TSan concurrency/protocol suites
+make test-san
+
+# Deterministic 1080p and 720p host UI preview renders
+make preview
+
+# Fetch and build third-party deps (host, webos, tizen, or android)
+ci/scripts/fetch-deps.sh
+ci/scripts/build-deps.sh host
+ci/scripts/build-deps.sh webos
 
 # Build LG webOS IPK (release or side-by-side preview)
-./tools/build-webos.sh "$(cat ../VERSION)"
-./tools/build-webos.sh --preview
+release/scripts/build-webos.sh "$(cat VERSION)"
+release/scripts/build-webos.sh --preview
 
 # Build signed Samsung Tizen 5.5+ WASM .wgt and run headless Chromium E2E (5.5 & 6.5)
-./tools/build-tizen.sh "$(cat ../VERSION)"
-./tools/e2e-tizen.sh --all-versions --assert-only
+release/scripts/build-tizen.sh "$(cat VERSION)"
+e2e/tizen/e2e-tizen.sh --all-versions --assert-only
 
 # Build signed Android & Android TV universal .apk (minSdk 21, 3 ABIs) and run KVM TV E2E
-./tools/build-android.sh "$(cat ../VERSION)" --all-variants
-./tools/e2e-android.sh --assert-only
+release/scripts/build-android.sh "$(cat VERSION)" --all-variants
+e2e/android/e2e-android.sh --assert-only
 
-# Unified Podman workbench (host, webos/tv Beanjar VM, tizen-*, android-*)
-./tools/containers.sh host run -- ./tests/run-host-tests.sh
-./tools/containers.sh tizen-build build "$(cat ../VERSION)"
-./tools/containers.sh tizen-e2e run -- --all-versions --assert-only
-./tools/containers.sh tizen-install <TV_IP> dist/OpenXCloud_"$(cat ../VERSION)"_tizen.wgt
-./tools/containers.sh android-build build "$(cat ../VERSION)" --all-variants
-./tools/containers.sh android-e2e run -- --assert-only
+# Unified Podman workbench (host, tv, tizen-*, android-*)
+ci/scripts/containers.sh host run -- make check
+ci/scripts/containers.sh tizen-build build "$(cat VERSION)"
+ci/scripts/containers.sh tizen-e2e run -- --all-versions --assert-only
+ci/scripts/containers.sh tizen-install <TV_IP> dist/OpenXCloud_"$(cat VERSION)"_tizen.wgt
+ci/scripts/containers.sh android-build build "$(cat VERSION)" --all-variants
+ci/scripts/containers.sh android-e2e run -- --assert-only
 
 # Incremental webOS preview build/install loop
-./tools/dev-preview.sh
-./tools/dev-preview.sh --watch
+e2e/preview/dev-preview.sh
+e2e/preview/dev-preview.sh --watch
 ```
 
 Development is trunk-based on `main`: feature and fix PRs target `main`, merging app changes
 runs CI and publishes the rolling Preview channel, docs-only changes skip ARMv7 builds and
 preview publishing, and `vX.Y.Z` tags on `main` trigger releases prepared with
-`native-app/tools/prepare-release.sh <X.Y.Z>`. See [native-app/README.md](native-app/README.md),
+`release/scripts/prepare-release.sh <X.Y.Z>`. See
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md), [docs/NATIVE_APP.md](docs/NATIVE_APP.md),
 [CONTRIBUTING.md](CONTRIBUTING.md), [docs/SEMVER.md](docs/SEMVER.md), and
 [docs/HEXAGONAL.md](docs/HEXAGONAL.md).
 
-## Contributing
+## How OpenXCloud is developed &amp; contributing
 
-Bug reports, real-TV testing (especially webOS 3.5-4.10.2, Samsung Tizen 5.5+, and Android TV
-/ Google TV / Sony Bravia), translations, UI polish, and platform adapters are welcome. Start
-with [CONTRIBUTING.md](CONTRIBUTING.md), [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and
-[SECURITY.md](SECURITY.md).
+OpenXCloud is built from the maintainer's product vision and architecture direction together
+with an internally maintained private AI development factory, backed by strict automated host
+tests, sanitizer suites, boundary/hygiene gates, container E2E checks, and code reviews.
+
+**Human contributors, hardware testers, feature requests, and pull requests are warmly
+welcome.** Real-TV testing (especially LG webOS 3.5-4.10.2, Samsung Tizen 5.5+, Android TV
+/ Google TV / Sony Bravia, and physical Google Cast receivers), translations, UI polish, and
+platform fixes make the biggest difference.
+
+- **Report a bug, submit a hardware test report, or request a feature:** open a
+  [GitHub Issue](https://github.com/batjeciftci/openxcloud/issues/new/choose).
+- **Contribute code or docs:** start with [CONTRIBUTING.md](CONTRIBUTING.md),
+  [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md), and [SECURITY.md](SECURITY.md).
 
 OpenXCloud is free and open source; optional support is also possible via [GitHub Sponsors](https://github.com/sponsors/batjeciftci).
 
@@ -428,6 +444,5 @@ OpenXCloud is an independent, non-commercial hobby and community project. It is 
 affiliated with, endorsed by, or sponsored by Microsoft/Xbox, LG/webOS, Samsung/Tizen, or
 Google/Android. Compatibility references are nominative only. MIT licence ([LICENSE](LICENSE));
 forked from [TDGalea/xbStreamTV](https://github.com/TDGalea/xbStreamTV). Third-party notices
-are in [native-app/THIRD_PARTY_NOTICES.md](native-app/THIRD_PARTY_NOTICES.md) and
-[native-app/licenses/](native-app/licenses/). Release history is in
-[CHANGELOG.md](CHANGELOG.md).
+are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and
+[licenses/](licenses/). Release history is in [CHANGELOG.md](CHANGELOG.md).

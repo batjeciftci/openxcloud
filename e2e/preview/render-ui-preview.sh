@@ -100,7 +100,7 @@ if [[ ${#conv[@]} -gt 0 ]]; then
         for f in "$out/$d"/*.bmp; do
             [[ -e "$f" ]] || continue
             b=$(basename "$f" .bmp)
-            "${conv[@]}" "$f" "$out/png/$d/$b.png"
+            "${conv[@]}" "$f" -strip -define png:exclude-chunk=date,time "$out/png/$d/$b.png"
         done
     done
 fi

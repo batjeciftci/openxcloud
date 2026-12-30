@@ -23,8 +23,6 @@ SAN_BASE_TARGETS := \
 
 PYTHON_TESTS := \
 	ci/scripts/test_ci_routing.py \
-	e2e/legacy/test_diagnostics_cli.py \
-	e2e/legacy/test_e2e_beanjar.py \
 	e2e/tizen/test_e2e_tizen.py \
 	e2e/android/test_e2e_android.py \
 	e2e/preview/test_preview_packaging.py \

@@ -1,61 +1,52 @@
-# Contributing
+# Contributing to OpenXCloud
 
-OpenXCloud is a native C++17 client for smart TVs. Keep changes small, testable on a host
-where possible, and verified on real hardware before release. Contributions are licensed
-under the project's MIT licence. Report vulnerabilities privately per [SECURITY.md](SECURITY.md).
+OpenXCloud is an independent, non-commercial native C++17 client for smart TVs. Human
+contributors, hardware testers, bug reports, feature requests, translations, and pull
+requests are welcome. Contributions are licensed under the MIT licence ([LICENSE](LICENSE)).
+Report security vulnerabilities privately per [SECURITY.md](SECURITY.md).
 
-## Setup
+## Report issues or hardware results
 
-Requirements: C++17 compiler (Clang or GCC), CMake >= 3.16, Ninja, Python 3, Bash. Device
-builds need the webOS buildroot toolchain; see [native-app/README.md](native-app/README.md).
+Use [GitHub Issues](https://github.com/batjeciftci/openxcloud/issues/new/choose) to file a
+**Bug report**, **Feature request**, or **Hardware test report**. Always include the TV or
+device model, OS version, and app version, and redact tokens, emails, gamertags, private
+IPs, and personal avatars before uploading logs or screenshots.
+
+## Quick start
+
+Requirements: C++17 compiler (Clang or GCC), CMake >= 3.16, Ninja, Python 3, Bash. Run from
+the repository root (no TV or network required):
 
 ```sh
-cd native-app
-./tests/run-host-tests.sh
+make doctor   # check toolchain and third_party/install-host
+make check    # boundaries + hygiene + C++ host tests + Python suites
 ```
 
-No TV, network or toolchain is needed for host tests.
+For concurrency/protocol changes, also run `make test-san` (ASan+UBSan and TSan). For UI
+changes, run `make preview` to inspect deterministic 1080p and 720p renders.
 
-## Branches and pull requests
+## Pull requests and branches
 
-We use trunk-based development on `main`:
+- **Trunk-based on `main`**: open focused PRs targeting `main`. Merging app changes publishes
+  the rolling Preview channel; docs-only changes skip platform builds.
+- **No version bumps in feature PRs**: maintainers tag releases with
+  `release/scripts/prepare-release.sh <X.Y.Z>`. Add user-visible changes under `[Unreleased]`
+  in [CHANGELOG.md](CHANGELOG.md).
+- **Honest hardware scope**: state exactly which commands you ran and which physical device
+  (model + OS version) you tested. If hardware was not tested, say so explicitly.
+- **AI assistance**: disclose AI-assisted changes and meet the same review and verification
+  bar; do not add AI `Co-Authored-By` trailers.
 
-- Open feature and issue-fix PRs against `main`. Merging app changes to `main` runs CI and
-  publishes the rolling OpenXCloud Preview channel (tag `preview`) for testers.
-- Docs-only changes (`*.md`, `docs/**`, `LICENSE`, `.github/pull_request_template.md`) skip
-  ARMv7 builds and preview publishing.
-- Releases are immutable `vX.Y.Z` tags on `main`, prepared by maintainers with
-  `native-app/tools/prepare-release.sh <X.Y.Z>`. Feature and fix PRs do not bump versions;
-  add user-visible changes to [`CHANGELOG.md`](CHANGELOG.md) under `[Unreleased]`.
-- Both Homebrew channel URLs stay fixed: Stable
-  `https://github.com/batjeciftci/openxcloud/releases/latest/download/apps.json` and Preview
-  `https://github.com/batjeciftci/openxcloud/releases/download/preview/apps.json`.
-- Keep PRs focused on one topic. Fill in the PR/MR template, link the issue where possible,
-  and include before/after screenshots or video for UI changes.
-- State what you tested and on which TV model and webOS version. If it was not
-  device-tested, say so.
+## Engineering rules
 
-## Code guidelines
-
-- Follow the hexagonal layout and repository rules in [AGENTS.md](AGENTS.md) and
-  [docs/HEXAGONAL.md](docs/HEXAGONAL.md). Keep pure logic in `core/` free of SDL, NDL,
-  evdev, HTTP, filesystem and POSIX calls.
-- Match `-Wall -Wextra` clean C++17 style. Include what you use and avoid platform
-  assumptions that break legacy webOS 4 or modern webOS.
-- Keep UI strings in `xs::i18n::tr("English source string")` with translations or explicit
-  fallback. Use shared theme tokens and verify TV remote, Magic Remote and controller
-  navigation, long strings, empty/loading/error states.
-- Add host tests only for logic where a silent regression is costly, and update existing
-  tests when a contract changes. Tests must be deterministic and not need a TV or network.
-- Do not add dependencies without a pinned version, licence entry and IPK size check.
-- Never commit tokens, account names, personal data, private IPs, raw logs/screenshots,
-  build outputs, `.local/` or firmware. See [docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md).
-- AI-assisted changes must be disclosed and hold the same review and verification bar.
-  Report only checks actually run.
-- Respect the independent project identity; see [brand/README.md](brand/README.md).
-
-## Issues
-
-Bug reports should include TV model, webOS version, app version, input devices, expected
-and actual behavior, and reproduction steps. Redact tokens, account identifiers and network
-addresses. Security issues go through private reporting only.
+- Follow [AGENTS.md](AGENTS.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): keep
+  `packages/core/` pure C++17 with zero OS/SDL/JSON/threads/clocks, and keep
+  `packages/shell/` free of platform headers.
+- Keep code `-Wall -Wextra -Werror` clean, RAII-first, and free of U+2014 em dashes
+  (`make boundaries` enforces this).
+- Put visible UI strings through `xs::i18n::tr("...")` and check TV remote, gamepad, and
+  touch navigation parity.
+- Never commit tokens (`tokens.json`), account data, private IPs, raw logs/screenshots,
+  build outputs, `third_party/`, `conf/`, or `.local/` (see
+  [docs/DIAGNOSTICS.md](docs/DIAGNOSTICS.md)).
+- Respect independent project branding in [brand/README.md](brand/README.md).
