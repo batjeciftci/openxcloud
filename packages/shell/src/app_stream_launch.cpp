@@ -302,6 +302,7 @@ StreamOptions App::make_stream_options(bool console) {
     };
     opts.max_fps = settings_.effective_fps(platform_.capabilities().modern_decoder);
     opts.max_kbps = Settings::kBitrates[settings_.bitrate];
+    opts.adaptive_bitrate_mode = adaptive_bitrate_mode_from_int(settings_.adaptive_bitrate);
     opts.locale = effective_locale();
     opts.tz_offset_minutes = platform_.tz_offset_minutes();
     opts.h264_profile = std::clamp(settings_.codec_profile, 0, 2);

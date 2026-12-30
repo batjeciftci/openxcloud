@@ -106,6 +106,26 @@ int read_aspect_ratio(const json &j) {
     return 0;
 }
 
+int read_adaptive_bitrate(const json &j) {
+    auto it = j.find("adaptive_bitrate");
+    if (it == j.end()) return 0;
+    if (it->is_number_integer()) {
+        if (it->is_number_unsigned()) {
+            const uint64_t v = it->get<uint64_t>();
+            return static_cast<int>(std::min<uint64_t>(v, SettingsState::kAdaptiveBitrateCount - 1));
+        }
+        const int64_t v = it->get<int64_t>();
+        return static_cast<int>(std::clamp<int64_t>(v, 0, SettingsState::kAdaptiveBitrateCount - 1));
+    }
+    if (it->is_string()) {
+        const std::string v = lower_ascii(it->get<std::string>());
+        if (v == "performance" || v == "low_latency" || v == "low latency" || v == "1") return 1;
+        if (v == "quality" || v == "fixed" || v == "2") return 2;
+        if (v == "balanced" || v == "auto" || v == "0") return 0;
+    }
+    return 0;
+}
+
 }  // namespace
 
 void load_settings_text(const std::string &text, SettingsState &state) {
@@ -117,6 +137,7 @@ void load_settings_text(const std::string &text, SettingsState &state) {
     state.bitrate = 0;
     for (int i = 0; i < SettingsState::kBitrateCount; i++)
         if (SettingsState::kBitrates[i] == kbps) state.bitrate = i;
+    state.adaptive_bitrate = read_adaptive_bitrate(j);
     for (int i = 0; i < SettingsState::kAudioCount; i++)
         if (SettingsState::kAudio[i] == ms) state.audio = i;
     state.resolution = 0;
@@ -194,6 +215,9 @@ void load_settings_text(const std::string &text, SettingsState &state) {
 
 std::string save_settings_text(const SettingsState &state) {
     json out{{"max_kbps", SettingsState::kBitrates[std::clamp(state.bitrate, 0, SettingsState::kBitrateCount - 1)]},
+             {"adaptive_bitrate",
+              SettingsState::kAdaptiveBitrateCodes[std::clamp(state.adaptive_bitrate, 0,
+                                                              SettingsState::kAdaptiveBitrateCount - 1)]},
              {"audio_buffer_ms", SettingsState::kAudio[std::clamp(state.audio, 0, SettingsState::kAudioCount - 1)]},
              {"resolution", SettingsState::kResolutionCodes[std::clamp(state.resolution, 0, SettingsState::kResolutionCount - 1)]},
              {"fps", state.fps_mode == 1 ? "60" : state.fps_mode == 2 ? "30" : "auto"},

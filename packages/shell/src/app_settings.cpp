@@ -42,6 +42,10 @@ void App::cycle_setting(int dir) {
     else if (label == "Maximum bitrate")
         settings_.bitrate =
             (settings_.bitrate + dir + Settings::kBitrateCount) % Settings::kBitrateCount;
+    else if (label == "Adaptive bitrate")
+        settings_.adaptive_bitrate =
+            (settings_.adaptive_bitrate + dir + Settings::kAdaptiveBitrateCount) %
+            Settings::kAdaptiveBitrateCount;
     else if (label == "Video codec") settings_.codec_profile = (settings_.codec_profile + dir + 3) % 3;
     else if (label == "Aspect ratio") {
         settings_.aspect_ratio =
@@ -523,8 +527,9 @@ void App::settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
     switch (outcome) {
         case application::SettingsNavOutcome::CloseSettings:
             settings_.save(storage_);
-            LOGI("main", "Settings saved: max %u kbit/s, audio %d ms, %s, fps %s, locale %s, hud %d, codec %s, aspect %s, ipv6 %d, coop %d, region %s",
+            LOGI("main", "Settings saved: max %u kbit/s, abr %s, audio %d ms, %s, fps %s, locale %s, hud %d, codec %s, aspect %s, ipv6 %d, coop %d, region %s",
                  Settings::kBitrates[std::clamp(settings_.bitrate, 0, Settings::kBitrateCount - 1)],
+                 Settings::kAdaptiveBitrateCodes[std::clamp(settings_.adaptive_bitrate, 0, Settings::kAdaptiveBitrateCount - 1)],
                  Settings::kAudio[std::clamp(settings_.audio, 0, Settings::kAudioCount - 1)],
                  Settings::kResolutions[std::clamp(settings_.resolution, 0, Settings::kResolutionCount - 1)],
                  settings_.fps_label(platform_.capabilities().modern_decoder).c_str(),

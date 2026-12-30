@@ -672,6 +672,47 @@ static void test_settings_backward_compat() {
     SettingsState bypass_bad_save;
     bypass_bad_save.region_bypass = "zz";
     CHECK(storage::save_settings_text(bypass_bad_save).find("\"region_bypass\": \"off\"") != std::string::npos);
+
+    // Adaptive bitrate defaults to Balanced (0), round-trips all 3 modes, and stays backwards-compatible.
+    CHECK_EQ(defaults.adaptive_bitrate, 0);
+    CHECK_EQ(SettingsState::kAdaptiveBitrateCount, 3);
+    CHECK(storage::save_settings_text(defaults).find("\"adaptive_bitrate\": \"balanced\"") != std::string::npos);
+    CHECK_EQ(old.adaptive_bitrate, 0);  // legacy JSON without key defaults to Balanced (0)
+    for (int mode = 0; mode < SettingsState::kAdaptiveBitrateCount; ++mode) {
+        SettingsState abr;
+        abr.adaptive_bitrate = mode;
+        const std::string abr_json = storage::save_settings_text(abr);
+        SettingsState abr_back;
+        storage::load_settings_text(abr_json, abr_back);
+        CHECK_EQ(abr_back.adaptive_bitrate, mode);
+    }
+    {
+        SettingsState abr_back;
+        abr_back.adaptive_bitrate = 2;
+        storage::load_settings_text("{}", abr_back);
+        CHECK_EQ(abr_back.adaptive_bitrate, 0);
+        storage::load_settings_text(R"({"adaptive_bitrate": 1})", abr_back);
+        CHECK_EQ(abr_back.adaptive_bitrate, 1);
+        storage::load_settings_text(R"({"adaptive_bitrate": 2})", abr_back);
+        CHECK_EQ(abr_back.adaptive_bitrate, 2);
+        storage::load_settings_text(R"({"adaptive_bitrate": 99})", abr_back);
+        CHECK_EQ(abr_back.adaptive_bitrate, 2);
+        storage::load_settings_text(R"({"adaptive_bitrate": -7})", abr_back);
+        CHECK_EQ(abr_back.adaptive_bitrate, 0);
+        storage::load_settings_text(R"({"adaptive_bitrate": "performance"})", abr_back);
+        CHECK_EQ(abr_back.adaptive_bitrate, 1);
+        storage::load_settings_text(R"({"adaptive_bitrate": "quality"})", abr_back);
+        CHECK_EQ(abr_back.adaptive_bitrate, 2);
+        storage::load_settings_text(R"({"adaptive_bitrate": "balanced"})", abr_back);
+        CHECK_EQ(abr_back.adaptive_bitrate, 0);
+        storage::load_settings_text(R"({"adaptive_bitrate": null})", abr_back);
+        CHECK_EQ(abr_back.adaptive_bitrate, 0);
+        storage::load_settings_text(R"({"adaptive_bitrate": "invalid"})", abr_back);
+        CHECK_EQ(abr_back.adaptive_bitrate, 0);
+        abr_back.adaptive_bitrate = 1;
+        abr_back.defaults();
+        CHECK_EQ(abr_back.adaptive_bitrate, 0);
+    }
 }
 
 static void test_update_translations() {
@@ -764,6 +805,11 @@ static void test_update_translations() {
         "Korea",
         "Poland",
         "United States",
+        "Adaptive bitrate",
+        "Balanced (Auto)",
+        "Performance",
+        "Quality (Fixed)",
+        "Balanced (Auto) lowers bitrate during Wi-Fi bursts and recovers when stable. Performance reacts faster for lower latency. Quality (Fixed) keeps the configured maximum.",
     };
     static const char *const codes[] = {"en-US", "nl-NL", "tr-TR", "fr-FR", "de-DE",
                                         "es-ES", "it-IT", "pt-PT", "pl-PL", "ru-RU"};

@@ -96,6 +96,7 @@ struct Settings : SettingsState {
         if (!region.empty()) region_value = region;
         else if (!current_region.empty()) region_value += " (" + current_region + ")";
         const int clamped_hud = std::clamp(hud, 0, kHudModeCount - 1);
+        const int clamped_abr = std::clamp(adaptive_bitrate, 0, kAdaptiveBitrateCount - 1);
         std::string bypass_value = i18n::tr("Off");
         for (int i = 0; i < kRegionBypassCount; i++)
             if (region_bypass == kRegionBypassCodes[i]) bypass_value = i18n::tr(kRegionBypassLabels[i]);
@@ -106,6 +107,8 @@ struct Settings : SettingsState {
              "Auto uses this TV's maximum decoder rate: 60 fps on modern TVs, 30 fps on legacy TVs.", false, ui::Icon::Gauge, screens::kGroupAudioVideo, fps_mode, 3},
             {"Maximum bitrate", b,
              "Auto uses the Xbox profile ceilings: up to 21 Mbit/s for 1080p60 (Wi-Fi starts at 12), 30 Mbit/s for 1440p (Wi-Fi starts at 15), and 15 Mbit/s Ethernet / 12 Mbit/s Wi-Fi on legacy 720p30. It gently lowers on sustained loss or delivery gaps and slowly recovers after three clean windows. Manual caps are a hard maximum: feedback may lower below them but never above, and low manual caps are never raised by the floor. Ethernet is recommended if Wi-Fi stutters.", false, ui::Icon::Signal, screens::kGroupAudioVideo, bitrate, kBitrateCount},
+            {"Adaptive bitrate", kAdaptiveBitrateLabels[clamped_abr],
+             "Balanced (Auto) lowers bitrate during Wi-Fi bursts and recovers when stable. Performance reacts faster for lower latency. Quality (Fixed) keeps the configured maximum.", false, ui::Icon::Signal, screens::kGroupAudioVideo, clamped_abr, kAdaptiveBitrateCount},
             {"Video codec", kCodecLabels[std::clamp(codec_profile, 0, 2)],
              "Auto and Higher quality negotiate H.264 High or Main on modern hardware with Baseline fallback. Compatibility forces Baseline.", false, ui::Icon::Display, screens::kGroupAudioVideo, codec_profile, 3},
             {"Aspect ratio", kAspectRatios[std::clamp(aspect_ratio, 0, kAspectRatioCount - 1)],
