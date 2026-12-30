@@ -42,8 +42,9 @@ endif ()
 target_compile_options(xcloud-native PRIVATE ${XC_WARN_FLAGS})
 
 # Output modules the app ships (release/scripts/stage-app.sh copies the same list); picked at runtime by webOS version.
-# webOS 3.5+ only: ndl-esplayer targets webOS 2.2-3.5; ndl-webos4 covers 3.5-4.x, ndl-webos5 5+.
-set(XC_SS4S_MODULES ndl-webos4 ndl-webos5)
+# webOS 3.5+ only: ndl-webos4 covers 3.5-4.x, ndl-webos5 5+; lgnc (video) and pulse (audio) are
+# SS4S fallbacks for webOS 4 k5lp/k3lp broken-jailer TVs and m16p where NDL DirectMedia fails check.
+set(XC_SS4S_MODULES ndl-webos4 ndl-webos5 lgnc pulse)
 foreach (m ${XC_SS4S_MODULES})
     add_dependencies(xcloud-native ss4s-module-${m})
 endforeach ()
