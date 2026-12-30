@@ -3,8 +3,16 @@ add_library(xc_companion STATIC
     src/companion_crypto.cpp
     src/companion_lan_addrs.cpp
     src/companion_wire.cpp
+    src/companion_wire_encode.cpp
     src/companion_store.cpp
-    src/posix_companion_service.cpp)
+    src/companion_socket_ops.cpp
+    src/posix_companion_service.cpp
+    src/companion_service_lifecycle.cpp
+    src/companion_rpc_dispatch.cpp
+    src/companion_rpc_server.cpp
+    src/companion_pairing_client.cpp
+    src/companion_rpc_client.cpp
+    src/companion_udp_controller.cpp)
 target_include_directories(xc_companion PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(xc_companion PUBLIC xc_core PRIVATE xc_json OpenSSL::Crypto Threads::Threads)
 target_compile_options(xc_companion PRIVATE ${XC_WARN_FLAGS})
