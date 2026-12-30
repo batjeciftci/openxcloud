@@ -68,9 +68,11 @@ public:
     };
 
     using Clock = std::function<double()>;
+    using Sleeper = std::function<void(int milliseconds)>;
     static constexpr double kCloudDenialCooldownSeconds = 300.0;
 
-    explicit Auth(ports::StoragePort &storage, std::string token_key = "tokens.json", Clock clock = {});
+    explicit Auth(ports::StoragePort &storage, std::string token_key = "tokens.json",
+                  Clock clock = {}, Sleeper sleeper = {});
 
     bool has_refresh_token() const;
 
@@ -140,6 +142,7 @@ private:
     std::string xbl_user_token(const std::string &msa_access_token);
     std::string gssv_xsts_token(const std::string &xbl_user_token);
     double current_time() const;
+    void sleep_ms(int milliseconds) const;
     void reconcile_samsung_cloud_tokens_locked();
     bool needs_byo_mtls_refresh_locked() const;
     bool cloud_valid_locked(double now_ts) const;
@@ -157,6 +160,7 @@ private:
     static XhomeToken fetch_xhome_with_xsts(const std::string &xsts_token, double now_ts);
 
     Clock clock_;
+    Sleeper sleeper_;
     json id_claims_;                           // claims of the last ID token (name, email)
     ports::StoragePort &storage_;
     std::string token_key_;

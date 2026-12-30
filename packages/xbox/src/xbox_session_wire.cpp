@@ -30,6 +30,15 @@ int answer_version(const json &answer, const char *key) {
     if (it->is_number_unsigned()) return static_cast<int>(it->get<unsigned>());
     return 0;
 }
+
+int int_field(const json &obj, const char *key, int fallback) {
+    if (!obj.is_object()) return fallback;
+    auto it = obj.find(key);
+    if (it == obj.end()) return fallback;
+    if (it->is_number_integer()) return it->get<int>();
+    if (it->is_number_unsigned()) return static_cast<int>(it->get<unsigned>());
+    return fallback;
+}
 }  // namespace
 
 namespace {
@@ -560,13 +569,13 @@ std::vector<Console> parse_consoles(const json &body) {
     if (!body.is_object() || !body.contains("results") || !body["results"].is_array()) return out;
     for (const auto &c : body["results"]) {
         if (!c.is_object()) continue;
-        std::string name = c.value("deviceName", "");
-        std::string power = c.value("powerState", "");
+        std::string name = string_field(c, "deviceName");
+        std::string power = string_field(c, "powerState");
         ConsoleStatus status = ConsoleStatus::Unavailable;
         if (power.find("On") != std::string::npos) status = ConsoleStatus::Online;
         else if (power.find("Standby") != std::string::npos) status = ConsoleStatus::Standby;
         else if (power.find("Off") != std::string::npos) status = ConsoleStatus::Offline;
-        out.push_back({c.value("serverId", ""), name, c.value("consoleType", ""), status});
+        out.push_back({string_field(c, "serverId"), name, string_field(c, "consoleType"), status});
     }
     return out;
 }
@@ -636,13 +645,13 @@ RestartConsoleStatus parse_restart_console_response(long http_status, const json
 }
 
 std::string parse_session_path(const json &body) {
-    return body.is_object() ? body.value("sessionPath", "") : "";
+    return body.is_object() ? string_field(body, "sessionPath") : "";
 }
 
 SessionStatus parse_session_status(const json &state, const std::string &raw) {
     SessionStatus out;
     if (!state.is_object()) return out;
-    std::string wire_state = state.value("state", "");
+    std::string wire_state = string_field(state, "state");
     if (wire_state == "Provisioning") {
         out.phase = SessionPhase::Starting;
         out.queue_detail = queue_detail(state);
@@ -810,8 +819,8 @@ ControlEvent parse_control_message(const std::string &raw) {
     ControlEvent event;
     json data = json::parse(raw, nullptr, false);
     if (!data.is_object()) return event;
-    std::string type = data.value("type", ""), target = data.value("target", "");
-    event.id = data.value("id", "");
+    std::string type = string_field(data, "type"), target = string_field(data, "target");
+    event.id = string_field(data, "id");
     if (type == "HandshakeAck") {
         event.kind = ControlEvent::Kind::HandshakeAck;
     } else if (type == "TransactionStart" && target.find("serverInitiatedDisconnect") != std::string::npos) {
@@ -819,9 +828,9 @@ ControlEvent parse_control_message(const std::string &raw) {
                             ? (data["content"].is_string() ? data["content"].get<std::string>() : data["content"].dump())
                             : "";
         json reason = json::parse(event.content, nullptr, false);
-        if (reason.is_object() && reason.value("reason", "").rfind("WarningFor", 0) == 0) {
+        if (reason.is_object() && string_field(reason, "reason").rfind("WarningFor", 0) == 0) {
             event.kind = ControlEvent::Kind::DisconnectWarning;
-            event.seconds_until_kick = reason.value("secondsUntilKick", 120);
+            event.seconds_until_kick = int_field(reason, "secondsUntilKick", 120);
         } else {
             event.kind = ControlEvent::Kind::Disconnect;
         }
@@ -889,7 +898,7 @@ SdpAnswer parse_sdp_answer(const json &answer) {
     SdpAnswer out;
     if (!answer.is_object()) return out;
     out.ok = !answer.contains("status") || answer["status"] == "success";
-    out.sdp = answer.value("sdp", "");
+    out.sdp = string_field(answer, "sdp");
     out.input_version = answer_version(answer, "input");
     out.unreliable_input_version = answer_version(answer, "unreliableinput");
     out.reliable_input_version = answer_version(answer, "reliableinput");
@@ -908,14 +917,14 @@ std::vector<RemoteCandidate> parse_remote_candidates(const json &remote) {
             std::string s = c.get<std::string>();
             json parsed = json::parse(s, nullptr, false);
             if (parsed.is_object()) {
-                rc.candidate = parsed.value("candidate", "");
+                rc.candidate = string_field(parsed, "candidate");
                 if (parsed.contains("sdpMid"))
                     rc.mid = parsed["sdpMid"].is_string() ? parsed["sdpMid"].get<std::string>() : parsed["sdpMid"].dump();
             } else {
                 rc.candidate = s;
             }
         } else if (c.is_object()) {
-            rc.candidate = c.value("candidate", "");
+            rc.candidate = string_field(c, "candidate");
             if (c.contains("sdpMid"))
                 rc.mid = c["sdpMid"].is_string() ? c["sdpMid"].get<std::string>() : c["sdpMid"].dump();
         }
