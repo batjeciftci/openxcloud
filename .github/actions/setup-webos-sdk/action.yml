@@ -35,7 +35,7 @@ runs:
           echo "CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime"
           echo "XC_USE_CCACHE=1"
         } >> "$GITHUB_ENV"
-        CCACHE_DIR="$HOME/.cache/ccache" ccache -M 500M
+        CCACHE_DIR="$HOME/.cache/ccache" ccache -M 200M
         CCACHE_DIR="$HOME/.cache/ccache" ccache -z
     - name: Cache webOS SDK
       id: cache-sdk
@@ -67,7 +67,7 @@ runs:
       uses: actions/cache@v4
       with:
         path: third_party
-        key: webos-deps-${{ inputs.toolchain-sha256 }}-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
+        key: webos-deps-v2-${{ inputs.toolchain-sha256 }}-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
     - name: Dependencies (fetch + build for webOS)
       shell: bash
       run: |
@@ -76,7 +76,10 @@ runs:
         if [[ "${{ steps.cache-deps.outputs.cache-hit }}" != "true" ]]; then need_build=1; fi
         if [[ ! -f third_party/install-webos/lib/libdatachannel.a || ! -f third_party/install-webos/lib/libopus.a ]]; then need_build=1; fi
         if [[ "$(cat third_party/install-webos/.xc-deps-flags 2>/dev/null || true)" != "-O2 -DNDEBUG" ]]; then need_build=1; fi
-        if [[ ! -d third_party/sdl2-webos || ! -d third_party/ss4s || ! -d third_party/stb || ! -d third_party/qrcodegen ]]; then need_build=1; fi
+        if [[ ! -d third_party/sdl2-webos || ! -d third_party/ss4s || ! -d third_party/stb || ! -d third_party/qrcodegen ||
+              ! -f third_party/libdatachannel/deps/json/include/nlohmann/json.hpp ||
+              ! -d third_party/opus ||
+              ! -f third_party/sdl2-webos/lib/libSDL2-2.0.so.0 ]]; then need_build=1; fi
         if [[ $need_build == 1 ]]; then
           rm -rf third_party
           ci/scripts/fetch-deps.sh

@@ -162,11 +162,21 @@ for abi in "${abis[@]}"; do
     if [[ -n ${XC_GOOGLE_CAST_APP_ID:-} ]]; then
         cast_app_id_cmake_arg=(-DXC_GOOGLE_CAST_APP_ID="${XC_GOOGLE_CAST_APP_ID}")
     fi
-    ccache_cmake_args=()
-    if [[ ${XC_USE_CCACHE:-0} == 1 ]] && command -v ccache >/dev/null 2>&1; then
+    if [[ ${XC_USE_CCACHE:-} == 1 ]] && command -v ccache >/dev/null 2>&1; then
         ccache_cmake_args=(
             -DCMAKE_C_COMPILER_LAUNCHER=ccache
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+        )
+    elif [[ ${XC_USE_CCACHE:-} == 0 ]]; then
+        ccache_cmake_args=(
+            -UCMAKE_C_COMPILER_LAUNCHER
+            -UCMAKE_CXX_COMPILER_LAUNCHER
+            -DXC_USE_CCACHE=OFF
+        )
+    else
+        ccache_cmake_args=(
+            -UCMAKE_C_COMPILER_LAUNCHER
+            -UCMAKE_CXX_COMPILER_LAUNCHER
         )
     fi
     cmake -S "$here" -B "$bdir" -G Ninja \

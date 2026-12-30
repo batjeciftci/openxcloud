@@ -33,7 +33,7 @@ runs:
           echo "CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime"
           echo "XC_USE_CCACHE=1"
         } >> "$GITHUB_ENV"
-        CCACHE_DIR="$HOME/.cache/ccache" ccache -M 500M
+        CCACHE_DIR="$HOME/.cache/ccache" ccache -M 200M
         CCACHE_DIR="$HOME/.cache/ccache" ccache -z
     - name: Cache Android SDK & NDK packages
       uses: actions/cache@v4
@@ -72,7 +72,7 @@ runs:
       uses: actions/cache@v4
       with:
         path: third_party
-        key: android-deps-${{ inputs.android-ndk-version }}-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
+        key: android-deps-v2-${{ inputs.android-ndk-version }}-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
     - name: Fetch and build Android third-party dependencies
       shell: bash
       run: |

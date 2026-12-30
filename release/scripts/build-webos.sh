@@ -131,14 +131,25 @@ export PKG_CONFIG_LIBDIR="$sysroot/usr/lib/pkgconfig:$sysroot/usr/share/pkgconfi
 export PKG_CONFIG_PATH=""
 
 echo "== Configuring ($build)"
-ccache_cmake_args=()
-ccache_flag=0
-if [[ ${XC_USE_CCACHE:-0} == 1 ]] && command -v ccache >/dev/null 2>&1; then
+if [[ ${XC_USE_CCACHE:-} == 1 ]] && command -v ccache >/dev/null 2>&1; then
     ccache_cmake_args=(
         -DCMAKE_C_COMPILER_LAUNCHER=ccache
         -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
     )
-    ccache_flag=1
+    ccache_flag=on
+elif [[ ${XC_USE_CCACHE:-} == 0 ]]; then
+    ccache_cmake_args=(
+        -UCMAKE_C_COMPILER_LAUNCHER
+        -UCMAKE_CXX_COMPILER_LAUNCHER
+        -DXC_USE_CCACHE=OFF
+    )
+    ccache_flag=off
+else
+    ccache_cmake_args=(
+        -UCMAKE_C_COMPILER_LAUNCHER
+        -UCMAKE_CXX_COMPILER_LAUNCHER
+    )
+    ccache_flag=auto
 fi
 config_key="$version|$preview|$preview_label|$tc|Release|-O2|$ccache_flag"
 if [[ -f "$build/build.ninja" && -f "$build/CMakeCache.txt" &&

@@ -147,7 +147,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: third_party
-          key: tizen-deps-${{ hashFiles('ci/containers/tizen-build.Containerfile', 'ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*', 'platforms/tizen/patches/*') }}
+          key: tizen-deps-v2-${{ hashFiles('ci/containers/tizen-build.Containerfile', 'ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*', 'platforms/tizen/patches/*') }}
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
       - name: Build xc-tizen-build image

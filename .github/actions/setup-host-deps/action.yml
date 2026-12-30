@@ -27,14 +27,14 @@ runs:
           echo "CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime"
           echo "XC_USE_CCACHE=1"
         } >> "$GITHUB_ENV"
-        CCACHE_DIR="$HOME/.cache/ccache" ccache -M 500M
+        CCACHE_DIR="$HOME/.cache/ccache" ccache -M 200M
         CCACHE_DIR="$HOME/.cache/ccache" ccache -z
     - name: Cache host RTP dependencies
       id: cache-host-deps
       uses: actions/cache@v4
       with:
         path: third_party
-        key: host-deps-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
+        key: host-deps-v2-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
     - name: Fetch and build host RTP dependencies
       shell: bash
       run: |
