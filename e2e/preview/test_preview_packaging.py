@@ -333,7 +333,7 @@ def check_build_webos_preview(root, env, td):
     assert "-DXC_PREVIEW_BUILD=1" in cmake_log, cmake_log
     assert f"-DXC_PREVIEW_LABEL={preview_label}" in cmake_log, cmake_log
     config_key = (root / "build" / "tv-webos" / ".xc-build-config").read_text(encoding="utf-8").strip()
-    assert config_key.endswith("|Release|-O2"), config_key
+    assert config_key.endswith(("|Release|-O2|auto", "|Release|-O2|on", "|Release|-O2|off")), config_key
     deps_stamp = (root / "third_party" / "install-webos" / ".xc-deps-flags").read_text(encoding="utf-8").strip()
     assert deps_stamp == "-O2 -DNDEBUG", deps_stamp
     common_stamp = (
