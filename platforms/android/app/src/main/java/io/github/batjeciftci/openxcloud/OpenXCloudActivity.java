@@ -69,6 +69,8 @@ import java.util.regex.Pattern;
 
 public class OpenXCloudActivity extends SDLActivity {
     private static final String TAG = "OpenXCloud";
+    // Literal feature string (the PackageManager constant was added in API 23; minSdk is 21).
+    private static final String FEATURE_AUTOMOTIVE = "android.hardware.type.automotive";
     private static final String ASSET_STAMP_FILE = ".assets_stamp";
     private static final String LAST_CRASH_FILE = "last_crash.txt";
     private static final int MAX_CRASH_FILE_BYTES = 2048;
@@ -200,7 +202,7 @@ public class OpenXCloudActivity extends SDLActivity {
         updateDebugFlagFromIntent(getIntent());
         if (isTv()) {
             setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
-        } else {
+        } else if (!isAutomotive()) {
             applyShellOrientation(false);
         }
         extractBundledAssets();
@@ -247,7 +249,7 @@ public class OpenXCloudActivity extends SDLActivity {
             }
         });
 
-        if (!isTv()) {
+        if (!isTv() && !isAutomotive()) {
             registerExternalDisplayListener();
         }
 
@@ -296,7 +298,7 @@ public class OpenXCloudActivity extends SDLActivity {
         applyKeepScreenOn();
         updateStreamingWifiLock();
         updateCompanionMulticastLock();
-        if (!isTv()) {
+        if (!isTv() && !isAutomotive()) {
             mExternalRecoveryCount = 0;
             refreshExternalDisplay();
             updateExternalPresentation();
@@ -344,7 +346,7 @@ public class OpenXCloudActivity extends SDLActivity {
     }
 
     private void applyShellOrientation(boolean streaming) {
-        if (isTv()) return;
+        if (isTv() || isAutomotive()) return;
         int mode = streaming
                 ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 : (ALLOW_PORTRAIT_SHELL
@@ -650,6 +652,16 @@ public class OpenXCloudActivity extends SDLActivity {
         }
         PackageManager pm = act.getPackageManager();
         return pm != null && pm.hasSystemFeature(PackageManager.FEATURE_LEANBACK);
+    }
+
+    public boolean isAutomotiveDevice() {
+        PackageManager pm = getPackageManager();
+        return pm != null && pm.hasSystemFeature(FEATURE_AUTOMOTIVE);
+    }
+
+    public static boolean isAutomotive() {
+        OpenXCloudActivity act = sInstance;
+        return act != null && act.isAutomotiveDevice();
     }
 
     public static boolean hasTouchscreen() {
@@ -1044,7 +1056,7 @@ public class OpenXCloudActivity extends SDLActivity {
                 if (visible) {
                     act.mExternalRecoveryCount = 0;
                 }
-                if (!isTv()) {
+                if (!isTv() && !isAutomotive()) {
                     act.refreshExternalDisplay();
                     act.updateExternalPresentation();
                 }
@@ -1143,7 +1155,7 @@ public class OpenXCloudActivity extends SDLActivity {
     }
 
     private void refreshExternalDisplay() {
-        if (isTv()) {
+        if (isTv() || isAutomotive()) {
             mExternalDisplay = null;
             return;
         }
@@ -1174,7 +1186,7 @@ public class OpenXCloudActivity extends SDLActivity {
     }
 
     private void updateExternalPresentation() {
-        if (isTv() || !mInForeground || !mStreamingActive || isFinishing() || isDestroyed()
+        if (isTv() || isAutomotive() || !mInForeground || !mStreamingActive || isFinishing() || isDestroyed()
                 || mExternalDisplay == null || !mExternalDisplay.isValid()) {
             dismissExternalPresentation();
             return;
@@ -1201,7 +1213,7 @@ public class OpenXCloudActivity extends SDLActivity {
                 mExternalDisplayW = 0;
                 mExternalDisplayH = 0;
                 pushActiveVideoSurface();
-                if (!isTv() && mStreamingActive && mInForeground && !isFinishing() && !isDestroyed()) {
+                if (!isTv() && !isAutomotive() && mStreamingActive && mInForeground && !isFinishing() && !isDestroyed()) {
                     scheduleExternalPresentationRecovery();
                 }
             }
@@ -1249,7 +1261,7 @@ public class OpenXCloudActivity extends SDLActivity {
             @Override
             public void run() {
                 mPendingExternalRecovery = null;
-                if (isTv() || !mStreamingActive || !mInForeground || isFinishing() || isDestroyed()) {
+                if (isTv() || isAutomotive() || !mStreamingActive || !mInForeground || isFinishing() || isDestroyed()) {
                     return;
                 }
                 refreshExternalDisplay();
@@ -1510,7 +1522,7 @@ public class OpenXCloudActivity extends SDLActivity {
 
     public static void setStreamingOrientation(final boolean streaming) {
         final OpenXCloudActivity act = sInstance;
-        if (act == null || isTv()) return;
+        if (act == null || isTv() || isAutomotive()) return;
         act.runOnUiThread(new Runnable() {
             @Override
             public void run() {
@@ -1594,11 +1606,11 @@ public class OpenXCloudActivity extends SDLActivity {
     public static void setCastDiscoveryMulticastLock(final boolean active) {
         final OpenXCloudActivity act = sInstance;
         if (act == null) return;
-        if (active && isTv()) return;
+        if (active && (isTv() || isAutomotive())) return;
         act.runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                act.mCastDiscoveryMulticastWanted = active && !isTv();
+                act.mCastDiscoveryMulticastWanted = active && !isTv() && !isAutomotive();
                 act.updateCompanionMulticastLock();
             }
         });

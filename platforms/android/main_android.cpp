@@ -444,6 +444,10 @@ int main(int argc, char *argv[]) {
             };
 
             const ports::FormFactor form_factor = platform_port.capabilities().form_factor;
+            const bool lock_streaming_orientation =
+                android_should_lock_streaming_orientation(platform_port.device_info());
+            const bool stop_stream_on_bg =
+                android_should_stop_stream_on_background(platform_port.device_info());
             ui->set_form_factor(form_factor);
             uint64_t last_insets_gen = UINT64_MAX;
             ui::SafeInsets last_safe_insets{};
@@ -510,7 +514,8 @@ int main(int argc, char *argv[]) {
                  &touch_gamepad, &shell_gesture, &touch_barrier, &prev_menu_open,
                  &ext_bar_finger_active, &ext_bar_button, &last_ext_display_gen,
                  &last_ext_display_active, &last_drawn_overlay, &force_overlay_redraw,
-                 &last_drawn_rev, &platform_port, &has_physical_controller](bool active) {
+                 &last_drawn_rev, &platform_port, &has_physical_controller,
+                 lock_streaming_orientation](bool active) {
                     const bool prev = in_streaming.exchange(active, std::memory_order_acq_rel);
                     if (prev == active) return;
                     const bool ctrl_active =
@@ -526,7 +531,7 @@ int main(int argc, char *argv[]) {
                     last_ext_display_gen = jni::external_display_generation();
                     last_ext_display_active = ext_now;
                     if (active) {
-                        jni::set_streaming_orientation(true);
+                        if (lock_streaming_orientation) jni::set_streaming_orientation(true);
                         jni::set_streaming_wifi_lock(true);
                         touch_gamepad.reset();
                         shell_gesture.reset();
@@ -549,7 +554,7 @@ int main(int argc, char *argv[]) {
                         sync_external_display_touch_mode(touch_gamepad, false, ext_now, false,
                                                          ctrl_active || gcast_active);
                         if (!hold_locks) {
-                            jni::set_streaming_orientation(false);
+                            if (lock_streaming_orientation) jni::set_streaming_orientation(false);
                             jni::set_streaming_wifi_lock(false);
                         }
                         if (!ctrl_active && !gcast_active) {
@@ -611,6 +616,11 @@ int main(int argc, char *argv[]) {
                         ext_bar_button = 0;
                         if (in_google_cast_controller.load(std::memory_order_acquire)) {
                             google_cast_service.send_input(GamepadState{});
+                        }
+                        if (stop_stream_on_bg &&
+                            (in_streaming.load(std::memory_order_acquire) || sink.video_flowing())) {
+                            LOGI("main", "AAOS entered background; stopping active stream for driving safety");
+                            app.panic();
                         }
                     }
                     bool viewport_changed = false;

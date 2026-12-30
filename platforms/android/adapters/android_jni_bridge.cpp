@@ -420,6 +420,8 @@ bool copy_to_clipboard(const std::string &text) {
 
 bool is_tv() { return call_static_bool("isTv", false); }
 
+bool is_automotive() { return call_static_bool("isAutomotive", false); }
+
 bool has_touchscreen() { return call_static_bool("hasTouchscreen", false); }
 
 int get_smallest_screen_width_dp() { return call_static_int("getSmallestScreenWidthDp", 0); }

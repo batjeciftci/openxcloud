@@ -20,3 +20,9 @@ Android & Android TV (`minSdk 21` / Android 5.0 through `targetSdk 36` / Android
   discovery scans (never during streaming). Release both in `onPause()` and `onDestroy()`.
 - **Hole-punching & audio**: boot single-surface (`mVideoSurface` `GONE` until stream starts);
   AAudio `dataCallback`/`errorCallback` must be strictly lock-free and allocation-free.
+- **Android Automotive OS (AAOS) parked-app safety**: declare optional `android.hardware.type.automotive`,
+  `appCategory="game"`, `com.android.automotive` -> `@xml/automotive_app_desc` (`<automotiveApp />`),
+  and `distractionOptimized="false"` (never `true`). Detect AAOS with the literal feature string
+  `"android.hardware.type.automotive"` (`minSdk 21`-safe), classify as `FormFactor::Tablet` with
+  Cast/Companion sender and external `Presentation` disabled, never call `setRequestedOrientation`
+  on AAOS, and stop active streams on `SDL_APP_WILLENTERBACKGROUND` / `onPause`.

@@ -206,7 +206,7 @@ def parse_aapt2_badging(text):
 
 
 def parse_aapt2_manifest_xmltree(text):
-    """Extract allowBackup, debuggable, banner and launcher categories from aapt2 xmltree output."""
+    """Extract allowBackup, debuggable, banner, launcher and AAOS metadata from aapt2 xmltree output."""
     info = {
         "allow_backup": None,
         "debuggable": None,
@@ -214,6 +214,8 @@ def parse_aapt2_manifest_xmltree(text):
         "has_launcher": False,
         "has_leanback_launcher": False,
         "has_tv_banner_ref": False,
+        "has_automotive_meta": False,
+        "distraction_optimized": None,
     }
     backup_m = re.search(
         r"allowBackup(?:\(0x[0-9a-fA-F]+\))?=(?:false|true|\(type 0x12\)(0x[0-9a-fA-F]+))",
@@ -243,10 +245,23 @@ def parse_aapt2_manifest_xmltree(text):
         info["has_launcher"] = True
     if "android.intent.category.LEANBACK_LAUNCHER" in text:
         info["has_leanback_launcher"] = True
+    if "com.android.automotive" in text:
+        info["has_automotive_meta"] = True
+    dist_m = re.search(
+        r'distractionOptimized"[^\n]*\n\s*A:[^\n]*value(?:\(0x[0-9a-fA-F]+\))?='
+        r"(?:false|true|\(type 0x12\)(0x[0-9a-fA-F]+))",
+        text,
+    )
+    if dist_m:
+        raw = dist_m.group(0)
+        if raw.endswith("false") or raw.endswith("0x0"):
+            info["distraction_optimized"] = False
+        else:
+            info["distraction_optimized"] = True
     return info
 
 
-def validate_apk(apk_path, expect_debuggable=None, aapt2_bin=None, cmd_runner=None):
+def validate_apk(apk_path, expect_debuggable=None, aapt2_bin=None, cmd_runner=None, profile="tv"):
     """Validate APK zip structure, native ABIs, required assets and AndroidManifest metadata."""
     path = Path(apk_path)
     if not path.is_file():
@@ -296,6 +311,7 @@ def validate_apk(apk_path, expect_debuggable=None, aapt2_bin=None, cmd_runner=No
         re.match(r"^res/[^/]*drawable[^/]*/tv_banner\.[a-zA-Z0-9]+$", name)
         for name in files
     )
+    has_automotive_desc = "res/xml/automotive_app_desc.xml" in files
 
     runner = cmd_runner if cmd_runner is not None else (
         lambda cmd: subprocess.run(cmd, capture_output=True, text=True, check=False)
@@ -316,6 +332,8 @@ def validate_apk(apk_path, expect_debuggable=None, aapt2_bin=None, cmd_runner=No
                 "has_launcher": False,
                 "has_leanback_launcher": False,
                 "has_tv_banner_ref": False,
+                "has_automotive_meta": False,
+                "distraction_optimized": None,
             }
             debuggable = bool(badging["debuggable"] or xml_info["debuggable"] is True)
             has_launcher = bool(badging["has_launcher"] or xml_info["has_launcher"])
@@ -331,6 +349,9 @@ def validate_apk(apk_path, expect_debuggable=None, aapt2_bin=None, cmd_runner=No
                 "has_launcher": has_launcher,
                 "has_leanback_launcher": has_leanback,
                 "has_banner": has_banner,
+                "has_automotive_meta": xml_info["has_automotive_meta"],
+                "has_automotive_desc": has_automotive_desc,
+                "distraction_optimized": xml_info["distraction_optimized"],
             }
             if badging["package"] != APP_ID:
                 errors.append(f"unexpected package {badging['package']!r}, expected {APP_ID!r}")
@@ -346,6 +367,17 @@ def validate_apk(apk_path, expect_debuggable=None, aapt2_bin=None, cmd_runner=No
                 errors.append("missing tv_banner / application banner")
             if xml_info["allow_backup"] is not False:
                 errors.append(f"android:allowBackup must be false, got {xml_info['allow_backup']!r}")
+            if xml_info["distraction_optimized"] is True:
+                errors.append("distractionOptimized must never be true for parked-only AAOS apps")
+            if profile == "automotive":
+                if not has_automotive_desc:
+                    errors.append("missing res/xml/automotive_app_desc.xml for automotive profile")
+                if not xml_info["has_automotive_meta"]:
+                    errors.append("missing com.android.automotive metadata for automotive profile")
+                if xml_info["distraction_optimized"] is not False:
+                    errors.append(
+                        f"distractionOptimized must be false for automotive profile, got {xml_info['distraction_optimized']!r}"
+                    )
             if expect_debuggable is True and not debuggable:
                 errors.append("expected debuggable=true APK, got release (debuggable=false)")
             if expect_debuggable is False and debuggable:
@@ -1302,7 +1334,17 @@ def build_parser():
     parser.add_argument("--smoke-only", action="store_true", help="Boot emulator and verify 1920x1080 screencap without APKs")
     parser.add_argument("--out", help="Output directory (default: .local/e2e-android/<timestamp>)")
     parser.add_argument("--timeout", type=float, default=180.0, help="Per-case / boot timeout in seconds (default: 180)")
-    parser.add_argument("--avd", default=os.environ.get("ANDROID_TV_AVD", "openxcloud_tv"), help="AVD name (default: openxcloud_tv)")
+    parser.add_argument(
+        "--profile",
+        choices=("tv", "automotive"),
+        default="tv",
+        help="Target emulator/validation profile: tv (default) or automotive (AAOS parked-app checks)",
+    )
+    parser.add_argument(
+        "--avd",
+        default=None,
+        help="AVD name (default: ANDROID_TV_AVD/openxcloud_tv for tv, ANDROID_AUTO_AVD/openxcloud_automotive for automotive)",
+    )
     parser.add_argument("--port", type=int, default=5554, help="Emulator console port (default: 5554)")
     parser.add_argument("--diag-port", type=int, default=DIAG_PORT_DEFAULT, help="DiagnosticsLocal TCP port (default: 19847)")
     parser.add_argument("--gpu", default=os.environ.get("ANDROID_TV_GPU", "swiftshader_indirect"), help="Emulator GPU mode")
@@ -1315,6 +1357,12 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
+    if args.avd is None:
+        args.avd = (
+            os.environ.get("ANDROID_AUTO_AVD", "openxcloud_automotive")
+            if args.profile == "automotive"
+            else os.environ.get("ANDROID_TV_AVD", "openxcloud_tv")
+        )
     if args.timeout <= 0:
         print("e2e_android: --timeout must be positive", file=sys.stderr)
         return 2
@@ -1336,6 +1384,7 @@ def main(argv=None):
         if args.dry_run:
             plan = {
                 "smoke_only": True,
+                "profile": args.profile,
                 "avd": args.avd,
                 "port": args.port,
                 "gpu": args.gpu,
@@ -1372,9 +1421,13 @@ def main(argv=None):
     debug_meta = None
     try:
         if release_apk is not None:
-            release_meta = validate_apk(release_apk, expect_debuggable=False, aapt2_bin=aapt2_bin)
+            release_meta = validate_apk(
+                release_apk, expect_debuggable=False, aapt2_bin=aapt2_bin, profile=args.profile
+            )
         if debug_apk is not None:
-            debug_meta = validate_apk(debug_apk, expect_debuggable=True, aapt2_bin=aapt2_bin)
+            debug_meta = validate_apk(
+                debug_apk, expect_debuggable=True, aapt2_bin=aapt2_bin, profile=args.profile
+            )
     except (OSError, ValueError) as exc:
         print(f"e2e_android: invalid APK: {exc}", file=sys.stderr)
         return 2
@@ -1385,6 +1438,7 @@ def main(argv=None):
 
     if args.dry_run:
         plan = {
+            "profile": args.profile,
             "release_apk": release_meta,
             "debug_apk": debug_meta,
             "avd": args.avd,
@@ -1446,6 +1500,7 @@ def main(argv=None):
     overall_ok = bool(runs) and all(r["ok"] for r in runs)
     summary = {
         "ok": overall_ok,
+        "profile": args.profile,
         "elapsed_sec": round(time.monotonic() - run_started, 3),
         "release_apk": release_meta,
         "debug_apk": debug_meta,

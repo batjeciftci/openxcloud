@@ -211,10 +211,74 @@ static void test_platform_info() {
     // Android TV stays strictly FormFactor::Tv regardless of physical DPI or resolution.
     const AndroidDeviceInfo tv_4k{34, true, false, 960, 3840, 2160, 80, 80, 320};
     CHECK(android_form_factor(tv_4k) == ports::FormFactor::Tv);
+    CHECK(!android_is_automotive_mode(tv_4k));
+    CHECK(!android_should_lock_streaming_orientation(tv_4k));
+    CHECK(!android_should_stop_stream_on_background(tv_4k));
     const auto vp_tv = ui::compute_logical_viewport(ports::FormFactor::Tv, 3840, 2160);
     CHECK_EQ(vp_tv.width, 1920);
     CHECK_EQ(vp_tv.height, 1080);
     CHECK(ui::compute_layout_mode(ports::FormFactor::Tv, vp_tv.width, vp_tv.height) == ui::LayoutMode::Tv);
+
+    // Phones, tablets, and 7" handhelds keep orientation lock and do not stop streams on background.
+    CHECK(android_should_lock_streaming_orientation(phone36));
+    CHECK(!android_should_stop_stream_on_background(phone36));
+    CHECK(android_should_lock_streaming_orientation(tablet34));
+    CHECK(!android_should_stop_stream_on_background(tablet34));
+    CHECK(android_should_lock_streaming_orientation(g_cloud));
+    CHECK(!android_should_stop_stream_on_background(g_cloud));
+
+    // Android Automotive OS (AAOS) parked-app policy:
+    // - Ultrawide landscape head units (1920x720, 1408x768) and portrait Polestar/Volvo displays
+    //   (1080x1920) all resolve to FormFactor::Tablet (never 720p Phone zoom), disable Cast/Companion
+    //   sender modes and orientation locking, keep touch + gamepad enabled, and stop streams on pause.
+    CHECK(android_form_factor(false, true, 480, true) == ports::FormFactor::Tablet);
+    CHECK(android_form_factor(false, true, 360, true) == ports::FormFactor::Tablet);
+    CHECK(android_form_factor(true, true, 800, true) == ports::FormFactor::Tv);
+
+    const AndroidDeviceInfo aaos_ultrawide{33, false, true, 480, 1920, 720, 160, 160, 240, true};
+    CHECK(android_is_automotive_mode(aaos_ultrawide));
+    CHECK(!android_is_tv_mode(aaos_ultrawide));
+    CHECK(android_is_touch_mode(aaos_ultrawide));
+    CHECK(!android_should_lock_streaming_orientation(aaos_ultrawide));
+    CHECK(android_should_stop_stream_on_background(aaos_ultrawide));
+    CHECK(android_form_factor(aaos_ultrawide) == ports::FormFactor::Tablet);
+    const auto c_aaos_uw = android_capabilities(aaos_ultrawide);
+    CHECK(c_aaos_uw.form_factor == ports::FormFactor::Tablet);
+    CHECK(c_aaos_uw.has_touchscreen);
+    CHECK(c_aaos_uw.supports_rumble);
+    CHECK(ports::should_bypass_controller_preflight(c_aaos_uw));
+    CHECK(!c_aaos_uw.supports_google_cast);
+    CHECK(!c_aaos_uw.supports_companion_sender);
+    CHECK(!c_aaos_uw.supports_companion_receiver);
+    CHECK(!c_aaos_uw.supports_external_display_settings);
+    CHECK_EQ(format_android_release(aaos_ultrawide), std::string("Android Automotive API 33"));
+
+    const AndroidDeviceInfo aaos_1408{34, false, true, 480, 1408, 768, 160, 160, 240, true};
+    CHECK(android_is_automotive_mode(aaos_1408));
+    CHECK(android_form_factor(aaos_1408) == ports::FormFactor::Tablet);
+    const auto c_aaos_1408 = android_capabilities(aaos_1408);
+    CHECK(c_aaos_1408.form_factor == ports::FormFactor::Tablet);
+    CHECK(!c_aaos_1408.supports_google_cast);
+    CHECK(!c_aaos_1408.supports_companion_sender);
+    CHECK(!android_should_lock_streaming_orientation(aaos_1408));
+    CHECK(android_should_stop_stream_on_background(aaos_1408));
+
+    const AndroidDeviceInfo aaos_portrait{34, false, true, 540, 1080, 1920, 180, 180, 240, true};
+    CHECK(android_is_automotive_mode(aaos_portrait));
+    CHECK(android_form_factor(aaos_portrait) == ports::FormFactor::Tablet);
+    const auto c_aaos_port = android_capabilities(aaos_portrait);
+    CHECK(c_aaos_port.form_factor == ports::FormFactor::Tablet);
+    CHECK(c_aaos_port.has_touchscreen);
+    CHECK(!c_aaos_port.supports_google_cast);
+    CHECK(!c_aaos_port.supports_companion_sender);
+    CHECK(!c_aaos_port.supports_external_display_settings);
+    CHECK(!android_should_lock_streaming_orientation(aaos_portrait));
+    CHECK(android_should_stop_stream_on_background(aaos_portrait));
+    const auto vp_aaos_port = ui::compute_logical_viewport(c_aaos_port.form_factor, 1080, 1920);
+    CHECK_EQ(vp_aaos_port.width, 1080);
+    CHECK_EQ(vp_aaos_port.height, 1920);
+    CHECK(vp_aaos_port.portrait);
+    CHECK(!vp_aaos_port.compact);
 }
 
 static void test_input_map() {

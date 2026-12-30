@@ -57,6 +57,7 @@ int get_tz_offset_minutes();
 bool open_url(const std::string &url);
 bool copy_to_clipboard(const std::string &text);
 bool is_tv();
+bool is_automotive();
 bool has_touchscreen();
 struct DisplayMetrics {
     int width_px = 0;

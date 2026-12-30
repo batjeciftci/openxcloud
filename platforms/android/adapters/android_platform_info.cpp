@@ -10,7 +10,19 @@ bool android_api_supported(int api_level) { return api_level >= kAndroidMinSdk; 
 
 bool android_is_tv_mode(const AndroidDeviceInfo &info) { return info.is_tv; }
 
+bool android_is_automotive_mode(const AndroidDeviceInfo &info) {
+    return !info.is_tv && info.is_automotive;
+}
+
 bool android_is_touch_mode(const AndroidDeviceInfo &info) { return !info.is_tv && info.has_touchscreen; }
+
+bool android_should_lock_streaming_orientation(const AndroidDeviceInfo &info) {
+    return !info.is_tv && !info.is_automotive;
+}
+
+bool android_should_stop_stream_on_background(const AndroidDeviceInfo &info) {
+    return !info.is_tv && info.is_automotive;
+}
 
 bool android_display_is_tablet_sized(const AndroidDeviceInfo &info) {
     if (info.screen_width_px <= 0 || info.screen_height_px <= 0) return false;
@@ -46,9 +58,11 @@ bool android_display_is_tablet_sized(const AndroidDeviceInfo &info) {
            static_cast<int64_t>(long_px) * 100 <= static_cast<int64_t>(short_px) * 185;
 }
 
-ports::FormFactor android_form_factor(bool is_tv, bool has_touchscreen, int smallest_width_dp) {
+ports::FormFactor android_form_factor(bool is_tv, bool has_touchscreen, int smallest_width_dp,
+                                      bool is_automotive) {
     (void)has_touchscreen;
     if (is_tv) return ports::FormFactor::Tv;
+    if (is_automotive) return ports::FormFactor::Tablet;
     // Android WindowSizeClass / Material compact vs medium tablet breakpoint.
     if (smallest_width_dp >= 600) return ports::FormFactor::Tablet;
     return ports::FormFactor::Phone;
@@ -56,6 +70,7 @@ ports::FormFactor android_form_factor(bool is_tv, bool has_touchscreen, int smal
 
 ports::FormFactor android_form_factor(const AndroidDeviceInfo &info) {
     if (info.is_tv) return ports::FormFactor::Tv;
+    if (info.is_automotive) return ports::FormFactor::Tablet;
     if (info.smallest_width_dp >= 600) return ports::FormFactor::Tablet;
     if (android_display_is_tablet_sized(info)) return ports::FormFactor::Tablet;
     return ports::FormFactor::Phone;
@@ -76,23 +91,23 @@ ports::PlatformCapabilities android_capabilities(const AndroidDeviceInfo &info) 
     caps.supports_fluid_motion = supported;
     caps.supports_rumble = supported;
     caps.form_factor = android_form_factor(info);
+    const bool mobile_sender =
+        !info.is_tv && !info.is_automotive &&
+        (caps.form_factor == ports::FormFactor::Phone ||
+         caps.form_factor == ports::FormFactor::Tablet);
     caps.supports_companion_receiver = supported && caps.form_factor == ports::FormFactor::Tv;
-    caps.supports_companion_sender =
-        supported && (caps.form_factor == ports::FormFactor::Phone ||
-                      caps.form_factor == ports::FormFactor::Tablet);
-    caps.supports_external_display_settings =
-        supported && (caps.form_factor == ports::FormFactor::Phone ||
-                      caps.form_factor == ports::FormFactor::Tablet);
-    caps.supports_google_cast =
-        supported && (caps.form_factor == ports::FormFactor::Phone ||
-                      caps.form_factor == ports::FormFactor::Tablet);
+    caps.supports_companion_sender = supported && mobile_sender;
+    caps.supports_external_display_settings = supported && mobile_sender;
+    caps.supports_google_cast = supported && mobile_sender;
     caps.has_touchscreen = info.has_touchscreen;
     return caps;
 }
 
 std::string format_android_release(const AndroidDeviceInfo &info) {
     const int api = info.api_level > 0 ? info.api_level : kAndroidMinSdk;
-    return std::string(info.is_tv ? "Android TV API " : "Android API ") + std::to_string(api);
+    const char *label = info.is_tv ? "Android TV API "
+                                   : (info.is_automotive ? "Android Automotive API " : "Android API ");
+    return std::string(label) + std::to_string(api);
 }
 
 std::vector<AndroidEglAttempt> android_egl_attempts() {

@@ -12,6 +12,7 @@ namespace xs::android {
 AndroidPlatformPort::AndroidPlatformPort() {
     device_info_.api_level = jni::get_api_level();
     device_info_.is_tv = jni::is_tv();
+    device_info_.is_automotive = jni::is_automotive();
     device_info_.has_touchscreen = jni::has_touchscreen();
     device_info_.smallest_width_dp = jni::get_smallest_screen_width_dp();
     const jni::DisplayMetrics dm = jni::get_display_metrics();

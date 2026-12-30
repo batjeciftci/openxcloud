@@ -397,7 +397,68 @@ def main():
         assert res.returncode == 0, res.stderr
         plan = json.loads(res.stdout)
         assert plan["smoke_only"] is True
+        assert plan["profile"] == "tv"
         assert plan["avd"] == "openxcloud_tv"
+
+        # AAOS --profile automotive selects automotive AVD default and enforces parked-app metadata.
+        res_auto = subprocess.run(
+            [sys.executable, str(RUNNER), "--profile", "automotive", "--smoke-only", "--dry-run", "--out", str(tmp / "out-auto")],
+            capture_output=True, text=True, check=False,
+        )
+        assert res_auto.returncode == 0, res_auto.stderr
+        plan_auto = json.loads(res_auto.stdout)
+        assert plan_auto["profile"] == "automotive"
+        assert plan_auto["avd"] == "openxcloud_automotive"
+
+        auto_xmltree = SAMPLE_RELEASE_XMLTREE.replace(
+            "E: activity (line=10)",
+            'E: meta-data (line=9)\n'
+            '        A: http://schemas.android.com/apk/res/android:name(0x01010003)="com.android.automotive"\n'
+            '      E: activity (line=10)\n'
+            '        E: meta-data (line=11)\n'
+            '          A: http://schemas.android.com/apk/res/android:name(0x01010003)="distractionOptimized"\n'
+            '          A: http://schemas.android.com/apk/res/android:value(0x01010024)=(type 0x12)0x0',
+        )
+        auto_apk = tmp / "OpenXCloud_0.4.2_android_auto.apk"
+        make_apk(auto_apk, extra=[("res/xml/automotive_app_desc.xml", b"<automotiveApp/>")])
+        auto_meta = e2e_android.validate_apk(
+            auto_apk,
+            expect_debuggable=False,
+            aapt2_bin="fake-aapt2",
+            cmd_runner=make_fake_aapt2_runner(SAMPLE_RELEASE_BADGING, auto_xmltree),
+            profile="automotive",
+        )
+        assert auto_meta["manifest"]["has_automotive_meta"] is True
+        assert auto_meta["manifest"]["has_automotive_desc"] is True
+        assert auto_meta["manifest"]["distraction_optimized"] is False
+
+        # distractionOptimized=true must always be rejected (even in tv profile).
+        expect_value_error(
+            lambda: e2e_android.validate_apk(
+                auto_apk,
+                expect_debuggable=False,
+                aapt2_bin="fake-aapt2",
+                cmd_runner=make_fake_aapt2_runner(
+                    SAMPLE_RELEASE_BADGING,
+                    auto_xmltree.replace("(type 0x12)0x0", "(type 0x12)0xffffffff"),
+                ),
+                profile="tv",
+            ),
+            "distractionOptimized true rejected",
+            "distractionOptimized",
+        )
+        # Missing automotive_app_desc.xml rejected in automotive profile.
+        expect_value_error(
+            lambda: e2e_android.validate_apk(
+                apk,
+                expect_debuggable=False,
+                aapt2_bin="fake-aapt2",
+                cmd_runner=make_fake_aapt2_runner(SAMPLE_RELEASE_BADGING, auto_xmltree),
+                profile="automotive",
+            ),
+            "missing automotive_app_desc.xml",
+            "automotive_app_desc.xml",
+        )
 
         # Shell wrapper rejects conflicting --from-beanjar + --seed-conf and checks syntax.
         syntax = subprocess.run(["bash", "-n", str(HARNESS)], capture_output=True, text=True, check=False)

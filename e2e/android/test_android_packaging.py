@@ -62,6 +62,7 @@ def check_manifest():
         "android.software.leanback",
         "android.hardware.touchscreen",
         "android.hardware.gamepad",
+        "android.hardware.type.automotive",
     ):
         assert features.get(optional) == "false", f"{optional} must have android:required=\"false\""
 
@@ -69,14 +70,33 @@ def check_manifest():
     assert app is not None
     assert app.attrib.get(f"{ANDROID_NS}allowBackup") == "false", "allowBackup must be false"
     assert app.attrib.get(f"{ANDROID_NS}debuggable") == "false", "source manifest must keep debuggable=false"
+    assert app.attrib.get(f"{ANDROID_NS}appCategory") == "game", "application must declare appCategory=game"
     assert app.attrib.get(f"{ANDROID_NS}banner") == "@drawable/tv_banner"
     assert app.attrib.get(f"{ANDROID_NS}icon") == "@mipmap/ic_launcher"
+
+    app_meta = {
+        el.attrib.get(f"{ANDROID_NS}name"): el.attrib
+        for el in app.findall("meta-data")
+        if el.attrib.get(f"{ANDROID_NS}name")
+    }
+    assert "com.android.automotive" in app_meta, "missing com.android.automotive application meta-data"
+    assert app_meta["com.android.automotive"].get(f"{ANDROID_NS}resource") == "@xml/automotive_app_desc", (
+        "com.android.automotive must reference @xml/automotive_app_desc"
+    )
 
     act = app.find("activity")
     assert act is not None
     assert act.attrib.get(f"{ANDROID_NS}name") == ".OpenXCloudActivity"
     assert act.attrib.get(f"{ANDROID_NS}exported") == "true"
     assert act.attrib.get(f"{ANDROID_NS}screenOrientation") == "unspecified"
+    act_meta = {
+        el.attrib.get(f"{ANDROID_NS}name"): el.attrib.get(f"{ANDROID_NS}value")
+        for el in act.findall("meta-data")
+        if el.attrib.get(f"{ANDROID_NS}name")
+    }
+    assert act_meta.get("distractionOptimized") == "false", (
+        "OpenXCloudActivity must explicitly declare distractionOptimized=false (never true)"
+    )
     config_changes = set((act.attrib.get(f"{ANDROID_NS}configChanges") or "").split("|"))
     for change in (
         "density",
@@ -127,6 +147,15 @@ def check_resources_and_activity():
     assert (res / "drawable" / "ic_launcher_background.xml").is_file()
     assert (res / "drawable" / "ic_launcher_foreground.xml").is_file()
 
+    auto_desc = res / "xml" / "automotive_app_desc.xml"
+    assert auto_desc.is_file(), "missing AAOS parked-app descriptor res/xml/automotive_app_desc.xml"
+    auto_root = ET.parse(auto_desc).getroot()
+    assert auto_root.tag == "automotiveApp", f"expected <automotiveApp>, got <{auto_root.tag}>"
+    auto_uses = {el.attrib.get("name") for el in auto_root.findall("uses")}
+    assert "media" not in auto_uses and "template" not in auto_uses, (
+        f"parked AAOS app must not declare driving-mode uses: {auto_uses!r}"
+    )
+
     banner = res / "drawable-xhdpi" / "tv_banner.png"
     assert banner.is_file(), "missing Android TV Leanback banner"
     assert png_size(banner) == (320, 180), f"tv_banner.png must be 320x180, got {png_size(banner)}"
@@ -148,6 +177,15 @@ def check_resources_and_activity():
     assert "SYSTEM_UI_FLAG_IMMERSIVE_STICKY" in java
     assert "onWindowFocusChanged" in java
     assert "setOrientationBis(" in java, "TV orientation no-op override required"
+    assert 'FEATURE_AUTOMOTIVE = "android.hardware.type.automotive"' in java, (
+        "AAOS feature string literal required for minSdk 21 compatibility"
+    )
+    assert "PackageManager.FEATURE_AUTOMOTIVE" not in java, (
+        "must not reference API 23 PackageManager.FEATURE_AUTOMOTIVE constant directly"
+    )
+    assert "public boolean isAutomotiveDevice()" in java, "isAutomotiveDevice() required"
+    assert "public static boolean isAutomotive()" in java, "isAutomotive() static JNI helper required"
+    assert "if (isTv() || isAutomotive()) return;" in java, "AAOS must never lock orientation"
     assert "setVideoVisible(" in java, "deferred video surface visibility helper required"
     assert "View.GONE" in java, "video SurfaceView must start GONE during boot"
     assert "reportStartupFailure(" in java, "startup failure diagnostic dialog required"
@@ -429,6 +467,9 @@ def check_built_apks():
             entries = {info.filename: info for info in zf.infolist()}
             assert "classes.dex" in entries, f"{name}: missing classes.dex"
             assert "AndroidManifest.xml" in entries, f"{name}: missing AndroidManifest.xml"
+            assert "res/xml/automotive_app_desc.xml" in entries, (
+                f"{name}: missing compiled res/xml/automotive_app_desc.xml"
+            )
             assert "assets/ca-certificates.crt" in entries, f"{name}: missing bundled CA store"
             assert "assets/fonts/DejaVuSans.ttf" in entries, f"{name}: missing bundled DejaVuSans.ttf"
             assert "assets/fonts/DejaVuSans-Bold.ttf" in entries, f"{name}: missing bundled DejaVuSans-Bold.ttf"
@@ -440,6 +481,8 @@ def check_built_apks():
                 b"AudioTrack init failed: ",
                 b"nativeSetExternalDisplayState",
                 b"openSystemCastSettings",
+                b"isAutomotiveDevice",
+                b"isAutomotive",
             ):
                 assert marker in dex_bytes, f"{name}: classes.dex missing patched symbol {marker!r}"
             assert any(k.endswith("tv_banner.png") for k in entries), f"{name}: missing tv_banner.png"
