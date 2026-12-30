@@ -187,17 +187,47 @@ class TestCiRouting(unittest.TestCase):
         )
         for p in (
             ".github/workflows/ci.yml",
+            ".github/actions/setup-webos-sdk/action.yml",
             "CMakeLists.txt",
             "Makefile",
             "ci/scripts/fetch-deps.sh",
             "ci/scripts/build-deps.sh",
             "ci/scripts/ci-route.py",
-            "VERSION",
             "some-new-top-level/foo.py",
             "ci/scripts/new-shared-tool.sh",
         ):
             self.assert_route([p], all_on, event="pull_request")
             self.assert_route(["README.md", p], {**all_on, "preview": True}, event="push", ref="refs/heads/main")
+
+    def test_release_metadata_push_skips_preview(self):
+        all_on = {"app": True, "host": True, "webos": True, "tizen": True, "android": True, "preview": False}
+        webos_no_preview = {"app": True, "host": True, "webos": True, "tizen": False, "android": False, "preview": False}
+        # VERSION still runs all platform builds on PR and main push, but skips rolling preview publish.
+        self.assert_route(["VERSION"], all_on, event="pull_request")
+        self.assert_route(["VERSION"], all_on, event="push", ref="refs/heads/main")
+        self.assert_route(["VERSION", "CHANGELOG.md"], all_on, event="push", ref="refs/heads/main")
+        self.assert_route(
+            ["VERSION", "CHANGELOG.md", "homebrew/apps.json", "homebrew/full_description.html"],
+            all_on,
+            event="push",
+            ref="refs/heads/main",
+        )
+        # Homebrew-only metadata sync runs webOS validation but skips rolling preview publish.
+        self.assert_route(["homebrew/apps.json"], webos_no_preview, event="push", ref="refs/heads/main")
+        self.assert_route(["homebrew/apps.json", "CHANGELOG.md"], webos_no_preview, event="push", ref="refs/heads/main")
+        # Any real webOS code or manifest change alongside metadata still publishes preview.
+        self.assert_route(
+            ["VERSION", "platforms/webos/main_webos.cpp"],
+            {**all_on, "preview": True},
+            event="push",
+            ref="refs/heads/main",
+        )
+        self.assert_route(
+            ["platforms/webos/app/appinfo.json"],
+            {"app": True, "host": True, "webos": True, "tizen": False, "android": False, "preview": True},
+            event="push",
+            ref="refs/heads/main",
+        )
 
     def test_deleted_code_moved_to_docs_runs_platform(self):
         self.assert_route(
@@ -465,25 +495,42 @@ class TestTizenJsEs2018(unittest.TestCase):
         self.assertGreaterEqual(checked_skip_steps, 2, "expected at least 2 skip steps in ci.yml")
 
     def test_workflow_cache_keys_include_common_patches(self):
-        for wf_name, expected_keys in (
-            ("ci.yml", ("host-deps-", "webos-deps-", "tizen-deps-", "android-deps-")),
-            ("release.yml", ("host-deps-", "webos-deps-", "tizen-deps-", "android-deps-")),
-        ):
-            lines = (REPO_ROOT / ".github" / "workflows" / wf_name).read_text(encoding="utf-8").splitlines()
-            seen = set()
-            for line in lines:
+        expected_prefixes = ("host-deps-", "webos-deps-", "tizen-deps-", "android-deps-")
+        action_for_prefix = {
+            "host-deps-": "./.github/actions/setup-host-deps",
+            "webos-deps-": "./.github/actions/setup-webos-sdk",
+            "android-deps-": "./.github/actions/setup-android-sdk",
+        }
+        all_files = [
+            REPO_ROOT / ".github" / "workflows" / "ci.yml",
+            REPO_ROOT / ".github" / "workflows" / "release.yml",
+            *sorted((REPO_ROOT / ".github" / "actions").glob("*/action.yml")),
+        ]
+        seen_global = set()
+        for path in all_files:
+            for line in path.read_text(encoding="utf-8").splitlines():
                 stripped = line.strip()
                 if not stripped.startswith("key:"):
                     continue
-                for prefix in expected_keys:
+                for prefix in expected_prefixes:
                     if prefix in stripped:
-                        seen.add(prefix)
+                        seen_global.add(prefix)
                         self.assertIn(
                             "'ci/patches/*'",
                             stripped,
-                            f"{wf_name} cache key {stripped!r} must hash ci/patches/*",
+                            f"{path.relative_to(REPO_ROOT)} cache key {stripped!r} must hash ci/patches/*",
                         )
-            self.assertEqual(seen, set(expected_keys), f"missing expected cache keys in {wf_name}")
+        self.assertEqual(seen_global, set(expected_prefixes), "missing expected dependency cache keys")
+
+        for wf_name in ("ci.yml", "release.yml"):
+            text = (REPO_ROOT / ".github" / "workflows" / wf_name).read_text(encoding="utf-8")
+            self.assertIn("tizen-deps-", text, f"{wf_name} missing tizen-deps- cache key")
+            for prefix, action_ref in action_for_prefix.items():
+                self.assertIn(
+                    action_ref,
+                    text,
+                    f"{wf_name} must wire {action_ref} for {prefix} cache",
+                )
 
 
 if __name__ == "__main__":

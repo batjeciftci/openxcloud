@@ -162,6 +162,13 @@ for abi in "${abis[@]}"; do
     if [[ -n ${XC_GOOGLE_CAST_APP_ID:-} ]]; then
         cast_app_id_cmake_arg=(-DXC_GOOGLE_CAST_APP_ID="${XC_GOOGLE_CAST_APP_ID}")
     fi
+    ccache_cmake_args=()
+    if [[ ${XC_USE_CCACHE:-0} == 1 ]] && command -v ccache >/dev/null 2>&1; then
+        ccache_cmake_args=(
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
+        )
+    fi
     cmake -S "$here" -B "$bdir" -G Ninja \
         -DCMAKE_TOOLCHAIN_FILE="$toolchain" \
         -DANDROID_ABI="$abi" \
@@ -171,6 +178,7 @@ for abi in "${abis[@]}"; do
         -DXC_TARGET_PLATFORM=android \
         -DXC_APP_VERSION="$version" \
         "${cast_app_id_cmake_arg[@]}" \
+        "${ccache_cmake_args[@]}" \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" \
         -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG"

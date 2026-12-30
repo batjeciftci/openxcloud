@@ -1,7 +1,6 @@
-# Release workflow: tag vX.Y.Z on main -> host tests -> cached webOS IPK & Tizen WGT
-# builds + containerized Tizen E2E -> draft GitHub release with CHANGELOG release notes,
-# verified Homebrew assets and signed Tizen WGT. Maintainer publishes the draft after
-# checking the assets and manifest (see docs/SEMVER.md).
+# Release workflow: tag vX.Y.Z on main -> parallel host tests + cached webOS IPK,
+# Tizen WGT (+ containerized E2E) & Android APK builds -> draft GitHub release gated on
+# all jobs passing, with CHANGELOG release notes and verified assets (see docs/SEMVER.md).
 name: Release
 
 on:
@@ -24,33 +23,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - name: Toolchain (host)
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang cmake ninja-build pkg-config libcurl4-openssl-dev libopus-dev libssl-dev zlib1g-dev
-      - name: Fetch third-party sources (host deps)
-        run: ci/scripts/fetch-deps.sh
-      - name: Cache host RTP dependencies
-        id: cache-host-deps
-        uses: actions/cache@v4
-        with:
-          path: third_party/install-host
-          key: host-deps-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
-      - name: Build host RTP dependencies
+      - name: Setup host dependencies
+        uses: ./.github/actions/setup-host-deps
+      - name: Run host tests
         run: |
           set -euo pipefail
-          if [[ "${{ steps.cache-host-deps.outputs.cache-hit }}" != "true" ||
-                ! -f third_party/install-host/lib/libdatachannel.a ||
-                ! -f third_party/install-host/lib/libusrsctp.a ||
-                ! -f third_party/install-host/lib/libsrtp2.a ||
-                ! -f third_party/install-host/lib/libjuice.a ]]; then
-            ci/scripts/build-deps.sh host
-          else
-            echo "Using cached host RTP dependencies"
-          fi
-      - name: Run host tests
-        run: CXX=clang++ ci/scripts/run-host-tests.sh
+          CXX=clang++ ci/scripts/run-host-tests.sh
+          ccache -s
 
   ipk:
-    needs: host-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -70,52 +51,17 @@ jobs:
             v="$file_version"
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
-      - name: Tools
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build cmake python3
-      - name: Cache webOS SDK
-        id: cache-sdk
-        uses: actions/cache@v4
+      - name: Setup webOS SDK and dependencies
+        uses: ./.github/actions/setup-webos-sdk
         with:
-          path: /tmp/webos-sdk
-          key: webos-sdk-${{ env.TOOLCHAIN_SHA256 }}
-      - name: Install webOS SDK
-        if: steps.cache-sdk.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          rm -rf /tmp/webos-sdk
-          mkdir -p /tmp/webos-sdk
-          cd /tmp/webos-sdk
-          curl -sSLf -o sdk.tar.gz "$TOOLCHAIN_URL"
-          echo "$TOOLCHAIN_SHA256  sdk.tar.gz" | sha256sum -c -
-          tar xzf sdk.tar.gz && rm sdk.tar.gz
-          arm-webos-linux-gnueabi_sdk-buildroot/relocate-sdk.sh
-          test -f arm-webos-linux-gnueabi_sdk-buildroot/arm-webos-linux-gnueabi/sysroot/usr/share/pkgconfig/NDL_directmedia.pc
-      - name: Expose webOS toolchain
-        run: echo "WEBOS_TOOLCHAIN=/tmp/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot" >> "$GITHUB_ENV"
-      - name: Cache webOS dependencies
-        id: cache-deps
-        uses: actions/cache@v4
-        with:
-          path: third_party
-          key: webos-deps-${{ env.TOOLCHAIN_SHA256 }}-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
-      - name: Dependencies (fetch + build for webOS)
-        run: |
-          set -euo pipefail
-          need_build=0
-          if [[ "${{ steps.cache-deps.outputs.cache-hit }}" != "true" ]]; then need_build=1; fi
-          if [[ ! -f third_party/install-webos/lib/libdatachannel.a || ! -f third_party/install-webos/lib/libopus.a ]]; then need_build=1; fi
-          if [[ "$(cat third_party/install-webos/.xc-deps-flags 2>/dev/null || true)" != "-O2 -DNDEBUG" ]]; then need_build=1; fi
-          if [[ $need_build == 1 ]]; then
-            ci/scripts/fetch-deps.sh
-            ci/scripts/build-deps.sh webos
-          else
-            echo "Using cached webOS dependencies"
-          fi
+          toolchain-url: ${{ env.TOOLCHAIN_URL }}
+          toolchain-sha256: ${{ env.TOOLCHAIN_SHA256 }}
       - name: Build IPK + manifests
         run: |
           set -euo pipefail
           v="${{ steps.version.outputs.version }}"
           release/scripts/build-webos.sh "$v"
+          ccache -s
       - name: Render release Homebrew description
         run: |
           set -euo pipefail
@@ -177,7 +123,6 @@ jobs:
 
   tizen-wgt:
     name: Tizen 5.5+ WASM .wgt & E2E
-    needs: host-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -197,13 +142,11 @@ jobs:
             v="$file_version"
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
-      - name: Fetch third-party sources
-        run: ci/scripts/fetch-deps.sh
       - name: Cache Tizen dependencies
         id: cache-tizen-deps
         uses: actions/cache@v4
         with:
-          path: third_party/install-tizen
+          path: third_party
           key: tizen-deps-${{ hashFiles('ci/containers/tizen-build.Containerfile', 'ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*', 'platforms/tizen/patches/*') }}
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -223,13 +166,16 @@ jobs:
           v="${{ steps.version.outputs.version }}"
           need_deps=0
           if [[ "${{ steps.cache-tizen-deps.outputs.cache-hit }}" != "true" ]]; then need_deps=1; fi
-          if [[ ! -f third_party/install-tizen/lib/libdatachannel.a || ! -f third_party/install-tizen/lib/libopus.a ]]; then need_deps=1; fi
+          if [[ ! -f third_party/install-tizen/lib/libdatachannel.a || ! -f third_party/install-tizen/lib/libopus.a ||
+                ! -f third_party/libdatachannel/deps/json/include/nlohmann/json.hpp ||
+                ! -d third_party/opus || ! -d third_party/stb || ! -d third_party/qrcodegen ]]; then need_deps=1; fi
           if [[ $need_deps == 1 ]]; then
-            rm -rf third_party/install-tizen
+            rm -rf third_party
+            ci/scripts/fetch-deps.sh
             docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e XC_TIZEN_IN_CONTAINER=1 \
               -v "$repo_root:$repo_root" -w "$repo_root" \
               xc-tizen-build:latest bash -euo pipefail -c \
-              'ci/scripts/build-deps.sh tizen && release/scripts/build-tizen.sh "$1"' _ "$v"
+              'ci/scripts/build-deps.sh tizen && rm -rf third_party/libdatachannel/build-tizen third_party/opus/build-tizen && release/scripts/build-tizen.sh "$1"' _ "$v"
           else
             echo "Using cached Tizen dependencies"
             docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e XC_TIZEN_IN_CONTAINER=1 \
@@ -267,7 +213,6 @@ jobs:
 
   android-apk:
     name: Android & Android TV universal APK
-    needs: host-tests
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     outputs:
@@ -319,40 +264,11 @@ jobs:
             v="$file_version"
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
-      - name: Install Android build tools & NDK
+      - name: Setup Android SDK, NDK, and dependencies
         if: steps.check-secrets.outputs.configured == 'true'
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ninja-build cmake fonts-dejavu-core
-          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          sdkmgr=$(find "$sdk/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
-          if [[ -z $sdkmgr ]]; then
-            echo "sdkmanager not found under $sdk" >&2
-            exit 1
-          fi
-          pkgs=()
-          [[ -d "$sdk/ndk/${ANDROID_NDK_VERSION}" ]] || pkgs+=("ndk;${ANDROID_NDK_VERSION}")
-          [[ -f "$sdk/platforms/android-36/android.jar" ]] || pkgs+=("platforms;android-36")
-          [[ -f "$sdk/build-tools/36.0.0/aapt2" ]] || pkgs+=("build-tools;36.0.0")
-          if (( ${#pkgs[@]} > 0 )); then
-            yes | "$sdkmgr" --licenses >/dev/null 2>&1 || true
-            "$sdkmgr" --install "${pkgs[@]}"
-          fi
-          echo "ANDROID_NDK_HOME=$sdk/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
-          echo "ANDROID_PLATFORM_JAR=$sdk/platforms/android-36/android.jar" >> "$GITHUB_ENV"
-          echo "$sdk/build-tools/36.0.0" >> "$GITHUB_PATH"
-          echo "$sdk/ndk/${ANDROID_NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
-      - name: Fetch Android third-party sources
-        if: steps.check-secrets.outputs.configured == 'true'
-        run: ci/scripts/fetch-deps.sh android
-      - name: Cache Android third-party dependencies
-        if: steps.check-secrets.outputs.configured == 'true'
-        id: cache-android-deps
-        uses: actions/cache@v4
+        uses: ./.github/actions/setup-android-sdk
         with:
-          path: third_party/install-android
-          key: android-deps-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
+          android-ndk-version: ${{ env.ANDROID_NDK_VERSION }}
       - name: Build & verify signed Android universal APK
         if: steps.check-secrets.outputs.configured == 'true'
         env:
@@ -368,6 +284,7 @@ jobs:
           export XC_ANDROID_KEYSTORE="$ks"
           v="${{ steps.version.outputs.version }}"
           release/scripts/build-android.sh "$v" --release
+          ccache -s
           apk="dist/OpenXCloud_${v}_android.apk"
           test -f "$apk"
           apksigner verify --verbose "$apk"
@@ -385,7 +302,7 @@ jobs:
 
   draft-release:
     name: Draft release
-    needs: [ipk, tizen-wgt, android-apk]
+    needs: [host-tests, ipk, tizen-wgt, android-apk]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 10

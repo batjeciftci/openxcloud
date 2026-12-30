@@ -116,35 +116,15 @@ jobs:
         run: echo "No host-relevant changes; skipping host tests"
       - uses: actions/checkout@v4
         if: needs.changes.outputs.host == 'true'
-      - name: Toolchain (host)
+      - name: Setup host dependencies
         if: needs.changes.outputs.host == 'true'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang cmake ninja-build pkg-config libcurl4-openssl-dev libopus-dev libssl-dev zlib1g-dev
-      - name: Fetch third-party sources (host deps)
-        if: needs.changes.outputs.host == 'true'
-        run: ci/scripts/fetch-deps.sh
-      - name: Cache host RTP dependencies
-        if: needs.changes.outputs.host == 'true'
-        id: cache-host-deps
-        uses: actions/cache@v4
-        with:
-          path: third_party/install-host
-          key: host-deps-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
-      - name: Build host RTP dependencies
+        uses: ./.github/actions/setup-host-deps
+      - name: Run host tests
         if: needs.changes.outputs.host == 'true'
         run: |
           set -euo pipefail
-          if [[ "${{ steps.cache-host-deps.outputs.cache-hit }}" != "true" ||
-                ! -f third_party/install-host/lib/libdatachannel.a ||
-                ! -f third_party/install-host/lib/libusrsctp.a ||
-                ! -f third_party/install-host/lib/libsrtp2.a ||
-                ! -f third_party/install-host/lib/libjuice.a ]]; then
-            ci/scripts/build-deps.sh host
-          else
-            echo "Using cached host RTP dependencies"
-          fi
-      - name: Run host tests
-        if: needs.changes.outputs.host == 'true'
-        run: CXX=clang++ ci/scripts/run-host-tests.sh
+          CXX=clang++ ci/scripts/run-host-tests.sh
+          ccache -s
 
   cross-build:
     name: webOS ARMv7 cross-build
@@ -157,57 +137,19 @@ jobs:
         run: echo "No webOS-relevant changes; skipping ARMv7 cross-build"
       - uses: actions/checkout@v4
         if: needs.changes.outputs.webos == 'true'
-      - name: Tools
+      - name: Setup webOS SDK and dependencies
         if: needs.changes.outputs.webos == 'true'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build cmake python3
-      - name: Cache webOS SDK
-        if: needs.changes.outputs.webos == 'true'
-        id: cache-sdk
-        uses: actions/cache@v4
+        uses: ./.github/actions/setup-webos-sdk
         with:
-          path: /tmp/webos-sdk
-          key: webos-sdk-${{ env.TOOLCHAIN_SHA256 }}
-      - name: Install webOS SDK
-        if: needs.changes.outputs.webos == 'true' && steps.cache-sdk.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          rm -rf /tmp/webos-sdk
-          mkdir -p /tmp/webos-sdk
-          cd /tmp/webos-sdk
-          curl -sSLf -o sdk.tar.gz "$TOOLCHAIN_URL"
-          echo "$TOOLCHAIN_SHA256  sdk.tar.gz" | sha256sum -c -
-          tar xzf sdk.tar.gz && rm sdk.tar.gz
-          arm-webos-linux-gnueabi_sdk-buildroot/relocate-sdk.sh
-          test -f arm-webos-linux-gnueabi_sdk-buildroot/arm-webos-linux-gnueabi/sysroot/usr/share/pkgconfig/NDL_directmedia.pc
-      - name: Expose webOS toolchain
-        if: needs.changes.outputs.webos == 'true'
-        run: echo "WEBOS_TOOLCHAIN=/tmp/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot" >> "$GITHUB_ENV"
-      - name: Cache webOS dependencies
-        if: needs.changes.outputs.webos == 'true'
-        id: cache-deps
-        uses: actions/cache@v4
-        with:
-          path: third_party
-          key: webos-deps-${{ env.TOOLCHAIN_SHA256 }}-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
-      - name: Dependencies (fetch + build for webOS)
-        if: needs.changes.outputs.webos == 'true'
-        run: |
-          set -euo pipefail
-          need_build=0
-          if [[ "${{ steps.cache-deps.outputs.cache-hit }}" != "true" ]]; then need_build=1; fi
-          if [[ ! -f third_party/install-webos/lib/libdatachannel.a || ! -f third_party/install-webos/lib/libopus.a ]]; then need_build=1; fi
-          if [[ "$(cat third_party/install-webos/.xc-deps-flags 2>/dev/null || true)" != "-O2 -DNDEBUG" ]]; then need_build=1; fi
-          if [[ $need_build == 1 ]]; then
-            ci/scripts/fetch-deps.sh
-            ci/scripts/build-deps.sh webos
-          else
-            echo "Using cached webOS dependencies"
-          fi
+          toolchain-url: ${{ env.TOOLCHAIN_URL }}
+          toolchain-sha256: ${{ env.TOOLCHAIN_SHA256 }}
       - name: Cross-build IPK + Homebrew manifest
         if: needs.changes.outputs.webos == 'true'
         run: |
+          set -euo pipefail
           version=$(cat VERSION 2>/dev/null || echo 0.0.0-dev)
           release/scripts/build-webos.sh "$version"
+          ccache -s
       - uses: actions/upload-artifact@v4
         if: needs.changes.outputs.webos == 'true'
         with:
@@ -226,13 +168,11 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Fetch third-party sources
-        run: ci/scripts/fetch-deps.sh
       - name: Cache Tizen dependencies
         id: cache-tizen-deps
         uses: actions/cache@v4
         with:
-          path: third_party/install-tizen
+          path: third_party
           key: tizen-deps-${{ hashFiles('ci/containers/tizen-build.Containerfile', 'ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*', 'platforms/tizen/patches/*') }}
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -252,13 +192,16 @@ jobs:
           version=$(cat VERSION 2>/dev/null || echo 0.0.0-dev)
           need_deps=0
           if [[ "${{ steps.cache-tizen-deps.outputs.cache-hit }}" != "true" ]]; then need_deps=1; fi
-          if [[ ! -f third_party/install-tizen/lib/libdatachannel.a || ! -f third_party/install-tizen/lib/libopus.a ]]; then need_deps=1; fi
+          if [[ ! -f third_party/install-tizen/lib/libdatachannel.a || ! -f third_party/install-tizen/lib/libopus.a ||
+                ! -f third_party/libdatachannel/deps/json/include/nlohmann/json.hpp ||
+                ! -d third_party/opus || ! -d third_party/stb || ! -d third_party/qrcodegen ]]; then need_deps=1; fi
           if [[ $need_deps == 1 ]]; then
-            rm -rf third_party/install-tizen
+            rm -rf third_party
+            ci/scripts/fetch-deps.sh
             docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e XC_TIZEN_IN_CONTAINER=1 \
               -v "$repo_root:$repo_root" -w "$repo_root" \
               xc-tizen-build:latest bash -euo pipefail -c \
-              'ci/scripts/build-deps.sh tizen && release/scripts/build-tizen.sh "$1"' _ "$version"
+              'ci/scripts/build-deps.sh tizen && rm -rf third_party/libdatachannel/build-tizen third_party/opus/build-tizen && release/scripts/build-tizen.sh "$1"' _ "$version"
           else
             echo "Using cached Tizen dependencies"
             docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e XC_TIZEN_IN_CONTAINER=1 \
@@ -304,29 +247,10 @@ jobs:
       ANDROID_NDK_VERSION: 27.2.12479018
     steps:
       - uses: actions/checkout@v4
-      - name: Install Android build tools & NDK
-        run: |
-          set -euo pipefail
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq ninja-build cmake fonts-dejavu-core
-          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          sdkmgr=$(find "$sdk/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
-          if [[ -z $sdkmgr ]]; then
-            echo "sdkmanager not found under $sdk" >&2
-            exit 1
-          fi
-          pkgs=()
-          [[ -d "$sdk/ndk/${ANDROID_NDK_VERSION}" ]] || pkgs+=("ndk;${ANDROID_NDK_VERSION}")
-          [[ -f "$sdk/platforms/android-36/android.jar" ]] || pkgs+=("platforms;android-36")
-          [[ -f "$sdk/build-tools/36.0.0/aapt2" ]] || pkgs+=("build-tools;36.0.0")
-          if (( ${#pkgs[@]} > 0 )); then
-            yes | "$sdkmgr" --licenses >/dev/null 2>&1 || true
-            "$sdkmgr" --install "${pkgs[@]}"
-          fi
-          echo "ANDROID_NDK_HOME=$sdk/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
-          echo "ANDROID_PLATFORM_JAR=$sdk/platforms/android-36/android.jar" >> "$GITHUB_ENV"
-          echo "$sdk/build-tools/36.0.0" >> "$GITHUB_PATH"
-          echo "$sdk/ndk/${ANDROID_NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+      - name: Setup Android SDK, NDK, and dependencies
+        uses: ./.github/actions/setup-android-sdk
+        with:
+          android-ndk-version: ${{ env.ANDROID_NDK_VERSION }}
       - name: Generate ephemeral CI signing keystore
         run: |
           set -euo pipefail
@@ -341,19 +265,12 @@ jobs:
             -validity 10000 \
             -dname "CN=OpenXCloud Dev, OU=Dev, O=OpenXCloud, L=Local, ST=Local, C=US"
           echo "XC_ANDROID_KEYSTORE=/tmp/openxcloud-ci.keystore" >> "$GITHUB_ENV"
-      - name: Fetch Android third-party sources
-        run: ci/scripts/fetch-deps.sh android
-      - name: Cache Android third-party dependencies
-        id: cache-android-deps
-        uses: actions/cache@v4
-        with:
-          path: third_party/install-android
-          key: android-deps-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
       - name: Build Android universal APKs (Release & Debug)
         run: |
           set -euo pipefail
           version=$(cat VERSION 2>/dev/null || echo 1.0.1)
           release/scripts/build-android.sh "$version" --all-variants
+          ccache -s
           python3 e2e/android/test_android_packaging.py
           python3 e2e/android/e2e_android.py --validate \
             --apk "dist/OpenXCloud_${version}_android.apk" \
@@ -373,47 +290,11 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: Tools
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build cmake python3
-      - name: Cache webOS SDK
-        id: cache-sdk
-        uses: actions/cache@v4
+      - name: Setup webOS SDK and dependencies
+        uses: ./.github/actions/setup-webos-sdk
         with:
-          path: /tmp/webos-sdk
-          key: webos-sdk-${{ env.TOOLCHAIN_SHA256 }}
-      - name: Install webOS SDK
-        if: steps.cache-sdk.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          rm -rf /tmp/webos-sdk
-          mkdir -p /tmp/webos-sdk
-          cd /tmp/webos-sdk
-          curl -sSLf -o sdk.tar.gz "$TOOLCHAIN_URL"
-          echo "$TOOLCHAIN_SHA256  sdk.tar.gz" | sha256sum -c -
-          tar xzf sdk.tar.gz && rm sdk.tar.gz
-          arm-webos-linux-gnueabi_sdk-buildroot/relocate-sdk.sh
-          test -f arm-webos-linux-gnueabi_sdk-buildroot/arm-webos-linux-gnueabi/sysroot/usr/share/pkgconfig/NDL_directmedia.pc
-      - name: Expose webOS toolchain
-        run: echo "WEBOS_TOOLCHAIN=/tmp/webos-sdk/arm-webos-linux-gnueabi_sdk-buildroot" >> "$GITHUB_ENV"
-      - name: Cache webOS dependencies
-        id: cache-deps
-        uses: actions/cache@v4
-        with:
-          path: third_party
-          key: webos-deps-${{ env.TOOLCHAIN_SHA256 }}-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
-      - name: Dependencies (fetch + build for webOS)
-        run: |
-          set -euo pipefail
-          need_build=0
-          if [[ "${{ steps.cache-deps.outputs.cache-hit }}" != "true" ]]; then need_build=1; fi
-          if [[ ! -f third_party/install-webos/lib/libdatachannel.a || ! -f third_party/install-webos/lib/libopus.a ]]; then need_build=1; fi
-          if [[ "$(cat third_party/install-webos/.xc-deps-flags 2>/dev/null || true)" != "-O2 -DNDEBUG" ]]; then need_build=1; fi
-          if [[ $need_build == 1 ]]; then
-            ci/scripts/fetch-deps.sh
-            ci/scripts/build-deps.sh webos
-          else
-            echo "Using cached webOS dependencies"
-          fi
+          toolchain-url: ${{ env.TOOLCHAIN_URL }}
+          toolchain-sha256: ${{ env.TOOLCHAIN_SHA256 }}
       - name: Build preview IPK and preview manifest
         run: |
           set -euo pipefail
@@ -425,6 +306,7 @@ jobs:
           preview_version="${major}.$((10#$minor + 1)).${GITHUB_RUN_NUMBER}"
           preview_suffix="preview-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
           PREVIEW_SUFFIX="$preview_suffix" release/scripts/build-webos.sh --preview "$preview_version"
+          ccache -s
 
           shopt -s nullglob
           ipks=(dist/io.github.batjeciftci.openxcloud.preview_*_arm.ipk)

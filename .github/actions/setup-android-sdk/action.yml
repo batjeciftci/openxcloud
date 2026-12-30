@@ -1,0 +1,109 @@
+name: Setup Android SDK, NDK, and dependencies
+description: Install Android build tools, configure ccache, restore or install Android NDK/SDK packages, and restore or build cached Android third-party dependencies.
+
+inputs:
+  android-ndk-version:
+    description: Android NDK version to install and cache
+    required: false
+    default: '27.2.12479018'
+
+runs:
+  using: composite
+  steps:
+    - name: Install Android host tools and ccache
+      shell: bash
+      run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build cmake fonts-dejavu-core ccache
+    - name: Cache Android ccache
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/ccache
+        key: ccache-android-${{ inputs.android-ndk-version }}-${{ github.sha }}
+        restore-keys: |
+          ccache-android-${{ inputs.android-ndk-version }}-
+    - name: Configure ccache
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$HOME/.cache/ccache"
+        {
+          echo "CCACHE_DIR=$HOME/.cache/ccache"
+          echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+          echo "CCACHE_COMPRESS=1"
+          echo "CCACHE_COMPRESSLEVEL=6"
+          echo "CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime"
+          echo "XC_USE_CCACHE=1"
+        } >> "$GITHUB_ENV"
+        CCACHE_DIR="$HOME/.cache/ccache" ccache -M 500M
+        CCACHE_DIR="$HOME/.cache/ccache" ccache -z
+    - name: Cache Android SDK & NDK packages
+      uses: actions/cache@v4
+      with:
+        path: |
+          /usr/local/lib/android/sdk/ndk/${{ inputs.android-ndk-version }}
+          /usr/local/lib/android/sdk/platforms/android-36
+          /usr/local/lib/android/sdk/build-tools/36.0.0
+        key: android-sdk-${{ inputs.android-ndk-version }}-api36-bt36.0.0
+    - name: Install Android build tools & NDK
+      shell: bash
+      env:
+        ANDROID_NDK_VERSION: ${{ inputs.android-ndk-version }}
+      run: |
+        set -euo pipefail
+        sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+        sdkmgr=$(find "$sdk/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+        if [[ -z $sdkmgr ]]; then
+          echo "sdkmanager not found under $sdk" >&2
+          exit 1
+        fi
+        pkgs=()
+        [[ -d "$sdk/ndk/${ANDROID_NDK_VERSION}" ]] || pkgs+=("ndk;${ANDROID_NDK_VERSION}")
+        [[ -f "$sdk/platforms/android-36/android.jar" ]] || pkgs+=("platforms;android-36")
+        [[ -f "$sdk/build-tools/36.0.0/aapt2" ]] || pkgs+=("build-tools;36.0.0")
+        if (( ${#pkgs[@]} > 0 )); then
+          yes | "$sdkmgr" --licenses >/dev/null 2>&1 || true
+          "$sdkmgr" --install "${pkgs[@]}"
+        fi
+        echo "ANDROID_NDK_HOME=$sdk/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+        echo "ANDROID_PLATFORM_JAR=$sdk/platforms/android-36/android.jar" >> "$GITHUB_ENV"
+        echo "$sdk/build-tools/36.0.0" >> "$GITHUB_PATH"
+        echo "$sdk/ndk/${ANDROID_NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
+    - name: Cache Android third-party dependencies
+      id: cache-android-deps
+      uses: actions/cache@v4
+      with:
+        path: third_party
+        key: android-deps-${{ inputs.android-ndk-version }}-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
+    - name: Fetch and build Android third-party dependencies
+      shell: bash
+      run: |
+        set -euo pipefail
+        need_deps=0
+        if [[ "${{ steps.cache-android-deps.outputs.cache-hit }}" != "true" ]]; then need_deps=1; fi
+        if [[ ! -f third_party/libdatachannel/deps/json/include/nlohmann/json.hpp ||
+              ! -d third_party/sdl2/android-project/app/src/main/java/org/libsdl/app ||
+              ! -d third_party/stb || ! -d third_party/qrcodegen ||
+              ! -d third_party/openssl || ! -d third_party/curl || ! -d third_party/opus ]]; then
+          need_deps=1
+        fi
+        if [[ $need_deps == 0 ]]; then
+          for abi in armeabi-v7a arm64-v8a x86_64; do
+            p="third_party/install-android/$abi/lib"
+            if [[ ! -f "$p/libssl.a" || ! -f "$p/libcrypto.a" || ! -f "$p/libcurl.a" ||
+                  ! -f "$p/libSDL2.so" || ! -f "$p/libdatachannel.a" || ! -f "$p/libopus.a" ]]; then
+              need_deps=1
+              break
+            fi
+          done
+        fi
+        if [[ $need_deps == 1 ]]; then
+          rm -rf third_party
+          ci/scripts/fetch-deps.sh android
+          ci/scripts/build-deps.sh android
+          rm -rf third_party/openssl/build-android-* \
+                 third_party/curl/build-android-* \
+                 third_party/sdl2/build-android-* \
+                 third_party/libdatachannel/build-android-* \
+                 third_party/opus/build-android-*
+        else
+          echo "Using cached Android third-party dependencies"
+        fi
