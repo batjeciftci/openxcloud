@@ -8,6 +8,17 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Added
+
+- `Owned first` library sort option across all 9 locales alongside standalone Owned filtering.
+
+### Fixed
+
+- LG webOS 4.10.2 / K5LP startup crash (`SIGSEGV in libkadaptor delete_flow`): packaged SS4S `ss4s-lgnc.so` and `ss4s-pulse.so` fallback modules, honored `SS4S_ModuleCheck_NDL_WEBOS4` rejections on broken-jailer TVs missing `/dev/rtkmem`, and gated NDL `dlopen` helpers by active module name while keeping healthy webOS 4/5+ TVs on NDL (`Fixes #146`, pending physical LG K5LP TV confirmation).
+- Samsung Tizen 5.5 EMSS 1080p escalation and `AddTrack` error 16/23 failures: capped Tizen 5.5 EMSS and Cloud SDP offers to 1080p H.264 L4.2 with RFC 6184 `max-fs`/`max-mbps`, added pre-open SPS caching and level inference, waited for async `SetSrc` attach before reopen `AddTrack`, and deferred cold-start failure teardown until Emscripten workers finish loading (`Refs #90`, pending physical Samsung Tizen 5.5 TV confirmation).
+- Logitech G Cloud and 7-inch 1080p Android handheld UI scaling regression: added physical display metrics (`Display.getRealMetrics` on API 21-29 / `WindowMetrics` on API 30+) so 7-inch 16:9 1080p handhelds use `FormFactor::Tablet` (`1920x1080` layout) while keeping phones as `Phone` and TVs as `Tv` (`Fixes #143`, pending physical Logitech G Cloud confirmation).
+- TV Search last-row 68 px clipping (`Fixes #132`), BYOG titles wrongly showing the Game Pass badge (`parse_titles` no longer merges `userSubscriptions` into `t.programs`), and obscured tile status badges when focused (moved to top-left with dark glass pill and `max_w` clamping clear of the favorite star).
+
 ## [1.9.0] - 2026-12-30
 
 ### Added
