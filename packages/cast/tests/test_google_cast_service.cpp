@@ -127,6 +127,8 @@ public:
     bool send_early_route_b_ice = false;
     int screen_w = 1920;
     int screen_h = 1080;
+    bool can_display_1080p = true;
+    bool is_touch_display = false;
     std::string expected_app_id = "A1B2C3D4";
 
     std::mutex mutex;
@@ -437,7 +439,9 @@ private:
             queue_app_json({{"type", "receiver_ready"},
                             {"proto", 1},
                             {"screenW", screen_w},
-                            {"screenH", screen_h}});
+                            {"screenH", screen_h},
+                            {"canDisplay1080p", can_display_1080p},
+                            {"isTouchDisplay", is_touch_display}});
             return;
         }
 
@@ -1499,43 +1503,124 @@ void test_stage4_sdp_offer_failure_no_deadlock_and_redacted_log(const EphemeralT
 void test_receiver_display_cap_and_stats(const EphemeralTlsCert &cert) {
     // 1. Pure unit assertions for apply_receiver_display_cap().
     {
-        CastSessionRequest req;
-        req.width = 2560;
-        req.height = 1440;
-        req.max_kbps = 0;  // Auto
-        req.resolution_alias = "1440";
-        bool modern_web = true;
-        assert(apply_receiver_display_cap(1024, 600, req, modern_web));
-        assert(req.width == 1280 && req.height == 720);
-        assert(req.resolution_alias == "720");
-        assert(!modern_web);
-        assert(req.max_kbps == 8000);
-    }
-    {
-        CastSessionRequest req;
-        req.width = 1920;
-        req.height = 1080;
-        req.max_kbps = 5000;  // Manual lower cap preserved.
-        req.resolution_alias = "1080";
-        bool modern_web = false;
-        assert(apply_receiver_display_cap(1280, 800, req, modern_web));
-        assert(req.width == 1280 && req.height == 720);
-        assert(req.max_kbps == 5000);
-    }
-    {
-        // 1080p and 4K Cast TVs must NOT be capped.
+        // Standard 1080p/4K Chromecast reports a 1280x720 CSS viewport with canDisplay1080p=true,
+        // isTouchDisplay=false: MUST stay uncapped!
         CastSessionRequest req;
         req.width = 2560;
         req.height = 1440;
         req.max_kbps = 20000;
         req.resolution_alias = "1440";
         bool modern_web = true;
-        assert(!apply_receiver_display_cap(1920, 1080, req, modern_web));
-        assert(!apply_receiver_display_cap(3840, 2160, req, modern_web));
-        assert(!apply_receiver_display_cap(0, 0, req, modern_web));
+        assert(!apply_receiver_display_cap(1280, 720, req, modern_web, true, false));
+        assert(req.width == 2560 && req.height == 1440);
+        assert(req.resolution_alias == "1440");
+        assert(req.max_kbps == 20000);
+        assert(modern_web);
+    }
+    {
+        // Sub-720p smart display (Nest Hub 1024x600) is capped even if booleans are omitted/default.
+        CastSessionRequest req;
+        req.width = 2560;
+        req.height = 1440;
+        req.max_kbps = 0;  // Auto
+        req.resolution_alias = "1440";
+        bool modern_web = true;
+        assert(apply_receiver_display_cap(1024, 600, req, modern_web, true, false));
+        assert(req.width == 1280 && req.height == 720);
+        assert(req.resolution_alias == "720");
+        assert(!modern_web);
+        assert(req.max_kbps == 8000);
+    }
+    {
+        // Touch smart display <= 1280x800 (Nest Hub Max) is capped, preserving lower manual kbps.
+        CastSessionRequest req;
+        req.width = 1920;
+        req.height = 1080;
+        req.max_kbps = 5000;  // Manual lower cap preserved.
+        req.resolution_alias = "1080";
+        bool modern_web = true;
+        assert(apply_receiver_display_cap(1280, 800, req, modern_web, true, true));
+        assert(req.width == 1280 && req.height == 720);
+        assert(req.resolution_alias == "720");
+        assert(!modern_web);
+        assert(req.max_kbps == 5000);
+    }
+    {
+        // Hardware reporting canDisplay1080p=false is capped even on a 1280x720 non-touch receiver.
+        CastSessionRequest req;
+        req.width = 1920;
+        req.height = 1080;
+        req.max_kbps = 15000;
+        req.resolution_alias = "1080";
+        bool modern_web = true;
+        assert(apply_receiver_display_cap(1280, 720, req, modern_web, false, false));
+        assert(req.width == 1280 && req.height == 720);
+        assert(req.resolution_alias == "720");
+        assert(!modern_web);
+        assert(req.max_kbps == 8000);
+    }
+    {
+        // 1080p and 4K Cast TVs (and unknown 0x0 dims with default caps) must NOT be capped.
+        CastSessionRequest req;
+        req.width = 2560;
+        req.height = 1440;
+        req.max_kbps = 20000;
+        req.resolution_alias = "1440";
+        bool modern_web = true;
+        assert(!apply_receiver_display_cap(1920, 1080, req, modern_web, true, false));
+        assert(!apply_receiver_display_cap(3840, 2160, req, modern_web, true, false));
+        assert(!apply_receiver_display_cap(0, 0, req, modern_web, true, false));
         assert(req.width == 2560 && req.height == 1440);
         assert(req.max_kbps == 20000);
         assert(modern_web);
+    }
+
+    // 1b. Full loopback E2E: 1080p/4K Chromecast with 1280x720 CSS viewport stays UNCAPPED.
+    {
+        MockCastReceiverServer server(cert);
+        server.answer_route_b = false;
+        server.screen_w = 1280;
+        server.screen_h = 720;
+        server.can_display_1080p = true;
+        server.is_touch_display = false;
+        server.start();
+
+        FakeSessionAuth auth;
+        MockXboxSignaling xbox;
+        GoogleCastServiceOptions opts;
+        opts.http_fn = xbox.make_handler();
+        opts.disable_route_b_for_tests = true;
+        opts.receiver_ready_wait_ms = 500;
+        GoogleCastService svc(auth, std::move(opts));
+
+        CastSessionRequest req;
+        req.device.id = "cc-4k";
+        req.device.friendly_name = "Chromecast 4K";
+        req.device.ip = "127.0.0.1";
+        req.device.port = server.port();
+        req.device.capabilities = caps::kVideoOut;
+        req.target_id = "TITLE_4K";
+        req.title = "4K Test";
+        req.width = 2560;
+        req.height = 1440;
+        req.max_kbps = 20000;
+        req.resolution_alias = "1440";
+
+        CastConfig cfg;
+        cfg.app_id = "A1B2C3D4";
+        cfg.allow_loopback_for_tests = true;
+
+        assert(svc.start_session(req, cfg));
+        {
+            std::lock_guard<std::mutex> lock(server.mutex);
+            assert(server.saw_session_init);
+            assert(server.last_init_width == 2560);
+            assert(server.last_init_height == 1440);
+            assert(server.last_init_max_kbps == 20000);
+            assert(server.last_init_resolution_alias == "1440");
+        }
+        svc.stop_session();
+        server.stop();
     }
 
     // 2. Full loopback E2E: Nest Hub 1024x600 receiver triggers 720p/8000kbps cap and logs PII-free stats.

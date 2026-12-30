@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build a webOS .ipk from a staged app directory (one containing appinfo.json).
-# Usage: tools/make-ipk.sh <staged-app-dir> <output-dir>
+# Usage: release/scripts/make-ipk.sh <staged-app-dir> <output-dir>
 # An .ipk is an ar archive of: debian-binary, control.tar.gz, data.tar.gz
 # (the same layout ares-package produces). Uses Python's tarfile/gzip/ar writer so it works on
 # macOS and Linux and never emits GNU ar member-name slashes that the TV's BusyBox ar rejects.

@@ -17,7 +17,7 @@
         }
     ];
 
-    // Exact Xbox WebRTC DataChannel order matching native-app/adapters/transport/webrtc/stream_session.cpp.
+    // Exact Xbox WebRTC DataChannel order matching packages/webrtc/src/stream_session.cpp.
     var DATA_CHANNELS = [
         { label: 'unreliableinput', options: { protocol: '2.0', ordered: false, maxRetransmits: 0 }, binary: true },
         { label: 'reliableinput', options: { protocol: '2.0', ordered: true }, binary: true },
@@ -40,7 +40,7 @@
     var UNACKED_REPEAT_LIMIT = 3;
     var ACK_STALL_REPEAT_LIMIT = 8;
 
-    // Exact Xbox button bitmask matching native-app/core/domain/input.hpp.
+    // Exact Xbox button bitmask matching packages/core/src/domain/input.hpp.
     var BUTTON = {
         GUIDE: 2,
         MENU: 4,
@@ -1769,15 +1769,66 @@
             }
         }
 
+        function queryDisplayCapabilities() {
+            var canDisplay1080p = true;
+            var isTouchDisplay = false;
+            if (castContext && typeof castContext.canDisplayType === 'function') {
+                try {
+                    var ok1080 = castContext.canDisplayType('video/mp4', 'avc1.64002a', 1920, 1080, 30);
+                    if (typeof ok1080 === 'boolean') {
+                        canDisplay1080p = ok1080;
+                    }
+                } catch (e) {
+                    // Preserve default true when CAF canDisplayType is unavailable.
+                }
+            }
+            if (castContext && typeof castContext.getDeviceCapabilities === 'function') {
+                try {
+                    var devCaps = castContext.getDeviceCapabilities();
+                    if (devCaps && typeof devCaps === 'object') {
+                        var touchKeys = [
+                            'touch_input_supported',
+                            'is_touch_enabled',
+                            'TOUCH_INPUT_SUPPORTED',
+                            'IS_TOUCH_ENABLED'
+                        ];
+                        var capEnum = win && win.cast && win.cast.framework &&
+                            win.cast.framework.system && win.cast.framework.system.DeviceCapabilities;
+                        if (capEnum && typeof capEnum.TOUCH_INPUT_SUPPORTED === 'string') {
+                            touchKeys.push(capEnum.TOUCH_INPUT_SUPPORTED);
+                        }
+                        if (capEnum && typeof capEnum.IS_TOUCH_ENABLED === 'string') {
+                            touchKeys.push(capEnum.IS_TOUCH_ENABLED);
+                        }
+                        for (var i = 0; i < touchKeys.length; i += 1) {
+                            if (devCaps[touchKeys[i]] === true) {
+                                isTouchDisplay = true;
+                                break;
+                            }
+                        }
+                    }
+                } catch (e) {
+                    // Preserve default false when device capabilities cannot be queried.
+                }
+            }
+            return {
+                canDisplay1080p: canDisplay1080p,
+                isTouchDisplay: isTouchDisplay
+            };
+        }
+
         function sendReceiverReady(senderId) {
             if (!xboxPc && !activeSenderId && senderId) {
                 activeSenderId = senderId;
             }
+            var caps = queryDisplayCapabilities();
             sendToPhone({
                 type: 'receiver_ready',
                 proto: 1,
                 screenW: win && typeof win.innerWidth === 'number' ? win.innerWidth : 1920,
-                screenH: win && typeof win.innerHeight === 'number' ? win.innerHeight : 1080
+                screenH: win && typeof win.innerHeight === 'number' ? win.innerHeight : 1080,
+                canDisplay1080p: caps.canDisplay1080p,
+                isTouchDisplay: caps.isTouchDisplay
             }, senderId || undefined);
         }
 

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Write a webosbrew Homebrew repo manifest (apps.json) for a built .ipk.
-# Usage: tools/make-homebrew.sh [--preview] <ipk> <out.json> [ipk-url-base]
+# Usage: release/scripts/make-homebrew.sh [--preview] <ipk> <out.json> [ipk-url-base]
 # Default mode writes the release manifest for io.github.batjeciftci.openxcloud and refuses
 # preview app ids. --preview writes the separate OpenXCloud Preview channel manifest for
 # io.github.batjeciftci.openxcloud.preview only; it refuses release IPKs. Preview IPK filenames

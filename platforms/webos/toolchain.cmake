@@ -4,7 +4,7 @@
 # sysroot mismatch on some hosts (e.g. macOS arm64).
 #
 # Usage:
-#   cmake -DCMAKE_TOOLCHAIN_FILE=native-app/webos/toolchain.cmake ...
+#   cmake -DCMAKE_TOOLCHAIN_FILE=platforms/webos/toolchain.cmake ...
 
 if(DEFINED ENV{WEBOS_TOOLCHAIN} AND NOT "$ENV{WEBOS_TOOLCHAIN}" STREQUAL "")
     set(_webos_toolchain_default "$ENV{WEBOS_TOOLCHAIN}")

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "cast_config.hpp"
+#include "detail_layout.hpp"
 #include "fake_ports.hpp"
 #include "settings_store.hpp"
 #include "boot_intro.hpp"
@@ -4197,6 +4198,17 @@ void test_google_cast_settings_and_ui_policy() {
         // defaults() resets experimental_google_cast back to false.
         loaded.defaults();
         CHECK(!loaded.experimental_google_cast);
+
+        // Disabling experimental_google_cast resets orphaned GameDetail kCast focus.
+        int detail_focus = screens::detail_focus::kCast;
+        CHECK_EQ(screens::detail_layout::normalize_focus(detail_focus, true, true),
+                 screens::detail_focus::kCast);
+        detail_focus = screens::detail_layout::normalize_focus(detail_focus, true, false);
+        CHECK_EQ(detail_focus, screens::detail_focus::kPlay);
+        CHECK_EQ(screens::detail_layout::normalize_focus(screens::detail_focus::kCast, false, false),
+                 screens::detail_focus::kBack);
+        CHECK_EQ(screens::detail_layout::normalize_focus(screens::detail_focus::kFavorite, true, false),
+                 screens::detail_focus::kFavorite);
     }
 
     // 1. cast_app_id settings.json persistence: valid 8-hex saved & reloaded, empty omitted, invalid rejected.

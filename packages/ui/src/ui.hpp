@@ -31,7 +31,7 @@ enum class Icon {
     ControllerDisconnected, Audio, Display, Signal, Gauge, Layout, Target, Reset, SignOut,
     Warning, Info, Pause, PictureInPicture, Check, Power, ChevronRight, ChevronLeft, User, Globe,
     Brand, Keyboard, Library, Clock, Close, Trophy, Users,
-    Bell, Wifi, Plus, Backspace, BadgeGamePass, BadgeEAPlay, BadgeUbisoftPlus,
+    Bell, Wifi, Plus, Backspace, BadgeEAPlay, BadgeUbisoftPlus,
     Star, StarOutline, Sort, Cast
 };
 

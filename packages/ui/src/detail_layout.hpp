@@ -39,6 +39,13 @@ inline int initial_focus(bool cloud_playable) {
     return cloud_playable ? detail_focus::kPlay : detail_focus::kBack;
 }
 
+inline int normalize_focus(int current, bool cloud_playable, bool can_cast) {
+    if (current == detail_focus::kCast && (!cloud_playable || !can_cast)) {
+        return initial_focus(cloud_playable);
+    }
+    return current;
+}
+
 inline int move_focus(int current, int dir, bool cloud_playable = false, bool can_cast = false) {
     if (cloud_playable && can_cast) {
         // Horizontal order: Play (0) <-> Favorite (1) <-> Cast (3).

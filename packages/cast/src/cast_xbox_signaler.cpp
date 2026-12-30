@@ -90,6 +90,8 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
         receiver_ready_ = false;
         receiver_screen_w_ = 0;
         receiver_screen_h_ = 0;
+        receiver_can_display_1080p_ = true;
+        receiver_is_touch_display_ = false;
         sdp_offer_received_ = false;
         receiver_sdp_offer_.clear();
         receiver_ice_ufrag_.clear();
@@ -163,6 +165,8 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
     bool receiver_ready_seen = false;
     int screen_w = 0;
     int screen_h = 0;
+    bool can_display_1080p = true;
+    bool is_touch_display = false;
     {
         const int wait_budget = std::clamp(options_.receiver_ready_wait_ms, 50, 5000);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(wait_budget);
@@ -173,14 +177,18 @@ Result<void> GoogleCastService::start_session(const CastSessionRequest &request,
         receiver_ready_seen = receiver_ready_;
         screen_w = receiver_screen_w_;
         screen_h = receiver_screen_h_;
+        can_display_1080p = receiver_can_display_1080p_;
+        is_touch_display = receiver_is_touch_display_;
     }
     if (is_cancelled()) {
         return fail_and_cleanup(detail::make_cast_error(CastErrorCode::Cancelled, "Cast session cancelled"));
     }
     if (receiver_ready_seen) {
         LOGI("cast", "Cast receiver_ready received");
-        if (apply_receiver_display_cap(screen_w, screen_h, ctx.request, ctx.modern_web)) {
-            LOGI("cast", "Capping Cast stream to 720p for %dx%d receiver", screen_w, screen_h);
+        if (apply_receiver_display_cap(screen_w, screen_h, ctx.request, ctx.modern_web,
+                                       can_display_1080p, is_touch_display)) {
+            LOGI("cast", "Capping Cast stream to 720p for %dx%d receiver (1080p=%d touch=%d)",
+                 screen_w, screen_h, can_display_1080p ? 1 : 0, is_touch_display ? 1 : 0);
         }
     } else {
         LOGW("cast", "Cast receiver_ready timed out");

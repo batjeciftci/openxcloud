@@ -2,7 +2,7 @@
 # Build Xbox Cloud Native for webOS 3.5+ (ARMv7 EABI5 soft-float), package the IPK, write the
 # generated Homebrew manifests into dist/ (leaving tracked repo-root homebrew/ untouched) and
 # copy the release description there.
-# Usage: tools/build-webos.sh [--preview] [version]   (default: repository VERSION)
+# Usage: release/scripts/build-webos.sh [--preview] [version]   (default: repository VERSION)
 #   --preview (or PREVIEW_BUILD=1) stages the preview app identity
 #   (io.github.batjeciftci.openxcloud.preview, title "OpenXCloud Preview", diagonal PREVIEW
 #   ribbon icons/logo/splash), compiles the app with placeholder profile/console identity for PII-free preview

@@ -17,14 +17,41 @@ void ensure_parent_dirs(const std::string &path) {
 
 void atomic_write_file(const std::string &path, const std::string &contents, int mode) {
     ensure_parent_dirs(path);
+    struct stat dst_st {};
+    if (lstat(path.c_str(), &dst_st) == 0 && S_ISLNK(dst_st.st_mode)) {
+        throw std::runtime_error("Refusing to overwrite symlink " + path);
+    }
+
     std::string tmp = path + ".tmp";
-    int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, mode);
+    struct stat tmp_st {};
+    if (lstat(tmp.c_str(), &tmp_st) == 0) {
+        if (S_ISLNK(tmp_st.st_mode) || !S_ISREG(tmp_st.st_mode)) {
+            throw std::runtime_error("Refusing unsafe temp path " + tmp);
+        }
+        if (unlink(tmp.c_str()) != 0 && errno != ENOENT) {
+            throw std::runtime_error("Can't clear temp path " + tmp);
+        }
+    }
+
+    int flags = O_WRONLY | O_CREAT | O_EXCL;
+#ifdef O_NOFOLLOW
+    flags |= O_NOFOLLOW;
+#endif
+#ifdef O_CLOEXEC
+    flags |= O_CLOEXEC;
+#endif
+    int fd = open(tmp.c_str(), flags, mode);
     if (fd < 0) throw std::runtime_error("Can't write " + path);
     size_t off = 0;
     bool ok = true;
     while (off < contents.size()) {
         ssize_t n = write(fd, contents.data() + off, contents.size() - off);
-        if (n <= 0) {
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            ok = false;
+            break;
+        }
+        if (n == 0) {
             ok = false;
             break;
         }

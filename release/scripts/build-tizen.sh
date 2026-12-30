@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build OpenXCloud for Samsung Tizen 5.5+ WebAssembly and package a signed .wgt.
-# Usage: tools/build-tizen.sh [version]   (default: repository VERSION)
+# Usage: release/scripts/build-tizen.sh [version]   (default: repository VERSION)
 # Runs inside xc-tizen-build:latest (Samsung Emscripten 1.39.4.7 + Tizen Studio CLI 5.6);
 # on a host without emcc/tizen it re-executes itself through Podman with the image.
 set -euo pipefail
@@ -9,7 +9,7 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 here="$repo"
 
 usage() {
-    echo "usage: tools/build-tizen.sh [version]" >&2
+    echo "usage: release/scripts/build-tizen.sh [version]" >&2
     exit 2
 }
 if [[ ${1:-} == "-h" || ${1:-} == "--help" ]]; then usage; fi

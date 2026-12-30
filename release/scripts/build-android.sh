@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build OpenXCloud for Android & Android TV (minSdk 21, targetSdk 36) and package signed APKs.
-# Usage: tools/build-android.sh [version] [--abi <abi1,abi2,...>] [--release] [--debug] [--all-variants]
+# Usage: release/scripts/build-android.sh [version] [--abi <abi1,abi2,...>] [--release] [--debug] [--all-variants]
 # Runs inside xc-android-build:latest; on a host without Android NDK/build-tools it re-executes
 # itself through Podman automatically.
 set -euo pipefail
@@ -9,7 +9,7 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 here="$repo"
 
 usage() {
-    echo "usage: tools/build-android.sh [version] [--abi armeabi-v7a,arm64-v8a,x86_64] [--release|--debug|--all-variants]" >&2
+    echo "usage: release/scripts/build-android.sh [version] [--abi armeabi-v7a,arm64-v8a,x86_64] [--release|--debug|--all-variants]" >&2
     exit 2
 }
 

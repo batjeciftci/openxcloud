@@ -430,6 +430,8 @@ void App::draw(App::Screen screen, double t) {
             detail_.hint_pad = shell_.hint_pad;
             detail_.suppress_hints = preflight_state_.open || companion_modal;
             detail_.supports_google_cast = google_cast_enabled();
+            detail_.focus = screens::detail_layout::normalize_focus(
+                detail_.focus, detail_game_.cloud_playable, detail_.supports_google_cast);
             screens::game_detail(ui_, detail_, &motion_, t, &shell_);
             motion_.had_active = motion_.active(t);
             break;

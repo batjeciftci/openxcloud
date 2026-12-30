@@ -36,10 +36,12 @@ class DataChannel;
 
 namespace xs::cast {
 
-// Caps low-power Cast receivers (e.g. 1024x600 / 1280x800 Nest Hub) to 1280x720,
-// modern_web = false, and max_kbps <= 8000 while preserving full settings on 1080p/4K TVs.
+// Caps low-power Cast receivers (e.g. Nest Hub 1024x600, touch smart displays <= 1280x800,
+// or receivers reporting can_display_1080p == false) to 1280x720, modern_web = false, and
+// max_kbps <= 8000 while keeping 1080p/4K Chromecasts (whose CSS viewport is 1280x720) uncapped.
 bool apply_receiver_display_cap(int screen_w, int screen_h, CastSessionRequest &req,
-                                bool &modern_web);
+                                bool &modern_web, bool can_display_1080p = true,
+                                bool is_touch_display = false);
 
 struct GoogleCastServiceOptions {
     std::function<void(bool)> set_multicast_lock;
@@ -181,6 +183,8 @@ private:
     bool receiver_ready_ = false;
     int receiver_screen_w_ = 0;
     int receiver_screen_h_ = 0;
+    bool receiver_can_display_1080p_ = true;
+    bool receiver_is_touch_display_ = false;
     bool sdp_offer_received_ = false;
     std::string receiver_sdp_offer_;
     std::string receiver_ice_ufrag_;

@@ -88,6 +88,12 @@ inline double read_double_field(const json &obj, const char *key, double fallbac
     return v;
 }
 
+inline bool read_bool_field(const json &obj, const char *key, bool fallback = false) {
+    const auto it = obj.find(key);
+    if (it == obj.end() || !it->is_boolean()) return fallback;
+    return it->get<bool>();
+}
+
 inline int clamp_percent_u8(int v) { return std::clamp(v, 0, 100); }
 
 inline uint16_t clamp_u16(int v) { return static_cast<uint16_t>(std::clamp(v, 0, 65535)); }

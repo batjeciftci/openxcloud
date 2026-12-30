@@ -123,6 +123,8 @@ void App::on_experimental_google_cast_disabled_locked() {
         close_google_cast_modal_locked();
     }
     consoles_view_.cast_subfocus = false;
+    detail_.focus =
+        screens::detail_layout::normalize_focus(detail_.focus, detail_game_.cloud_playable, false);
     if (google_cast_controller_active_.load(std::memory_order_acquire) ||
         (google_cast_ && google_cast_->active())) {
         google_cast_stop_pending_.store(true, std::memory_order_release);

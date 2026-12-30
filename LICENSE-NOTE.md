@@ -9,10 +9,10 @@
   licenses (libdatachannel MPL-2.0 with usrsctp/libSRTP/plog, SS4S LGPL-3.0, SDL2 zlib,
   Opus BSD-3-Clause, curl MIT-style, OpenSSL Apache-2.0, nlohmann/json MIT,
   stb MIT/public domain, QR Code generator MIT, GCC runtime GPL-3.0 with runtime exception).
-  The authoritative list and license texts are in `native-app/THIRD_PARTY_NOTICES.md` and
-  `native-app/licenses/`, and must be shipped inside the IPK.
+  The authoritative list and license texts are in `THIRD_PARTY_NOTICES.md` and
+  `licenses/`, and must be shipped inside the IPK.
 - **LGPL (SS4S) compliance:** complete corresponding source and build scripts are in this
-  repository; `native-app/tools/fetch-deps.sh` and `build-deps.sh` rebuild the bundled
+  repository; `ci/scripts/fetch-deps.sh` and `ci/scripts/build-deps.sh` rebuild the bundled
   SS4S modules. Keep that path working for every release.
 - **Fonts/icons:** no third-party fonts are bundled (the app uses TV system fonts). New
   icons/sound assets must be original or licensed for redistribution; record them in

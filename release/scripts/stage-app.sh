@@ -1,12 +1,12 @@
 #!/bin/bash
 # Stage the webOS app directory from a TV build, ready for make-ipk.sh.
-# Usage: tools/stage-app.sh [--preview] <version> <program> [extra files to put in media/...]
+# Usage: release/scripts/stage-app.sh [--preview] <version> <program> [extra files to put in media/...]
 #   <program> is the binary in build/tv-webos that appinfo.json's "main" launches directly
 #   (webOS ties Luna bus permissions to that executable, so no wrapper script).
 #   --preview (or PREVIEW_BUILD=1) stages the preview identity: app id
 #   io.github.batjeciftci.openxcloud.preview, title "OpenXCloud Preview", and the
-#   tools/preview/ icon and logo assets with the diagonal PREVIEW ribbon. Only the
-#   staged build/stage/appinfo.json is patched; webos/app/appinfo.json stays the release manifest.
+#   e2e/preview/ icon and logo assets with the diagonal PREVIEW ribbon. Only the
+#   staged build/stage/appinfo.json is patched; platforms/webos/app/appinfo.json stays the release manifest.
 #   <version> is the numeric base version written to appinfo/package metadata; a -preview
 #   suffix is stripped and enables preview mode. Preview IPK filename/watermark suffixes are
 #   added by build-webos.sh after staging.

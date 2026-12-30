@@ -25,9 +25,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain (host)
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang cmake ninja-build pkg-config libopus-dev
-      - name: Fetch third-party sources (host header deps)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang cmake ninja-build pkg-config libcurl4-openssl-dev libopus-dev libssl-dev zlib1g-dev
+      - name: Fetch third-party sources (host deps)
         run: ci/scripts/fetch-deps.sh
+      - name: Cache host RTP dependencies
+        id: cache-host-deps
+        uses: actions/cache@v4
+        with:
+          path: third_party/install-host
+          key: host-deps-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
+      - name: Build host RTP dependencies
+        run: |
+          set -euo pipefail
+          if [[ "${{ steps.cache-host-deps.outputs.cache-hit }}" != "true" ||
+                ! -f third_party/install-host/lib/libdatachannel.a ||
+                ! -f third_party/install-host/lib/libusrsctp.a ||
+                ! -f third_party/install-host/lib/libsrtp2.a ||
+                ! -f third_party/install-host/lib/libjuice.a ]]; then
+            ci/scripts/build-deps.sh host
+          else
+            echo "Using cached host RTP dependencies"
+          fi
       - name: Run host tests
         run: CXX=clang++ ci/scripts/run-host-tests.sh
 

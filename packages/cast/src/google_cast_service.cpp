@@ -19,9 +19,14 @@ using json = nlohmann::json;
 // ---- Display Resolution Cap Policy -----------------------------------------------------------
 
 bool apply_receiver_display_cap(int screen_w, int screen_h, CastSessionRequest &req,
-                                bool &modern_web) {
-    if (screen_w <= 0 || screen_h <= 0) return false;
-    if (screen_w > detail::kLowPowerMaxScreenW && screen_h > detail::kLowPowerMaxScreenH) {
+                                bool &modern_web, bool can_display_1080p,
+                                bool is_touch_display) {
+    const bool valid_dims = (screen_w > 0 && screen_h > 0);
+    const bool sub_720p = valid_dims && (screen_w < 1280 || screen_h < 720);
+    const bool touch_smart_display = is_touch_display && valid_dims &&
+                                     screen_w <= detail::kLowPowerMaxScreenW &&
+                                     screen_h <= detail::kLowPowerMaxScreenH;
+    if (can_display_1080p && !touch_smart_display && !sub_720p) {
         return false;
     }
     req.width = detail::kLowPowerCapWidth;
@@ -210,6 +215,8 @@ void GoogleCastService::handle_cast_app_message(const CastMessage &msg) {
     if (type == "receiver_ready") {
         const int screen_w = detail::read_int_field(obj, "screenW", 0);
         const int screen_h = detail::read_int_field(obj, "screenH", 0);
+        const bool can_display_1080p = detail::read_bool_field(obj, "canDisplay1080p", true);
+        const bool is_touch_display = detail::read_bool_field(obj, "isTouchDisplay", false);
         {
             std::lock_guard<std::mutex> lock(mutex_);
             receiver_ready_ = true;
@@ -217,6 +224,8 @@ void GoogleCastService::handle_cast_app_message(const CastMessage &msg) {
                 receiver_screen_w_ = screen_w;
                 receiver_screen_h_ = screen_h;
             }
+            receiver_can_display_1080p_ = can_display_1080p;
+            receiver_is_touch_display_ = is_touch_display;
         }
         cv_.notify_all();
         return;

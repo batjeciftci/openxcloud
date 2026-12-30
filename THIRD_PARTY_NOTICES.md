@@ -21,17 +21,17 @@ installed app).
 | GCC / LLVM runtime (`libstdc++`, `libgcc`, `libc++_shared`) | GPL-3.0 with GCC Runtime Exception / Apache-2.0 with LLVM Exception | C++ runtime | https://gcc.gnu.org / https://llvm.org |
 | DejaVu Sans (Tizen WASM and Android APK bundles) | Bitstream Vera / DejaVu public domain | UI fallback font in Tizen WGT and Android APK | https://dejavu-fonts.github.io/ |
 | Mozilla CA certificate store | MPL-2.0 | Bundled `ca-certificates.crt` TLS roots for webOS, Tizen and Android | https://www.mozilla.org/en-US/about/governance/policies/security-group/certs/ |
-| Microsoft Fluent UI System Icons | MIT | 29 pre-rasterized 96x96 monochrome UI chrome icons (`adapters/ui/sdl/fluent_icons_data.cpp`) | https://github.com/microsoft/fluentui-system-icons |
+| Microsoft Fluent UI System Icons | MIT | 29 pre-rasterized 96x96 monochrome UI chrome icons (`packages/ui/src/fluent_icons_data.cpp`) | https://github.com/microsoft/fluentui-system-icons |
 
 **LGPL (SS4S):** the complete source of xbStreamTV and the build scripts are in this
-repository, so the app can be rebuilt against a modified SS4S (`tools/fetch-deps.sh`, then
+repository, so the app can be rebuilt against a modified SS4S (`ci/scripts/fetch-deps.sh`, then
 the build steps in the README). `licenses/GPL-3.0.txt` accompanies the LGPL-3.0 text, which
 builds on it.
 
 **MPL-2.0 (libdatachannel, libjuice):** built from upstream v0.25.0 with local patches
-shipped in `native-app/patches/` (cross-platform CS0 DSCP default, ICE STUN RTT accessor,
+shipped in `ci/patches/` (cross-platform CS0 DSCP default, ICE STUN RTT accessor,
 2 MiB UDP socket buffer preference, and Android API 24+ runtime `getifaddrs` lookup) and
-`native-app/tizen/patches/` (Emscripten 1.39.4.7 compatibility); upstream sources are at
+`platforms/tizen/patches/` (Emscripten 1.39.4.7 compatibility); upstream sources are at
 the links above and full patch sources are in this repository.
 
 **Fonts:** webOS builds use the fonts already installed on the TV. The Tizen WASM bundle

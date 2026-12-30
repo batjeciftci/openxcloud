@@ -1029,11 +1029,20 @@ int main(int argc, char *argv[]) {
             };
 
             app.set_stream_overlay_hook(
-                [&touch_bridge, &touch_overlay, &touch_gamepad, &last_drawn_overlay, &last_drawn_rev,
-                 &force_overlay_redraw, &process_touch_events](SDL_Renderer *ren) {
+                [&app, &touch_bridge, &touch_overlay, &touch_gamepad, &last_drawn_overlay,
+                 &last_drawn_rev, &force_overlay_redraw, &process_touch_events](SDL_Renderer *ren) {
                     if (touch_bridge.backgrounded.load(std::memory_order_acquire)) return;
-                    // Drain and forward any queued touch input BEFORE SDL_RenderPresent() blocks on VSync.
-                    (void)process_touch_events(false);
+                    const bool modal_open = app.companion_controller_confirm_open() ||
+                                            app.google_cast_controller_confirm_open() ||
+                                            app.stream_menu_open() ||
+                                            app.stream_pad_lost_overlay_open() ||
+                                            app.stream_idle_warning_open();
+                    if (!modal_open) {
+                        // Drain and forward queued touch gamepad input BEFORE SDL_RenderPresent()
+                        // blocks on VSync; leave modal Confirm/Cancel taps for top-of-loop dispatch
+                        // when ui_.hits_ holds the complete frame hit map.
+                        (void)process_touch_events(false);
+                    }
                     touch_overlay.render(ren, touch_gamepad);
                     last_drawn_overlay = touch_gamepad.has_overlay();
                     last_drawn_rev = touch_gamepad.revision();

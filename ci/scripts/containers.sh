@@ -3,13 +3,13 @@
 # The webOS TV VM library persists in .local/beanjar; containers stay open during a dev
 # session and are removed by `down`.
 # Usage:
-#   tools/containers.sh host up|down|run CMD...
-#   tools/containers.sh tv|webos up [FIRMWARE]|down|reset|name|preview [IPK]|screenshot [FILE]|run CMD...
-#   tools/containers.sh tizen-build up|down|run CMD...|build [VERSION]
-#   tools/containers.sh tizen-e2e up|down|run [ARGS...]
-#   tools/containers.sh tizen-install <TV_IP> [WGT]
-#   tools/containers.sh android-build up|down|name|run CMD...|build [ARGS...]
-#   tools/containers.sh android-e2e up|down|name|run [ARGS...]
+#   ci/scripts/containers.sh host up|down|run CMD...
+#   ci/scripts/containers.sh tv|webos up [FIRMWARE]|down|reset|name|preview [IPK]|screenshot [FILE]|run CMD...
+#   ci/scripts/containers.sh tizen-build up|down|run CMD...|build [VERSION]
+#   ci/scripts/containers.sh tizen-e2e up|down|run [ARGS...]
+#   ci/scripts/containers.sh tizen-install <TV_IP> [WGT]
+#   ci/scripts/containers.sh android-build up|down|name|run CMD...|build [ARGS...]
+#   ci/scripts/containers.sh android-e2e up|down|name|run [ARGS...]
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

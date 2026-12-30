@@ -478,6 +478,8 @@ function makeMockPcFactory(opts) {
             addEventListener: (ev, cb) => { sysListeners[ev] = cb; },
             getSenders: () => (typeof o.getSenders === 'function' ? o.getSenders() : []),
             sendCustomMessage: (ns, sid, data) => cafSent.push({ ns, sid, data: JSON.parse(data) }),
+            canDisplayType: o.canDisplayType,
+            getDeviceCapabilities: o.getDeviceCapabilities,
             start: (cfg) => {
                 if (o.throwOnStart) {
                     throw new Error(o.throwOnStart);
@@ -494,13 +496,17 @@ function makeMockPcFactory(opts) {
         };
 
         const fakeWin = {
-            innerWidth: 1920,
-            innerHeight: 1080,
+            innerWidth: typeof o.innerWidth === 'number' ? o.innerWidth : 1920,
+            innerHeight: typeof o.innerHeight === 'number' ? o.innerHeight : 1080,
             cast: {
                 framework: {
                     system: {
                         EventType: { SENDER_CONNECTED: 'SC', SENDER_DISCONNECTED: 'SD' },
-                        MessageType: { STRING: 'STRING', JSON: 'JSON' }
+                        MessageType: { STRING: 'STRING', JSON: 'JSON' },
+                        DeviceCapabilities: {
+                            TOUCH_INPUT_SUPPORTED: 'touch_input_supported',
+                            IS_TOUCH_ENABLED: 'is_touch_enabled'
+                        }
                     },
                     CastReceiverContext: { getInstance: () => context }
                 }
@@ -582,7 +588,10 @@ function makeMockPcFactory(opts) {
         // Bystander connects -> receives receiver_ready directly without hijacking activeSenderId!
         strictCaf.sysListeners.SC({ senderId: 'bystander-home' });
         assert.strictEqual(rcv.getState().activeSenderId, 'phone-A', 'bystander did not hijack activeSenderId');
-        assert.ok(strictCaf.cafSent.some(m => m.sid === 'bystander-home' && m.data.type === 'receiver_ready'));
+        const readyMsg = strictCaf.cafSent.find(m => m.sid === 'bystander-home' && m.data.type === 'receiver_ready');
+        assert.ok(readyMsg, 'bystander received receiver_ready');
+        assert.strictEqual(readyMsg.data.canDisplay1080p, true, 'default canDisplay1080p=true when CAF method absent');
+        assert.strictEqual(readyMsg.data.isTouchDisplay, false, 'default isTouchDisplay=false when CAF method absent');
 
         // Bystander cannot stop session or inject input.
         strictCaf.dispatchCustom(rx.NAMESPACE, { senderId: 'bystander-home', data: JSON.stringify({ type: 'xbox_session_stop' }) });
@@ -595,6 +604,43 @@ function makeMockPcFactory(opts) {
         strictCaf.sysListeners.SD({ senderId: 'phone-A' });
         assert.strictEqual(rcv.getState().xboxPc, null, 'session torn down when active sender disconnected');
         assert.strictEqual(instances[0].closed, true);
+    }
+
+    // P1-1: CAF hardware capability reporting in receiver_ready (1080p Chromecast vs Nest Hub Max).
+    {
+        // Standard 1080p/4K Chromecast: 1280x720 CSS viewport, canDisplayType(1080p)=true, non-touch.
+        const ccCaf = makeStrictCafMock({
+            innerWidth: 1280,
+            innerHeight: 720,
+            canDisplayType: (mime, codec, w, h) => mime === 'video/mp4' && w === 1920 && h === 1080,
+            getDeviceCapabilities: () => ({ touch_input_supported: false })
+        });
+        const ccRcv = rx.createReceiver({ window: ccCaf.fakeWin });
+        ccRcv.start();
+        ccCaf.sysListeners.SC({ senderId: 'phone-cc' });
+        const ccReady = ccCaf.cafSent.find(m => m.data.type === 'receiver_ready');
+        assert.ok(ccReady);
+        assert.strictEqual(ccReady.data.screenW, 1280);
+        assert.strictEqual(ccReady.data.screenH, 720);
+        assert.strictEqual(ccReady.data.canDisplay1080p, true, 'Chromecast 1280x720 CSS reports canDisplay1080p=true');
+        assert.strictEqual(ccReady.data.isTouchDisplay, false, 'Chromecast reports isTouchDisplay=false');
+
+        // Nest Hub Max smart display: 1280x800 touch display, canDisplayType(1080p)=false.
+        const hubCaf = makeStrictCafMock({
+            innerWidth: 1280,
+            innerHeight: 800,
+            canDisplayType: () => false,
+            getDeviceCapabilities: () => ({ touch_input_supported: true })
+        });
+        const hubRcv = rx.createReceiver({ window: hubCaf.fakeWin });
+        hubRcv.start();
+        hubCaf.sysListeners.SC({ senderId: 'phone-hub' });
+        const hubReady = hubCaf.cafSent.find(m => m.data.type === 'receiver_ready');
+        assert.ok(hubReady);
+        assert.strictEqual(hubReady.data.screenW, 1280);
+        assert.strictEqual(hubReady.data.screenH, 800);
+        assert.strictEqual(hubReady.data.canDisplay1080p, false, 'Nest Hub reports canDisplay1080p=false');
+        assert.strictEqual(hubReady.data.isTouchDisplay, true, 'Nest Hub reports isTouchDisplay=true');
     }
 
     // MEDIUM-3: Stale session offer rejection cannot kill Session 2, and local_input_ice forwards candidates!
@@ -851,6 +897,7 @@ window.__OXC_CAST_NO_AUTOSTART__ = true;
         var cafReadySent = false;
         var cafBuses = {};
         var cafListeners = {};
+        var cafSysListeners = {};
         var cafSent = [];
         function cafGetBus(ns, msgType) {
             if (!cafBuses[ns]) {
@@ -878,7 +925,9 @@ window.__OXC_CAST_NO_AUTOSTART__ = true;
                                 cafGetBus(ns, resolvedType);
                                 cafListeners[ns] = cb;
                             },
-                            addEventListener: function () {},
+                            addEventListener: function (ev, cb) { cafSysListeners[ev] = cb; },
+                            canDisplayType: function () { return true; },
+                            getDeviceCapabilities: function () { return { touch_input_supported: false }; },
                             getSenders: function () { return [{ id: 'sender-test' }]; },
                             sendCustomMessage: function (ns, sid, data) {
                                 cafSent.push({ ns: ns, sid: sid, data: JSON.parse(data) });
@@ -932,6 +981,15 @@ window.__OXC_CAST_NO_AUTOSTART__ = true;
         assert(cafStartOpts.maxInactivity === 3600, 'CAF maxInactivity');
         assert(cafBuses[rxMod.NAMESPACE] && cafBuses[rxMod.NAMESPACE].type === 'STRING', 'CAF bus type STRING');
         assert(typeof cafListeners[rxMod.NAMESPACE] === 'function', 'CAF namespace registered');
+        assert(typeof cafSysListeners.sc === 'function', 'CAF SENDER_CONNECTED registered');
+        cafSysListeners.sc({ senderId: 'sender-test' });
+        var readyEvt = null;
+        for (var rIdx = 0; rIdx < cafSent.length; rIdx += 1) {
+            if (cafSent[rIdx].data.type === 'receiver_ready') readyEvt = cafSent[rIdx].data;
+        }
+        assert(readyEvt !== null, 'receiver_ready emitted on SENDER_CONNECTED');
+        assert(readyEvt.canDisplay1080p === true, 'receiver_ready canDisplay1080p boolean');
+        assert(readyEvt.isTouchDisplay === false, 'receiver_ready isTouchDisplay boolean');
 
         // 2. Drive xbox_session_init -> verify exact 6 DataChannels & real H.264 SDP offer!
         cafListeners[rxMod.NAMESPACE]({

@@ -467,7 +467,7 @@ class TestTizenJsEs2018(unittest.TestCase):
     def test_workflow_cache_keys_include_common_patches(self):
         for wf_name, expected_keys in (
             ("ci.yml", ("host-deps-", "webos-deps-", "tizen-deps-", "android-deps-")),
-            ("release.yml", ("webos-deps-", "tizen-deps-", "android-deps-")),
+            ("release.yml", ("host-deps-", "webos-deps-", "tizen-deps-", "android-deps-")),
         ):
             lines = (REPO_ROOT / ".github" / "workflows" / wf_name).read_text(encoding="utf-8").splitlines()
             seen = set()

@@ -479,6 +479,41 @@ static void test_file_storage_fail_closed_reads() {
         unlink(huge_path.c_str());
     }
 
+    // 5. Atomic writes refuse symlinks fail-closed (both temp symlink and target symlink) while
+    //    cleanly replacing stale regular .tmp leftovers.
+    {
+        const std::string victim_path = root + "/victim.json";
+        CHECK(fs.save("victim.json", "ORIGINAL").ok());
+
+        const std::string tmp_link = root + "/target.json.tmp";
+        CHECK_EQ(symlink(victim_path.c_str(), tmp_link.c_str()), 0);
+        CHECK(!fs.save("target.json", "POISONED").ok());
+        auto victim = fs.load("victim.json");
+        CHECK(victim && victim->has_value() && **victim == "ORIGINAL");
+        unlink(tmp_link.c_str());
+
+        const std::string target_link = root + "/target_link.json";
+        CHECK_EQ(symlink(victim_path.c_str(), target_link.c_str()), 0);
+        CHECK(!fs.save("target_link.json", "POISONED").ok());
+        victim = fs.load("victim.json");
+        CHECK(victim && victim->has_value() && **victim == "ORIGINAL");
+        unlink(target_link.c_str());
+
+        // Stale regular .tmp leftover is unlinked and replaced cleanly.
+        const std::string stale_tmp = root + "/clean.json.tmp";
+        FILE *sf = fopen(stale_tmp.c_str(), "wb");
+        CHECK(sf != nullptr);
+        if (sf) {
+            fputs("STALE", sf);
+            fclose(sf);
+        }
+        CHECK(fs.save("clean.json", R"({"clean":true})").ok());
+        auto clean = fs.load("clean.json");
+        CHECK(clean && clean->has_value() && **clean == R"({"clean":true})");
+        unlink((root + "/clean.json").c_str());
+        unlink(victim_path.c_str());
+    }
+
     unlink(fifo_path.c_str());
     rmdir(subdir_path.c_str());
     unlink(link_path.c_str());

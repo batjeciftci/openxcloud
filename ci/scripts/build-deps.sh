@@ -1,9 +1,9 @@
 #!/bin/bash
-# Build third-party libraries (after tools/fetch-deps.sh):
+# Build third-party libraries (after ci/scripts/fetch-deps.sh):
 #   third_party/install-host   libdatachannel for the desktop test client
 #   third_party/install-webos  libdatachannel + libopus (static) for the TV
 # Desktop also needs: libssl-dev libcurl4-openssl-dev libopus-dev (apt).
-# Usage: tools/build-deps.sh [all|webos|host|tizen|android] [android_abis]   (default: all; CI uses webos)
+# Usage: ci/scripts/build-deps.sh [all|webos|host|tizen|android] [android_abis]   (default: all; CI uses webos)
 set -euo pipefail
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$repo/third_party"

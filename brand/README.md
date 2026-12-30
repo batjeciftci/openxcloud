@@ -14,11 +14,11 @@ Platform trees adapt sizes and packaging only.
 - `openxcloud-splash.svg`: Minimal 1920x1080 pure `#000000` OLED splash with the Signal Lime
   Arched Cloud X mark above an ExtraBold/Black geometric vector `OPENXCLOUD` wordmark (no
   `<text>` elements, no external font dependency, no tagline).
-- `../native-app/webos/app/`: release webOS icon (80x80), large icon (130x130) and logo
+- `../platforms/webos/app/`: release webOS icon (80x80), large icon (130x130) and logo
   (256x256).
-- `../native-app/tizen/app/`: release Tizen icon (512x512, copy of
-  `openxcloud-app-icon-512.png`) and logo (256x256, copy of `../native-app/webos/app/logo.png`).
-- `../native-app/tools/preview/`: generated ribbon versions of both icons and monochrome white
+- `../platforms/tizen/app/`: release Tizen icon (512x512, copy of
+  `openxcloud-app-icon-512.png`) and logo (256x256, copy of `../platforms/webos/app/logo.png`).
+- `../e2e/preview/`: generated ribbon versions of both icons and monochrome white
   UI logo.
 
 ## Usage
@@ -34,12 +34,12 @@ Requires `rsvg-convert`, Python 3, Pillow and Liberation Sans Bold:
 
 ```sh
 rsvg-convert -w 512 -h 512 brand/openxcloud-app-icon.svg -o brand/openxcloud-app-icon-512.png
-rsvg-convert -w 80 -h 80 brand/openxcloud-app-icon.svg -o native-app/webos/app/icon.png
-rsvg-convert -w 130 -h 130 brand/openxcloud-app-icon.svg -o native-app/webos/app/icon_large.png
-rsvg-convert -w 256 -h 256 brand/openxcloud-mark-lime.svg -o native-app/webos/app/logo.png
-cp brand/openxcloud-app-icon-512.png native-app/tizen/app/icon.png
-cp native-app/webos/app/logo.png native-app/tizen/app/logo.png
-python3 native-app/tools/render-preview-icon.py
+rsvg-convert -w 80 -h 80 brand/openxcloud-app-icon.svg -o platforms/webos/app/icon.png
+rsvg-convert -w 130 -h 130 brand/openxcloud-app-icon.svg -o platforms/webos/app/icon_large.png
+rsvg-convert -w 256 -h 256 brand/openxcloud-mark-lime.svg -o platforms/webos/app/logo.png
+cp brand/openxcloud-app-icon-512.png platforms/tizen/app/icon.png
+cp platforms/webos/app/logo.png platforms/tizen/app/logo.png
+python3 release/scripts/render-preview-icon.py
 ```
 
 ## Rules

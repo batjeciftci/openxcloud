@@ -9,8 +9,9 @@ Tizen).
 - **Zero tokens leave the phone**: Xbox OAuth/XSTS/LPT tokens stay on the phone. The phone
   runs Xbox signaling (`/play`, `/state`, `/sdp`, `/ice`) and sends only SDP/ICE/config to
   the Cast receiver (`split-signaling`).
-- **Lock order & non-blocking callbacks**: `state_mutex_` -> `send_mutex_`; never invoke UI
-  or platform callbacks, TLS I/O, or `thread::join()` while holding a mutex.
+- **Lock order & non-blocking callbacks**: `lifecycle_mutex_` -> `mutex_` ->
+  `local_peer_mutex_` / `ctx_mutex_` / `http_mutex_` (with `AtomicCastPad::mutex_` leaf-only);
+  never invoke UI or platform callbacks, TLS I/O, or `thread::join()` while holding a mutex.
 - **No `nlohmann::json::value()`**: use explicit type-checked JSON helpers (enforced by
   `ci/scripts/check-hygiene.sh`). Never log peer certificate CN, serial, or private IPs.
 - **Dual-route input**: prefer Route B (`local_udp`: `libdatachannel` 20-byte LE LAN UDP
