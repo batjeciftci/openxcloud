@@ -10,6 +10,10 @@ if (XC_TARGET_WEBOS OR XC_TARGET_TIZEN OR XC_TARGET_ANDROID)
         src/app_companion.cpp
         ${XC_SHELL_GOOGLE_CAST_SOURCES}
         src/app_lifecycle.cpp
+        src/app_event_loop.cpp
+        src/app_gamepads.cpp
+        src/app_worker_transitions.cpp
+        src/app_input_actions.cpp
         src/app_pointer.cpp
         src/app_diagnostics_state.cpp
         src/app_diagnostics_capture.cpp
@@ -19,6 +23,10 @@ if (XC_TARGET_WEBOS OR XC_TARGET_TIZEN OR XC_TARGET_ANDROID)
         src/app_settings.cpp
         src/app_update.cpp
         src/app_pairing.cpp
+        src/app_stream_launch.cpp
+        src/app_accounts.cpp
+        src/app_startup_cache.cpp
+        src/app_home_loader.cpp
         src/app_stream.cpp
         src/app_draw.cpp)
     add_library(xc_tv_shell ALIAS xc_shell)

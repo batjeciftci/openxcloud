@@ -265,6 +265,24 @@ bool has_forwarded_header() {
     return false;
 }
 
+struct VirtualTimer {
+    double now = 1700000000.0;
+    int slept_ms = 0;
+    Auth::Clock clock() {
+        return [this] { return now; };
+    }
+    Auth::Sleeper sleeper() {
+        return [this](int ms) {
+            slept_ms += ms;
+            now += static_cast<double>(ms) / 1000.0;
+        };
+    }
+};
+
+Auth::Sleeper fast_sleeper() {
+    return [](int) {};
+}
+
 bool login_auth(Auth &auth, std::string &error, int *expires_out = nullptr) {
     bool code_shown = false;
     try {
@@ -338,7 +356,7 @@ Response get(const std::string &url, const Headers &headers, const RequestOption
 static void test_valid_profile_and_malformed_settings() {
     g_http = FakeHttp{};
     fake::StoragePort storage;
-    Auth auth(storage, "tokens.json");
+    Auth auth(storage, "tokens.json", {}, fast_sleeper());
     std::string error;
     CHECK(login_auth(auth, error));
     CHECK_EQ(error, std::string());
@@ -386,7 +404,7 @@ static void test_valid_profile_and_malformed_settings() {
 static void test_malformed_xsts_does_not_fail_profile() {
     g_http = FakeHttp{};
     fake::StoragePort storage;
-    Auth auth(storage, "tokens.json");
+    Auth auth(storage, "tokens.json", {}, fast_sleeper());
     std::string error;
     CHECK(login_auth(auth, error));
 
@@ -444,7 +462,7 @@ static void test_nonfinite_and_huge_device_code_numbers() {
             std::string(R"({"device_code":"dev","user_code":"ABCD","verification_uri":"https://microsoft.com/link","expires_in":)") +
             c.json_value + R"(,"interval":0})";
         fake::StoragePort storage;
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         std::string error;
         int seen = -1;
         CHECK(login_auth(auth, error, &seen));
@@ -458,7 +476,7 @@ static void test_nonfinite_and_huge_device_code_numbers() {
             std::string(R"({"device_code":"dev","user_code":"ABCD","verification_uri":"https://microsoft.com/link","expires_in":60,"interval":)") +
             interval + "}";
         fake::StoragePort storage;
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         int seen = -1;
         bool cancelled = false;
         try {
@@ -488,7 +506,7 @@ static void test_samsung_cloud_login_headers_and_transport() {
     {
         g_http = FakeHttp{};
         fake::StoragePort storage;
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         std::string error;
         CHECK(login_auth(auth, error));
         CHECK_EQ(error, std::string());
@@ -502,7 +520,7 @@ static void test_samsung_cloud_login_headers_and_transport() {
     {
         g_http = FakeHttp{};
         fake::StoragePort storage;
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         std::string error;
         CHECK(login_auth(auth, error));
         CHECK_EQ(error, std::string());
@@ -528,7 +546,7 @@ static void test_samsung_cloud_login_headers_and_transport() {
         CaptureLog logs;
         ports::set_log_port(&logs);
         fake::StoragePort storage;
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         std::string error;
         CHECK(login_auth(auth, error));
         ports::set_log_port(nullptr);
@@ -573,7 +591,7 @@ static void test_samsung_cloud_login_http_error_fallback() {
         g_http = FakeHttp{};
         g_http.cloud_login_samsung_failure_status = first_status;
         fake::StoragePort storage;
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         std::string error;
         CHECK(login_auth(auth, error));
         CHECK_EQ(error, std::string());
@@ -616,7 +634,7 @@ static void test_samsung_cloud_login_http_error_fallback() {
         g_http.cloud_login_samsung_failure_status = 403;
         g_http.cloud_login_generic_failure_status = 400;
         fake::StoragePort storage;
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         std::string error;
         CHECK(login_auth(auth, error));
         CHECK_EQ(error, std::string());
@@ -633,7 +651,7 @@ static void test_samsung_cloud_login_http_error_fallback() {
         g_http = FakeHttp{};
         g_http.cloud_login_generic_failure_status = 400;
         fake::StoragePort storage;
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         std::string error;
         CHECK(login_auth(auth, error));
         CHECK_EQ(error, std::string());
@@ -660,7 +678,7 @@ static void test_samsung_region_bypass_headers() {
     {
         g_http = FakeHttp{};
         fake::StoragePort storage;
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         auth.set_region_bypass("us");
         std::string error;
         CHECK(login_auth(auth, error));
@@ -702,7 +720,7 @@ static void test_samsung_region_bypass_headers() {
         g_http = FakeHttp{};
         g_http.cloud_login_samsung_failure_status = 403;
         fake::StoragePort storage;
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         auth.set_region_bypass("us");
         std::string error;
         CHECK(login_auth(auth, error));
@@ -734,7 +752,7 @@ static void test_samsung_region_bypass_headers() {
     {
         g_http = FakeHttp{};
         fake::StoragePort storage;
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         auth.set_region_bypass("us");
         std::string error;
         CHECK(login_auth(auth, error));
@@ -754,7 +772,7 @@ static void test_samsung_region_bypass_headers() {
     {
         g_http = FakeHttp{};
         fake::StoragePort storage;
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         std::string error;
         CHECK(login_auth(auth, error));
         CHECK_EQ(error, std::string());
@@ -783,7 +801,7 @@ static void test_samsung_cse_probe_and_clean_fallback() {
         g_http.samsung_cse_base_uri = samsung_base;
         g_http.samsung_cse_probe_status = probe_status;
         fake::StoragePort storage;
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         std::string error;
         CHECK(login_auth(auth, error));
         CHECK_EQ(error, std::string());
@@ -836,7 +854,7 @@ static void test_samsung_cse_probe_and_clean_fallback() {
         g_http.samsung_cse_probe_status = probe_status;
         g_http.samsung_cse_probe_error = "Failed to fetch";
         fake::StoragePort storage;
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         auth.set_region_bypass("us");
         std::string error;
         CHECK(login_auth(auth, error));
@@ -896,7 +914,7 @@ static void test_samsung_cse_probe_and_clean_fallback() {
         g_http.samsung_cse_base_uri = samsung_base;
         g_http.samsung_cse_probe_status = 200;
         fake::StoragePort storage;
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         std::string error;
         CHECK(login_auth(auth, error));
         CHECK_EQ(error, std::string());
@@ -933,7 +951,7 @@ static void test_samsung_cse_probe_and_clean_fallback() {
         g_http.samsung_cse_probe_status = 403;
         g_http.samsung_login_extra_region = "samsungonly";
         fake::StoragePort storage;
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         std::string error;
         CHECK(login_auth(auth, error));
         CHECK_EQ(error, std::string());
@@ -951,7 +969,7 @@ static void test_samsung_cse_probe_and_clean_fallback() {
         CaptureLog logs;
         ports::set_log_port(&logs);
         fake::StoragePort storage;
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         std::string error;
         CHECK(login_auth(auth, error));
         ports::set_log_port(nullptr);
@@ -974,7 +992,7 @@ static void test_samsung_cse_probe_and_clean_fallback() {
         g_http.samsung_cse_probe_status = 200;
         fake::StoragePort root;
         storage::ScopedStoragePort scoped(root, "alice");
-        Auth auth(scoped, "tokens.json");
+        Auth auth(scoped, "tokens.json", {}, fast_sleeper());
         std::string error;
         CHECK(login_auth(auth, error));
         CHECK(auth.cloud().prefer_system_tls);
@@ -1018,7 +1036,7 @@ static void test_legacy_cse_tokens_default_to_system_tls() {
     fake::StoragePort storage;
     // Legacy v1.4.2 tokens without the flag: only Samsung CSE endpoints default to system TLS.
     storage.files["tokens.json"] = saved_tokens(cse, nullptr);
-    Auth legacy_cse(storage, "tokens.json");
+    Auth legacy_cse(storage, "tokens.json", {}, fast_sleeper());
     CHECK(legacy_cse.cloud_available());
     CHECK(legacy_cse.cloud().prefer_system_tls);
     XboxAuthClient cse_client(legacy_cse);
@@ -1026,24 +1044,24 @@ static void test_legacy_cse_tokens_default_to_system_tls() {
 
     storage.files["tokens.json"] =
         saved_tokens("https://samsung.cse.gssv-play-prod.xboxlive.com", nullptr);
-    Auth legacy_dot_cse(storage, "tokens.json");
+    Auth legacy_dot_cse(storage, "tokens.json", {}, fast_sleeper());
     CHECK(legacy_dot_cse.cloud_available());
     CHECK(legacy_dot_cse.cloud().prefer_system_tls);
 
     storage.files["tokens.json"] =
         saved_tokens("https://SAMSUNG-CSE.CORE.GSSV-PLAY-PROD.XBOX.LIVE.COM", nullptr);
-    Auth legacy_cse_upper(storage, "tokens.json");
+    Auth legacy_cse_upper(storage, "tokens.json", {}, fast_sleeper());
     CHECK(legacy_cse_upper.cloud_available());
     CHECK(legacy_cse_upper.cloud().prefer_system_tls);
 
     storage.files["tokens.json"] =
         saved_tokens(clean + "/not-a-host.cse.samsung-cse.html", nullptr);
-    Auth legacy_path_only(storage, "tokens.json");
+    Auth legacy_path_only(storage, "tokens.json", {}, fast_sleeper());
     CHECK(legacy_path_only.cloud_available());
     CHECK(!legacy_path_only.cloud().prefer_system_tls);
 
     storage.files["tokens.json"] = saved_tokens(clean, nullptr);
-    Auth legacy_clean(storage, "tokens.json");
+    Auth legacy_clean(storage, "tokens.json", {}, fast_sleeper());
     CHECK(legacy_clean.cloud_available());
     CHECK(!legacy_clean.cloud().prefer_system_tls);
     XboxAuthClient clean_client(legacy_clean);
@@ -1052,7 +1070,7 @@ static void test_legacy_cse_tokens_default_to_system_tls() {
     // An explicit saved false is honored even on a Samsung CSE endpoint while Samsung identity
     // is active without a BYO client cert.
     storage.files["tokens.json"] = saved_tokens(cse, "false");
-    Auth explicit_off(storage, "tokens.json");
+    Auth explicit_off(storage, "tokens.json", {}, fast_sleeper());
     CHECK(explicit_off.cloud_available());
     CHECK(!explicit_off.cloud().prefer_system_tls);
     set_samsung_tv_identity(false, "");
@@ -1077,7 +1095,7 @@ static void test_samsung_stale_token_reconciliation_and_diagnostics() {
         g_http = FakeHttp{};
         fake::StoragePort storage;
         storage.files["tokens.json"] = saved_tokens(uri, flag);
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         CHECK(!auth.cloud_available());
         const CloudToken refreshed = auth.cloud();
         CHECK_EQ(refreshed.base_uri, clean);
@@ -1103,7 +1121,7 @@ static void test_samsung_stale_token_reconciliation_and_diagnostics() {
         g_http.samsung_cse_probe_status = 200;
         fake::StoragePort storage;
         storage.files["tokens.json"] = saved_tokens(clean, false);
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         auth.ensure_session();
         CHECK_EQ(g_http.cloud_login_calls.size(), size_t{2});
         CHECK_EQ(auth.cloud().base_uri, cse);
@@ -1125,7 +1143,7 @@ static void test_samsung_stale_token_reconciliation_and_diagnostics() {
         g_http.samsung_cse_probe_status = 200;
         fake::StoragePort storage;
         storage.files["tokens.json"] = saved_tokens(clean, false);
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         bool first_threw = false;
         try {
             auth.ensure_session();
@@ -1142,7 +1160,7 @@ static void test_samsung_stale_token_reconciliation_and_diagnostics() {
         // Re-constructing Auth AFTER BYO cert + Samsung identity are configured (matching startup
         // order across TV and host composition roots) preserves valid cached Samsung CSE tokens.
         g_http.cloud_login_calls.clear();
-        Auth restarted(storage, "tokens.json");
+        Auth restarted(storage, "tokens.json", {}, fast_sleeper());
         CHECK(restarted.cloud_available());
         CHECK_EQ(restarted.cloud().base_uri, cse);
         CHECK(restarted.cloud().prefer_system_tls);
@@ -1159,7 +1177,7 @@ static void test_samsung_stale_token_reconciliation_and_diagnostics() {
         g_http.samsung_login_returns_cse = false;
         fake::StoragePort storage;
         storage.files["tokens.json"] = saved_tokens(clean, false);
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         const CloudToken first = auth.cloud();
         CHECK_EQ(first.base_uri, clean);
         CHECK(!first.prefer_system_tls);
@@ -1183,7 +1201,7 @@ static void test_samsung_stale_token_reconciliation_and_diagnostics() {
         CaptureLog logs;
         ports::set_log_port(&logs);
         fake::StoragePort storage;
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         std::string error;
         CHECK(login_auth(auth, error));
         ports::set_log_port(nullptr);
@@ -1212,7 +1230,7 @@ static void test_samsung_stale_token_reconciliation_and_diagnostics() {
         CaptureLog logs;
         ports::set_log_port(&logs);
         fake::StoragePort storage;
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         auth.set_preferred_region("eus");
         std::string error;
         CHECK(login_auth(auth, error));
@@ -1241,7 +1259,7 @@ static void test_remote_play_only_login_with_numeric_string_duration() {
     // fallback on every launch).
     g_http.xhome_duration = R"("14400")";
     fake::StoragePort storage;
-    Auth auth(storage, "tokens.json");
+    Auth auth(storage, "tokens.json", {}, fast_sleeper());
     std::string error;
     CHECK(login_auth(auth, error));
     CHECK_EQ(error, std::string());
@@ -1259,7 +1277,7 @@ static void test_remote_play_only_login_with_numeric_string_duration() {
     const std::string saved = storage.files["tokens.json"];
     CHECK(saved.find("\"refresh_token\": \"ref1\"") != std::string::npos);
     storage.files["tokens.json"] = R"({"msa":{"refresh_token":123},"xhome":{"expires":"bad"}})";
-    Auth malformed(storage, "tokens.json");
+    Auth malformed(storage, "tokens.json", {}, fast_sleeper());
     CHECK(!malformed.has_refresh_token());
 }
 
@@ -1271,7 +1289,7 @@ static void test_auth_reload_switches_scoped_accounts() {
     root.save("accounts/bob/tokens.json",
               R"({"msa":{"refresh_token":"bob-refresh"},"cloud":{"tokens":[{"offering":"xgpuweb","gsToken":"bob-gs","baseUri":"https://eus.example","region":"eus","expires":9999999999}]},"regions":["eus"]})");
 
-    Auth auth(scoped, "tokens.json");
+    Auth auth(scoped, "tokens.json", {}, fast_sleeper());
     CHECK(auth.has_refresh_token());
     CHECK_EQ(auth.selected_cloud_region(), std::string("weu"));
 
@@ -1301,7 +1319,7 @@ static void test_preferred_region_wins_when_default_is_listed_first() {
         R"({"name":"eus","baseUri":"https://eus.example.test","isDefault":false},)"
         R"({"name":"uks","baseUri":"https://uks.example.test","isDefault":false}])";
     fake::StoragePort storage;
-    Auth auth(storage, "tokens.json");
+    Auth auth(storage, "tokens.json", {}, fast_sleeper());
     auth.set_preferred_region("eus");
     std::string error;
     CHECK(login_auth(auth, error));
@@ -1318,7 +1336,7 @@ static void test_preferred_region_wins_when_default_is_listed_first() {
         R"({"name":"weu","baseUri":"https://weu.example.test","isDefault":true},)"
         R"({"name":"eus","baseUri":"https://eus.example.test","isDefault":true}])";
     fake::StoragePort storage_auto;
-    Auth auto_auth(storage_auto, "tokens.json");
+    Auth auto_auth(storage_auto, "tokens.json", {}, fast_sleeper());
     CHECK(login_auth(auto_auth, error));
     CHECK_EQ(auto_auth.selected_cloud_region(), std::string("weu"));
     CHECK(auto_auth.cloud_regions() == (std::vector<std::string>{"eus", "uks", "weu"}));
@@ -1327,7 +1345,7 @@ static void test_preferred_region_wins_when_default_is_listed_first() {
 static void test_region_bypass_default_off_has_no_header() {
     g_http = FakeHttp{};
     fake::StoragePort storage;
-    Auth auth(storage, "tokens.json");
+    Auth auth(storage, "tokens.json", {}, fast_sleeper());
     std::string error;
     CHECK(login_auth(auth, error));
     CHECK_EQ(error, std::string());
@@ -1347,7 +1365,7 @@ static void test_region_bypass_unlocks_cloud_after_region_denial() {
     g_http = FakeHttp{};
     g_http.cloud_denied = true;
     fake::StoragePort storage;
-    Auth auth(storage, "tokens.json");
+    Auth auth(storage, "tokens.json", {}, fast_sleeper());
     std::string error;
     CHECK(login_auth(auth, error));
     CHECK_EQ(error, std::string());
@@ -1383,7 +1401,7 @@ static void test_region_bypass_unlocks_cloud_after_region_denial() {
 static void test_region_bypass_header_scope_and_country_switch() {
     g_http = FakeHttp{};
     fake::StoragePort storage;
-    Auth auth(storage, "tokens.json");
+    Auth auth(storage, "tokens.json", {}, fast_sleeper());
     auth.set_region_bypass("us");
     std::string error;
     CHECK(login_auth(auth, error));
@@ -1435,7 +1453,7 @@ static void test_region_bypass_header_scope_and_country_switch() {
 static void test_region_bypass_defers_until_last_session_ends() {
     g_http = FakeHttp{};
     fake::StoragePort storage;
-    Auth auth(storage, "tokens.json");
+    Auth auth(storage, "tokens.json", {}, fast_sleeper());
     std::string error;
     CHECK(login_auth(auth, error));
     CHECK(auth.cloud_available());
@@ -1476,7 +1494,7 @@ static void test_region_bypass_deferred_header_survives_active_session() {
     g_http = FakeHttp{};
     g_http.cloud_duration = "0";  // force a fresh cloud offering login on each cloud() call
     fake::StoragePort storage;
-    Auth auth(storage, "tokens.json");
+    Auth auth(storage, "tokens.json", {}, fast_sleeper());
     auth.set_region_bypass("us");
     std::string error;
     CHECK(login_auth(auth, error));
@@ -1512,7 +1530,7 @@ static void test_region_bypass_deferred_header_survives_active_session() {
 static void test_region_bypass_unknown_and_off_send_no_header() {
     g_http = FakeHttp{};
     fake::StoragePort storage;
-    Auth auth(storage, "tokens.json");
+    Auth auth(storage, "tokens.json", {}, fast_sleeper());
     auth.set_region_bypass("us");
     std::string error;
     CHECK(login_auth(auth, error));
@@ -1560,7 +1578,7 @@ static void test_region_bypass_deferred_after_cloud_denial() {
     g_http = FakeHttp{};
     g_http.cloud_denied = true;
     fake::StoragePort storage;
-    Auth auth(storage, "tokens.json");
+    Auth auth(storage, "tokens.json", {}, fast_sleeper());
     std::string error;
     CHECK(login_auth(auth, error));
     CHECK_EQ(error, std::string());
@@ -1616,7 +1634,7 @@ static void test_region_bypass_all_settings_codes_send_ip() {
     };
     g_http = FakeHttp{};
     fake::StoragePort storage;
-    Auth auth(storage, "tokens.json");
+    Auth auth(storage, "tokens.json", {}, fast_sleeper());
     std::string error;
     CHECK(login_auth(auth, error));
     CHECK_EQ(error, std::string());
@@ -1652,7 +1670,7 @@ static void test_region_bypass_all_settings_codes_send_ip() {
 static void test_region_bypass_persistence_across_restart() {
     g_http = FakeHttp{};
     fake::StoragePort storage;
-    Auth auth(storage, "tokens.json");
+    Auth auth(storage, "tokens.json", {}, fast_sleeper());
     auth.set_region_bypass("us");
     std::string error;
     CHECK(login_auth(auth, error));
@@ -1661,13 +1679,13 @@ static void test_region_bypass_persistence_across_restart() {
     CHECK(saved.find("\"gsToken\": \"cloud-gs\"") != std::string::npos);
 
     g_http.requests.clear();
-    Auth same(storage, "tokens.json");
+    Auth same(storage, "tokens.json", {}, fast_sleeper());
     same.set_region_bypass("us");
     CHECK(same.cloud_available());
     CHECK_EQ(same.cloud().gs_token, std::string("cloud-gs"));
     CHECK(g_http.requests.empty());
 
-    Auth changed(storage, "tokens.json");
+    Auth changed(storage, "tokens.json", {}, fast_sleeper());
     changed.set_region_bypass("jp");
     CHECK(!changed.cloud_available());
     changed.ensure_session();
@@ -1678,7 +1696,7 @@ static void test_region_bypass_persistence_across_restart() {
     legacy.erase("region_bypass");
     storage.files["tokens.json"] = legacy.dump(2);
     g_http.requests.clear();
-    Auth legacy_auth(storage, "tokens.json");
+    Auth legacy_auth(storage, "tokens.json", {}, fast_sleeper());
     legacy_auth.set_region_bypass("us");
     CHECK(!legacy_auth.cloud_available());
     legacy_auth.ensure_session();
@@ -1701,7 +1719,7 @@ static void test_region_bypass_persistence_across_restart() {
     legacy_off.erase("region_bypass");
     storage.files["tokens.json"] = legacy_off.dump(2);
     g_http.requests.clear();
-    Auth off_auth(storage, "tokens.json");
+    Auth off_auth(storage, "tokens.json", {}, fast_sleeper());
     off_auth.set_region_bypass("off");
     CHECK(off_auth.cloud_available());
     CHECK_EQ(off_auth.cloud().gs_token, std::string("cloud-gs"));
@@ -1712,7 +1730,7 @@ static void test_region_bypass_scoped_accounts_stay_isolated() {
     g_http = FakeHttp{};
     fake::StoragePort root;
     storage::ScopedStoragePort scoped(root, "alice");
-    Auth auth(scoped, "tokens.json");
+    Auth auth(scoped, "tokens.json", {}, fast_sleeper());
     auth.set_region_bypass("us");
     std::string error;
     CHECK(login_auth(auth, error));
@@ -1771,7 +1789,7 @@ static void test_region_bypass_scoped_accounts_stay_isolated() {
 static void test_ui_getters_do_not_block_during_http_refresh() {
     g_http = FakeHttp{};
     fake::StoragePort storage;
-    Auth auth(storage, "tokens.json");
+    Auth auth(storage, "tokens.json", {}, fast_sleeper());
     std::string error;
     CHECK(login_auth(auth, error));
     CHECK_EQ(error, std::string());
@@ -1847,7 +1865,7 @@ static void test_ui_getters_do_not_block_during_http_refresh() {
 static void test_sign_out_during_http_refresh_is_not_overwritten() {
     g_http = FakeHttp{};
     fake::StoragePort storage;
-    Auth auth(storage, "tokens.json");
+    Auth auth(storage, "tokens.json", {}, fast_sleeper());
     std::string error;
     CHECK(login_auth(auth, error));
     CHECK_EQ(error, std::string());
@@ -1911,7 +1929,7 @@ static void test_ambiguous_403_does_not_latch_and_denial_retries_after_cooldown(
         g_http.cloud_login_override_status = 403;
         g_http.cloud_login_override_body = gateway_body;
         fake::StoragePort storage;
-        Auth auth(storage, "tokens.json", clock);
+        Auth auth(storage, "tokens.json", clock, fast_sleeper());
         std::string error;
         CHECK(login_auth(auth, error));
         CHECK_EQ(error, std::string());
@@ -1932,7 +1950,7 @@ static void test_ambiguous_403_does_not_latch_and_denial_retries_after_cooldown(
     g_http.cloud_login_override_status = 403;
     g_http.cloud_login_override_body = R"({"code":"InvalidCountry"})";
     fake::StoragePort storage;
-    Auth auth(storage, "tokens.json", clock);
+    Auth auth(storage, "tokens.json", clock, fast_sleeper());
     std::string error;
     CHECK(login_auth(auth, error));
     CHECK_EQ(error, std::string());
@@ -1977,7 +1995,7 @@ static void test_secondary_cloud_token_expiry_and_cache_preservation() {
         R"({"offering":"xgpuwebf2p","gsToken":"secondary-expiring","baseUri":"https://weu.example","region":"weu","expires":1700000100})"
         R"(]},"xhome":{"gsToken":"xhome-old","baseUri":"https://weu.xhome.example","region":"weu","expires":1700003600},"regions":["weu"]})";
 
-    Auth auth(storage, "tokens.json", clock);
+    Auth auth(storage, "tokens.json", clock, fast_sleeper());
     CHECK(auth.cloud_available());
 
     // Transient 500 during refresh must be attempted (triggered by secondary expiry) AND must
@@ -2015,7 +2033,7 @@ static void test_device_code_interval_zero_clamped_to_one_second() {
     g_http.device_code_body =
         R"({"device_code":"dev","user_code":"ABCD","verification_uri":"https://microsoft.com/link","expires_in":10,"interval":0})";
     fake::StoragePort storage;
-    Auth auth(storage, "tokens.json");
+    Auth auth(storage, "tokens.json", {}, fast_sleeper());
     bool cancelled = false;
     try {
         auth.login([](const std::string &, const std::string &, int) {}, [] { return true; });
@@ -2033,12 +2051,12 @@ static void test_device_code_interval_zero_clamped_to_one_second() {
     g_http = FakeHttp{};
     g_http.device_code_body =
         R"({"device_code":"dev","user_code":"ABCD","verification_uri":"https://microsoft.com/link","expires_in":5,"interval":0})";
-    const auto t0 = std::chrono::steady_clock::now();
+    VirtualTimer timer;
+    Auth timed_auth(storage, "tokens.json", timer.clock(), timer.sleeper());
     std::string error;
-    CHECK(login_auth(auth, error));
-    const auto elapsed_ms =
-        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-    CHECK(elapsed_ms >= 900);
+    CHECK(login_auth(timed_auth, error));
+    CHECK(timer.slept_ms >= 900);
+    CHECK_EQ(timer.slept_ms, 1000);
 }
 
 namespace {
@@ -2085,7 +2103,7 @@ static void test_device_code_poll_tolerates_transient_errors_and_resets_on_pendi
                      poll_reply(500)},
                     30);
     fake::StoragePort storage;
-    Auth auth(storage, "tokens.json");
+    Auth auth(storage, "tokens.json", {}, fast_sleeper());
     std::string code, message;
     CHECK_EQ(poll_login(auth, code, message), std::string(""));
     CHECK_EQ(g_http.device_poll_calls, size_t{8});
@@ -2098,7 +2116,7 @@ static void test_device_code_poll_fails_cleanly_after_six_consecutive_transient_
                      poll_reply(400, kPending)},
                     30);
     fake::StoragePort storage;
-    Auth auth(storage, "tokens.json");
+    Auth auth(storage, "tokens.json", {}, fast_sleeper());
     std::string code, message;
     CHECK_EQ(poll_login(auth, code, message), std::string("auth_error"));
     CHECK_EQ(g_http.device_poll_calls, size_t{6});
@@ -2112,7 +2130,7 @@ static void test_device_code_poll_non_transient_errors_fail_immediately() {
     for (const char *wire : {"expired_token", "authorization_declined"}) {
         use_poll_script({poll_reply(400, std::string("{\"error\":\"") + wire + "\"}"), poll_reply(400, kPending)}, 30);
         fake::StoragePort storage;
-        Auth auth(storage, "tokens.json");
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
         std::string code, message;
         CHECK_EQ(poll_login(auth, code, message), std::string("runtime_error"));
         CHECK_EQ(g_http.device_poll_calls, size_t{1});
@@ -2123,10 +2141,12 @@ static void test_device_code_poll_non_transient_errors_fail_immediately() {
 static void test_device_code_poll_transient_errors_still_honor_expiry() {
     use_poll_script({poll_reply(503), poll_reply(503), poll_reply(503), poll_reply(503), poll_reply(503)}, 2);
     fake::StoragePort storage;
-    Auth auth(storage, "tokens.json");
+    VirtualTimer timer;
+    Auth auth(storage, "tokens.json", timer.clock(), timer.sleeper());
     std::string code, message;
     CHECK_EQ(poll_login(auth, code, message), std::string("expired"));
     CHECK(g_http.device_poll_calls <= size_t{2});
+    CHECK(timer.slept_ms >= 2000);
 }
 
 static void test_device_code_request_transport_failure_is_classified() {
@@ -2134,7 +2154,7 @@ static void test_device_code_request_transport_failure_is_classified() {
     g_http.device_code_status = 0;
     g_http.device_code_error = "Couldn't resolve host name";
     fake::StoragePort storage;
-    Auth auth(storage, "tokens.json");
+    Auth auth(storage, "tokens.json", {}, fast_sleeper());
     std::string code, message;
     CHECK_EQ(poll_login(auth, code, message), std::string("auth_error"));
     CHECK_EQ(code, std::string("network"));
@@ -2165,7 +2185,7 @@ static void test_all_expired_cloud_falls_back_to_remote_play_on_transient_error(
         R"({"offering":"xgpuwebf2p","gsToken":"secondary-expired","baseUri":"https://weu.example","region":"weu","expires":1699999995})"
         R"(]},"xhome":{"gsToken":"xhome-valid","baseUri":"https://weu.xhome.example","region":"weu","expires":1700003600},"regions":["weu"]})";
 
-    Auth auth(storage, "tokens.json", clock);
+    Auth auth(storage, "tokens.json", clock, fast_sleeper());
     g_http = FakeHttp{};
     g_http.cloud_login_override_status = 500;
     g_http.cloud_login_override_body = "upstream error";
@@ -2198,7 +2218,7 @@ static void test_prune_expired_cloud_entries_preserves_valid_tokens() {
             R"({"offering":"xgpuwebf2p","gsToken":"secondary-valid","baseUri":"https://weu.example","region":"weu","expires":1700003600})"
             R"(]},"xhome":{"gsToken":"xhome-valid","baseUri":"https://weu.xhome.example","region":"weu","expires":1700003600},"regions":["weu"]})";
 
-        Auth auth(storage, "tokens.json", clock);
+        Auth auth(storage, "tokens.json", clock, fast_sleeper());
         g_http = FakeHttp{};
         g_http.cloud_login_override_status = 500;
         g_http.cloud_login_override_body = "upstream error";
@@ -2223,7 +2243,7 @@ static void test_prune_expired_cloud_entries_preserves_valid_tokens() {
             R"({"offering":"xgpuwebf2p","gsToken":"secondary-expired","baseUri":"https://weu.example","region":"weu","expires":1699999990})"
             R"(]},"xhome":{"gsToken":"xhome-valid","baseUri":"https://weu.xhome.example","region":"weu","expires":1700003600},"regions":["weu"]})";
 
-        Auth auth(storage, "tokens.json", clock);
+        Auth auth(storage, "tokens.json", clock, fast_sleeper());
         g_http = FakeHttp{};
         g_http.cloud_login_override_status = 500;
         g_http.cloud_login_override_body = "upstream error";
@@ -2245,7 +2265,7 @@ static void test_prune_expired_cloud_entries_preserves_valid_tokens() {
             R"({"offering":"xgpuweb","gsToken":"primary-mid-expiry","baseUri":"https://weu.example","region":"weu","expires":1700000050})"
             R"(]},"xhome":{"gsToken":"xhome-valid","baseUri":"https://weu.xhome.example","region":"weu","expires":1700003600},"regions":["weu"]})";
 
-        Auth auth(storage, "tokens.json", clock);
+        Auth auth(storage, "tokens.json", clock, fast_sleeper());
         g_http = FakeHttp{};
         g_http.cloud_login_override_status = 500;
         g_http.cloud_login_override_body = "upstream error";
@@ -2273,7 +2293,7 @@ static void test_cooldown_resets_on_region_and_bypass_changes() {
     g_http.cloud_login_override_status = 403;
     g_http.cloud_login_override_body = R"({"code":"InvalidCountry"})";
     fake::StoragePort storage;
-    Auth auth(storage, "tokens.json", clock);
+    Auth auth(storage, "tokens.json", clock, fast_sleeper());
     std::string error;
     CHECK(login_auth(auth, error));
     CHECK(auth.cloud_region_unavailable());

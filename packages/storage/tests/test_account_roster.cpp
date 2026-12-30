@@ -407,6 +407,86 @@ static void test_real_file_storage_nested_and_permissions() {
     rmdir(dir);
 }
 
+static void test_file_storage_fail_closed_reads() {
+    char tmpl[] = "/tmp/xc-file-storage-failclosed-XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    CHECK(dir != nullptr);
+    if (!dir) return;
+
+    const std::string root(dir);
+    storage::FileStorage fs(root);
+
+    // 1. Missing file returns empty optional (not an error).
+    {
+        auto missing = fs.load("does_not_exist.json");
+        CHECK(missing.ok());
+        CHECK(!missing->has_value());
+    }
+
+    // 2. Symlink to a valid regular file is refused fail-closed via O_NOFOLLOW.
+    CHECK(fs.save("real.json", R"({"ok":true})").ok());
+    const std::string real_path = root + "/real.json";
+    const std::string link_path = root + "/link.json";
+    CHECK_EQ(symlink(real_path.c_str(), link_path.c_str()), 0);
+    {
+        auto res = fs.load("link.json");
+        CHECK(!res.ok());
+        CHECK_EQ(res.error().code, std::string("storage.not_regular"));
+    }
+
+    // 3. Non-regular files (directory and FIFO) are refused fail-closed without blocking.
+    const std::string subdir_path = root + "/subdir";
+    CHECK_EQ(mkdir(subdir_path.c_str(), 0700), 0);
+    {
+        auto res = fs.load("subdir");
+        CHECK(!res.ok());
+        CHECK_EQ(res.error().code, std::string("storage.not_regular"));
+    }
+    const std::string fifo_path = root + "/pipe.fifo";
+    CHECK_EQ(mkfifo(fifo_path.c_str(), 0600), 0);
+    {
+        auto res = fs.load("pipe.fifo");
+        CHECK(!res.ok());
+        CHECK_EQ(res.error().code, std::string("storage.not_regular"));
+    }
+
+    // 4. Oversize files are refused fail-closed (both custom bound and kMaxStorageFileBytes).
+    {
+        const std::string medium(2048, 'a');
+        CHECK(fs.save("medium.bin", medium).ok());
+        auto too_big_custom = fs.load_bounded("medium.bin", 1024);
+        CHECK(!too_big_custom.ok());
+        CHECK_EQ(too_big_custom.error().code, std::string("storage.too_large"));
+
+        auto exact_custom = fs.load_bounded("medium.bin", 2048);
+        CHECK(exact_custom.ok());
+        CHECK(exact_custom->has_value());
+        CHECK_EQ((*exact_custom)->size(), 2048u);
+    }
+    {
+        // Create a sparse file of kMaxStorageFileBytes + 1 bytes to test the global 8 MiB cap fast.
+        const std::string huge_path = root + "/huge.bin";
+        FILE *f = fopen(huge_path.c_str(), "wb");
+        CHECK(f != nullptr);
+        if (f) {
+            CHECK_EQ(fseek(f, static_cast<long>(storage::FileStorage::kMaxStorageFileBytes), SEEK_SET), 0);
+            CHECK_EQ(fputc('x', f), static_cast<int>('x'));
+            fclose(f);
+        }
+        auto too_big_default = fs.load("huge.bin");
+        CHECK(!too_big_default.ok());
+        CHECK_EQ(too_big_default.error().code, std::string("storage.too_large"));
+        unlink(huge_path.c_str());
+    }
+
+    unlink(fifo_path.c_str());
+    rmdir(subdir_path.c_str());
+    unlink(link_path.c_str());
+    unlink(real_path.c_str());
+    unlink((root + "/medium.bin").c_str());
+    rmdir(dir);
+}
+
 static void test_profile_overlay_navigation_and_pointer_parity() {
     // 1. Single account + Add account: 6 rows.
     {
@@ -533,6 +613,7 @@ int main() {
     test_two_account_isolation_and_purge();
     test_corrupt_roster_and_traversal_rejection();
     test_real_file_storage_nested_and_permissions();
+    test_file_storage_fail_closed_reads();
     test_profile_overlay_navigation_and_pointer_parity();
     test_commit_account_tokens_staging_purge_and_rollback();
     printf("%d checks, %d failures\n", g_checks, g_fail);

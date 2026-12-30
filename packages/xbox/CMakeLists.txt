@@ -2,6 +2,9 @@
 set(XC_XBOX_SOURCES
     src/artwork_client.cpp
     src/auth.cpp
+    src/auth_device_code.cpp
+    src/auth_token_exchange.cpp
+    src/auth_session.cpp
     src/catalog.cpp
     src/client_cert.cpp
     src/social_client.cpp
