@@ -469,7 +469,6 @@ void App::draw(App::Screen screen, double t) {
         case Screen::Pair: {
             screens::PairState p = pair_state_;
             p.pad_present = pad_draw_snapshot.pad_present;
-            p.pad_playstation = last_input_ps_.load(std::memory_order_acquire);
             p.pad_name = pad_draw_snapshot.pad_name;
             p.hint_pad = last_input_pad_.load() && pad_draw_snapshot.pad_present;
             p.show_back_button = shell_.portable_shell;
@@ -482,11 +481,17 @@ void App::draw(App::Screen screen, double t) {
                 p.last_button = last_pad_test_label_;
                 p.last_button_age_s = std::max(0.0, static_cast<double>(now_ms - last_pad_test_ms_) / 1000.0);
             }
+            const int active_slot = last_pad_pressed_slot_.load(std::memory_order_acquire);
             std::vector<std::string> pad_connected;
             for (int i = 0; i < 4; i++)
                 if ((pad_draw_snapshot.pads_mask & (1u << i)) &&
-                    !pad_draw_snapshot.pad_names[static_cast<size_t>(i)].empty())
+                    !pad_draw_snapshot.pad_names[static_cast<size_t>(i)].empty()) {
+                    // The status card describes one controller: the active one, or the first.
+                    if (i == active_slot) p.last_button_row = static_cast<int>(pad_connected.size());
+                    if (i == active_slot || pad_connected.empty())
+                        p.pad_playstation = pad_draw_snapshot.playstation[static_cast<size_t>(i)];
                     pad_connected.push_back(pad_draw_snapshot.pad_names[static_cast<size_t>(i)]);
+                }
             std::vector<std::string> bt_connected;
             for (const auto &d : p.paired)
                 if (d.connected) bt_connected.push_back(d.name);

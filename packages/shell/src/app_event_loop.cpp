@@ -281,7 +281,8 @@ bool App::process_shell_frame(double t, bool toast_due) {
     }
     if (last_pad_activity_.exchange(false, std::memory_order_acq_rel)) {
         const uint16_t btns = last_pad_pressed_buttons_.exchange(0, std::memory_order_acq_rel);
-        const bool ps = last_input_ps_.load(std::memory_order_acquire);
+        const int slot = last_pad_pressed_slot_.load(std::memory_order_acquire);
+        const bool ps = slot >= 0 && active_input_snapshot().playstation[static_cast<size_t>(slot)];
         const auto mapped = apply_controller_layout(gamepad_from_buttons(btns), layout_atomic_.load());
         const bool x_pressed = (mapped.buttons & GamepadButton::kX) != 0;
         const char *btn_name = nullptr;

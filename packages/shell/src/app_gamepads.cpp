@@ -258,8 +258,8 @@ void App::start_gamepads() {
             const bool was_ps = last_input_ps_.exchange(ps);
             if (!was_pad || was_ps != ps) hint_changed = true;
         }
-        const uint16_t prev_btns =
-            last_pad_buttons_.exchange(phys_present ? raw.buttons : 0, std::memory_order_acq_rel);
+        const uint16_t prev_btns = last_pad_buttons_[static_cast<size_t>(index)].exchange(
+            phys_present ? raw.buttons : 0, std::memory_order_acq_rel);
         const uint16_t newly_pressed = phys_present ? static_cast<uint16_t>(raw.buttons & ~prev_btns) : 0;
         if (phys_present && (update.presence_changed || any_input) &&
             preflight_open_.load(std::memory_order_acquire)) {
@@ -267,6 +267,7 @@ void App::start_gamepads() {
             wake_ui();
         }
         if (newly_pressed != 0) {
+            last_pad_pressed_slot_.store(index, std::memory_order_release);
             last_pad_pressed_buttons_.fetch_or(newly_pressed, std::memory_order_acq_rel);
             last_pad_activity_.store(true, std::memory_order_release);
             wake_ui();

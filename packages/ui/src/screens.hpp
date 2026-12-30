@@ -401,6 +401,7 @@ struct PairState {
     std::string pad_name;
     std::string last_button;
     double last_button_age_s = 999.0;
+    int last_button_row = -1;         // index into connected, or -1
     bool hint_pad = false;
     bool show_back_button = false;
     bool supports_phone_controller = false;

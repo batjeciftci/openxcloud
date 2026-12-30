@@ -8,6 +8,10 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Fixed
+
+- **Controllers** screen counted two connected controllers of the same model as one: the "Active controllers" list now has a row for every open controller, which lights up briefly when you press a button on it, and the status card names the controller in use instead of an untranslated "2 controllers".
+
 ## [1.10.0] - 2026-12-30
 
 ### Added
