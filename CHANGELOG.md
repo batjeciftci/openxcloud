@@ -8,6 +8,15 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Added
+
+- Adaptive bitrate mode (`Balanced (Auto)` / `Performance` / `Quality (Fixed)`) in **Settings -> Streaming** across all 9 locales, powered by a pure C++17 AIMD `BitrateController` driving dynamic RTCP REMB from live ICE RTT, packet loss, and NACK bursts to cut Wi-Fi burst lag and bufferbloat across webOS, Tizen, and Android (pending live TV/device hardware verification on Cloud and Remote Play).
+
+### Changed
+
+- Animated all remaining static loading screens and skeletons without adding per-frame texture allocations: travelling shimmer and breathing comet glow on Game Launch / Queue / Remote Play bars, calm `Reduced`-tier sweep on legacy webOS 4 (`Minimal` stays static), active redraws for Home/Library/Consoles/GameDetail/Guide loading skeletons, `WaitingApproval` spinner gating, and lightweight pure-CSS loading rings on the Google Cast receiver and Tizen WASM cold-boot splash.
+- Sped up CI and Release workflows by parallelizing `release.yml` jobs, extracting reusable composite actions, versioning widened dependency caches (`-v2-`) to skip redundant fetches on cache hits, adding `ccache` (200M cap), and skipping duplicate rolling preview publishes on release-metadata-only commits.
+
 ## [1.9.1] - 2026-12-30
 
 ### Added
