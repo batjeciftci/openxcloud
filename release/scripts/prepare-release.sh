@@ -1,18 +1,18 @@
 #!/bin/bash
 # Prepare a release commit: move CHANGELOG [Unreleased] entries to [X.Y.Z] and update
-# VERSION, native-app/webos/app/appinfo.json, native-app/tizen/app/config.xml and the
+# VERSION, platforms/webos/app/appinfo.json, platforms/tizen/app/config.xml and the
 # changelog compare links.
-# Usage: tools/prepare-release.sh <X.Y.Z> [--date YYYY-MM-DD]
+# Usage: release/scripts/prepare-release.sh <X.Y.Z> [--date YYYY-MM-DD]
 set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: tools/prepare-release.sh <X.Y.Z> [--date YYYY-MM-DD]
+Usage: release/scripts/prepare-release.sh <X.Y.Z> [--date YYYY-MM-DD]
 
   X.Y.Z        Strict numeric SemVer release version (no v prefix).
   --date DATE  Release date in YYYY-MM-DD form. Defaults to today UTC.
 
-Updates VERSION, native-app/webos/app/appinfo.json, native-app/tizen/app/config.xml and
+Updates VERSION, platforms/webos/app/appinfo.json, platforms/tizen/app/config.xml and
 CHANGELOG.md, then prints the next release steps.
 EOF
 }

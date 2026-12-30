@@ -1,6 +1,6 @@
 #!/bin/bash
 # Fast local preview feedback loop: incremental webOS preview build, side-by-side install,
-# optional launch/log pull, and optional watch mode. Run from anywhere; paths resolve to native-app/.
+# optional launch/log pull, and optional watch mode. Run from anywhere; paths resolve to repo root.
 # Usage:
 #   tools/dev-preview.sh [--version NEXT_VERSION] [--host HOST] [--key PATH] [--no-install]
 #                        [--no-launch] [--logs] [--watch]

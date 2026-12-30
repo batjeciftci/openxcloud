@@ -1289,8 +1289,8 @@ def build_parser():
     parser = argparse.ArgumentParser(
         description="Containerized KVM-accelerated Android TV Emulator E2E runner for OpenXCloud"
     )
-    parser.add_argument("--apk", help="Path to Release APK (default: newest native-app/dist/OpenXCloud_*_android.apk)")
-    parser.add_argument("--debug-apk", help="Path to Debug APK (default: newest native-app/dist/OpenXCloud_*_android-debug.apk)")
+    parser.add_argument("--apk", help="Path to Release APK (default: newest dist/OpenXCloud_*_android.apk)")
+    parser.add_argument("--debug-apk", help="Path to Debug APK (default: newest dist/OpenXCloud_*_android-debug.apk)")
     parser.add_argument("--seed-conf", help="Debug-only directory with conf files (tokens.json, settings.json, cache/*)")
     parser.add_argument("--tour", action="store_true", help="Capture 7-screen Android TV debug tour")
     shot_group = parser.add_mutually_exclusive_group()

@@ -2699,7 +2699,7 @@ def build_parser():
     parser = argparse.ArgumentParser(
         description="Deterministic headless Chromium E2E runner for OpenXCloud Tizen .wgt"
     )
-    parser.add_argument("--wgt", help="Path to signed .wgt (default: newest native-app/dist/OpenXCloud_*_tizen.wgt)")
+    parser.add_argument("--wgt", help="Path to signed .wgt (default: newest dist/OpenXCloud_*_tizen.wgt)")
     parser.add_argument("--tizen-version", default="5.5", help="Simulated Tizen platform version (default: 5.5)")
     parser.add_argument("--all-versions", action="store_true", help="Run both Tizen 5.5 and 6.5")
     parser.add_argument("--out", help="Output directory (default: .local/e2e-tizen/<timestamp>)")

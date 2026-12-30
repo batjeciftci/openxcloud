@@ -8,7 +8,7 @@ add_library(xc_platform_tizen STATIC
     adapters/tizen_window.cpp)
 target_include_directories(xc_platform_tizen PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(xc_platform_tizen
-    PUBLIC xc_core xc_media_timing xc_platform_primitives SDL2
+    PUBLIC xc_core xc_xbox xc_media_timing xc_platform_primitives SDL2
     PRIVATE xc_json)
 target_compile_options(xc_platform_tizen PRIVATE ${XC_WARN_FLAGS})
 

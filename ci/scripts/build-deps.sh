@@ -112,6 +112,7 @@ cmake --build libdatachannel/build-webos >/dev/null
 cmake --install libdatachannel/build-webos >/dev/null
 
 echo "== libopus (webOS, static)"
+rm -rf opus/build-webos
 cmake -S opus -B opus/build-webos -G Ninja -DCMAKE_TOOLCHAIN_FILE="$toolchain" -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_FLAGS_RELEASE="-O2 -DNDEBUG" -DWEBOS_TOOLCHAIN="$tc_root" \
     -DBUILD_SHARED_LIBS=OFF -DOPUS_BUILD_TESTING=OFF -DOPUS_BUILD_PROGRAMS=OFF \
@@ -160,6 +161,7 @@ cmake --build libdatachannel/build-tizen -j"$(nproc)"
 cmake --install libdatachannel/build-tizen
 
 echo "== libopus (tizen wasm)"
+rm -rf opus/build-tizen
 emcmake cmake -S opus -B opus/build-tizen -G Ninja -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_FLAGS="-D_GNU_SOURCE -pthread -s USE_PTHREADS=1" \
     -DCMAKE_CXX_FLAGS="-D_GNU_SOURCE -pthread -s USE_PTHREADS=1" \

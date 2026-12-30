@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """Generate preview-build brand assets with preview markers.
 
-Preview assets are derived from the release assets in native-app/webos/app/ and written to
-native-app/tools/preview/ so release builds never carry the badge. Icons and logo carry the
+Preview assets are derived from the release assets in platforms/webos/app/ and written to
+e2e/preview/ so release builds never carry the badge. Icons and logo carry the
 diagonal PREVIEW ribbon. Requires Python 3, Pillow and Liberation Sans Bold (pass --font to
 override).
 
-Usage: native-app/tools/render-preview-icon.py [--source-dir DIR] [--out-dir DIR] [--font FILE]
+Usage: release/scripts/render-preview-icon.py [--source-dir DIR] [--out-dir DIR] [--font FILE]
 """
 import argparse
 import math

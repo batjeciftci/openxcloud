@@ -28,10 +28,10 @@ enum class Glyph { Cross, Circle, Square, Triangle };
 
 enum class Icon {
     Home, Cloud, Console, XboxSeriesX, XboxSeriesS, XboxOne, Search, Settings, Play, Controller,
-    ControllerDisconnected, Audio, SpeakerMute, Display, Signal, Gauge, Layout, Target, Reset, SignOut,
-    Warning, Info, Pause, PictureInPicture, Check, Power, Exit, ChevronRight, ChevronLeft, User, Globe,
-    Brand, ChevronUp, ChevronDown, Keyboard, Bluetooth, Library, Clock, Close, Trophy, Users,
-    Bell, Mic, MicOff, Wifi, WifiWarning, Plus, Backspace, BadgeGamePass, BadgeEAPlay, BadgeUbisoftPlus,
+    ControllerDisconnected, Audio, Display, Signal, Gauge, Layout, Target, Reset, SignOut,
+    Warning, Info, Pause, PictureInPicture, Check, Power, ChevronRight, ChevronLeft, User, Globe,
+    Brand, Keyboard, Library, Clock, Close, Trophy, Users,
+    Bell, Wifi, Plus, Backspace, BadgeGamePass, BadgeEAPlay, BadgeUbisoftPlus,
     Star, StarOutline, Sort, Cast
 };
 

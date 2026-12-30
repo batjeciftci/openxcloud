@@ -21,7 +21,12 @@ if ! command -v emcc >/dev/null 2>&1 || ! command -v tizen >/dev/null 2>&1; then
             echo "  podman build -t xc-tizen-build:latest -f ci/containers/tizen-build.Containerfile ci/containers" >&2
             exit 1
         fi
-        exec podman run --rm -v "$repo:$repo" -w "$repo" -e XC_TIZEN_IN_CONTAINER=1 \
+        tp_mount=()
+        tp_real=$(readlink -f "$repo/third_party" 2>/dev/null || true)
+        if [[ -n $tp_real && $tp_real != "$repo/third_party" ]]; then
+            tp_mount=(-v "$tp_real:$tp_real")
+        fi
+        exec podman run --rm -v "$repo:$repo" "${tp_mount[@]}" -w "$repo" -e XC_TIZEN_IN_CONTAINER=1 \
             xc-tizen-build:latest "$repo/release/scripts/build-tizen.sh" "$@"
     fi
     echo "tools/build-tizen.sh requires the xc-tizen-build:latest container (or Podman)" >&2
