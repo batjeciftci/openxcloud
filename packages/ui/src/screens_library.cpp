@@ -96,16 +96,16 @@ application::LibraryGridLayout library_grid_layout(const LibraryState &l, int sc
             m.header_h = kLibraryGridY - kLibrarySectionY;  // 48
             m.viewport_bottom = screen_h - kLibraryFooterSafe - safe.bottom;
         } else if (mode == LayoutMode::PhonePortrait) {
-            // Top bar -> L2 tabs (72) -> 2-row wrapped filters (148) -> section header (52)
-            m.section_y = header_bottom + 8 + 72 + 12 + 140 + 18;
-            m.header_h = 52;
+            // Top bar -> L2 tabs (50) -> 2-row wrapped filters (42 + 8 + 42 = 92) -> section header (42)
+            m.section_y = header_bottom + 8 + 50 + 10 + 92 + 16;
+            m.header_h = 42;
             m.viewport_top = m.section_y;
             m.viewport_bottom = screen_h - safe.bottom - bottom_bar_h - 12;
             m.render_bottom = screen_h - safe.bottom - bottom_bar_h;
         } else if (mode == LayoutMode::PhoneLandscape) {
-            // Compact bar -> tabs (54) -> filters (50) -> section header (46)
-            m.section_y = header_bottom + 8 + 54 + 10 + 50 + 12;
-            m.header_h = 46;
+            // Compact bar -> tabs (44) -> filters (40) -> section header (40)
+            m.section_y = header_bottom + 8 + 44 + 8 + 40 + 12;
+            m.header_h = 40;
             m.viewport_top = m.section_y;
             m.viewport_bottom = screen_h - safe.bottom - 12;
             m.render_bottom = screen_h - safe.bottom;
@@ -160,8 +160,11 @@ int library_active_facet_count(CatalogFilterMask filters) {
 void draw_search_poster_tile(Ui &ui, const TitleTile &t, int x, int y, int w, int h,
                              bool focused, bool hovered, Color base_bg,
                              MotionState *motion, double time_s) {
+    const LayoutMode mode = ui.layout_mode();
+    const bool is_phone = (mode == LayoutMode::PhonePortrait || mode == LayoutMode::PhoneLandscape);
+    const bool show_foc = ds::show_focus_ring(ui, focused);
     const bool fluid = motion && motion->allows_displacement(time_s);
-    const float fp = focused ? (motion ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
+    const float fp = show_foc ? (motion ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
     const ds::FocusBox fb =
         ds::focus_frame(ui, x, y, w, h, kRadiusTile, fp, kFocusRing, fluid, hovered, base_bg);
     const int cx = fb.x, cy = fb.y, cw = fb.w, ch = fb.h, r = fb.radius;
@@ -170,37 +173,45 @@ void draw_search_poster_tile(Ui &ui, const TitleTile &t, int x, int y, int w, in
     art_rounded(ui, t.art, cx, cy, cw, ch, r, base_bg, Icon::Cloud, motion, time_s);
 
     // Subtle resting bottom scrim for monochrome badge readability
-    ui.vertical_scrim(cx, cy, cw, ch, 0.65f, 0.88f, 1.0f, 0, 155, 185);
+    ui.vertical_scrim(cx, cy, cw, ch, is_phone ? 0.52f : 0.65f, is_phone ? 0.85f : 0.88f, 1.0f, 0,
+                      is_phone ? 150 : 155, is_phone ? 220 : 185);
 
     const bool has_badge = t.badges.game_pass || t.badges.ea_play || t.badges.ubisoft_plus ||
                            t.badges.owned || !t.badges.cloud_playable;
+    const int title_fs = is_phone ? 20 : kTypeTitle;
+    const int pub_fs = is_phone ? 15 : kTypeMeta;
+    const int pad = is_phone ? 14 : 16;
 
-    // Focused poster reveals 26px Bold title + 20px Regular publisher
-    if (focused && fp > 0.02f) {
+    // Focused poster reveals title + publisher; on mobile, always show crisp title at rest.
+    if (show_foc && fp > 0.02f) {
         ui.vertical_scrim(cx, cy, cw, ch, 0.42f, 0.78f, 1.0f, 0,
                           static_cast<uint8_t>(std::lround(165.0f * fp)),
                           static_cast<uint8_t>(std::lround(235.0f * fp)));
         const int slide_y = fluid ? static_cast<int>(std::lround((1.0f - fp) * 6.0f)) : 0;
         const std::string name = t.name.empty() ? std::string(T("Cloud game")) : t.name;
-        const int text_w = cw - 32;
-        auto lines = wrap_lines(ui, name, kTypeTitle, text_w, Weight::Bold);
+        const int text_w = cw - 2 * pad;
+        auto lines = wrap_lines(ui, name, title_fs, text_w, Weight::Bold);
         const int shown_lines = std::min<int>(2, lines ? static_cast<int>(lines->size()) : 1);
-        const int title_lh = ui.line_height(kTypeTitle, Weight::Bold);
+        const int title_lh = ui.line_height(title_fs, Weight::Bold);
         const bool has_pub = !t.publisher.empty();
         const int pub_y = cy + ch - 40 + slide_y;
-        const int title_y = (has_pub ? (pub_y - 4) : (cy + ch - 16 + slide_y)) - shown_lines * title_lh;
-        draw_wrapped(ui, name, cx + 16, title_y, kTypeTitle, text_w, 2,
+        const int title_y = (has_pub ? (pub_y - 4) : (cy + ch - pad + slide_y)) - shown_lines * title_lh;
+        draw_wrapped(ui, name, cx + pad, title_y, title_fs, text_w, 2,
                      alpha(kText, static_cast<int>(std::lround(255.0f * fp))), Weight::Bold, Align::Left, 2);
         if (has_pub) {
-            fit_text_raw(ui, t.publisher, cx + 16, pub_y, kTypeMeta, 14, text_w,
+            fit_text_raw(ui, t.publisher, cx + pad, pub_y, pub_fs, 13, text_w,
                          alpha(muted_color(ui), static_cast<int>(std::lround(166.0f * fp))),
                          Weight::Regular);
         }
-    } else if (!t.art) {
+    } else if (!t.art || is_phone) {
         const std::string name = t.name.empty() ? std::string(T("Cloud game")) : t.name;
-        const int bottom_y = cy + ch - 16;
-        draw_wrapped(ui, name, cx + 16, bottom_y - ui.line_height(kTypeTitle, Weight::Bold) * 2,
-                     kTypeTitle, cw - 32, 2, kText, Weight::Bold, Align::Left, 2);
+        const int text_w = cw - 2 * pad;
+        auto lines = wrap_lines(ui, name, title_fs, text_w, Weight::Bold);
+        const int shown_lines = std::min<int>(2, lines ? static_cast<int>(lines->size()) : 1);
+        const int title_lh = ui.line_height(title_fs, Weight::Bold);
+        const int bottom_y = cy + ch - pad;
+        draw_wrapped(ui, name, cx + pad, bottom_y - shown_lines * title_lh,
+                     title_fs, text_w, 2, kText, Weight::Bold, Align::Left, 2);
     }
 
     // Top-left status badge stays clear of the bottom focused title bar and top-right favorite star.
@@ -210,7 +221,8 @@ void draw_search_poster_tile(Ui &ui, const TitleTile &t, int x, int y, int w, in
     }
     if (t.favorite) draw_favorite_badge(ui, cx, cy, cw);
     ui.mask_corners(cx, cy, cw, ch, r, base_bg);
-    if (focused) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
+    if (is_phone) ui.rounded_outline(cx, cy, cw, ch, r, 1, Color{255, 255, 255, 24});
+    if (show_foc) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
 }
 
 // Floating TV / compact On-Screen Keyboard (clamped to W - safe and H - safe).
@@ -502,9 +514,9 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
 
     // ---- LIBRARY SCREEN (/en-us/library) -----------------------------------------------------
     const int tab_y = is_tv ? kLibraryTabsY : (cm.header_bottom + (is_phone_land ? 8 : (is_phone_port ? 8 : 12)));
-    const int tab_h = is_phone_port ? 72 : (is_phone_land ? 54 : kLibraryTabsH);
-    const int fy = is_tv ? kLibraryFilterY : (tab_y + tab_h + (is_phone_land ? 10 : 12));
-    const int fh = is_phone_port ? 64 : (is_phone_land ? 50 : kLibraryFilterH);
+    const int tab_h = is_phone_port ? 50 : (is_phone_land ? 44 : kLibraryTabsH);
+    const int fy = is_tv ? kLibraryFilterY : (tab_y + tab_h + (is_phone_land ? 8 : (is_phone_port ? 10 : 12)));
+    const int fh = is_phone_port ? 42 : (is_phone_land ? 40 : kLibraryFilterH);
     const int section_y = grid_layout.metrics.section_y;
     const int grid_y0 = grid_layout.metrics.section_y + grid_layout.metrics.header_h;
 
@@ -535,8 +547,8 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
 
     // 1. Standalone XDS L2 Pill Tabs ("Recently played" | "My games" | "Owned" + count)
     const int tab_facets[3] = {0, 1, 5};
-    const int tab_fs = is_phone_port ? 22 : (is_phone_land ? 22 : kTypeTitle);
-    const int tab_pad_x = is_phone_port ? 18 : (is_phone_land ? 22 : 32);
+    const int tab_fs = is_phone_port ? 19 : (is_phone_land ? 19 : kTypeTitle);
+    const int tab_pad_x = is_phone_port ? 16 : (is_phone_land ? 18 : 32);
     const int tab_gap = is_phone_port ? 8 : 16;
     char count_buf[64];
     snprintf(count_buf, sizeof count_buf, "%d %s", n, T("games"));
@@ -556,7 +568,7 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
     for (int idx = 0; idx < 3; ++idx) {
         const int i = tab_facets[idx];
         const bool sel = catalog_filter_selected(l.filters, i);
-        const bool focused = !sh.header_focused && l.focus == kLibraryFocusFilters && l.filter_cursor == i;
+        const bool focused = ds::show_focus_ring(ui, !sh.header_focused && l.focus == kLibraryFocusFilters && l.filter_cursor == i);
         const char *label = library_filter_name(i);
         const int w = tab_ws[idx];
         const bool hov = ui.hover(hit::kFilterBase + i, tx, tab_y, w, tab_h);
@@ -569,8 +581,9 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
         } else if (hov) {
             ui.rounded(tx, tab_y, w, tab_h, kRadiusPill, kGlassButtonHover);
         }
-        fit_text_raw(ui, label, tx + w / 2, vcenter(ui, tab_y, tab_h, tab_fs, Weight::Bold), tab_fs, 15,
-                     w - 16, (sel || focused || hov) ? kText : muted_color(ui), Weight::Bold, Align::Center);
+        fit_text_raw(ui, label, tx + w / 2, vcenter(ui, tab_y, tab_h, tab_fs, Weight::Bold), tab_fs,
+                     is_phone_port ? 14 : 15, w - 16, (sel || focused || hov) ? kText : muted_color(ui),
+                     Weight::Bold, Align::Center);
         if (sel) {
             const int bar_h = 3;
             const int bar_w = std::max(28, w - 2 * tab_pad_x);
@@ -608,7 +621,7 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
     auto draw_filter_pill = [&](int i, int px_p, int py_p, int pw_p, int ph_p, int fs, int pad_x) {
         const bool sel = catalog_filter_selected(l.filters, i);
         const bool is_fav = (i == 6);
-        const bool focused = !sh.header_focused && l.focus == kLibraryFocusFilters && l.filter_cursor == i;
+        const bool focused = ds::show_focus_ring(ui, !sh.header_focused && l.focus == kLibraryFocusFilters && l.filter_cursor == i);
         const char *label = library_filter_name(i);
         const bool hov = ui.hover(hit::kFilterBase + i, px_p, py_p, pw_p, ph_p);
         const Color pill_fill =
@@ -628,12 +641,13 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
         }
         const int max_tw = std::max(24, px_p + pw_p - pad_x - tx_pill);
         const Weight wgt = sel ? Weight::Bold : Weight::Regular;
-        fit_text_raw(ui, label, tx_pill, vcenter(ui, py_p, ph_p, fs, wgt), fs, 14, max_tw, kText, wgt);
+        fit_text_raw(ui, label, tx_pill, vcenter(ui, py_p, ph_p, fs, wgt), fs, is_phone_port ? 13 : 14,
+                     max_tw, kText, wgt);
         if (focused) ds::focus_ring(ui, px_p, py_p, pw_p, ph_p, kRadiusPill, 1.0f, kFocusRing);
     };
 
     auto draw_sort_pill = [&](int sx_p, int sy_p, int sw_p, int sh_p, int fs, int pad_x) {
-        const bool focused = !sh.header_focused && l.focus == kLibraryFocusFilters && l.filter_cursor == 7;
+        const bool focused = ds::show_focus_ring(ui, !sh.header_focused && l.focus == kLibraryFocusFilters && l.filter_cursor == 7);
         const bool hov = ui.hover(hit::kLibrarySort, sx_p, sy_p, sw_p, sh_p);
         const Color pill_fill =
             sort_active ? ((focused || hov) ? active_fill_focus : active_fill_rest)
@@ -646,17 +660,17 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
         ui.icon(Icon::Sort, sx_icon + icon_sz / 2, sy_p + sh_p / 2, icon_sz, sort_active ? kBrandLime : kText);
         const int sx_txt = sx_icon + icon_sz + icon_gap;
         const int max_sw = std::max(24, sx_p + sw_p - pad_x - sx_txt);
-        fit_text_raw(ui, sort_lbl, sx_txt, vcenter(ui, sy_p, sh_p, fs, sort_weight), fs, 14, max_sw,
-                     kText, sort_weight);
+        fit_text_raw(ui, sort_lbl, sx_txt, vcenter(ui, sy_p, sh_p, fs, sort_weight), fs,
+                     is_phone_port ? 13 : 14, max_sw, kText, sort_weight);
         if (focused) ds::focus_ring(ui, sx_p, sy_p, sw_p, sh_p, kRadiusPill, 1.0f, kFocusRing);
     };
 
     if (is_phone_port) {
-        // 2-row wrapped touch filter bar on PhonePortrait, proportionally clamped so DE/RU +
+        // 2-row compact wrapped touch filter bar on PhonePortrait, proportionally clamped so DE/RU +
         // Extra Large text scale NEVER overflow cw.
-        const int pfs = 21;
-        const int ppad = 18;
-        const int pgap = 10;
+        const int pfs = 17;
+        const int ppad = 14;
+        const int pgap = 8;
         int row1_ws[3] = {0, 0, 0};
         int row1_sum = 0;
         for (int idx = 0; idx < 3; ++idx) {
@@ -678,7 +692,7 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
         }
         int row1_x = M;
         const int row1_y = fy;
-        const int row2_y = fy + fh + 10;
+        const int row2_y = fy + fh + 8;
         for (int idx = 0; idx < 3; ++idx) {
             draw_filter_pill(filter_facets[idx], row1_x, row1_y, row1_ws[idx], fh, pfs, ppad);
             row1_x += row1_ws[idx] + pgap;

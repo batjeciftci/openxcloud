@@ -68,9 +68,24 @@ public:
     SafeInsets safe_insets() const { return safe_insets_; }
 
     // Active form factor (defaults to Tv for zero-regression on webOS/Tizen/Android TV).
-    void set_form_factor(ports::FormFactor ff) { form_factor_ = ff; }
+    void set_form_factor(ports::FormFactor ff) {
+        form_factor_ = ff;
+        if (ff == ports::FormFactor::Tv) {
+            touch_mode_ = false;
+        } else if (!touch_mode_explicit_) {
+            touch_mode_ = (ff == ports::FormFactor::Phone);
+        }
+    }
     ports::FormFactor form_factor() const { return form_factor_; }
     LayoutMode layout_mode() const { return compute_layout_mode(form_factor_, logical_w_, logical_h_); }
+
+    // Touch-first interaction mode: suppresses 10-foot TV focus rings on portable touchscreens
+    // while keeping TV (FormFactor::Tv) permanently false.
+    void set_touch_mode(bool enabled) {
+        touch_mode_explicit_ = true;
+        touch_mode_ = resolve_touch_input_mode(form_factor_, enabled);
+    }
+    bool touch_mode() const { return resolve_touch_input_mode(form_factor_, touch_mode_); }
 
     // Accessibility controls: high-contrast borders/muted text/focus rings and UI text scale.
     void set_accessibility(bool high_contrast, int text_scale);
@@ -289,6 +304,8 @@ private:
     bool hover_enabled_ = true;
     bool high_contrast_ = false;
     int text_scale_ = 0;
+    bool touch_mode_ = false;
+    bool touch_mode_explicit_ = false;
 };
 
 }  // namespace xs::ui

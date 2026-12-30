@@ -868,21 +868,25 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
     const bool show_badge = badge_count > 0;
 
     auto draw_avatar_pill = [&](int ax) {
-        const bool f_profile = sh.header_focused && sh.header_cursor == shell_focus::kProfile;
+        const bool f_profile = ds::show_focus_ring(ui, sh.header_focused && sh.header_cursor == shell_focus::kProfile);
         const bool hov_profile = ui.hover(hit::kHeaderProfile, ax, hy, hbtn, hbtn);
         if (f_profile) {
             ui.rounded(ax, hy, hbtn, hbtn, kRadiusPill, kGlassButtonFocus);
         } else if (hov_profile || sh.overlay == Overlay::Profile) {
             ui.rounded(ax, hy, hbtn, hbtn, kRadiusPill, kGlassButtonHover);
+        } else if (mode == LayoutMode::PhonePortrait) {
+            ui.rounded(ax, hy, hbtn, hbtn, kRadiusPill, Color{36, 40, 46, 175});
+            ui.rounded_outline(ax, hy, hbtn, hbtn, kRadiusPill, 1, Color{255, 255, 255, 24});
         }
-        const int av_sz = mode == LayoutMode::PhonePortrait ? 40 : 32;
+        const int av_sz = mode == LayoutMode::PhonePortrait ? 34 : (mode == LayoutMode::PhoneLandscape ? 30 : 32);
         const int av_x = ax + (hbtn - av_sz) / 2;
         const int av_y = hy + (hbtn - av_sz) / 2;
         ui.rounded(av_x, av_y, av_sz, av_sz, av_sz / 2, kAvatarBackdrop);
         if (sh.avatar) {
             ui.image_cover(sh.avatar, av_x, av_y, av_sz, av_sz);
         } else {
-            ui.icon(Icon::User, av_x + av_sz / 2, av_y + av_sz / 2, 24, muted_color(ui));
+            ui.icon(Icon::User, av_x + av_sz / 2, av_y + av_sz / 2,
+                    mode == LayoutMode::PhonePortrait ? 20 : 24, muted_color(ui));
         }
         const OwnPresenceStyle presence = own_presence_style(ui, sh.own_presence);
         if (!sh.gamertag.empty() && presence.show_dot) {
@@ -893,56 +897,67 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
     };
 
     if (mode == LayoutMode::PhonePortrait) {
-        // Compact top bar: Back pill or Brand/Guide on left; Search + Profile on right.
+        // Sleek native mobile top bar (56px touch buttons) + frosted bottom tab bar (72px + safe.bottom).
         const int left_x = safe.left + cm.margin_x;
         const int right_edge = W - safe.right - cm.margin_x;
+        const int mobile_brand = 32;
         if (sh.show_back_button) {
             const std::string back_lbl = T("Back");
-            const int tw = ui.measure_raw(back_lbl, kTypeBody, Weight::Bold);
-            const int bw = std::clamp(tw + 74, 148, 220);
-            const bool f_back = sh.header_focused && sh.header_cursor == shell_focus::kGuide;
+            const int tw = ui.measure_raw(back_lbl, kTypeMeta, Weight::Bold);
+            const int bw = std::clamp(tw + 60, 114, 176);
+            const bool f_back = ds::show_focus_ring(ui, sh.header_focused && sh.header_cursor == shell_focus::kGuide);
             const bool hov_back = ui.hover(hit::kHeaderBack, left_x, hy, bw, hbtn);
             ui.rounded(left_x, hy, bw, hbtn, kRadiusPill,
-                       f_back ? kGlassButtonFocus : (hov_back ? kGlassButtonHover : kGlassButton));
-            ui.rounded_outline(left_x, hy, bw, hbtn, kRadiusPill, 1, kGlassBorderBright);
-            ui.icon(Icon::ChevronLeft, left_x + 30, hy + hbtn / 2, 28, kText);
-            fit_text_raw(ui, back_lbl, left_x + 52, vcenter(ui, hy, hbtn, kTypeBody, Weight::Bold),
-                         kTypeBody, 18, bw - 68, kText, Weight::Bold);
+                       f_back ? kGlassButtonFocus : (hov_back ? kGlassButtonHover : Color{36, 40, 46, 195}));
+            ui.rounded_outline(left_x, hy, bw, hbtn, kRadiusPill, 1, Color{255, 255, 255, 32});
+            ui.icon(Icon::ChevronLeft, left_x + 24, hy + hbtn / 2, 22, kText);
+            fit_text_raw(ui, back_lbl, left_x + 42, vcenter(ui, hy, hbtn, kTypeMeta, Weight::Bold),
+                         kTypeMeta, 15, bw - 56, kText, Weight::Bold);
             if (f_back) ds::focus_ring(ui, left_x, hy, bw, hbtn, kRadiusPill, 1.0f, kFocusRing);
         } else {
-            const int gw = show_badge ? 128 : hbtn;
-            const bool f_guide = sh.header_focused && sh.header_cursor == shell_focus::kGuide;
+            const int gw = show_badge ? 104 : hbtn;
+            const bool f_guide = ds::show_focus_ring(ui, sh.header_focused && sh.header_cursor == shell_focus::kGuide);
             const bool hov_guide = ui.hover(hit::kHeaderGuide, left_x, hy, gw, hbtn);
             if (f_guide) ui.rounded(left_x, hy, gw, hbtn, kRadiusPill, kGlassButtonFocus);
             else if (hov_guide) ui.rounded(left_x, hy, gw, hbtn, kRadiusPill, kGlassButtonHover);
             else if (sh.overlay == Overlay::Guide) ui.rounded(left_x, hy, gw, hbtn, kRadiusPill, kHeaderActivePill);
+            else {
+                ui.rounded(left_x, hy, gw, hbtn, kRadiusPill, Color{36, 40, 46, 175});
+                ui.rounded_outline(left_x, hy, gw, hbtn, kRadiusPill, 1, Color{255, 255, 255, 24});
+            }
             if (show_badge) {
-                brand_mark(ui, left_x + 14, hy + (hbtn - kBrandMark) / 2, kBrandMark);
-                ui.icon(Icon::Bell, left_x + 76, hy + hbtn / 2, 26, kText);
-                ui.text_raw(std::to_string(badge_count), left_x + 96,
-                            vcenter(ui, hy, hbtn, kTypeMeta, Weight::Bold), kTypeMeta, kText, Weight::Bold);
+                brand_mark(ui, left_x + 12, hy + (hbtn - mobile_brand) / 2, mobile_brand);
+                ui.icon(Icon::Bell, left_x + 62, hy + hbtn / 2, 20, kText);
+                ui.text_raw(std::to_string(badge_count), left_x + 78,
+                            vcenter(ui, hy, hbtn, kTypeCaption, Weight::Bold), kTypeCaption, kText, Weight::Bold);
             } else {
-                brand_mark(ui, left_x + (gw - kBrandMark) / 2, hy + (hbtn - kBrandMark) / 2, kBrandMark);
+                brand_mark(ui, left_x + (gw - mobile_brand) / 2, hy + (hbtn - mobile_brand) / 2, mobile_brand);
             }
             if (f_guide) ds::focus_ring(ui, left_x, hy, gw, hbtn, kRadiusPill, 1.0f, kFocusRing);
         }
 
         const int ax = right_edge - hbtn;
-        const int search_x = ax - 12 - hbtn;
-        const bool f_search = sh.header_focused && sh.header_cursor == shell_focus::kSearch;
+        const int search_x = ax - 10 - hbtn;
+        const bool f_search = ds::show_focus_ring(ui, sh.header_focused && sh.header_cursor == shell_focus::kSearch);
         const bool hov_search = ui.hover(hit::kHeaderSearch, search_x, hy, hbtn, hbtn);
         if (f_search) ui.rounded(search_x, hy, hbtn, hbtn, kRadiusPill, kGlassButtonFocus);
         else if (hov_search) ui.rounded(search_x, hy, hbtn, hbtn, kRadiusPill, kGlassButtonHover);
-        else if (active_nav == 4) ui.rounded(search_x, hy, hbtn, hbtn, kRadiusPill, kHeaderActivePill);
-        ui.icon(Icon::Search, search_x + hbtn / 2, hy + hbtn / 2, 32, kText);
+        else if (active_nav == 4) {
+            ui.rounded(search_x, hy, hbtn, hbtn, kRadiusPill, Color{0, 135, 70, 76});
+            ui.rounded_outline(search_x, hy, hbtn, hbtn, kRadiusPill, 1, alpha(kBrandLime, 135));
+        } else {
+            ui.rounded(search_x, hy, hbtn, hbtn, kRadiusPill, Color{36, 40, 46, 175});
+            ui.rounded_outline(search_x, hy, hbtn, hbtn, kRadiusPill, 1, Color{255, 255, 255, 24});
+        }
+        ui.icon(Icon::Search, search_x + hbtn / 2, hy + hbtn / 2, 24, active_nav == 4 ? kBrandLime : kText);
         if (f_search) ds::focus_ring(ui, search_x, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
         draw_avatar_pill(ax);
 
-        // Fixed bottom navigation tab bar (88px + safe.bottom).
+        // Sleek frosted bottom navigation tab bar (72px + safe.bottom gesture clearance).
         const int bar_h = cm.bottom_bar_h;
         const int bar_y = H - safe.bottom - bar_h;
-        ui.fill(0, bar_y, W, bar_h + safe.bottom, Color{23, 25, 27, 246});
-        ui.fill(0, bar_y, W, 1, kHairline);
+        ui.fill(0, bar_y, W, bar_h + safe.bottom, Color{16, 18, 21, 248});
+        ui.fill(0, bar_y, W, 1, Color{255, 255, 255, 26});
         struct BottomTab {
             Icon icon;
             const char *label;
@@ -961,28 +976,35 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
         const int tab_w = usable_w / 4;
         for (int i = 0; i < 4; ++i) {
             const int tx = safe.left + i * tab_w;
-            const bool f = sh.header_focused && sh.header_cursor == tabs[i].cursor;
+            const int tcx = tx + tab_w / 2;
+            const bool f = ds::show_focus_ring(ui, sh.header_focused && sh.header_cursor == tabs[i].cursor);
             const bool hov = ui.hover(tabs[i].id, tx, bar_y, tab_w, bar_h);
             if (tabs[i].active) {
-                ui.rounded(tx + tab_w / 2 - 30, bar_y + 6, 60, 4, 2, kBrandLime);
+                const int pw = 58, ph = 32;
+                ui.rounded(tcx - pw / 2, bar_y + 8, pw, ph, ph / 2, Color{0, 135, 70, 74});
+                ui.rounded_outline(tcx - pw / 2, bar_y + 8, pw, ph, ph / 2, 1, alpha(kBrandLime, 125));
+            } else if (hov || f) {
+                ui.rounded(tx + 8, bar_y + 6, tab_w - 16, bar_h - 12, kRadiusCard, kHeaderActivePill);
             }
-            if (hov || f) {
-                ui.rounded(tx + 8, bar_y + 10, tab_w - 16, bar_h - 16, kRadiusCard, kHeaderActivePill);
-            }
-            const Color ic = tabs[i].active ? kText : muted_color(ui);
-            ui.icon(tabs[i].icon, tx + tab_w / 2, bar_y + 34, 30, ic);
-            fit_text(ui, T(tabs[i].label), tx + tab_w / 2, bar_y + 56, 20, 16, tab_w - 12,
+            const Color ic = tabs[i].active ? kBrandLime : (hov ? kText : muted_color(ui));
+            ui.icon(tabs[i].icon, tcx, bar_y + 24, 22, ic);
+            fit_text(ui, T(tabs[i].label), tcx, bar_y + 44, 15, 12, tab_w - 10,
                      tabs[i].active ? kText : muted_color(ui),
                      tabs[i].active ? Weight::Bold : Weight::Regular, Align::Center);
-            if (f) ds::focus_ring(ui, tx + 8, bar_y + 10, tab_w - 16, bar_h - 16, kRadiusCard, 1.0f, kFocusRing);
+            if (f) ds::focus_ring(ui, tx + 8, bar_y + 6, tab_w - 16, bar_h - 12, kRadiusCard, 1.0f, kFocusRing);
         }
         return;
     }
 
+    const bool is_phone_land = (mode == LayoutMode::PhoneLandscape);
+    const int brand_sz = is_phone_land ? 32 : kBrandMark;
+    const int nav_icon_sz = is_phone_land ? 24 : kNavIcon;
+    const int ctrl_icon_sz = is_phone_land ? 24 : kHeaderControllerIcon;
+
     // 1. Left Guide pill [safe.left+margin, hy, 65/123, hbtn] + optional portable Back pill.
     const int gx = safe.left + (mode == LayoutMode::Tv ? kHeaderGuideX : cm.margin_x);
-    const int gw = show_badge ? kHeaderGuideBadgeW : hbtn;
-    const bool f_guide = sh.header_focused && sh.header_cursor == shell_focus::kGuide;
+    const int gw = show_badge ? (is_phone_land ? 102 : kHeaderGuideBadgeW) : hbtn;
+    const bool f_guide = ds::show_focus_ring(ui, sh.header_focused && sh.header_cursor == shell_focus::kGuide);
     const bool hov_guide = ui.hover(hit::kHeaderGuide, gx, hy, gw, hbtn);
     if (f_guide) {
         ui.rounded(gx, hy, gw, hbtn, kRadiusPill, kGlassButtonFocus);
@@ -992,27 +1014,31 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
         ui.rounded(gx, hy, gw, hbtn, kRadiusPill, kHeaderActivePill);
     }
     if (show_badge) {
-        brand_mark(ui, gx + 14, hy + (hbtn - kBrandMark) / 2, kBrandMark);
-        ui.icon(Icon::Bell, gx + 65 + 13, hy + (mode == LayoutMode::Tv ? (20 + 13) : (hbtn / 2)), 26, kText);
-        ui.text_raw(std::to_string(badge_count), gx + 99,
-                    vcenter(ui, hy, hbtn, kTypeMeta, Weight::Regular), kTypeMeta, kText, Weight::Regular);
+        brand_mark(ui, gx + (is_phone_land ? 12 : 14), hy + (hbtn - brand_sz) / 2, brand_sz);
+        ui.icon(Icon::Bell, gx + (is_phone_land ? 60 : (65 + 13)),
+                hy + (mode == LayoutMode::Tv ? (20 + 13) : (hbtn / 2)), is_phone_land ? 20 : 26, kText);
+        ui.text_raw(std::to_string(badge_count), gx + (is_phone_land ? 76 : 99),
+                    vcenter(ui, hy, hbtn, is_phone_land ? kTypeCaption : kTypeMeta, Weight::Regular),
+                    is_phone_land ? kTypeCaption : kTypeMeta, kText, Weight::Regular);
     } else {
-        brand_mark(ui, gx + (gw - kBrandMark) / 2, hy + (hbtn - kBrandMark) / 2, kBrandMark);
+        brand_mark(ui, gx + (gw - brand_sz) / 2, hy + (hbtn - brand_sz) / 2, brand_sz);
     }
     if (f_guide) ds::focus_ring(ui, gx, hy, gw, hbtn, kRadiusPill, 1.0f, kFocusRing);
 
     int left_end = gx + gw;
     if (sh.show_back_button) {
         const std::string back_lbl = T("Back");
-        const int bx = gx + gw + 12;
-        const int tw = ui.measure_raw(back_lbl, kTypeMeta, Weight::Bold);
-        const int bw = std::clamp(tw + 68, 128, 220);
+        const int bx = gx + gw + (is_phone_land ? 10 : 12);
+        const int back_fs = is_phone_land ? kTypeCaption : kTypeMeta;
+        const int tw = ui.measure_raw(back_lbl, back_fs, Weight::Bold);
+        const int bw = is_phone_land ? std::clamp(tw + 52, 102, 176) : std::clamp(tw + 68, 128, 220);
         const bool hov_back = ui.hover(hit::kHeaderBack, bx, hy, bw, hbtn);
         ui.rounded(bx, hy, bw, hbtn, kRadiusPill, hov_back ? kGlassButtonHover : kGlassButton);
         ui.rounded_outline(bx, hy, bw, hbtn, kRadiusPill, 1, kGlassBorderBright);
-        ui.icon(Icon::ChevronLeft, bx + 28, hy + hbtn / 2, 24, kText);
-        fit_text_raw(ui, back_lbl, bx + 48, vcenter(ui, hy, hbtn, kTypeMeta, Weight::Bold), kTypeMeta,
-                     14, bw - 64, kText, Weight::Bold);
+        ui.icon(Icon::ChevronLeft, bx + (is_phone_land ? 22 : 28), hy + hbtn / 2,
+                is_phone_land ? 20 : 24, kText);
+        fit_text_raw(ui, back_lbl, bx + (is_phone_land ? 38 : 48), vcenter(ui, hy, hbtn, back_fs, Weight::Bold),
+                     back_fs, 13, bw - (is_phone_land ? 50 : 64), kText, Weight::Bold);
         left_end = bx + bw;
     }
 
@@ -1053,32 +1079,44 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
     };
     for (int i = 0; i < c_count; i++) {
         const int x = nav[i].x;
-        const bool f = sh.header_focused && sh.header_cursor == nav[i].cursor;
+        const bool f = ds::show_focus_ring(ui, sh.header_focused && sh.header_cursor == nav[i].cursor);
         const bool hov = ui.hover(nav[i].id, x, hy, hbtn, hbtn);
         if (f) {
             ui.rounded(x, hy, hbtn, hbtn, kRadiusPill, kGlassButtonFocus);
         } else if (hov) {
             ui.rounded(x, hy, hbtn, hbtn, kRadiusPill, kGlassButtonHover);
         } else if (nav[i].active) {
-            ui.rounded(x, hy, hbtn, hbtn, kRadiusPill, kHeaderActivePill);
+            if (is_phone_land) {
+                ui.rounded(x, hy, hbtn, hbtn, kRadiusPill, Color{0, 135, 70, 76});
+                ui.rounded_outline(x, hy, hbtn, hbtn, kRadiusPill, 1, alpha(kBrandLime, 135));
+            } else {
+                ui.rounded(x, hy, hbtn, hbtn, kRadiusPill, kHeaderActivePill);
+            }
         }
-        ui.icon(nav[i].icon, x + hbtn / 2, hy + hbtn / 2, kNavIcon, kText);
+        ui.icon(nav[i].icon, x + hbtn / 2, hy + hbtn / 2, nav_icon_sz,
+                (is_phone_land && nav[i].active) ? kBrandLime : kText);
         if (f) ds::focus_ring(ui, x, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
     }
 
-    const bool f_console = sh.header_focused && sh.header_cursor == shell_focus::kConsoles;
+    const bool f_console = ds::show_focus_ring(ui, sh.header_focused && sh.header_cursor == shell_focus::kConsoles);
     const bool hov_console = ui.hover(hit::kHeaderConsoles, rx_console, hy, hbtn, hbtn);
     if (f_console) {
         ui.rounded(rx_console, hy, hbtn, hbtn, kRadiusPill, kGlassButtonFocus);
     } else if (hov_console) {
         ui.rounded(rx_console, hy, hbtn, hbtn, kRadiusPill, kGlassButtonHover);
     } else if (active_nav == 2) {
-        ui.rounded(rx_console, hy, hbtn, hbtn, kRadiusPill, kHeaderActivePill);
+        if (is_phone_land) {
+            ui.rounded(rx_console, hy, hbtn, hbtn, kRadiusPill, Color{0, 135, 70, 76});
+            ui.rounded_outline(rx_console, hy, hbtn, hbtn, kRadiusPill, 1, alpha(kBrandLime, 135));
+        } else {
+            ui.rounded(rx_console, hy, hbtn, hbtn, kRadiusPill, kHeaderActivePill);
+        }
     }
-    ui.icon(Icon::Console, rx_console + hbtn / 2, hy + hbtn / 2, kNavIcon, kText);
+    ui.icon(Icon::Console, rx_console + hbtn / 2, hy + hbtn / 2, nav_icon_sz,
+            (is_phone_land && active_nav == 2) ? kBrandLime : kText);
     if (f_console) ds::focus_ring(ui, rx_console, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
 
-    const bool f_ctrl = sh.header_focused && sh.header_cursor == shell_focus::kControllers;
+    const bool f_ctrl = ds::show_focus_ring(ui, sh.header_focused && sh.header_cursor == shell_focus::kControllers);
     const bool hov_ctrl = ui.hover(hit::kHeaderControllers, cbx, hy, hbtn, hbtn);
     if (f_ctrl) {
         ui.rounded(cbx, hy, hbtn, hbtn, kRadiusPill, kGlassButtonFocus);
@@ -1086,7 +1124,7 @@ void draw_header(Ui &ui, const Shell &sh, int active_nav) {
         ui.rounded(cbx, hy, hbtn, hbtn, kRadiusPill, kGlassButtonHover);
     }
     ui.icon(sh.pad_present ? Icon::Controller : Icon::ControllerDisconnected,
-            cbx + hbtn / 2, hy + hbtn / 2, kHeaderControllerIcon, kText);
+            cbx + hbtn / 2, hy + hbtn / 2, ctrl_icon_sz, kText);
     if (f_ctrl) ds::focus_ring(ui, cbx, hy, hbtn, hbtn, kRadiusPill, 1.0f, kFocusRing);
 
     draw_avatar_pill(ax);

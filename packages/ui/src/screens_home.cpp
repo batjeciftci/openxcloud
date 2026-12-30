@@ -50,8 +50,9 @@ const TitleTile *hero_tile(const Home &h) {
 void home_recently_played_tile(Ui &ui, const std::vector<TitleTile> &titles, int x, int y, int w, int h,
                                bool focused, bool hovered, Color base_bg, MotionState *motion,
                                double time_s) {
+    const bool show_foc = ds::show_focus_ring(ui, focused);
     const bool fluid = motion && motion->allows_displacement(time_s);
-    const float fp = focused ? (motion ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
+    const float fp = show_foc ? (motion ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
     const ds::FocusBox fb =
         ds::focus_frame(ui, x, y, w, h, kRadiusWide, fp, kFocusRing, fluid, hovered, base_bg);
     const int cx = fb.x, cy = fb.y, cw = fb.w, ch = fb.h, r = fb.radius;
@@ -71,24 +72,33 @@ void home_recently_played_tile(Ui &ui, const std::vector<TitleTile> &titles, int
         if (tex) art_rounded(ui, tex, tx, ty, cell_w, cell_h, kRadiusSubTile, kCard, Icon::Cloud, motion, time_s);
     }
 
-    // Exact xbox-tv-ui-port: clean 2x2 collage at rest, reveals "Recently played" scrim + label on focus
-    if (focused && fp > 0.02f) {
+    const LayoutMode mode = ui.layout_mode();
+    const bool is_phone = (mode == LayoutMode::PhonePortrait || mode == LayoutMode::PhoneLandscape);
+    // Exact xbox-tv-ui-port: clean 2x2 collage at rest on TV, reveals "Recently played" scrim + label on focus.
+    // On mobile touch mode, always show a subtle bottom label so the tile is self-explanatory.
+    if (show_foc && fp > 0.02f) {
         const uint8_t mid_a = static_cast<uint8_t>(std::lround(140.0f * fp));
         const uint8_t end_a = static_cast<uint8_t>(std::lround(224.0f * fp));
         ui.vertical_scrim(cx, cy, cw, ch, 0.45f, 0.78f, 1.0f, 0, mid_a, end_a);
         const int slide_y = fluid ? static_cast<int>(std::lround((1.0f - fp) * 5.0f)) : 0;
-        fit_text_raw(ui, T("Recently played"), cx + 16, cy + ch - 48 + slide_y, kTypeTitle, 18,
-                     cw - 32, alpha(kText, static_cast<int>(std::lround(255.0f * fp))), Weight::Bold);
+        const int lbl_fs = is_phone ? 20 : kTypeTitle;
+        fit_text_raw(ui, T("Recently played"), cx + 16, cy + ch - (is_phone ? 38 : 48) + slide_y, lbl_fs,
+                     15, cw - 32, alpha(kText, static_cast<int>(std::lround(255.0f * fp))), Weight::Bold);
+    } else if (is_phone) {
+        ui.vertical_scrim(cx, cy, cw, ch, 0.48f, 0.80f, 1.0f, 0, 148, 224);
+        fit_text_raw(ui, T("Recently played"), cx + 14, cy + ch - 36, 19, 14, cw - 28, kText, Weight::Bold);
     }
 
     ui.mask_corners(cx, cy, cw, ch, r, base_bg);
-    if (focused) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
+    if (is_phone) ui.rounded_outline(cx, cy, cw, ch, r, 1, Color{255, 255, 255, 24});
+    if (show_foc) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
 }
 
 void wide_console_tile(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool focused, bool hovered,
                        Color base_bg, MotionState *motion, double time_s) {
+    const bool show_foc = ds::show_focus_ring(ui, focused);
     const bool fluid = motion && motion->allows_displacement(time_s);
-    const float fp = focused ? (motion ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
+    const float fp = show_foc ? (motion ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
     const ds::FocusBox fb =
         ds::focus_frame(ui, x, y, w, h, kLowerCardRadius, fp, kFocusRing, fluid, hovered, base_bg);
     const int cx = fb.x, cy = fb.y, cw = fb.w, ch = fb.h, r = fb.radius;
@@ -100,23 +110,25 @@ void wide_console_tile(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h,
     ui.vertical_scrim(cx, cy, cw, ch, 0.34f, 0.68f, 1.0f, 0, 102, 204);
 
     const PowerInfo pi = pretty_power(ui, c.status);
-    const int pad_x = compact ? 20 : 31;
-    const int title_fs = compact ? kTypeTitle : kTypeSection;
-    const int sub_fs = compact ? kTypeMeta : kTypeBody;
-    const int title_y = compact ? (cy + ch - 78) : (cy + 296);
-    const int sub_y = compact ? (cy + ch - 42) : (cy + 338);
-    fit_optional(ui, c.name, "Xbox console", cx + pad_x, title_y, title_fs, 18, cw - 2 * pad_x, kText,
+    const int pad_x = compact ? 18 : 31;
+    const int title_fs = compact ? 22 : kTypeSection;
+    const int sub_fs = compact ? 17 : kTypeBody;
+    const int title_y = compact ? (cy + ch - 68) : (cy + 296);
+    const int sub_y = compact ? (cy + ch - 36) : (cy + 338);
+    fit_optional(ui, c.name, "Xbox console", cx + pad_x, title_y, title_fs, 16, cw - 2 * pad_x, kText,
                  Weight::Bold);
     fit_text_raw(ui, std::string(pi.label) + "  \xC2\xB7  " + console_type_label(c.type), cx + pad_x,
-                 sub_y, sub_fs, 14, cw - 2 * pad_x, muted_color(ui), Weight::Regular);
+                 sub_y, sub_fs, 13, cw - 2 * pad_x, muted_color(ui), Weight::Regular);
     ui.mask_corners(cx, cy, cw, ch, r, base_bg);
-    if (focused) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
+    if (compact) ui.rounded_outline(cx, cy, cw, ch, r, 1, Color{255, 255, 255, 24});
+    if (show_foc) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
 }
 
 void wide_featured_tile(Ui &ui, const TitleTile &t, int x, int y, int w, int h, bool focused, bool hovered,
                         Color base_bg, MotionState *motion, double time_s) {
+    const bool show_foc = ds::show_focus_ring(ui, focused);
     const bool fluid = motion && motion->allows_displacement(time_s);
-    const float fp = focused ? (motion ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
+    const float fp = show_foc ? (motion ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
     const ds::FocusBox fb =
         ds::focus_frame(ui, x, y, w, h, kLowerCardRadius, fp, kFocusRing, fluid, hovered, base_bg);
     const int cx = fb.x, cy = fb.y, cw = fb.w, ch = fb.h, r = fb.radius;
@@ -138,22 +150,23 @@ void wide_featured_tile(Ui &ui, const TitleTile &t, int x, int y, int w, int h, 
 
     // Spotlight scrim + badge + title + subtitle (anchored to ch when compact < 380).
     const bool compact = (ch < 380);
-    const int pad_x = compact ? 20 : 31;
-    const int title_fs = compact ? kTypeTitle : kTypeSection;
-    const int sub_fs = compact ? kTypeMeta : kTypeBody;
-    const int badge_y = compact ? (cy + ch - 110) : (cy + 266);
-    const int title_y = compact ? (cy + ch - 78) : (cy + 296);
-    const int sub_y = compact ? (cy + ch - 42) : (cy + 338);
+    const int pad_x = compact ? 18 : 31;
+    const int title_fs = compact ? 22 : kTypeSection;
+    const int sub_fs = compact ? 17 : kTypeBody;
+    const int badge_y = compact ? (cy + ch - 102) : (cy + 266);
+    const int title_y = compact ? (cy + ch - 68) : (cy + 296);
+    const int sub_y = compact ? (cy + ch - 36) : (cy + 338);
     ui.vertical_scrim(cx, cy, cw, ch, 0.34f, 0.68f, 1.0f, 0, 102, 204);
     const bool has_badge = t.badges.game_pass || t.badges.ea_play || t.badges.ubisoft_plus;
     if (has_badge) draw_tile_badge(ui, t.badges, cx + pad_x, badge_y, 26, false);
-    fit_optional(ui, t.name, "Cloud game", cx + pad_x, title_y, title_fs, 18, cw - 2 * pad_x, kText,
+    fit_optional(ui, t.name, "Cloud game", cx + pad_x, title_y, title_fs, 16, cw - 2 * pad_x, kText,
                  Weight::Bold);
     const std::string sub = !t.publisher.empty() ? t.publisher : std::string(T("Cloud Gaming"));
-    fit_text_raw(ui, sub, cx + pad_x, sub_y, sub_fs, 14, cw - 2 * pad_x, muted_color(ui), Weight::Regular);
+    fit_text_raw(ui, sub, cx + pad_x, sub_y, sub_fs, 13, cw - 2 * pad_x, muted_color(ui), Weight::Regular);
     if (t.favorite) draw_favorite_badge(ui, cx, cy, cw);
     ui.mask_corners(cx, cy, cw, ch, r, base_bg);
-    if (focused) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
+    if (compact) ui.rounded_outline(cx, cy, cw, ch, r, 1, Color{255, 255, 255, 24});
+    if (show_foc) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
 }
 
 }  // namespace
@@ -166,8 +179,11 @@ void home_jump_card(Ui &ui, const TitleTile &t, int x, int y, int w, int h, bool
 
 void home_jump_card_meta(Ui &ui, const TitleTile &t, int x, int y, int w, int h, bool focused, bool hovered,
                          Color base_bg, int64_t now_epoch, MotionState *motion, double time_s) {
+    const LayoutMode mode = ui.layout_mode();
+    const bool is_phone = (mode == LayoutMode::PhonePortrait || mode == LayoutMode::PhoneLandscape);
+    const bool show_foc = ds::show_focus_ring(ui, focused);
     const bool fluid = motion && motion->allows_displacement(time_s);
-    const float fp = focused ? (motion ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
+    const float fp = show_foc ? (motion ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
     const ds::FocusBox fb =
         ds::focus_frame(ui, x, y, w, h, kRadiusTile, fp, kFocusRing, fluid, hovered, base_bg);
     const int cx = fb.x, cy = fb.y, cw = fb.w, ch = fb.h, r = fb.radius;
@@ -176,18 +192,21 @@ void home_jump_card_meta(Ui &ui, const TitleTile &t, int x, int y, int w, int h,
     art_rounded(ui, t.art, cx, cy, cw, ch, r, base_bg, Icon::Cloud, motion, time_s);
 
     // Resting subtle bottom scrim (0.56 -> 0.85 -> 1.0, alpha 0 -> 166 -> 178)
-    ui.vertical_scrim(cx, cy, cw, ch, 0.56f, 0.85f, 1.0f, 0, 166, 178);
+    ui.vertical_scrim(cx, cy, cw, ch, is_phone ? 0.46f : 0.56f, is_phone ? 0.82f : 0.85f, 1.0f, 0,
+                      is_phone ? 150 : 166, is_phone ? 222 : 178);
 
     const std::string rel = now_epoch > 0 ? format_relative_played_ui(t.last_played_epoch, now_epoch)
                                           : std::string();
     const std::string played_line =
         rel.empty() ? std::string() : i18n::tr_replace(T("Played {time}"), "{time}", rel);
-    const int pad = 16;
+    const int pad = is_phone ? 14 : 16;
+    const int title_fs = is_phone ? 20 : kTypeTitle;
+    const int sub_fs = is_phone ? 15 : kTypeBody;
     const bool has_badge = t.badges.game_pass || t.badges.ea_play || t.badges.ubisoft_plus ||
                            t.badges.owned || !t.badges.cloud_playable;
 
-    // Focused state (or art-free fallback): deeper bottom scrim + 26px Bold title + 26px Regular recency
-    if (focused && fp > 0.02f) {
+    // Focused state (or art-free / phone resting state): crisp title + optional recency
+    if (show_foc && fp > 0.02f) {
         const uint8_t scrim_mid = static_cast<uint8_t>(std::lround(170.0f * fp));
         const uint8_t scrim_end = static_cast<uint8_t>(std::lround(232.0f * fp));
         ui.vertical_scrim(cx, cy, cw, ch, 0.28f, 0.72f, 1.0f, 0, scrim_mid, scrim_end);
@@ -196,29 +215,36 @@ void home_jump_card_meta(Ui &ui, const TitleTile &t, int x, int y, int w, int h,
         const std::string name = t.name.empty() ? std::string(T("Cloud game")) : t.name;
         const int text_w = cw - 2 * pad;
         const bool show_sub = !played_line.empty();
-        auto lines = wrap_lines(ui, name, kTypeTitle, text_w, Weight::Bold);
+        auto lines = wrap_lines(ui, name, title_fs, text_w, Weight::Bold);
         const int shown_lines = std::min<int>(2, lines ? static_cast<int>(lines->size()) : 1);
-        const int title_lh = ui.line_height(kTypeTitle, Weight::Bold);
-        const int sub_lh = ui.line_height(kTypeBody, Weight::Regular);
+        const int title_lh = ui.line_height(title_fs, Weight::Bold);
+        const int sub_lh = ui.line_height(sub_fs, Weight::Regular);
         const int recency_y = cy + ch - pad - sub_lh + slide_y;
         const int title_block_h = shown_lines * title_lh + std::max(0, shown_lines - 1) * 2;
         const int title_y = (show_sub ? (recency_y - 2) : (cy + ch - pad + slide_y)) - title_block_h;
-        draw_wrapped(ui, name, cx + pad, title_y, kTypeTitle, text_w, 2,
+        draw_wrapped(ui, name, cx + pad, title_y, title_fs, text_w, 2,
                      alpha(kText, static_cast<int>(std::lround(255.0f * fp))), Weight::Bold, Align::Left, 2);
         if (show_sub) {
-            fit_text_raw(ui, played_line, cx + pad, recency_y, kTypeBody, 16, text_w,
+            fit_text_raw(ui, played_line, cx + pad, recency_y, sub_fs, 13, text_w,
                          alpha(muted_color(ui), static_cast<int>(std::lround(166.0f * fp))),
                          Weight::Regular);
         }
-    } else if (!t.art || ui.layout_mode() == LayoutMode::PhonePortrait) {
+    } else if (!t.art || is_phone) {
         const std::string name = t.name.empty() ? std::string(T("Cloud game")) : t.name;
         const int text_w = cw - 2 * pad;
-        auto lines = wrap_lines(ui, name, kTypeTitle, text_w, Weight::Bold);
+        const bool show_sub = is_phone && !played_line.empty();
+        auto lines = wrap_lines(ui, name, title_fs, text_w, Weight::Bold);
         const int shown_lines = std::min<int>(2, lines ? static_cast<int>(lines->size()) : 1);
-        const int title_lh = ui.line_height(kTypeTitle, Weight::Bold);
-        const int bottom_y = cy + ch - pad;
-        const int title_y = bottom_y - shown_lines * title_lh;
-        draw_wrapped(ui, name, cx + pad, title_y, kTypeTitle, text_w, 2, kText, Weight::Bold, Align::Left, 2);
+        const int title_lh = ui.line_height(title_fs, Weight::Bold);
+        const int sub_lh = show_sub ? ui.line_height(sub_fs, Weight::Regular) : 0;
+        const int recency_y = cy + ch - pad - sub_lh;
+        const int title_block_h = shown_lines * title_lh + std::max(0, shown_lines - 1) * 2;
+        const int title_y = (show_sub ? (recency_y - 2) : (cy + ch - pad)) - title_block_h;
+        draw_wrapped(ui, name, cx + pad, title_y, title_fs, text_w, 2, kText, Weight::Bold, Align::Left, 2);
+        if (show_sub) {
+            fit_text_raw(ui, played_line, cx + pad, recency_y, sub_fs, 12, text_w,
+                         muted_color(ui), Weight::Regular);
+        }
     }
 
     // Top-left status badge stays clear of the bottom focused title bar and top-right favorite star.
@@ -228,7 +254,8 @@ void home_jump_card_meta(Ui &ui, const TitleTile &t, int x, int y, int w, int h,
     }
     if (t.favorite) draw_favorite_badge(ui, cx, cy, cw);
     ui.mask_corners(cx, cy, cw, ch, r, base_bg);
-    if (focused) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
+    if (is_phone) ui.rounded_outline(cx, cy, cw, ch, r, 1, Color{255, 255, 255, 24});
+    if (show_foc) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
 }
 
 void empty_panel(Ui &ui, Icon icon, const char *title, const char *line, int x, int y, int w, int h) {
@@ -261,26 +288,28 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
         const ShellChromeMetrics cm = shell_chrome_metrics(ui);
         const int M = cm.margin_x + safe.left;
         const int cw = std::max(320, W - M - cm.margin_x - safe.right);
-        const int bottom_lim = content_bottom_y(ui) - 16;
+        const int bottom_lim = content_bottom_y(ui) - 14;
         const bool is_phone_port = (mode == LayoutMode::PhonePortrait);
         const bool is_phone_land = (mode == LayoutMode::PhoneLandscape);
         const int jump_cols = hl.jump_cols;
-        const int gap = is_phone_port ? 16 : (is_phone_land ? 16 : 20);
+        const int gap = is_phone_port ? 14 : (is_phone_land ? 14 : 20);
         const int card_w = (cw - (jump_cols - 1) * gap) / jump_cols;
-        const int card_h = is_phone_port ? (card_w * 3 / 4) : (is_phone_land ? 236 : (card_w * 7 / 8));
+        const int card_h = is_phone_port ? std::min(228, card_w * 68 / 100)
+                                         : (is_phone_land ? 220 : (card_w * 7 / 8));
         const int max_jump_slots = hl.max_jump_slots;
+        const int heading_fs = is_phone_port ? 26 : (is_phone_land ? 24 : kTypeSection);
 
         ui.radial_wash(-32, 0, W + 64, H + 36,
                        kHomeAmbientCenterX, kHomeAmbientCenterY,
                        kHomeAmbientRadiusX, kHomeAmbientRadiusY,
                        kHomeAmbientDefault);
 
-        const int head_y = cm.header_bottom + (is_phone_land ? 12 : 24);
-        const int cards_y = head_y + ui.line_height(kTypeSection, Weight::Bold) + (is_phone_land ? 12 : 16);
+        const int head_y = cm.header_bottom + (is_phone_land ? 10 : (is_phone_port ? 14 : 24));
+        const int cards_y = head_y + ui.line_height(heading_fs, Weight::Bold) + (is_phone_land ? 10 : 12);
 
         if (h.loading) {
             const float shimmer = motion::shimmer_phase(t, motion ? motion->tier : MotionTier::Fluid);
-            ui.shimmer_rect(M, head_y, 240, 32, 8, shimmer, kStage);
+            ui.shimmer_rect(M, head_y, 200, heading_fs, 8, shimmer, kStage);
             for (int i = 0; i < max_jump_slots; ++i) {
                 const int r = i / jump_cols, c = i % jump_cols;
                 const int tx = M + c * (card_w + gap), ty = cards_y + r * (card_h + gap);
@@ -299,7 +328,7 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
             return;
         }
 
-        ui.text(T("Jump back in"), M, head_y, kTypeSection, kText, Weight::Bold);
+        ui.text(T("Jump back in"), M, head_y, heading_fs, kText, Weight::Bold);
         const bool has_recent_tile = hl.has_recent_tile(titles_n);
         const int shown_games = hl.jump_game_slots(titles_n);
         const int jump_slots = hl.jump_slot_count(titles_n);
@@ -346,16 +375,16 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
         }
 
         // Lower shelf ("Your consoles" or featured cloud spotlight) cleanly bounded above bottom bar.
-        const int lower_head_y = jump_bottom + (is_phone_land ? 20 : 32);
-        const int lower_y = lower_head_y + ui.line_height(kTypeSection, Weight::Bold) + 12;
-        if (lower_n > 0 && lower_y + 120 <= bottom_lim) {
+        const int lower_head_y = jump_bottom + (is_phone_land ? 18 : (is_phone_port ? 24 : 32));
+        const int lower_y = lower_head_y + ui.line_height(heading_fs, Weight::Bold) + 12;
+        if (lower_n > 0 && lower_y + 100 <= bottom_lim) {
             ui.text(T(consoles_n > 0 ? "Your consoles" : "Featured"), M, lower_head_y,
-                    kTypeSection, kText, Weight::Bold);
+                    heading_fs, kText, Weight::Bold);
             const int avail_lower_h = bottom_lim - lower_y;
             const int lower_cols = hl.lower_cols;
             const int lw = (cw - (lower_cols - 1) * gap) / lower_cols;
-            const int lh = is_phone_port ? std::min(168, avail_lower_h)
-                                         : (is_phone_land ? std::min(216, avail_lower_h)
+            const int lh = is_phone_port ? std::min(122, avail_lower_h)
+                                         : (is_phone_land ? std::min(220, avail_lower_h)
                                                           : std::min(300, avail_lower_h));
             const int shown_lower = hl.clamped_lower_count(lower_n);
             for (int i = 0; i < shown_lower; ++i) {
@@ -363,23 +392,38 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
                 const int lx = M + c * (lw + gap), ly = lower_y + r * (lh + gap);
                 if (ly + lh > bottom_lim) break;
                 const bool focused = h.focus == -4 && h.lower_focus == i;
+                const bool show_foc = ds::show_focus_ring(ui, focused);
                 const bool hov = ui.hover(hit::kConsoleCardBase + i, lx, ly, lw, lh);
                 if (i < consoles_n) {
                     const auto &con = h.consoles[static_cast<size_t>(i)];
                     if (is_phone_port) {
-                        ui.rounded(lx, ly, lw, lh, kRadiusCard, focused || hov ? kSurfaceRaised : kCard);
-                        const Color sheen = (con.status == ConsoleStatus::Unavailable)
-                                                ? Color{90, 96, 108, 42}
-                                                : Color{0, 135, 70, 56};
-                        ui.radial_wash(lx, ly, 160, lh, 0.50f, 0.50f, 0.65f, 0.65f, sheen);
-                        ui.icon(console_type_icon(con.type), lx + 76, ly + lh / 2, 76,
+                        ui.rounded(lx, ly, lw, lh, kRadiusCard, show_foc || hov ? kSurfaceRaised : kCard);
+                        ui.rounded_outline(lx, ly, lw, lh, kRadiusCard, 1, Color{255, 255, 255, 24});
+                        const int box_s = 68;
+                        const int box_x = lx + 18;
+                        const int box_y = ly + (lh - box_s) / 2;
+                        const Color box_bg = (con.status == ConsoleStatus::Unavailable)
+                                                 ? kSurfaceRaised
+                                                 : Color{0, 135, 70, 44};
+                        ui.rounded(box_x, box_y, box_s, box_s, 14, box_bg);
+                        ui.icon(console_type_icon(con.type), box_x + box_s / 2, box_y + box_s / 2, 40,
                                 (con.status == ConsoleStatus::Unavailable) ? kTextDim : kText);
                         const PowerInfo pi = pretty_power(ui, con.status);
-                        fit_optional(ui, con.name, "Xbox console", lx + 148, ly + 42, kTypeSection, 20,
-                                     lw - 180, kText, Weight::Bold);
+                        const int tx = box_x + box_s + 16;
+                        const int tw = lw - (tx - lx) - 44;
+                        fit_optional(ui, con.name, "Xbox console", tx, ly + 28, 22, 16, tw, kText,
+                                     Weight::Bold);
+                        const Color dot_c = (con.status == ConsoleStatus::Online)
+                                                ? kAccentHighlight
+                                                : ((con.status == ConsoleStatus::Standby) ? kAccentBright
+                                                                                          : kDividerSubtle);
+                        const int sub_y = ly + 64;
+                        const int sub_lh = ui.line_height(17, Weight::Regular);
+                        ui.rounded(tx, sub_y + (sub_lh - 8) / 2, 8, 8, 4, dot_c);
                         fit_text_raw(ui, std::string(pi.label) + "  \xC2\xB7  " + console_type_label(con.type),
-                                     lx + 148, ly + 86, kTypeBody, 16, lw - 180, muted_color(ui), Weight::Regular);
-                        if (focused) ds::focus_ring(ui, lx, ly, lw, lh, kRadiusCard, 1.0f, kFocusRing);
+                                     tx + 14, sub_y, 17, 13, tw - 14, muted_color(ui), Weight::Regular);
+                        ui.icon(Icon::ChevronRight, lx + lw - 24, ly + lh / 2, 20, muted_color(ui));
+                        if (show_foc) ds::focus_ring(ui, lx, ly, lw, lh, kRadiusCard, 1.0f, kFocusRing);
                     } else {
                         wide_console_tile(ui, con, lx, ly, lw, lh, focused, hov, kStage, motion, t);
                     }

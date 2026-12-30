@@ -58,10 +58,17 @@ struct FocusBox {
     int radius = 0;
 };
 
+// Returns true when 10-foot directional focus visuals should render (always true on TV when
+// focused; suppressed on portable devices while touch-first mode is active).
+inline bool show_focus_ring(const Ui &ui, bool focused) {
+    return should_show_focus_ring(ui.form_factor(), ui.touch_mode(), focused);
+}
+
 // Exact XDS focus outline: 4px crisp solid #FFFFFF ring offset outside the control with soft
 // 12px outer white Gaussian halo (box-shadow: 0 0 12px #fff) and subtle 4px inner glow.
 inline void focus_ring(Ui &ui, int x, int y, int w, int h, int radius, float progress = 1.0f,
                        Color color = tok::kFocusRing) {
+    if (ui.touch_mode()) return;
     const float p = motion::clamp01(progress);
     if (p <= 0.001f || w <= 0 || h <= 0) return;
     ui.focus_ring_halo(x, y, w, h, radius, p, color);
@@ -71,25 +78,25 @@ inline void focus_ring(Ui &ui, int x, int y, int w, int h, int radius, float pro
 inline void glass_surface(Ui &ui, int x, int y, int w, int h, int radius, bool focused = false,
                           bool hovered = false, Color fill_override = {0, 0, 0, 0}) {
     if (w <= 0 || h <= 0) return;
+    const bool show_foc = show_focus_ring(ui, focused);
     const Color fill = fill_override.a > 0
                            ? fill_override
-                           : (focused ? tok::kGlassButtonHover
-                                      : (hovered ? tok::kGlassButtonHover : tok::kGlassButton));
+                           : (show_foc ? tok::kGlassButtonHover
+                                       : (hovered ? tok::kGlassButtonHover : tok::kGlassButton));
     ui.rounded(x, y, w, h, radius, fill);
     ui.rounded_outline(x, y, w, h, radius, 1,
-                       focused ? tok::kGlassBorderBright : tok::kGlassButtonBorder);
-    if (focused) focus_ring(ui, x, y, w, h, radius, 1.0f, tok::kFocusRing);
+                       show_foc ? tok::kGlassBorderBright : tok::kGlassButtonBorder);
+    if (show_foc) focus_ring(ui, x, y, w, h, radius, 1.0f, tok::kFocusRing);
 }
 
 // Measured play.xbox.com tile scale on focus: 280 -> 288px (4px outward expansion per side) in Full tier.
 inline FocusBox focus_frame(Ui &ui, int x, int y, int w, int h, int radius, float focus_progress,
                             Color accent, bool fluid, bool hovered = false,
                             Color gap_bg = tok::kBase, bool has_art_mask = true) {
-    (void)ui;
     (void)accent;
     (void)gap_bg;
     (void)has_art_mask;
-    const float p = motion::clamp01(focus_progress);
+    const float p = ui.touch_mode() ? 0.0f : motion::clamp01(focus_progress);
     const bool active = p > 0.001f;
     const int expand_x = (active && fluid) ? static_cast<int>(std::lround(4.0f * p))
                                            : (hovered ? 2 : 0);
@@ -137,9 +144,10 @@ inline int pill_badge(Ui &ui, const std::string &label, int x, int y, int h, Col
 // Unified focusable action row background used by Guide, Profile, and stream menu lists.
 inline void action_row(Ui &ui, int x, int y, int w, int h, int radius, bool focused, bool hovered,
                        Color focus_bg = tok::kGlassButtonHover, Color rest_bg = tok::kCard) {
-    const Color bg = focused ? focus_bg : (hovered ? tok::kSurfaceRaised : rest_bg);
+    const bool show_foc = show_focus_ring(ui, focused);
+    const Color bg = show_foc ? focus_bg : (hovered ? tok::kSurfaceRaised : rest_bg);
     ui.rounded(x, y, w, h, radius, bg);
-    if (focused) focus_ring(ui, x, y, w, h, radius, 1.0f, tok::kFocusRing);
+    if (show_foc) focus_ring(ui, x, y, w, h, radius, 1.0f, tok::kFocusRing);
 }
 
 }  // namespace xs::ui::ds

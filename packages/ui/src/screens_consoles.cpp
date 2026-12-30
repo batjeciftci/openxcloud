@@ -30,12 +30,13 @@ namespace {
 void draw_console_cast_pill(Ui &ui, int idx, int x, int y, int w, int h, bool focused,
                             int clip_top, int clip_bottom) {
 #if defined(XC_ENABLE_GOOGLE_CAST) && XC_ENABLE_GOOGLE_CAST
+    const bool show_foc = ds::show_focus_ring(ui, focused);
     const bool hov = (clip_bottom > clip_top)
                          ? hover_clipped(ui, hit::kConsoleCastBase + idx, x, y, w, h, clip_top, clip_bottom)
                          : ui.hover(hit::kConsoleCastBase + idx, x, y, w, h);
     ui.rounded(x, y, w, h, kRadiusPill,
-               (focused || hov) ? kGlassButtonHover : Color{36, 40, 48, 224});
-    ui.rounded_outline(x, y, w, h, kRadiusPill, 1, focused ? kFocusRing : kGlassBorderBright);
+               (show_foc || hov) ? kGlassButtonHover : Color{36, 40, 48, 224});
+    ui.rounded_outline(x, y, w, h, kRadiusPill, 1, show_foc ? kFocusRing : kGlassBorderBright);
     const int icon_sz = 18;
     const std::string lbl = T("Cast");
     const int text_w = ui.measure_raw(lbl, kTypeCaption, Weight::Bold);
@@ -45,7 +46,7 @@ void draw_console_cast_pill(Ui &ui, int idx, int x, int y, int w, int h, bool fo
     fit_text_raw(ui, lbl, sx + icon_sz + 8, vcenter(ui, y, h, kTypeCaption, Weight::Bold),
                  kTypeCaption, 12, std::max(24, w - (sx + icon_sz + 8 - x) - 8), kText,
                  Weight::Bold);
-    if (focused) ds::focus_ring(ui, x, y, w, h, kRadiusPill, 1.0f, kFocusRing);
+    if (show_foc) ds::focus_ring(ui, x, y, w, h, kRadiusPill, 1.0f, kFocusRing);
 #else
     (void)ui;
     (void)idx;
@@ -63,7 +64,7 @@ void console_card(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool
                   Color base_bg, MotionState *motion, double time_s, int idx = -1,
                   bool show_cast = false, bool cast_focused = false, int clip_top = 0,
                   int clip_bottom = 0) {
-    const bool card_focused = focused && !cast_focused;
+    const bool card_focused = ds::show_focus_ring(ui, focused && !cast_focused);
     const bool fluid = motion && motion->allows_displacement(time_s);
     const float fp = card_focused ? (motion ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
     const ds::FocusBox fb =
@@ -75,7 +76,7 @@ void console_card(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool
     // Subtle top ambient sheen inside console card
     const Color sheen = (c.status == ConsoleStatus::Unavailable)
                             ? Color{90, 96, 108, 42}
-                            : Color{0, 135, 70, static_cast<uint8_t>(focused ? 72 : 44)};
+                            : Color{0, 135, 70, static_cast<uint8_t>(card_focused ? 72 : 44)};
     ui.radial_wash(cx, cy, cw, ch * 72 / 100, 0.50f, 0.36f, 0.55f, 0.65f, sheen);
 
     // Crisp clean-room Series X / Series S / Xbox One silhouette centered in upper art area
@@ -108,8 +109,9 @@ void console_card(Ui &ui, const ConsoleTile &c, int x, int y, int w, int h, bool
 
 void connect_console_card(Ui &ui, int x, int y, int w, int h, bool focused, bool hovered,
                           Color base_bg, MotionState *motion, double time_s) {
+    const bool show_foc = ds::show_focus_ring(ui, focused);
     const bool fluid = motion && motion->allows_displacement(time_s);
-    const float fp = focused ? (motion ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
+    const float fp = show_foc ? (motion ? motion->focus_progress(time_s) : 1.0f) : 0.0f;
     const ds::FocusBox fb =
         ds::focus_frame(ui, x, y, w, h, kRadiusWide, fp, kFocusRing, fluid, hovered, base_bg, false);
     const int cx = fb.x, cy = fb.y, cw = fb.w, ch = fb.h, r = fb.radius;
@@ -122,7 +124,7 @@ void connect_console_card(Ui &ui, int x, int y, int w, int h, bool focused, bool
     const int circle_x = cx + (cw - circle_s) / 2;
     const int circle_y = cy + 92;
     ui.rounded(circle_x, circle_y, circle_s, circle_s, circle_s / 2,
-               (focused || hovered) ? kGlassButtonHover : kGlassButton);
+               (show_foc || hovered) ? kGlassButtonHover : kGlassButton);
     ui.icon(Icon::Plus, circle_x + circle_s / 2, circle_y + circle_s / 2, 36, kText);
 
     // Locked to exact same y + 296px baseline as console cards
@@ -132,7 +134,7 @@ void connect_console_card(Ui &ui, int x, int y, int w, int h, bool focused, bool
     draw_wrapped(ui, T("Enable remote features on your console to connect"), tx, y + 332,
                  kTypeCaption, tw, 4, muted_color(ui), Weight::Regular, Align::Left, 2);
 
-    if (focused) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
+    if (show_foc) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);
 }
 
 }  // namespace
@@ -145,12 +147,12 @@ ConsolesScrollMetrics consoles_scroll_metrics(Ui &ui, int console_count) {
     m.cols = consoles_columns_for_mode(mode);
     if (!m.responsive) return m;
     const ShellChromeMetrics cm = shell_chrome_metrics(ui);
-    const int title_y = cm.header_bottom + (mode == LayoutMode::PhoneLandscape ? 12 : 24);
+    const int title_y = cm.header_bottom + (mode == LayoutMode::PhoneLandscape ? 10 : 16);
     const int title_fs = (mode == LayoutMode::PhonePortrait || mode == LayoutMode::PhoneLandscape)
-                             ? 38
+                             ? 28
                              : kTypePageTitle;
-    m.top_y = title_y + ui.line_height(title_fs, Weight::Bold) + 28;
-    m.card_h = (mode == LayoutMode::PhonePortrait) ? 156 : (mode == LayoutMode::PhoneLandscape ? 240 : 300);
+    m.top_y = title_y + ui.line_height(title_fs, Weight::Bold) + 20;
+    m.card_h = (mode == LayoutMode::PhonePortrait) ? 124 : (mode == LayoutMode::PhoneLandscape ? 236 : 300);
     m.pitch = m.card_h + kConsolesGap;
     m.bottom_lim = content_bottom_y(ui) - 12;
     m.avail_h = std::max(1, m.bottom_lim - m.top_y);
@@ -196,12 +198,12 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
     // Subtle green-tinted atmospheric radial wash matching xbox-tv-ui-port Remote Play
     ui.radial_wash(-32, 0, W + 64, H, 0.44f, 0.0f, 0.44f, 0.62f, Color{66, 98, 76, 145});
 
-    const int title_y = responsive ? (cm.header_bottom + (mode == LayoutMode::PhoneLandscape ? 12 : 24))
+    const int title_y = responsive ? (cm.header_bottom + (mode == LayoutMode::PhoneLandscape ? 10 : 16))
                                    : kPageTitleY;
     const int title_fs = (mode == LayoutMode::PhonePortrait || mode == LayoutMode::PhoneLandscape)
-                             ? 38
+                             ? 28
                              : kTypePageTitle;
-    const int top_y = responsive ? (title_y + ui.line_height(title_fs, Weight::Bold) + 28)
+    const int top_y = responsive ? (title_y + ui.line_height(title_fs, Weight::Bold) + 20)
                                  : kConsolesTop;
 
     if (c.loading) {
@@ -289,31 +291,40 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
                     if (mode == LayoutMode::PhonePortrait) {
                         const auto &con = c.consoles[static_cast<size_t>(idx)];
                         const bool cast_foc = show_cast && focused && c.cast_subfocus;
-                        const bool card_foc = focused && !cast_foc;
+                        const bool card_foc = ds::show_focus_ring(ui, focused && !cast_foc);
                         ui.rounded(x, y, card_w, card_h, kRadiusCard, card_foc || hov ? kSurfaceRaised : kCard);
-                        const Color sheen = (con.status == ConsoleStatus::Unavailable)
-                                                ? Color{90, 96, 108, 42}
-                                                : Color{0, 135, 70, 56};
-                        ui.radial_wash(x, y, 160, card_h, 0.50f, 0.50f, 0.65f, 0.65f, sheen);
-                        ui.icon(console_type_icon(con.type), x + 76, y + card_h / 2, 76,
+                        ui.rounded_outline(x, y, card_w, card_h, kRadiusCard, 1, Color{255, 255, 255, 24});
+                        const int box_s = 68;
+                        const int box_x = x + 18;
+                        const int box_y = y + (card_h - box_s) / 2;
+                        const Color box_bg = (con.status == ConsoleStatus::Unavailable)
+                                                 ? kSurfaceRaised
+                                                 : Color{0, 135, 70, 44};
+                        ui.rounded(box_x, box_y, box_s, box_s, 14, box_bg);
+                        ui.icon(console_type_icon(con.type), box_x + box_s / 2, box_y + box_s / 2, 40,
                                 (con.status == ConsoleStatus::Unavailable) ? kTextDim : kText);
                         const Color dot_c = (con.status == ConsoleStatus::Online)
                                                 ? kAccentHighlight
                                                 : ((con.status == ConsoleStatus::Standby) ? kAccentBright : kDividerSubtle);
-                        ui.rounded(x + card_w - 30, y + 22, 12, 12, 6, dot_c);
-                        const int cast_pw = show_cast ? 132 : 0;
-                        const int text_w = card_w - 196 - (show_cast ? (cast_pw + 14) : 0);
-                        fit_optional(ui, con.name, "Xbox console", x + 148, y + 40, kTypeSection, 20,
+                        const int cast_pw = show_cast ? 116 : 0;
+                        const int tx = box_x + box_s + 16;
+                        const int text_w = card_w - (tx - x) - (show_cast ? (cast_pw + 26) : 44);
+                        fit_optional(ui, con.name, "Xbox console", tx, y + 28, 22, 16,
                                      std::max(120, text_w), kText, Weight::Bold);
                         const PowerInfo pi = pretty_power(ui, con.status);
-                        fit_text_raw(ui, pi.label, x + 148, y + 84, kTypeBody, 16,
-                                     std::max(120, text_w), muted_color(ui), Weight::Regular);
+                        const int sub_y = y + 64;
+                        const int sub_lh = ui.line_height(17, Weight::Regular);
+                        ui.rounded(tx, sub_y + (sub_lh - 8) / 2, 8, 8, 4, dot_c);
+                        fit_text_raw(ui, pi.label, tx + 14, sub_y, 17, 13,
+                                     std::max(106, text_w - 14), muted_color(ui), Weight::Regular);
                         if (card_foc) ds::focus_ring(ui, x, y, card_w, card_h, kRadiusCard, 1.0f, kFocusRing);
                         if (show_cast) {
-                            const int ph = 52;
-                            draw_console_cast_pill(ui, idx, x + card_w - 22 - cast_pw,
-                                                   y + (card_h - ph) / 2 + 8, cast_pw, ph, cast_foc,
+                            const int ph = 42;
+                            draw_console_cast_pill(ui, idx, x + card_w - 18 - cast_pw,
+                                                   y + (card_h - ph) / 2, cast_pw, ph, cast_foc,
                                                    sm.top_y, bottom_lim);
+                        } else {
+                            ui.icon(Icon::ChevronRight, x + card_w - 24, y + card_h / 2, 20, muted_color(ui));
                         }
                     } else {
                         const bool cast_foc = show_cast && focused && c.cast_subfocus;
@@ -322,18 +333,24 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
                     }
                 } else {
                     const bool focused_add = !sh.header_focused && c.focus == application::kConsolesFocusRefresh;
+                    const bool show_add_foc = ds::show_focus_ring(ui, focused_add);
                     const bool hov_add =
                         hover_clipped(ui, hit::kConsolesRefresh, x, y, card_w, card_h, sm.top_y, bottom_lim);
                     if (mode == LayoutMode::PhonePortrait) {
-                        ui.rounded(x, y, card_w, card_h, kRadiusCard, focused_add || hov_add ? kSurfaceRaised : kCard);
-                        ui.rounded_outline(x, y, card_w, card_h, kRadiusCard, 1, kHairline);
-                        ui.rounded(x + 36, y + (card_h - 76) / 2, 76, 76, 38, kGlassButton);
-                        ui.icon(Icon::Plus, x + 74, y + card_h / 2, 34, kText);
-                        fit_text_raw(ui, T("Connect a console"), x + 148, y + 40, kTypeSection, 20,
-                                     card_w - 176, kText, Weight::Bold);
-                        fit_text_raw(ui, T("Enable remote features on your console to connect"), x + 148, y + 84,
-                                     kTypeMeta, 15, card_w - 176, muted_color(ui), Weight::Regular);
-                        if (focused_add) ds::focus_ring(ui, x, y, card_w, card_h, kRadiusCard, 1.0f, kFocusRing);
+                        ui.rounded(x, y, card_w, card_h, kRadiusCard, show_add_foc || hov_add ? kSurfaceRaised : kCard);
+                        ui.rounded_outline(x, y, card_w, card_h, kRadiusCard, 1, Color{255, 255, 255, 24});
+                        const int box_s = 68;
+                        const int box_x = x + 18;
+                        const int box_y = y + (card_h - box_s) / 2;
+                        ui.rounded(box_x, box_y, box_s, box_s, 14, kGlassButton);
+                        ui.icon(Icon::Plus, box_x + box_s / 2, box_y + box_s / 2, 30, kText);
+                        const int tx = box_x + box_s + 16;
+                        fit_text_raw(ui, T("Connect a console"), tx, y + 28, 22, 16,
+                                     card_w - (tx - x) - 44, kText, Weight::Bold);
+                        fit_text_raw(ui, T("Enable remote features on your console to connect"), tx, y + 64,
+                                     17, 13, card_w - (tx - x) - 44, muted_color(ui), Weight::Regular);
+                        ui.icon(Icon::ChevronRight, x + card_w - 24, y + card_h / 2, 20, muted_color(ui));
+                        if (show_add_foc) ds::focus_ring(ui, x, y, card_w, card_h, kRadiusCard, 1.0f, kFocusRing);
                     } else {
                         connect_console_card(ui, x, y, card_w, card_h, focused_add, hov_add, kStage, motion, t);
                     }

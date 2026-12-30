@@ -193,7 +193,9 @@ public:
     void set_pointer_from_window(int wx, int wy, Uint32 window_id);
     void click_pointer_logical(int lx, int ly);
     void scroll_pointer_logical(float dy_logical);
+    void end_scroll_pointer();
     void click_hit_target(int hit_id);
+    bool touch_input_mode() const { return touch_input_mode_.load(std::memory_order_acquire); }
     void virtual_stream_action(UiAction action);
     void dispatch_virtual_input(const ports::InputEvent &ev);
     void mark_ui_dirty() { ui_dirty_.store(true, std::memory_order_release); }
@@ -339,6 +341,10 @@ private:
     void resume_preflight_launch();
     bool modal_owns_input_locked() const;
     void clamp_portable_scroll_offsets_locked();
+    void set_touch_input_mode(bool enabled);
+    bool apply_portable_scroll_delta_locked(float dy_logical);
+    void cancel_scroll_momentum_locked();
+    void step_scroll_momentum(double now_s);
     void dispatch_pointer(int hit_id);
     void set_ndl_display_rect(const screens::PipRect &r);
     void set_ndl_fullscreen();
@@ -779,6 +785,9 @@ private:
     int pointer_x_ = 0, pointer_y_ = 0;
     bool pointer_active_ = false;
     bool cursor_shown_ = true;
+    std::atomic<bool> touch_input_mode_{false};
+    ui::ScrollMomentum scroll_momentum_;
+    Screen scroll_momentum_screen_ = Screen::Home;
     std::chrono::steady_clock::time_point last_pointer_move_{};
     std::chrono::steady_clock::time_point stream_started_{};
     bool drew_stream_hint_ = false;

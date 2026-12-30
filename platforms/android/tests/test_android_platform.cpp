@@ -1590,7 +1590,7 @@ static void test_viewport_policy_and_dynamic_canvas() {
     CHECK(!tablet_sq.compact);
 
     const auto ultra = ui::compute_logical_viewport(ports::FormFactor::Phone, 3600, 1080);
-    CHECK_EQ(ultra.width, 1872);  // 720 * 2.6
+    CHECK_EQ(ultra.width, 2160);  // 720 * 3.0
     CHECK_EQ(ultra.height, 720);
     CHECK_EQ(ultra.width & 1, 0);
 
@@ -1660,12 +1660,12 @@ static void test_viewport_policy_and_dynamic_canvas() {
     CHECK_EQ(cm_tv.header_bottom, 129);
     CHECK_EQ(cm_tv.bottom_bar_h, 0);
     const auto cm_pp = ui::compute_shell_chrome_metrics(ui::LayoutMode::PhonePortrait, 720, {56, 0, 42, 0});
-    CHECK_EQ(cm_pp.margin_x, 24);
-    CHECK_EQ(cm_pp.header_bottom, 156);
-    CHECK_EQ(cm_pp.bottom_bar_h, 88);
+    CHECK_EQ(cm_pp.margin_x, 20);
+    CHECK_EQ(cm_pp.header_bottom, 132);
+    CHECK_EQ(cm_pp.bottom_bar_h, 72);
     const auto cm_pl = ui::compute_shell_chrome_metrics(ui::LayoutMode::PhoneLandscape, 1600, {0, 56, 28, 56});
-    CHECK_EQ(cm_pl.margin_x, 32);
-    CHECK_EQ(cm_pl.header_bottom, 88);
+    CHECK_EQ(cm_pl.margin_x, 24);
+    CHECK_EQ(cm_pl.header_bottom, 68);
     CHECK_EQ(cm_pl.bottom_bar_h, 0);
 
     // HomeLayoutDescriptor + D-pad navigation parity across TV, PhoneLandscape, PhonePortrait, TabletPortrait.

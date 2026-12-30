@@ -33,6 +33,13 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
           ) {
     ui_thread_ = pthread_self();
     ui_thread_id_ = std::this_thread::get_id();
+    {
+        const auto caps = platform_.capabilities();
+        const bool initial_touch = ui::initial_touch_input_mode(caps);
+        touch_input_mode_.store(initial_touch, std::memory_order_release);
+        ui_.set_form_factor(caps.form_factor);
+        ui_.set_touch_mode(initial_touch);
+    }
 
     // Prewarm the four face-button glyph textures outside the first controller input frame.
     ui_.glyph(ui::Glyph::Cross, 0, 0, 1, ui::Color{0, 0, 0, 0});
@@ -283,6 +290,7 @@ void App::request_stream_overlay_redraw() {
 }
 
 void App::clamp_portable_scroll_offsets_locked() {
+    scroll_momentum_.cancel();
     const ui::LayoutMode mode = ui_.layout_mode();
     if (!ui::supports_touch_drag_scroll(mode)) {
         library_.scroll_px = 0;
@@ -456,6 +464,9 @@ bool App::shell_animating_locked(Screen s, double t) const {
     if (google_cast_modal_.open && (google_cast_modal_.scanning || google_cast_modal_.connecting))
         return true;
     if (s == Screen::BootIntro) return boot_intro_.active;
+    if (scroll_momentum_.needs_tick() && s == scroll_momentum_screen_ && !modal_owns_input_locked()) {
+        return true;
+    }
     if (motion_.active(t)) return true;
 
     ui::LoadingAnimationWakeInputs loading_wake;

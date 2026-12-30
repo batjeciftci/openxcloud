@@ -45,10 +45,10 @@ inline LogicalViewport compute_logical_viewport(ports::FormFactor ff, int out_w,
         return n + (n & 1);
     };
     if (portrait) {
-        const double aspect = std::clamp(static_cast<double>(out_h) / static_cast<double>(out_w), 1.0, 2.6);
+        const double aspect = std::clamp(static_cast<double>(out_h) / static_cast<double>(out_w), 1.0, 3.0);
         return {short_edge, even_round(static_cast<double>(short_edge) * aspect), true, is_phone};
     }
-    const double aspect = std::clamp(static_cast<double>(out_w) / static_cast<double>(out_h), 1.0, 2.6);
+    const double aspect = std::clamp(static_cast<double>(out_w) / static_cast<double>(out_h), 1.0, 3.0);
     return {even_round(static_cast<double>(short_edge) * aspect), short_edge, false, is_phone};
 }
 
@@ -99,17 +99,17 @@ inline ShellChromeMetrics compute_shell_chrome_metrics(LayoutMode mode, int logi
             m.bottom_bar_h = 0;
             break;
         case LayoutMode::PhonePortrait:
-            m.margin_x = 24;
-            m.top_bar_y = 12 + safe.top;
-            m.top_btn_h = 76;
-            m.header_bottom = m.top_bar_y + m.top_btn_h + 12;
-            m.bottom_bar_h = 88;
+            m.margin_x = 20;
+            m.top_bar_y = 10 + safe.top;
+            m.top_btn_h = 56;
+            m.header_bottom = m.top_bar_y + m.top_btn_h + 10;
+            m.bottom_bar_h = 72;
             break;
         case LayoutMode::PhoneLandscape:
-            m.margin_x = 32;
-            m.top_bar_y = 10 + safe.top;
-            m.top_btn_h = 68;
-            m.header_bottom = m.top_bar_y + m.top_btn_h + 10;
+            m.margin_x = 24;
+            m.top_bar_y = 8 + safe.top;
+            m.top_btn_h = 52;
+            m.header_bottom = m.top_bar_y + m.top_btn_h + 8;
             m.bottom_bar_h = 0;
             break;
         case LayoutMode::TabletPortrait:
@@ -368,6 +368,20 @@ inline ClippedRect clip_hit_rect_vertical(int x, int y, int w, int h, int clip_t
     return {x, y0, w, y1 - y0};
 }
 
+// Pure single-source policy for touch-first interaction mode (hides 10-foot TV focus rings on
+// portable touchscreens while keeping FormFactor::Tv permanently false).
+inline bool initial_touch_input_mode(const ports::PlatformCapabilities &caps) {
+    return caps.has_touchscreen && caps.form_factor != ports::FormFactor::Tv;
+}
+
+inline bool resolve_touch_input_mode(ports::FormFactor ff, bool requested_touch_mode) {
+    return ff != ports::FormFactor::Tv && requested_touch_mode;
+}
+
+inline bool should_show_focus_ring(ports::FormFactor ff, bool touch_mode, bool focused) {
+    return focused && !resolve_touch_input_mode(ff, touch_mode);
+}
+
 // Pure continuous vertical touch/wheel scroll math (portable form factors only; TV stays at 0).
 inline bool supports_touch_drag_scroll(LayoutMode mode) { return mode != LayoutMode::Tv; }
 
@@ -386,9 +400,122 @@ inline int apply_touch_scroll_delta(int current_px, float dy_logical, int max_sc
     if (cap <= 0) return 0;
     const int base = std::clamp(current_px, 0, cap);
     if (!std::isfinite(dy_logical) || dy_logical == 0.0f) return base;
-    const long next = static_cast<long>(base) + std::lround(static_cast<double>(-dy_logical));
-    return static_cast<int>(std::clamp(next, 0L, static_cast<long>(cap)));
+    const int next = static_cast<int>(std::clamp(static_cast<long>(base) + std::lround(static_cast<double>(-dy_logical)),
+                                                 0L, static_cast<long>(cap)));
+    return next;
 }
+
+// Pure deterministic touch inertia / momentum scrolling physics (portable form factors only).
+// Uses exponential friction decay v(t) = v0 * exp(-dt / tau) in logical px/s with the same sign
+// convention as dy_logical (negative = finger dragged up = scroll content down).
+struct ScrollMomentum {
+    static constexpr float kTauSec = 0.30f;
+    static constexpr float kMaxVelocity = 4200.0f;
+    static constexpr float kMinLaunchVelocity = 140.0f;
+    static constexpr float kStopVelocity = 24.0f;
+    static constexpr double kIdleResetSec = 0.12;
+    static constexpr double kAutoCoastGapSec = 0.025;
+
+    float velocity_px_s = 0.0f;
+    float residual_px = 0.0f;
+    double last_input_s = -1.0;
+    double last_step_s = -1.0;
+    bool armed = false;
+    bool coasting = false;
+
+    void cancel() {
+        velocity_px_s = 0.0f;
+        residual_px = 0.0f;
+        last_input_s = -1.0;
+        last_step_s = -1.0;
+        armed = false;
+        coasting = false;
+    }
+
+    bool active() const { return coasting && std::fabs(velocity_px_s) >= kStopVelocity; }
+    bool needs_tick() const { return armed || active(); }
+
+    // Records a drag sample `dy_logical` at monotonic time `now_s`.
+    void note_drag(float dy_logical, double now_s) {
+        if (!std::isfinite(dy_logical) || !std::isfinite(now_s) || dy_logical == 0.0f) return;
+        coasting = false;
+        residual_px = 0.0f;
+        if (last_input_s >= 0.0) {
+            const double dt = now_s - last_input_s;
+            if (dt > 0.001 && dt <= kIdleResetSec) {
+                const float inst_v = std::clamp(
+                    static_cast<float>(static_cast<double>(dy_logical) / dt),
+                    -kMaxVelocity, kMaxVelocity);
+                if (velocity_px_s * inst_v < 0.0f) {
+                    velocity_px_s = inst_v;
+                } else {
+                    velocity_px_s = velocity_px_s * 0.45f + inst_v * 0.55f;
+                }
+            } else if (dt > kIdleResetSec) {
+                velocity_px_s = 0.0f;
+            }
+        }
+        last_input_s = now_s;
+        last_step_s = now_s;
+        armed = true;
+    }
+
+    // Launches coasting immediately (e.g. on finger-up or auto-coast gap after drag stops).
+    bool start_coast(double now_s) {
+        armed = false;
+        if (!std::isfinite(now_s)) {
+            cancel();
+            return false;
+        }
+        if (last_input_s >= 0.0 && (now_s - last_input_s) > kIdleResetSec) {
+            cancel();
+            return false;
+        }
+        if (std::fabs(velocity_px_s) < kMinLaunchVelocity) {
+            cancel();
+            return false;
+        }
+        velocity_px_s = std::clamp(velocity_px_s, -kMaxVelocity, kMaxVelocity);
+        coasting = true;
+        last_step_s = now_s;
+        return true;
+    }
+
+    // Advances inertia by `dt_s` seconds, returning the logical dy delta to apply.
+    float step_dt(double dt_s) {
+        if (!active() || !std::isfinite(dt_s) || dt_s <= 0.0) return 0.0f;
+        const double clamped_dt = std::min(dt_s, 0.05);
+        const float decay = static_cast<float>(std::exp(-clamped_dt / static_cast<double>(kTauSec)));
+        const float v_prev = velocity_px_s;
+        const float v_next = v_prev * decay;
+        const float dy = v_prev * kTauSec * (1.0f - decay) + residual_px;
+        const float whole = std::trunc(dy);
+        residual_px = dy - whole;
+        velocity_px_s = v_next;
+        if (std::fabs(velocity_px_s) < kStopVelocity) {
+            cancel();
+        }
+        return whole;
+    }
+
+    // Frame-loop step: automatically transitions armed drags to coasting once finger input pauses.
+    float step(double now_s) {
+        if (!std::isfinite(now_s)) return 0.0f;
+        if (armed) {
+            if (last_input_s < 0.0 || (now_s - last_input_s) < kAutoCoastGapSec) return 0.0f;
+            if (!start_coast(now_s)) return 0.0f;
+            return step_dt(0.016);
+        }
+        if (!active()) return 0.0f;
+        if (last_step_s < 0.0) {
+            last_step_s = now_s;
+            return 0.0f;
+        }
+        const double dt = now_s - last_step_s;
+        last_step_s = now_s;
+        return step_dt(dt);
+    }
+};
 
 // Minimally adjusts continuous pixel scroll so an item [item_top, item_top + item_h] sits inside
 // the visible viewport [scroll_px, scroll_px + viewport_h] when switching back to D-pad navigation.

@@ -281,6 +281,7 @@ bool App::process_shell_frame(double t, bool toast_due) {
     }
     if (last_pad_activity_.exchange(false, std::memory_order_acq_rel)) {
         const uint16_t btns = last_pad_pressed_buttons_.exchange(0, std::memory_order_acq_rel);
+        if (btns != 0) set_touch_input_mode(false);
         const bool ps = last_input_ps_.load(std::memory_order_acquire);
         const auto mapped = apply_controller_layout(gamepad_from_buttons(btns), layout_atomic_.load());
         const bool x_pressed = (mapped.buttons & GamepadButton::kX) != 0;
@@ -364,6 +365,7 @@ bool App::process_shell_frame(double t, bool toast_due) {
         if (cancel_late_synth || wait_timed_out) stop_boot_chime();
     }
     if (stop_chime_now) stop_boot_chime();
+    step_scroll_momentum(static_cast<double>(steady_now_us()) / 1000000.0);
     bool dirty = ui_dirty_.load(std::memory_order_acquire) || pending_ui_screenshot_ ||
                  rejected_.load() || (after_cancel_.load() && worker_.finished());
     Screen screen = Screen::Busy;

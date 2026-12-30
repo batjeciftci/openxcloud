@@ -21,42 +21,45 @@ namespace {
 void draw_detail_button(Ui &ui, const detail_layout::Rect &r, int hit_id, const std::string &label,
                         Icon icon, bool has_icon, bool focused, bool primary, bool disabled, bool fluid,
                         float focus_p, bool accent_active = false, int clip_top = -1,
-                        int clip_bottom = -1) {
+                        int clip_bottom = -1, int radius_override = -1, int font_size_override = -1) {
+    const bool show_foc = ds::show_focus_ring(ui, focused);
     const bool hov = (clip_top >= 0 && clip_bottom >= 0)
                          ? hover_clipped(ui, hit_id, r.x, r.y, r.w, r.h, clip_top, clip_bottom)
                          : ui.hover(hit_id, r.x, r.y, r.w, r.h);
-    const ds::FocusBox fb = ds::focus_frame(ui, r.x, r.y, r.w, r.h, kRadiusCard, focused ? focus_p : 0.0f,
+    const int rad = radius_override >= 0 ? radius_override : kRadiusCard;
+    const int fs = font_size_override > 0 ? font_size_override : kTypeTitle;
+    const ds::FocusBox fb = ds::focus_frame(ui, r.x, r.y, r.w, r.h, rad, show_foc ? focus_p : 0.0f,
                                             kFocusRing, fluid, hov, kStage, false);
     if (disabled) {
-        ui.rounded(fb.x, fb.y, fb.w, fb.h, fb.radius, focused ? kSurfaceRaised : kCard);
+        ui.rounded(fb.x, fb.y, fb.w, fb.h, fb.radius, show_foc ? kSurfaceRaised : kCard);
         ui.rounded_outline(fb.x, fb.y, fb.w, fb.h, fb.radius, 1, kHairline);
     } else if (primary) {
-        ui.rounded(fb.x, fb.y, fb.w, fb.h, fb.radius, focused || hov ? kAccentCtaHover : kAccentCta);
+        ui.rounded(fb.x, fb.y, fb.w, fb.h, fb.radius, show_foc || hov ? kAccentCtaHover : kAccentCta);
     } else if (accent_active) {
         ui.rounded(fb.x, fb.y, fb.w, fb.h, fb.radius,
-                   focused || hov ? Color{32, 50, 34, 230} : Color{24, 36, 26, 210});
+                   show_foc || hov ? Color{32, 50, 34, 230} : Color{24, 36, 26, 210});
         ui.rounded_outline(fb.x, fb.y, fb.w, fb.h, fb.radius, 1, alpha(kBrandLime, 130));
     } else {
-        ui.rounded(fb.x, fb.y, fb.w, fb.h, fb.radius, focused || hov ? kGlassButtonHover : kGlassButton);
+        ui.rounded(fb.x, fb.y, fb.w, fb.h, fb.radius, show_foc || hov ? kGlassButtonHover : kGlassButton);
         ui.rounded_outline(fb.x, fb.y, fb.w, fb.h, fb.radius, 1, Color{107, 117, 132, 64});
     }
     const Color fg = disabled ? muted_color(ui) : kText;
     const Color icon_col = accent_active ? kBrandLime : fg;
-    const int icon_sz = 24;
-    const int icon_gap = has_icon ? 12 : 0;
-    const int inner_pad = 24;
+    const int icon_sz = font_size_override > 0 ? std::clamp(fs, 18, 22) : 24;
+    const int icon_gap = has_icon ? (font_size_override > 0 ? 10 : 12) : 0;
+    const int inner_pad = font_size_override > 0 ? 18 : 24;
     const int max_text_w = std::max(40, fb.w - 2 * inner_pad - (has_icon ? (icon_sz + icon_gap) : 0));
-    const int natural_tw = ui.measure_raw(label, kTypeTitle, Weight::Bold);
+    const int natural_tw = ui.measure_raw(label, fs, Weight::Bold);
     const int shown_tw = std::min(natural_tw, max_text_w);
     const int total = (has_icon ? icon_sz : 0) + icon_gap + shown_tw;
     const int sx = fb.x + (fb.w - total) / 2;
-    const int label_y = vcenter(ui, fb.y, fb.h, kTypeTitle, Weight::Bold);
+    const int label_y = vcenter(ui, fb.y, fb.h, fs, Weight::Bold);
     if (has_icon) {
         ui.icon(icon, sx + icon_sz / 2, fb.y + fb.h / 2, icon_sz, icon_col);
     }
-    fit_text_raw(ui, label, sx + (has_icon ? icon_sz + icon_gap : 0), label_y, kTypeTitle, 18, max_text_w,
-                 fg, Weight::Bold, Align::Left);
-    if (focused) ds::focus_ring(ui, fb.x, fb.y, fb.w, fb.h, fb.radius, focus_p, kFocusRing);
+    fit_text_raw(ui, label, sx + (has_icon ? icon_sz + icon_gap : 0), label_y, fs,
+                 font_size_override > 0 ? 14 : 18, max_text_w, fg, Weight::Bold, Align::Left);
+    if (show_foc) ds::focus_ring(ui, fb.x, fb.y, fb.w, fb.h, fb.radius, focus_p, kFocusRing);
 }
 
 void draw_detail_loading(Ui &ui, const Shell *shell, double t, MotionTier tier) {
@@ -200,37 +203,44 @@ PortableDetailLayout compute_portable_detail_layout(Ui &ui, const GameDetailStat
 
     if (is_portrait) {
         const bool phone_port = (mode == LayoutMode::PhonePortrait);
-        out.hero_h = std::min(W * 9 / 16, phone_port ? 420 : 580);
-        out.start_cy = out.hero_h - (phone_port ? 76 : 96);
+        out.hero_h = std::min(W * 9 / 16, phone_port ? 380 : 540);
+        out.start_cy = out.hero_h - (phone_port ? 72 : 90);
         int cy = out.start_cy;
-        out.title_fs = phone_port ? 56 : 72;
+        out.title_fs = phone_port ? 40 : 62;
         auto h1_lines = wrap_lines(ui, title, out.title_fs, cw, Weight::Bold);
         if (h1_lines && h1_lines->size() > 2) {
-            out.title_fs = phone_port ? 44 : 56;
+            out.title_fs = phone_port ? 32 : 48;
         }
-        cy += measure_wrapped_block_h(ui, title, out.title_fs, cw, 6, Weight::Bold, 2) + 12;
-        cy += ui.line_height(kTypeTitle, Weight::Regular) + 10;  // publisher + badge
-        cy += ui.line_height(kTypeBody, Weight::Regular) + 20;   // metadata strip
+        cy += measure_wrapped_block_h(ui, title, out.title_fs, cw, 4, Weight::Bold, 2) + 8;
+        cy += ui.line_height(phone_port ? 19 : kTypeBody, Weight::Regular) + 8;   // publisher + badge
+        cy += ui.line_height(phone_port ? 16 : kTypeMeta, Weight::Regular) + 18;  // metadata strip
 
-        const int play_h = phone_port ? 86 : 84;
-        const int sec_h = phone_port ? 76 : 74;
+        const int play_h = phone_port ? 58 : 66;
+        const int sec_h = phone_port ? 50 : 56;
         out.metrics.buttons_top = cy;
-        out.metrics.buttons_h = play_h + 14 + sec_h;
-        cy += out.metrics.buttons_h + 24;
+        out.metrics.buttons_h = play_h + 12 + sec_h;
+        cy += out.metrics.buttons_h + 20;
 
         if (!tile.age_rating.empty() || !tile.genre.empty() || !tile.badges.cloud_playable) {
-            cy += 112 + 24;
+            cy += (phone_port ? 84 : 96) + 16;
         }
+        const int card_pad = phone_port ? 18 : 22;
+        const int sec_fs = phone_port ? 21 : kTypeSection;
+        const int body_fs = phone_port ? 18 : kTypeBody;
         if (!tile.description.empty()) {
-            cy += ui.line_height(kTypeSection, Weight::Bold) + 10;
-            cy += measure_wrapped_block_h(ui, tile.description, kTypeBody, cw, 6, Weight::Regular,
-                                          out.about_max_lines) +
-                  22;
+            const int head_h = ui.line_height(sec_fs, Weight::Bold) + 8;
+            const int desc_h = measure_wrapped_block_h(ui, tile.description, body_fs, cw - 2 * card_pad, 5,
+                                                       Weight::Regular, out.about_max_lines);
+            cy += card_pad * 2 + head_h + desc_h + 16;
         }
         out.caps = collect_detail_capabilities(tile, false);
         if (!out.caps.empty()) {
-            cy += ui.line_height(kTypeSection, Weight::Bold) + 12;
-            cy += measure_capability_pills_h(ui, out.caps, cw, kTypeMeta, 46, 36, 10) + 12;
+            const int head_h = ui.line_height(sec_fs, Weight::Bold) + 12;
+            const int pills_h = measure_capability_pills_h(ui, out.caps, cw - 2 * card_pad,
+                                                           phone_port ? 16 : kTypeMeta,
+                                                           phone_port ? 36 : 44,
+                                                           phone_port ? 26 : 34, 8);
+            cy += card_pad * 2 + head_h + pills_h + 12;
         }
         out.metrics.content_h = std::max(0, cy - out.metrics.content_top);
         out.metrics.max_scroll_px = std::max(0, cy - out.metrics.view_bottom);
@@ -238,37 +248,39 @@ PortableDetailLayout compute_portable_detail_layout(Ui &ui, const GameDetailStat
     }
 
     // PhoneLandscape
-    const int card_w_r = std::min(380, cw * 28 / 100);
+    const int card_w_r = std::min(360, cw * 28 / 100);
     const int card_x = right - card_w_r;
-    const int left_w = std::max(320, card_x - M - 32);
-    out.start_cy = cm.header_bottom + 20;
+    const int left_w = std::max(320, card_x - M - 28);
+    out.start_cy = cm.header_bottom + 16;
     int cy = out.start_cy;
-    out.title_fs = 58;
-    cy += measure_wrapped_block_h(ui, title, out.title_fs, left_w, 4, Weight::Bold, 2) + 8;
-    cy += ui.line_height(kTypeTitle, Weight::Regular) + 18;
-    const int btn_h = 72;
+    out.title_fs = 44;
+    cy += measure_wrapped_block_h(ui, title, out.title_fs, left_w, 4, Weight::Bold, 2) + 6;
+    cy += ui.line_height(20, Weight::Regular) + 14;
+    const int btn_h = 54;
     out.metrics.buttons_top = cy;
     out.metrics.buttons_h = btn_h;
-    cy += btn_h + 26;
+    cy += btn_h + 20;
 
     int total_bottom = cy;
     if (!tile.age_rating.empty() || !tile.genre.empty()) {
-        total_bottom = std::max(total_bottom, cm.header_bottom + 72 + 156);
+        total_bottom = std::max(total_bottom, cm.header_bottom + 54 + 132);
     }
     const int about_w = tile.description.empty() ? 0 : (cw * 54 / 100);
+    const int panel_pad = 16;
     if (!tile.description.empty()) {
-        const int desc_y = cy + ui.line_height(kTypeTitle, Weight::Bold) + 8;
-        const int desc_h = measure_wrapped_block_h(ui, tile.description, kTypeMeta, about_w, 4,
+        const int head_h = ui.line_height(21, Weight::Bold) + 8;
+        const int desc_h = measure_wrapped_block_h(ui, tile.description, 17, about_w - 2 * panel_pad, 4,
                                                    Weight::Regular, out.about_max_lines);
-        total_bottom = std::max(total_bottom, desc_y + desc_h + 12);
+        total_bottom = std::max(total_bottom, cy + panel_pad * 2 + head_h + desc_h + 10);
     }
     out.caps = collect_detail_capabilities(tile, true);
     if (!out.caps.empty()) {
-        const int cap_x = tile.description.empty() ? M : (M + about_w + 36);
-        const int pills_y = cy + ui.line_height(kTypeTitle, Weight::Bold) + 10;
-        const int pills_h = measure_capability_pills_h(ui, out.caps, std::max(120, right - cap_x),
-                                                       kTypeCaption, 40, 30, 8);
-        total_bottom = std::max(total_bottom, pills_y + pills_h + 12);
+        const int cap_x = tile.description.empty() ? M : (M + about_w + 18);
+        const int cap_w = std::max(140, right - cap_x);
+        const int head_h = ui.line_height(21, Weight::Bold) + 10;
+        const int pills_h = measure_capability_pills_h(ui, out.caps, std::max(100, cap_w - 2 * panel_pad),
+                                                       15, 34, 24, 8);
+        total_bottom = std::max(total_bottom, cy + panel_pad * 2 + head_h + pills_h + 10);
     }
     out.metrics.content_h = std::max(0, total_bottom - out.metrics.content_top);
     out.metrics.max_scroll_px = std::max(0, total_bottom - out.metrics.view_bottom);
@@ -368,161 +380,191 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
             {
                 ScopedClipRect body_clip(ui, 0, clip_top, W, std::max(0, clip_bottom - clip_top));
                 int cy = plo.start_cy - eff_scroll_px;
-                cy = draw_wrapped(ui, title, M, cy, plo.title_fs, cw, 6, kText, Weight::Bold, Align::Left, 2);
-                cy += 12;
+                cy = draw_wrapped(ui, title, M, cy, plo.title_fs, cw, 4, kText, Weight::Bold, Align::Left, 2);
+                cy += 8;
 
                 // Publisher + Badge + Ownership
                 {
                     int mx = M;
-                    const int lh = ui.line_height(kTypeTitle, Weight::Regular);
+                    const int pub_fs = phone_port ? 19 : kTypeBody;
+                    const int lh = ui.line_height(pub_fs, Weight::Regular);
                     if (!tile.publisher.empty()) {
-                        mx += fit_text_raw(ui, tile.publisher, mx, cy, kTypeBody, 18, cw * 55 / 100,
-                                           kText, Weight::Regular) + 14;
+                        mx += fit_text_raw(ui, tile.publisher, mx, cy, pub_fs, 14, cw * 52 / 100,
+                                           kTextSoft, Weight::Regular) + 12;
                     }
-                    const int bh = 26;
+                    const int bh = 24;
                     const int by = cy + (lh - bh) / 2;
                     if (tile.badges.game_pass) {
-                        mx += draw_styled_badge(ui, BadgeStyle::GamePass, "GAME PASS", mx, by, bh) + 12;
+                        mx += draw_styled_badge(ui, BadgeStyle::GamePass, "GAME PASS", mx, by, bh) + 10;
                     } else if (tile.badges.ea_play) {
-                        mx += draw_styled_badge(ui, BadgeStyle::EaPlay, "EA Play", mx, by, bh) + 12;
+                        mx += draw_styled_badge(ui, BadgeStyle::EaPlay, "EA Play", mx, by, bh) + 10;
                     } else if (tile.badges.ubisoft_plus) {
-                        mx += draw_styled_badge(ui, BadgeStyle::UbisoftPlus, "U+", mx, by, bh) + 12;
+                        mx += draw_styled_badge(ui, BadgeStyle::UbisoftPlus, "U+", mx, by, bh) + 10;
                     }
                     const int rem_w = right - mx;
-                    if (rem_w > 90) {
+                    if (rem_w > 80) {
                         const Color own_col{191, 240, 176, 255};
                         if (!tile.badges.cloud_playable) {
                             ds::pill_badge(ui, T("Unavailable"), mx, by, bh, alpha(kDanger, 68), kDangerText,
-                                           kTypeBadge, 11, Weight::Bold);
+                                           kTypeBadge, 10, Weight::Bold);
                         } else if (tile.badges.game_pass) {
-                            fit_text_raw(ui, T("Included with Game Pass"), mx, cy, kTypeBody, 16, rem_w, own_col,
+                            fit_text_raw(ui, T("Included with Game Pass"), mx, cy, pub_fs, 13, rem_w, own_col,
                                          Weight::Bold);
                         } else if (tile.badges.owned) {
-                            fit_text_raw(ui, T("Owned"), mx, cy, kTypeBody, 16, rem_w, own_col, Weight::Bold);
+                            fit_text_raw(ui, T("Owned"), mx, cy, pub_fs, 13, rem_w, own_col, Weight::Bold);
                         } else if (tile.badges.free_to_play) {
-                            fit_text_raw(ui, T("Free to play"), mx, cy, kTypeBody, 16, rem_w, own_col, Weight::Bold);
+                            fit_text_raw(ui, T("Free to play"), mx, cy, pub_fs, 13, rem_w, own_col, Weight::Bold);
                         }
                     }
-                    cy += lh + 10;
+                    cy += lh + 8;
                 }
 
-                // Metadata strip
+                // Compact Metadata strip
                 {
                     int mx = M;
-                    const int lh = ui.line_height(kTypeBody, Weight::Regular);
+                    const int meta_fs = phone_port ? 16 : kTypeMeta;
+                    const int lh = ui.line_height(meta_fs, Weight::Regular);
                     const int icy = cy + lh / 2;
                     if (tile.supported_language_count > 0) {
                         char lang_buf[64];
                         snprintf(lang_buf, sizeof lang_buf, "%d %s", tile.supported_language_count,
                                  T(tile.supported_language_count == 1 ? "language" : "languages"));
-                        ui.icon(Icon::Globe, mx + 12, icy, 22, muted_color(ui));
-                        mx += 30;
-                        mx += fit_text_raw(ui, lang_buf, mx, cy, kTypeMeta, 16, 220, muted_color(ui), Weight::Regular) + 20;
+                        ui.icon(Icon::Globe, mx + 9, icy, 18, muted_color(ui));
+                        mx += 24;
+                        mx += fit_text_raw(ui, lang_buf, mx, cy, meta_fs, 13, 200, muted_color(ui), Weight::Regular) + 18;
                     }
                     const std::string total_played = format_total_playtime_ui(d.total_playtime_minutes);
                     const std::string rel_played = format_relative_played_ui(tile.last_played_epoch, d.now_epoch);
                     const std::string time_str = !total_played.empty() ? total_played : rel_played;
-                    if (!time_str.empty() && mx < right - 120) {
-                        ui.icon(Icon::Clock, mx + 12, icy, 22, muted_color(ui));
-                        mx += 30;
-                        fit_text_raw(ui, time_str, mx, cy, kTypeMeta, 16, right - mx, muted_color(ui), Weight::Regular);
+                    if (!time_str.empty() && mx < right - 100) {
+                        ui.icon(Icon::Clock, mx + 9, icy, 18, muted_color(ui));
+                        mx += 24;
+                        fit_text_raw(ui, time_str, mx, cy, meta_fs, 13, right - mx, muted_color(ui), Weight::Regular);
                     }
-                    cy += lh + 20;
+                    cy += lh + 18;
                 }
 
-                // Full-width Play CTA (>= 84px on Phone) + Favorite (+ Back when unavailable) row
-                const int play_h = phone_port ? 86 : 84;
-                const int sec_h = phone_port ? 76 : 74;
+                // Full-width native pill Play CTA (58px on Phone) + secondary pill actions underneath
+                const int play_h = phone_port ? 58 : 66;
+                const int sec_h = phone_port ? 50 : 56;
+                const int play_fs = phone_port ? 21 : 23;
+                const int sec_fs = phone_port ? 18 : 20;
                 const detail_layout::Rect play_r{M, cy, cw, play_h};
                 draw_detail_button(ui, play_r, hit::kDetailPlay, play_label, playable ? Icon::Play : Icon::Warning,
                                    true, play_focused, playable, !playable, fluid, focus_p, false,
-                                   clip_top, clip_bottom);
-                cy += play_h + 14;
+                                   clip_top, clip_bottom, kRadiusPill, play_fs);
+                cy += play_h + 12;
                 if (!playable) {
-                    const int bw = (cw - 14) / 2;
+                    const int bw = (cw - 12) / 2;
                     draw_detail_button(ui, {M, cy, bw, sec_h}, hit::kDetailFavorite, fav_label,
                                        tile.favorite ? Icon::Star : Icon::StarOutline, true, fav_focused, false,
-                                       false, fluid, focus_p, tile.favorite, clip_top, clip_bottom);
-                    draw_detail_button(ui, {M + bw + 14, cy, cw - bw - 14, sec_h}, hit::kDetailBack, back_label,
+                                       false, fluid, focus_p, tile.favorite, clip_top, clip_bottom,
+                                       kRadiusPill, sec_fs);
+                    draw_detail_button(ui, {M + bw + 12, cy, cw - bw - 12, sec_h}, hit::kDetailBack, back_label,
                                        Icon::ChevronLeft, false,
                                        !header_owns_focus && !modal && d.focus == detail_focus::kBack, false,
-                                       false, fluid, focus_p, false, clip_top, clip_bottom);
+                                       false, fluid, focus_p, false, clip_top, clip_bottom,
+                                       kRadiusPill, sec_fs);
                 } else if (show_cast) {
-                    const int bw = (cw - 14) / 2;
+                    const int bw = (cw - 12) / 2;
                     draw_detail_button(ui, {M, cy, bw, sec_h}, hit::kDetailFavorite, fav_label,
                                        tile.favorite ? Icon::Star : Icon::StarOutline, true, fav_focused, false,
-                                       false, fluid, focus_p, tile.favorite, clip_top, clip_bottom);
-                    draw_detail_button(ui, {M + bw + 14, cy, cw - bw - 14, sec_h}, hit::kDetailCast,
+                                       false, fluid, focus_p, tile.favorite, clip_top, clip_bottom,
+                                       kRadiusPill, sec_fs);
+                    draw_detail_button(ui, {M + bw + 12, cy, cw - bw - 12, sec_h}, hit::kDetailCast,
                                        T("Cast"), Icon::Cast, true, cast_focused, false, false, fluid,
-                                       focus_p, false, clip_top, clip_bottom);
+                                       focus_p, false, clip_top, clip_bottom, kRadiusPill, sec_fs);
                 } else {
                     draw_detail_button(ui, {M, cy, cw, sec_h}, hit::kDetailFavorite, fav_label,
                                        tile.favorite ? Icon::Star : Icon::StarOutline, true, fav_focused, false,
-                                       false, fluid, focus_p, tile.favorite, clip_top, clip_bottom);
+                                       false, fluid, focus_p, tile.favorite, clip_top, clip_bottom,
+                                       kRadiusPill, sec_fs);
                 }
-                cy += sec_h + 24;
+                cy += sec_h + 20;
 
-                // Compact Rating card row
+                // Compact grouped Rating & Genre card
                 if (!tile.age_rating.empty() || !tile.genre.empty() || !tile.badges.cloud_playable) {
-                    const int rh = 112;
+                    const int rh = phone_port ? 84 : 96;
                     if (cy + rh > clip_top && cy < clip_bottom) {
-                        ui.rounded(M, cy, cw, rh, kRadiusCard, Color{19, 21, 22, 200});
-                        ui.rounded_outline(M, cy, cw, rh, kRadiusCard, 1, Color{255, 255, 255, 38});
-                        int rx = M + 20;
+                        ui.rounded(M, cy, cw, rh, kRadiusCard, kCard);
+                        ui.rounded_outline(M, cy, cw, rh, kRadiusCard, 1, Color{255, 255, 255, 26});
+                        int rx = M + 16;
                         if (!tile.age_rating.empty()) {
-                            const int bw = 96, bh = 74;
-                            ui.rounded(rx, cy + (rh - bh) / 2, bw, bh, 8, Color{214, 38, 44, 255});
+                            const int bw = phone_port ? 68 : 80;
+                            const int bh = phone_port ? 52 : 62;
+                            ui.rounded(rx, cy + (rh - bh) / 2, bw, bh, 10, Color{214, 38, 44, 255});
                             fit_text_raw(ui, tile.age_rating, rx + bw / 2,
-                                         vcenter(ui, cy + (rh - bh) / 2, bh, 22, Weight::Bold), 22, 12,
-                                         bw - 12, kText, Weight::Bold, Align::Center);
-                            rx += bw + 18;
+                                         vcenter(ui, cy + (rh - bh) / 2, bh, 18, Weight::Bold), 18, 12,
+                                         bw - 10, kText, Weight::Bold, Align::Center);
+                            rx += bw + 14;
                         }
-                        const int rw = right - 20 - rx;
+                        const int rw = right - 16 - rx;
                         if (!tile.age_rating.empty()) {
-                            fit_text_raw(ui, tile.age_rating, rx, cy + 20, kTypeBody, 16, rw, kText, Weight::Bold);
+                            fit_text_raw(ui, tile.age_rating, rx, cy + 16, phone_port ? 19 : kTypeBody, 15,
+                                         rw, kText, Weight::Bold);
                         }
                         if (!tile.genre.empty()) {
-                            fit_text_raw(ui, tile.genre, rx, cy + (tile.age_rating.empty() ? 38 : 58),
-                                         kTypeMeta, 14, rw, muted_color(ui), Weight::Regular);
+                            fit_text_raw(ui, tile.genre, rx, cy + (tile.age_rating.empty() ? 30 : 46),
+                                         phone_port ? 16 : kTypeMeta, 13, rw, muted_color(ui), Weight::Regular);
                         }
                     }
-                    cy += rh + 24;
+                    cy += rh + 16;
                 }
 
-                // About (full wrapped text revealed via touch drag-scroll)
+                // Grouped About card
+                const int card_pad = phone_port ? 18 : 22;
+                const int section_fs = phone_port ? 21 : kTypeSection;
+                const int body_fs = phone_port ? 18 : kTypeBody;
                 if (!tile.description.empty()) {
-                    const int sec_lh = ui.line_height(kTypeSection, Weight::Bold);
-                    if (cy + sec_lh > clip_top && cy < clip_bottom) {
-                        ui.text(T("About"), M, cy, kTypeSection, kText, Weight::Bold);
+                    const int head_h = ui.line_height(section_fs, Weight::Bold) + 8;
+                    const int desc_h = measure_wrapped_block_h(ui, tile.description, body_fs,
+                                                               cw - 2 * card_pad, 5, Weight::Regular,
+                                                               plo.about_max_lines);
+                    const int card_h = card_pad * 2 + head_h + desc_h;
+                    if (cy + card_h > clip_top && cy < clip_bottom) {
+                        ui.rounded(M, cy, cw, card_h, kRadiusCard, kCard);
+                        ui.rounded_outline(M, cy, cw, card_h, kRadiusCard, 1, Color{255, 255, 255, 26});
+                        ui.text(T("About"), M + card_pad, cy + card_pad, section_fs, kText, Weight::Bold);
+                        draw_wrapped(ui, tile.description, M + card_pad, cy + card_pad + head_h, body_fs,
+                                     cw - 2 * card_pad, 5, muted_color(ui), Weight::Regular, Align::Left,
+                                     plo.about_max_lines);
                     }
-                    cy += sec_lh + 10;
-                    cy = draw_wrapped(ui, tile.description, M, cy, kTypeBody, cw, 6, muted_color(ui),
-                                      Weight::Regular, Align::Left, plo.about_max_lines) + 22;
+                    cy += card_h + 16;
                 }
 
-                // Capabilities pills
+                // Grouped Capabilities card
                 if (!plo.caps.empty()) {
-                    const int sec_lh = ui.line_height(kTypeSection, Weight::Bold);
-                    if (cy + sec_lh > clip_top && cy < clip_bottom) {
-                        ui.text(T("Capabilities"), M, cy, kTypeSection, kText, Weight::Bold);
-                    }
-                    int px = M;
-                    int py = cy + sec_lh + 12;
-                    const int pill_h = 46, pill_gap = 10;
-                    for (const std::string &cap : plo.caps) {
-                        const int tw = ui.measure_raw(cap, kTypeMeta, Weight::Bold);
-                        const int pw = std::min(cw, tw + 36);
-                        if (px + pw > right && px > M) {
-                            px = M;
-                            py += pill_h + pill_gap;
+                    const int cap_fs = phone_port ? 16 : kTypeMeta;
+                    const int pill_h = phone_port ? 36 : 44;
+                    const int pill_pad_x = phone_port ? 26 : 34;
+                    const int pill_gap = 8;
+                    const int inner_w = cw - 2 * card_pad;
+                    const int head_h = ui.line_height(section_fs, Weight::Bold) + 12;
+                    const int pills_h = measure_capability_pills_h(ui, plo.caps, inner_w, cap_fs, pill_h,
+                                                                   pill_pad_x, pill_gap);
+                    const int card_h = card_pad * 2 + head_h + pills_h;
+                    if (cy + card_h > clip_top && cy < clip_bottom) {
+                        ui.rounded(M, cy, cw, card_h, kRadiusCard, kCard);
+                        ui.rounded_outline(M, cy, cw, card_h, kRadiusCard, 1, Color{255, 255, 255, 26});
+                        ui.text(T("Capabilities"), M + card_pad, cy + card_pad, section_fs, kText, Weight::Bold);
+                        int px = M + card_pad;
+                        int py = cy + card_pad + head_h;
+                        const int max_x = M + card_pad + inner_w;
+                        for (const std::string &cap : plo.caps) {
+                            const int tw = ui.measure_raw(cap, cap_fs, Weight::Bold);
+                            const int pw = std::min(inner_w, tw + pill_pad_x);
+                            if (px + pw > max_x && px > M + card_pad) {
+                                px = M + card_pad;
+                                py += pill_h + pill_gap;
+                            }
+                            if (py + pill_h > clip_top && py < clip_bottom) {
+                                ui.rounded(px, py, pw, pill_h, kRadiusPill, Color{42, 46, 52, 210});
+                                ui.rounded_outline(px, py, pw, pill_h, kRadiusPill, 1, Color{255, 255, 255, 26});
+                                fit_text_raw(ui, cap, px + pw / 2, vcenter(ui, py, pill_h, cap_fs, Weight::Bold),
+                                             cap_fs, 12, pw - 16, kTextSoft, Weight::Bold, Align::Center);
+                            }
+                            px += pw + pill_gap;
                         }
-                        if (py + pill_h > clip_top && py < clip_bottom) {
-                            ui.rounded(px, py, pw, pill_h, kRadiusPill, kGlassButton);
-                            ui.rounded_outline(px, py, pw, pill_h, kRadiusPill, 1, kHairline);
-                            fit_text_raw(ui, cap, px + pw / 2, vcenter(ui, py, pill_h, kTypeMeta, Weight::Bold),
-                                         kTypeMeta, 13, pw - 20, kText, Weight::Bold, Align::Center);
-                        }
-                        px += pw + pill_gap;
                     }
                 }
             }
@@ -532,8 +574,8 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
                                     dm.viewport_h, dm.viewport_h + dm.max_scroll_px, eff_scroll_px);
             }
         } else {
-            // Scrollable PhoneLandscape (H = 720): full-bleed backdrop + clipped scrollable foreground.
-            const int card_w_r = std::min(380, cw * 28 / 100);
+            // Scrollable PhoneLandscape (H = 720): full-bleed backdrop + sleek native pill CTAs & cards.
+            const int card_w_r = std::min(360, cw * 28 / 100);
             const int card_x = right - card_w_r;
             if (bg) {
                 const float art_alpha =
@@ -541,7 +583,7 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
                 ds::cover_image(ui, bg, W / 5, 0, W - W / 5, H, 0, art_alpha, t, tier, kStage, Icon::Cloud);
                 ui.horizontal_scrim(0, 0, W * 72 / 100, H, kStage, 0.22f, 0.58f, 1.0f, 255, 200, 0);
                 ui.vertical_scrim(0, H / 3, W, H - H / 3, 0.0f, 0.58f, 0.92f, 0, 175, 255);
-                ui.vertical_scrim(0, 0, W, 120, 0.0f, 0.55f, 1.0f, 185, 85, 0);
+                ui.vertical_scrim(0, 0, W, 100, 0.0f, 0.55f, 1.0f, 185, 85, 0);
             } else {
                 ui.radial_wash(0, 0, W, H, 0.65f, 0.25f, 0.50f, 0.65f, kHomeAmbientDefault);
             }
@@ -553,48 +595,48 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
             {
                 ScopedClipRect body_clip(ui, 0, clip_top, W, std::max(0, clip_bottom - clip_top));
                 int cy = plo.start_cy - eff_scroll_px;
-                const int left_w = std::max(320, card_x - M - 32);
-                cy = draw_wrapped(ui, title, M, cy, plo.title_fs, left_w, 4, kText, Weight::Bold, Align::Left, 2) + 8;
+                const int left_w = std::max(320, card_x - M - 28);
+                cy = draw_wrapped(ui, title, M, cy, plo.title_fs, left_w, 4, kText, Weight::Bold, Align::Left, 2) + 6;
 
                 // Publisher + badge
                 {
                     int mx = M;
-                    const int lh = ui.line_height(kTypeTitle, Weight::Regular);
+                    const int lh = ui.line_height(20, Weight::Regular);
                     if (!tile.publisher.empty()) {
-                        mx += fit_text_raw(ui, tile.publisher, mx, cy, kTypeBody, 16, left_w * 55 / 100,
-                                           kText, Weight::Regular) + 14;
+                        mx += fit_text_raw(ui, tile.publisher, mx, cy, 20, 14, left_w * 52 / 100,
+                                           kTextSoft, Weight::Regular) + 12;
                     }
-                    const int bh = 26, by = cy + (lh - bh) / 2;
+                    const int bh = 24, by = cy + (lh - bh) / 2;
                     if (tile.badges.game_pass) {
-                        mx += draw_styled_badge(ui, BadgeStyle::GamePass, "GAME PASS", mx, by, bh) + 12;
+                        mx += draw_styled_badge(ui, BadgeStyle::GamePass, "GAME PASS", mx, by, bh) + 10;
                     } else if (tile.badges.ea_play) {
-                        mx += draw_styled_badge(ui, BadgeStyle::EaPlay, "EA Play", mx, by, bh) + 12;
+                        mx += draw_styled_badge(ui, BadgeStyle::EaPlay, "EA Play", mx, by, bh) + 10;
                     } else if (tile.badges.ubisoft_plus) {
-                        mx += draw_styled_badge(ui, BadgeStyle::UbisoftPlus, "U+", mx, by, bh) + 12;
+                        mx += draw_styled_badge(ui, BadgeStyle::UbisoftPlus, "U+", mx, by, bh) + 10;
                     }
-                    if (tile.badges.game_pass && left_w - (mx - M) > 100) {
-                        fit_text_raw(ui, T("Included with Game Pass"), mx, cy, kTypeBody, 15,
+                    if (tile.badges.game_pass && left_w - (mx - M) > 90) {
+                        fit_text_raw(ui, T("Included with Game Pass"), mx, cy, 20, 14,
                                      left_w - (mx - M), Color{191, 240, 176, 255}, Weight::Bold);
                     }
-                    cy += lh + 18;
+                    cy += lh + 14;
                 }
 
-                // Action buttons row (h = 72px)
-                const int btn_h = 72, btn_gap = 12;
-                int play_w = std::min(360, left_w * (show_cast ? 44 : 52) / 100);
-                int third_w = show_cast ? std::clamp(left_w * 24 / 100, 148, 210)
-                                        : (playable ? 0 : 140);
-                int fav_w = std::min(240, std::max(140, left_w - play_w - btn_gap -
+                // Native pill action buttons row (h = 54px)
+                const int btn_h = 54, btn_gap = 12;
+                int play_w = std::min(320, left_w * (show_cast ? 44 : 52) / 100);
+                int third_w = show_cast ? std::clamp(left_w * 24 / 100, 136, 196)
+                                        : (playable ? 0 : 132);
+                int fav_w = std::min(220, std::max(132, left_w - play_w - btn_gap -
                                                             (third_w > 0 ? third_w + btn_gap : 0)));
-                const int back_w = std::max(110, left_w - play_w - fav_w - 2 * btn_gap);
+                const int back_w = std::max(104, left_w - play_w - fav_w - 2 * btn_gap);
                 if (show_cast) {
                     const int total = play_w + fav_w + third_w + 2 * btn_gap;
                     if (total > left_w) {
-                        const int avail = std::max(280, left_w - 2 * btn_gap);
+                        const int avail = std::max(260, left_w - 2 * btn_gap);
                         const int sum = play_w + fav_w + third_w;
-                        play_w = std::max(110, play_w * avail / sum);
-                        fav_w = std::max(96, fav_w * avail / sum);
-                        third_w = std::max(84, avail - play_w - fav_w);
+                        play_w = std::max(108, play_w * avail / sum);
+                        fav_w = std::max(92, fav_w * avail / sum);
+                        third_w = std::max(80, avail - play_w - fav_w);
                     }
                 }
                 const detail_layout::ActionButtons btns =
@@ -602,78 +644,99 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
                                                    btn_h, btn_gap);
                 draw_detail_button(ui, btns.play, hit::kDetailPlay, play_label, playable ? Icon::Play : Icon::Warning,
                                    true, play_focused, playable, !playable, fluid, focus_p, false,
-                                   clip_top, clip_bottom);
+                                   clip_top, clip_bottom, kRadiusPill, 20);
                 draw_detail_button(ui, btns.favorite, hit::kDetailFavorite, fav_label,
                                    tile.favorite ? Icon::Star : Icon::StarOutline, true, fav_focused, false, false,
-                                   fluid, focus_p, tile.favorite, clip_top, clip_bottom);
+                                   fluid, focus_p, tile.favorite, clip_top, clip_bottom, kRadiusPill, 18);
                 if (show_cast) {
                     draw_detail_button(ui, btns.back, hit::kDetailCast, T("Cast"), Icon::Cast, true,
                                        cast_focused, false, false, fluid, focus_p, false, clip_top,
-                                       clip_bottom);
+                                       clip_bottom, kRadiusPill, 18);
                 } else if (!playable) {
                     draw_detail_button(ui, btns.back, hit::kDetailBack, back_label, Icon::ChevronLeft, false,
                                        !header_owns_focus && !modal && d.focus == detail_focus::kBack, false,
-                                       false, fluid, focus_p, false, clip_top, clip_bottom);
+                                       false, fluid, focus_p, false, clip_top, clip_bottom, kRadiusPill, 18);
                 }
-                cy += btn_h + 26;
+                cy += btn_h + 20;
 
                 // Right rating card scrolled with body
                 if (!tile.age_rating.empty() || !tile.genre.empty()) {
-                    const int ry_card = cm.header_bottom + 72 - eff_scroll_px;
-                    const int rh_card = 156;
+                    const int ry_card = cm.header_bottom + 54 - eff_scroll_px;
+                    const int rh_card = 132;
                     if (ry_card + rh_card > clip_top && ry_card < clip_bottom) {
-                        ui.rounded(card_x, ry_card, card_w_r, rh_card, kRadiusPanel, Color{19, 21, 22, 196});
-                        ui.rounded_outline(card_x, ry_card, card_w_r, rh_card, kRadiusPanel, 1,
-                                           Color{255, 255, 255, 38});
-                        int rx = card_x + 20;
+                        ui.rounded(card_x, ry_card, card_w_r, rh_card, kRadiusCard, Color{19, 21, 22, 208});
+                        ui.rounded_outline(card_x, ry_card, card_w_r, rh_card, kRadiusCard, 1,
+                                           Color{255, 255, 255, 28});
+                        int rx = card_x + 18;
                         if (!tile.age_rating.empty()) {
-                            const int bw = 96;
-                            ui.rounded(rx, ry_card + 24, bw, 78, 8, Color{214, 38, 44, 255});
+                            const int bw = 76, bh = 66;
+                            ui.rounded(rx, ry_card + (rh_card - bh) / 2, bw, bh, 10, Color{214, 38, 44, 255});
                             fit_text_raw(ui, tile.age_rating, rx + bw / 2,
-                                         vcenter(ui, ry_card + 24, 78, 22, Weight::Bold),
-                                         22, 12, bw - 12, kText, Weight::Bold, Align::Center);
-                            rx += bw + 16;
+                                         vcenter(ui, ry_card + (rh_card - bh) / 2, bh, 19, Weight::Bold),
+                                         19, 12, bw - 10, kText, Weight::Bold, Align::Center);
+                            rx += bw + 14;
                         }
-                        const int rw = card_x + card_w_r - 18 - rx;
+                        const int rw = card_x + card_w_r - 16 - rx;
                         if (!tile.age_rating.empty()) {
-                            fit_text_raw(ui, tile.age_rating, rx, ry_card + 24, kTypeBody, 15, rw, kText,
+                            fit_text_raw(ui, tile.age_rating, rx, ry_card + 28, 20, 14, rw, kText,
                                          Weight::Bold);
                         }
                         if (!tile.genre.empty()) {
-                            draw_wrapped(ui, tile.genre, rx, ry_card + 58, kTypeCaption, rw, 4, muted_color(ui),
+                            draw_wrapped(ui, tile.genre, rx, ry_card + 58, 16, rw, 4, muted_color(ui),
                                          Weight::Regular, Align::Left, 2);
                         }
                     }
                 }
 
-                // Lower row: About (left) + Capabilities (right), full scrollable height
+                // Lower row: grouped About (left) + grouped Capabilities (right)
                 const int about_w = tile.description.empty() ? 0 : (cw * 54 / 100);
+                const int panel_pad = 16;
                 if (!tile.description.empty()) {
-                    ui.text(T("About"), M, cy, kTypeTitle, kText, Weight::Bold);
-                    const int desc_y = cy + ui.line_height(kTypeTitle, Weight::Bold) + 8;
-                    draw_wrapped(ui, tile.description, M, desc_y, kTypeMeta, about_w, 4, muted_color(ui),
-                                 Weight::Regular, Align::Left, plo.about_max_lines);
+                    const int head_h = ui.line_height(21, Weight::Bold) + 8;
+                    const int desc_h = measure_wrapped_block_h(ui, tile.description, 17,
+                                                               about_w - 2 * panel_pad, 4,
+                                                               Weight::Regular, plo.about_max_lines);
+                    const int card_h = panel_pad * 2 + head_h + desc_h;
+                    if (cy + card_h > clip_top && cy < clip_bottom) {
+                        ui.rounded(M, cy, about_w, card_h, kRadiusCard, Color{22, 24, 28, 220});
+                        ui.rounded_outline(M, cy, about_w, card_h, kRadiusCard, 1, Color{255, 255, 255, 24});
+                        ui.text(T("About"), M + panel_pad, cy + panel_pad, 21, kText, Weight::Bold);
+                        draw_wrapped(ui, tile.description, M + panel_pad, cy + panel_pad + head_h, 17,
+                                     about_w - 2 * panel_pad, 4, muted_color(ui), Weight::Regular,
+                                     Align::Left, plo.about_max_lines);
+                    }
                 }
                 if (!plo.caps.empty()) {
-                    const int cap_x = tile.description.empty() ? M : (M + about_w + 36);
-                    ui.text(T("Capabilities"), cap_x, cy, kTypeTitle, kText, Weight::Bold);
-                    int px = cap_x;
-                    int py = cy + ui.line_height(kTypeTitle, Weight::Bold) + 10;
-                    const int pill_h = 40, pill_gap = 8;
-                    for (const std::string &cap : plo.caps) {
-                        const int tw = ui.measure_raw(cap, kTypeCaption, Weight::Bold);
-                        const int pw = std::min(right - cap_x, tw + 30);
-                        if (px + pw > right && px > cap_x) {
-                            px = cap_x;
-                            py += pill_h + pill_gap;
+                    const int cap_x = tile.description.empty() ? M : (M + about_w + 18);
+                    const int cap_w = std::max(140, right - cap_x);
+                    const int inner_w = std::max(100, cap_w - 2 * panel_pad);
+                    const int head_h = ui.line_height(21, Weight::Bold) + 10;
+                    const int pill_h = 34, pill_gap = 8;
+                    const int pills_h = measure_capability_pills_h(ui, plo.caps, inner_w, 15, pill_h, 24,
+                                                                   pill_gap);
+                    const int card_h = panel_pad * 2 + head_h + pills_h;
+                    if (cy + card_h > clip_top && cy < clip_bottom) {
+                        ui.rounded(cap_x, cy, cap_w, card_h, kRadiusCard, Color{22, 24, 28, 220});
+                        ui.rounded_outline(cap_x, cy, cap_w, card_h, kRadiusCard, 1, Color{255, 255, 255, 24});
+                        ui.text(T("Capabilities"), cap_x + panel_pad, cy + panel_pad, 21, kText, Weight::Bold);
+                        int px = cap_x + panel_pad;
+                        int py = cy + panel_pad + head_h;
+                        const int max_x = cap_x + panel_pad + inner_w;
+                        for (const std::string &cap : plo.caps) {
+                            const int tw = ui.measure_raw(cap, 15, Weight::Bold);
+                            const int pw = std::min(inner_w, tw + 24);
+                            if (px + pw > max_x && px > cap_x + panel_pad) {
+                                px = cap_x + panel_pad;
+                                py += pill_h + pill_gap;
+                            }
+                            if (py + pill_h > clip_top && py < clip_bottom) {
+                                ui.rounded(px, py, pw, pill_h, kRadiusPill, Color{42, 46, 52, 210});
+                                ui.rounded_outline(px, py, pw, pill_h, kRadiusPill, 1, Color{255, 255, 255, 26});
+                                fit_text_raw(ui, cap, px + pw / 2, vcenter(ui, py, pill_h, 15, Weight::Bold),
+                                             15, 11, pw - 14, kTextSoft, Weight::Bold, Align::Center);
+                            }
+                            px += pw + pill_gap;
                         }
-                        if (py + pill_h > clip_top && py < clip_bottom) {
-                            ui.rounded(px, py, pw, pill_h, kRadiusPill, kGlassButton);
-                            ui.rounded_outline(px, py, pw, pill_h, kRadiusPill, 1, kHairline);
-                            fit_text_raw(ui, cap, px + pw / 2, vcenter(ui, py, pill_h, kTypeCaption, Weight::Bold),
-                                         kTypeCaption, 12, pw - 16, kText, Weight::Bold, Align::Center);
-                        }
-                        px += pw + pill_gap;
                     }
                 }
             }

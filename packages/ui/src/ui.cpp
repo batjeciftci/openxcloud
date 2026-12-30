@@ -287,6 +287,7 @@ uint64_t Ui::render_state_key() const {
     mix(static_cast<uint64_t>(safe_insets_.bottom));
     mix(static_cast<uint64_t>(safe_insets_.left));
     mix(static_cast<uint64_t>(form_factor_));
+    mix(touch_mode() ? 1u : 0u);
     return h;
 }
 

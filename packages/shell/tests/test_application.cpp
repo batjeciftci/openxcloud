@@ -16,6 +16,7 @@
 #include "boot_intro.hpp"
 #include "i18n.hpp"
 #include "launch_guards.hpp"
+#include "viewport_policy.hpp"
 #include "application/update_check.hpp"
 #include "app_worker.hpp"
 #include "background_write_gate.hpp"
@@ -4576,7 +4577,51 @@ static void test_animated_loading_policies() {
     CHECK(!ui::should_animate_loading_shell(min_cast));
 }
 
+static void test_mobile_touch_mode_and_scroll_momentum_policy() {
+    using namespace xs::ui;
+    using xs::ports::FormFactor;
+    using xs::ports::PlatformCapabilities;
+
+    // Touch mode defaults: true only on portable touchscreen devices, always false on TV.
+    PlatformCapabilities caps;
+    caps.form_factor = FormFactor::Tv;
+    caps.has_touchscreen = false;
+    CHECK(!initial_touch_input_mode(caps));
+    caps.has_touchscreen = true;
+    CHECK(!initial_touch_input_mode(caps));
+    CHECK(!resolve_touch_input_mode(FormFactor::Tv, true));
+    CHECK(should_show_focus_ring(FormFactor::Tv, true, true));
+
+    caps.form_factor = FormFactor::Phone;
+    caps.has_touchscreen = true;
+    CHECK(initial_touch_input_mode(caps));
+    // Touch tap/scroll hides focus ring; gamepad/D-pad restores it immediately.
+    bool touch_mode = initial_touch_input_mode(caps);
+    CHECK(!should_show_focus_ring(FormFactor::Phone, touch_mode, true));
+    touch_mode = resolve_touch_input_mode(FormFactor::Phone, false);  // gamepad/D-pad press
+    CHECK(should_show_focus_ring(FormFactor::Phone, touch_mode, true));
+    touch_mode = resolve_touch_input_mode(FormFactor::Phone, true);   // pointer tap/scroll
+    CHECK(!should_show_focus_ring(FormFactor::Phone, touch_mode, true));
+
+    // ScrollMomentum decays smoothly, respects TV no-op scroll, and cancels cleanly.
+    ScrollMomentum m;
+    m.note_drag(-36.0f, 10.000);
+    m.note_drag(-36.0f, 10.016);
+    CHECK(m.start_coast(10.020));
+    CHECK(m.active());
+    const float dy = m.step_dt(0.016);
+    CHECK(dy < 0.0f);
+    // TV never scrolls even if fed a non-zero delta.
+    CHECK_EQ(apply_touch_scroll_delta(0, dy, 1000, LayoutMode::Tv), 0);
+    // Portable scrolls smoothly down on upward finger flick.
+    CHECK(apply_touch_scroll_delta(0, dy, 1000, LayoutMode::PhonePortrait) > 0);
+    m.cancel();
+    CHECK(!m.active());
+    CHECK(!m.needs_tick());
+}
+
 int main() {
+    test_mobile_touch_mode_and_scroll_momentum_policy();
     test_animated_loading_policies();
     test_companion_cast_ui_policies_and_settings();
     test_companion_wireless_controller_ui_lifecycle();

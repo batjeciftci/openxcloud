@@ -17,6 +17,7 @@
 #include "layer_cache_state.hpp"
 #include "motion.hpp"
 #include "rounded_rect_mask.hpp"
+#include "viewport_policy.hpp"
 #include "wrap_cache.hpp"
 #include "application/boot_chime.hpp"
 #include "application/frame_policy.hpp"
@@ -1235,6 +1236,150 @@ static void test_time_format_and_badge_hash() {
     CHECK(bits(ea) != bits(ubi));
 }
 
+static void test_mobile_viewport_chrome_touch_and_momentum() {
+    using namespace xs::ui;
+    using xs::ports::FormFactor;
+    using xs::ports::PlatformCapabilities;
+
+    // 1. Logical viewport: TV unchanged 1920x1080; ultrawide phones & automotive (1920x720 = 2.67:1)
+    //    fill cleanly up to 3.0x aspect without letterboxing; extreme >3.0x clamps to 3.0x.
+    const auto tv = compute_logical_viewport(FormFactor::Tv, 3840, 2160);
+    CHECK_EQ(tv.width, 1920);
+    CHECK_EQ(tv.height, 1080);
+    CHECK(!tv.portrait);
+    CHECK(!tv.compact);
+
+    const auto auto_wide = compute_logical_viewport(FormFactor::Phone, 1920, 720);
+    CHECK_EQ(auto_wide.width, 1920);
+    CHECK_EQ(auto_wide.height, 720);
+    CHECK(!auto_wide.portrait);
+    CHECK(auto_wide.compact);
+
+    const auto ultra_land = compute_logical_viewport(FormFactor::Phone, 3600, 1080);
+    CHECK_EQ(ultra_land.width, 2160);  // 720 * 3.0
+    CHECK_EQ(ultra_land.height, 720);
+    CHECK_EQ(ultra_land.width & 1, 0);
+
+    const auto ultra_port = compute_logical_viewport(FormFactor::Phone, 1080, 3600);
+    CHECK_EQ(ultra_port.width, 720);
+    CHECK_EQ(ultra_port.height, 2160);
+    CHECK(ultra_port.portrait);
+
+    // 2. Refined native mobile chrome metrics; TV chrome stays 100% identical.
+    const auto cm_tv = compute_shell_chrome_metrics(LayoutMode::Tv, 1920, {});
+    CHECK_EQ(cm_tv.margin_x, 80);
+    CHECK_EQ(cm_tv.top_bar_y, 32);
+    CHECK_EQ(cm_tv.top_btn_h, 65);
+    CHECK_EQ(cm_tv.header_bottom, 129);
+    CHECK_EQ(cm_tv.bottom_bar_h, 0);
+
+    const auto cm_pp = compute_shell_chrome_metrics(LayoutMode::PhonePortrait, 720, {56, 0, 42, 0});
+    CHECK_EQ(cm_pp.margin_x, 20);
+    CHECK_EQ(cm_pp.top_bar_y, 66);
+    CHECK_EQ(cm_pp.top_btn_h, 56);
+    CHECK_EQ(cm_pp.header_bottom, 132);
+    CHECK_EQ(cm_pp.bottom_bar_h, 72);
+
+    const auto cm_pl = compute_shell_chrome_metrics(LayoutMode::PhoneLandscape, 1600, {0, 56, 28, 56});
+    CHECK_EQ(cm_pl.margin_x, 24);
+    CHECK_EQ(cm_pl.top_bar_y, 8);
+    CHECK_EQ(cm_pl.top_btn_h, 52);
+    CHECK_EQ(cm_pl.header_bottom, 68);
+    CHECK_EQ(cm_pl.bottom_bar_h, 0);
+
+    // 3. Touch-first interaction mode & focus ring gating.
+    PlatformCapabilities tv_caps;
+    tv_caps.form_factor = FormFactor::Tv;
+    tv_caps.has_touchscreen = true;
+    CHECK(!initial_touch_input_mode(tv_caps));
+    CHECK(!resolve_touch_input_mode(FormFactor::Tv, true));
+    CHECK(should_show_focus_ring(FormFactor::Tv, true, true));
+    CHECK(!should_show_focus_ring(FormFactor::Tv, false, false));
+
+    PlatformCapabilities phone_caps;
+    phone_caps.form_factor = FormFactor::Phone;
+    phone_caps.has_touchscreen = true;
+    CHECK(initial_touch_input_mode(phone_caps));
+    CHECK(resolve_touch_input_mode(FormFactor::Phone, true));
+    CHECK(!should_show_focus_ring(FormFactor::Phone, true, true));   // hidden in touch mode
+    CHECK(should_show_focus_ring(FormFactor::Phone, false, true));   // restored on gamepad/D-pad
+
+    PlatformCapabilities non_touch_handheld;
+    non_touch_handheld.form_factor = FormFactor::Tablet;
+    non_touch_handheld.has_touchscreen = false;
+    CHECK(!initial_touch_input_mode(non_touch_handheld));
+
+    // 4. ScrollMomentum physics: smooth exponential decay, max velocity clamp, stop at threshold,
+    //    auto-coast after drag pause, direction reversal, and immediate cancel on touch-down/bounds.
+    ScrollMomentum mom;
+    CHECK(!mom.active());
+    CHECK(!mom.needs_tick());
+
+    // Fast upward flick (negative dy = scroll down).
+    mom.note_drag(-40.0f, 1.000);
+    mom.note_drag(-48.0f, 1.016);  // ~-3000 px/s
+    CHECK(mom.needs_tick());
+    CHECK(!mom.active());
+    CHECK(mom.start_coast(1.020));
+    CHECK(mom.active());
+    CHECK(std::fabs(mom.velocity_px_s) <= ScrollMomentum::kMaxVelocity);
+
+    int scroll_px = 100;
+    const int max_scroll = 2000;
+    float prev_abs_v = std::fabs(mom.velocity_px_s);
+    int steps = 0;
+    while (mom.active() && steps < 300) {
+        const float dy = mom.step_dt(0.016);
+        scroll_px = apply_touch_scroll_delta(scroll_px, dy, max_scroll, LayoutMode::PhonePortrait);
+        if (mom.active()) {
+            const float cur_abs_v = std::fabs(mom.velocity_px_s);
+            CHECK(cur_abs_v < prev_abs_v);
+            prev_abs_v = cur_abs_v;
+        }
+        ++steps;
+    }
+    CHECK(!mom.active());
+    CHECK(!mom.needs_tick());
+    CHECK(steps > 10 && steps < 200);
+    CHECK(scroll_px > 400);
+
+    // Slow careful drag does not launch coasting.
+    mom.note_drag(-1.0f, 2.000);
+    mom.note_drag(-1.0f, 2.050);  // -20 px/s < kMinLaunchVelocity
+    CHECK(!mom.start_coast(2.060));
+    CHECK(!mom.active());
+    CHECK(!mom.needs_tick());
+
+    // Auto-coast via timestamp step() once drag input pauses past kAutoCoastGapSec.
+    mom.note_drag(-30.0f, 3.000);
+    mom.note_drag(-32.0f, 3.016);
+    CHECK_EQ(mom.step(3.025), 0.0f);  // within gap, still armed
+    CHECK(mom.needs_tick());
+    const float auto_dy = mom.step(3.050);  // > 25 ms pause -> auto-coasts
+    CHECK(auto_dy < 0.0f);
+    CHECK(mom.active());
+
+    // Cancel on touch-down stops immediately.
+    mom.cancel();
+    CHECK(!mom.active());
+    CHECK(!mom.needs_tick());
+    CHECK_EQ(mom.step_dt(0.016), 0.0f);
+
+    // Boundary clamp stops cleanly when apply_touch_scroll_delta saturates.
+    mom.note_drag(-60.0f, 4.000);
+    mom.note_drag(-60.0f, 4.016);
+    CHECK(mom.start_coast(4.020));
+    int pos = 1990;
+    const float bdy = mom.step_dt(0.016);
+    const int next1 = apply_touch_scroll_delta(pos, bdy, max_scroll, LayoutMode::PhonePortrait);
+    CHECK_EQ(next1, max_scroll);
+    const float bdy2 = mom.step_dt(0.016);
+    const int next2 = apply_touch_scroll_delta(next1, bdy2, max_scroll, LayoutMode::PhonePortrait);
+    CHECK_EQ(next2, next1);  // boundary reached -> caller cancels
+    mom.cancel();
+    CHECK(!mom.active());
+}
+
 int main() {
     test_bounded_lru();
     test_rounded_mask_cache_rules();
@@ -1245,6 +1390,7 @@ int main() {
     test_detail_and_launch_guards();
     test_boot_intro_and_chime();
     test_time_format_and_badge_hash();
+    test_mobile_viewport_chrome_touch_and_momentum();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

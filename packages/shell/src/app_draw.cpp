@@ -300,6 +300,8 @@ void App::draw(App::Screen screen, double t) {
     }
     shell_.session_active = session_overlay_;
     ui_.set_form_factor(platform_.capabilities().form_factor);
+    ui_.set_touch_mode(platform_.capabilities().form_factor != ports::FormFactor::Tv &&
+                       touch_input_mode_.load(std::memory_order_acquire));
     shell_.portable_shell = ports::is_portable_form_factor(platform_.capabilities().form_factor);
     shell_.show_back_button = shell_.portable_shell &&
                               (screen == Screen::Library || screen == Screen::Consoles ||
