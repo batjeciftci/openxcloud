@@ -1714,16 +1714,6 @@ float icon_sdf(Icon ic, float u, float v) {
             float bar = sdf_seg(u, v, 0.0f, -0.66f, 0.0f, -0.05f) - 0.075f;
             return std::min(ring, bar);
         }
-        case Icon::Exit: {
-            float bracket = std::max(sdf_box(u, v, -0.30f, 0.0f, 0.42f, 0.62f, 0.16f),
-                                     sdf_box(u, v, -0.30f, 0.0f, 0.34f, 0.54f, 0.12f) * -1.0f);
-            // Open the bracket on the right and draw an arrow leaving it.
-            float open = sdf_box(u, v, 0.0f, 0.0f, 0.34f, 0.30f, 0.08f);
-            bracket = std::max(bracket, -open);
-            float arrow = sdf_seg(u, v, 0.06f, 0.0f, 0.62f, 0.0f) - 0.075f;
-            float head = sdf_tri(u, v, 0.46f, -0.24f, 0.78f, 0.0f, 0.46f, 0.24f);
-            return std::min({bracket, arrow, head});
-        }
         case Icon::ChevronRight: {
             float a = sdf_seg(u, v, -0.18f, -0.46f, 0.30f, 0.0f) - 0.10f;
             float b = sdf_seg(u, v, 0.30f, 0.0f, -0.18f, 0.46f) - 0.10f;
@@ -1756,16 +1746,6 @@ float icon_sdf(Icon ic, float u, float v) {
             float play = sdf_tri(u, v, -0.16f, -0.24f, 0.28f, 0.02f, -0.16f, 0.28f);
             return std::max(cloud, -play);
         }
-        case Icon::ChevronUp: {
-            float a = sdf_seg(u, v, -0.46f, 0.18f, 0.0f, -0.30f) - 0.10f;
-            float b = sdf_seg(u, v, 0.0f, -0.30f, 0.46f, 0.18f) - 0.10f;
-            return std::min(a, b);
-        }
-        case Icon::ChevronDown: {
-            float a = sdf_seg(u, v, -0.46f, -0.18f, 0.0f, 0.30f) - 0.10f;
-            float b = sdf_seg(u, v, 0.0f, 0.30f, 0.46f, -0.18f) - 0.10f;
-            return std::min(a, b);
-        }
         case Icon::Keyboard: {
             float frame = std::abs(sdf_box(u, v, 0.0f, 0.06f, 0.68f, 0.44f, 0.13f)) - 0.07f;
             float keys = 1e9f;
@@ -1777,14 +1757,6 @@ float icon_sdf(Icon ic, float u, float v) {
                 }
             keys = std::min(keys, sdf_box(u, v, 0.02f, 0.29f, 0.24f, 0.05f, 0.04f));
             return std::min(frame, keys);
-        }
-        case Icon::Bluetooth: {
-            float stem = sdf_seg(u, v, 0.0f, -0.64f, 0.0f, 0.64f) - 0.065f;
-            float up1 = sdf_seg(u, v, 0.0f, -0.64f, 0.42f, -0.28f) - 0.065f;
-            float up2 = sdf_seg(u, v, 0.42f, -0.28f, -0.38f, 0.26f) - 0.065f;
-            float dn1 = sdf_seg(u, v, 0.0f, 0.64f, 0.42f, 0.28f) - 0.065f;
-            float dn2 = sdf_seg(u, v, 0.42f, 0.28f, -0.38f, -0.26f) - 0.065f;
-            return std::min({stem, up1, up2, dn1, dn2});
         }
         case Icon::Library: {
             float d = sdf_box(u, v, -0.46f, 0.0f, 0.115f, 0.66f, 0.06f);
