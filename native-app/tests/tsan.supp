@@ -1,0 +1,3 @@
+# Uninstrumented static third_party/install-host/lib/libdatachannel.a uses C++ std::future
+# and internal synchronization invisible to TSan; suppress only third-party rtc::impl frames.
+race:^rtc::impl::

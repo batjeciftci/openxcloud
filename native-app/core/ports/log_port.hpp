@@ -64,7 +64,8 @@ std::string arg_string(const T &v) {
     if constexpr (std::is_same<D, std::string>::value) {
         return v;
     } else if constexpr (std::is_same<D, const char *>::value || std::is_same<D, char *>::value) {
-        return v ? std::string(v) : std::string("(null)");
+        if constexpr (std::is_array<T>::value) return std::string(v);
+        else return v ? std::string(v) : std::string("(null)");
     } else if constexpr (std::is_convertible<D, const char *>::value) {
         const char *p = v;
         return p ? std::string(p) : std::string("(null)");
