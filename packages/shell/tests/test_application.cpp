@@ -1961,6 +1961,54 @@ static void test_library_grid_layout() {
     CHECK_EQ(flat.horizontal_focus(6, -1), 6);
     CHECK_EQ(flat.horizontal_focus(6, 1), 7);
     CHECK_EQ(flat.horizontal_focus(11, 1), 11);
+
+    // Issue #132: 1920x1080 TV Search (keyboard closed) must scroll the focused last row
+    // completely inside the viewport with 0 px clipped (2 rows = 10 items, 3 rows = 18 items, 4 rows = 20 items).
+    {
+        LibraryGridMetrics sm;
+        sm.origin_x = 80;
+        sm.section_y = 224;
+        sm.header_h = 68;  // kSearchGridY (292) - kSearchHeadingY (224)
+        sm.card_w = 280;
+        sm.card_h = 420;
+        sm.gap_x = 16;
+        sm.gap_y = 16;
+        sm.group_gap_y = 0;
+        sm.columns = 6;
+        sm.grouped = false;
+        sm.viewport_bottom = application::tv_search_viewport_bottom(1080, 0, 48, false, 560, 56, 420);
+        CHECK_EQ(sm.viewport_bottom, 1032);
+        CHECK_EQ(application::tv_search_viewport_bottom(1080, 0, 48, true, 560, 56, 420), 560 + 56 + 420);
+
+        for (int count : {10, 18, 20}) {
+            const std::vector<int64_t> search_epochs(static_cast<size_t>(count), 0);
+            const LibraryGridLayout sl = build_library_grid_layout(search_epochs, 0, sm);
+            const int last_idx = count - 1;
+            const int scroll_for_last = sl.scroll_row_for_focus(0, last_idx);
+            CHECK_EQ(scroll_for_last, sl.row_count() - 1);
+            const auto cell = sl.cell_for_index(last_idx, scroll_for_last);
+            CHECK(cell.y >= 292);
+            CHECK(cell.y + cell.h <= sm.viewport_bottom);
+            CHECK(cell.y + cell.h <= 1080);  // 0 px clipped on 1080p TV
+        }
+    }
+
+    // Top-left status badge never collides with top-right favorite star or focused bottom title bar.
+    {
+        for (int card_h : {280, 420}) {
+            const int cx = 80, cy = 292, cw = 280;
+            const auto fav = application::tile_favorite_badge_rect(cx, cy, cw);
+            const auto gp = application::tile_status_badge_rect(cx, cy, cw, 42, 26, true);
+            const auto owned = application::tile_status_badge_rect(cx, cy, cw, 96, 26, true);
+            const application::TileCornerRect focused_title_bar{cx, cy + card_h - 96, cw, 96};
+            CHECK(!gp.overlaps(fav));
+            CHECK(!owned.overlaps(fav));
+            CHECK(!gp.overlaps(focused_title_bar));
+            CHECK(!owned.overlaps(focused_title_bar));
+            CHECK(gp.x == cx + 12 && gp.y == cy + 12);
+            CHECK(fav.x == cx + cw - 12 - 30 && fav.y == cy + 12);
+        }
+    }
 }
 
 static void test_spatial_navigation() {
@@ -2508,6 +2556,41 @@ static void test_favorites_and_library_sort() {
         CHECK_EQ(out[0].id, std::string("ID_A2"));
         CHECK_EQ(out[1].id, std::string("ID_M"));
         CHECK_EQ(out[2].id, std::string("ID_Z"));
+    }
+
+    // Owned-only filter and OwnedFirst sort (Reddit u/Few-Oil-6886).
+    {
+        std::vector<Game> owned_cat;
+        Game gp = game("GP1", "Alpha Game Pass", true);
+        gp.entitlement.game_pass = true;
+        Game byog_z = game("BYOG_Z", "Zeta Owned BYOG", true);
+        byog_z.entitlement.owned = true;
+        Game byog_b = game("BYOG_B", "Beta Owned BYOG", true);
+        byog_b.entitlement.owned = true;
+        Game f2p = game("F2P1", "Free Battle Royale", true);
+        f2p.entitlement.free_to_play = true;
+        owned_cat = {gp, byog_z, byog_b, f2p};
+
+        // Standalone Owned filter strictly excludes non-owned Game Pass and F2P titles.
+        CatalogQuery q_owned;
+        q_owned.filters = catalog_filter::kOwned;
+        auto only_owned = filter_games(owned_cat, q_owned, {});
+        CHECK_EQ(only_owned.size(), 2u);
+        CHECK_EQ(only_owned[0].id, std::string("BYOG_B"));
+        CHECK_EQ(only_owned[1].id, std::string("BYOG_Z"));
+
+        // Sort: OwnedFirst pins owned titles A-Z first, then non-owned titles A-Z.
+        CatalogQuery q_sort;
+        q_sort.sort = LibrarySort::OwnedFirst;
+        auto sorted = filter_games(owned_cat, q_sort, {});
+        CHECK_EQ(sorted.size(), 4u);
+        CHECK_EQ(sorted[0].id, std::string("BYOG_B"));
+        CHECK_EQ(sorted[1].id, std::string("BYOG_Z"));
+        CHECK_EQ(sorted[2].id, std::string("GP1"));
+        CHECK_EQ(sorted[3].id, std::string("F2P1"));
+
+        CHECK(next_library_sort(LibrarySort::FavoritesFirst) == LibrarySort::OwnedFirst);
+        CHECK(next_library_sort(LibrarySort::OwnedFirst) == LibrarySort::Default);
     }
 
     // Home featured selection prioritizes pinned favorites not already in top-5 Jump Back In.

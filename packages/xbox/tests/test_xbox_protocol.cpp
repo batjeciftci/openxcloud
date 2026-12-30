@@ -383,6 +383,70 @@ static void test_subscription_programs() {
     CHECK_EQ(into.programs.size(), 2u);
 }
 
+static void test_byog_not_mislabeled_as_game_pass() {
+    // Regression test for Reddit u/Few-Oil-6886: BYOG (Stream Your Own Game) titles like 007
+    // owned by a Game Pass Ultimate subscriber carry userSubscriptions/programs mentioning GP
+    // tiers while userPrograms is strictly ["BYOG"]. They must NOT receive a Game Pass badge.
+    json body = json::object();
+    body["results"] = json::array({
+        json{{"titleId", "BYOG007"},
+             {"details", {{"name", "007 First Light"},
+                          {"hasEntitlement", true},
+                          {"isFreeInStore", false},
+                          {"programs", {"BYOG"}},
+                          {"userSubscriptions", {"GPULTIMATE"}},
+                          {"userPrograms", {"BYOG"}}}}},
+        json{{"titleId", "BYOGGATED"},
+             {"details", {{"name", "BYOG With GP Gate"},
+                          {"hasEntitlement", true},
+                          {"isFreeInStore", false},
+                          {"programs", {"BYOG", "GPULTIMATE"}},
+                          {"userSubscriptions", {"XGPULTIMATE"}},
+                          {"userPrograms", {"BYOG"}}}}},
+        json{{"titleId", "REALGP"},
+             {"details", {{"name", "Halo Infinite"},
+                          {"hasEntitlement", false},
+                          {"isFreeInStore", false},
+                          {"programs", {"GPULTIMATE"}},
+                          {"userSubscriptions", {"GPULTIMATE"}},
+                          {"userPrograms", {"CALLISTO"}}}}},
+        json{{"titleId", "OWNEDANDGP"},
+             {"details", {{"name", "Owned Game Pass Title"},
+                          {"hasEntitlement", true},
+                          {"isFreeInStore", false},
+                          {"programs", {"GPULTIMATE"}},
+                          {"userPrograms", {"CALLISTO", "BYOG"}}}}},
+    });
+    auto titles = parse_titles(body);
+    CHECK_EQ(titles.size(), 4u);
+
+    // BYOG-only title with userSubscriptions=["GPULTIMATE"] -> Owned, NOT Game Pass.
+    CHECK(titles[0].entitlement.owned);
+    CHECK(titles[0].cloud_playable);
+    CHECK(!titles[0].entitlement.game_pass);
+
+    // BYOG-only title with GP subscription-gate in programs -> Owned, NOT Game Pass.
+    CHECK(titles[1].entitlement.owned);
+    CHECK(titles[1].cloud_playable);
+    CHECK(!titles[1].entitlement.game_pass);
+
+    // Merging across xgpuweb + xgpuwebf2p scopes must not resurrect a false Game Pass flag.
+    Game merged = titles[1];
+    merge_game_record(merged, titles[1]);
+    CHECK(merged.entitlement.owned);
+    CHECK(!merged.entitlement.game_pass);
+
+    // Genuine Game Pass title (CALLISTO) -> Game Pass.
+    CHECK(titles[2].entitlement.game_pass);
+    CHECK(titles[2].cloud_playable);
+    CHECK(!titles[2].entitlement.owned);
+
+    // Owned title that is ALSO in Game Pass (CALLISTO + BYOG) -> both flags true.
+    CHECK(titles[3].entitlement.game_pass);
+    CHECK(titles[3].entitlement.owned);
+    CHECK(titles[3].cloud_playable);
+}
+
 static void test_wait_time_and_queue() {
     CHECK_EQ(format_wait_time(json{{"estimatedTotalWaitTimeInSeconds", 90}}), std::string("Estimated wait: ~2 min"));
     CHECK_EQ(format_wait_time(json{{"estimatedAllocationTimeInSeconds", 20},
@@ -2632,6 +2696,7 @@ int main() {
     test_user_program_cloud_access();
     test_owned_non_cloud_user_programs();
     test_subscription_programs();
+    test_byog_not_mislabeled_as_game_pass();
     test_wait_time_and_queue();
     test_failure();
     test_keepalive_expiry();

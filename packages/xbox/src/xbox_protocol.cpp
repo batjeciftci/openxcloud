@@ -107,7 +107,8 @@ std::string normalize_user_program(const std::string &program) {
     return normalized;
 }
 
-void apply_user_program_entitlements(const json &obj, bool &cloud_access, Entitlement &entitlement) {
+void apply_user_program_entitlements(const json &obj, bool &cloud_access, bool &game_pass_access,
+                                     Entitlement &entitlement) {
     if (!obj.is_object()) return;
     auto it = obj.find("userPrograms");
     if (it == obj.end() || !it->is_array()) return;
@@ -116,6 +117,7 @@ void apply_user_program_entitlements(const json &obj, bool &cloud_access, Entitl
         const std::string normalized = normalize_user_program(value.get<std::string>());
         if (normalized == "CALLISTO" || normalized == "DIA" || normalized == "EUROPA") {
             cloud_access = true;
+            game_pass_access = true;
         } else if (normalized == "F2P" || normalized == "FERDINAND") {
             cloud_access = true;
             entitlement.free_to_play = true;
@@ -565,6 +567,7 @@ std::vector<Game> parse_titles(const json &body) {
         bool explicit_cloud = false;
         bool cloud_value = false;
         bool account_cloud_program = false;
+        bool account_game_pass_program = false;
         bool user_programs_present = false;
         bool entitlement_known = false;
         bool has_entitlement = false;
@@ -579,10 +582,13 @@ std::vector<Game> parse_titles(const json &body) {
         };
         apply_cloud_availability(item);
         if (has_user_programs_array(item)) user_programs_present = true;
-        apply_user_program_entitlements(item, account_cloud_program, t.entitlement);
+        apply_user_program_entitlements(item, account_cloud_program, account_game_pass_program,
+                                        t.entitlement);
         t.last_played_epoch = parse_timestamp_field(item);
+        // Only title-level `programs` describes catalog membership; `userSubscriptions`
+        // reflects the account's active subscription (e.g. GPU needed to stream BYOG titles)
+        // and must never mark a non-Game-Pass BYOG title as Game Pass.
         append_strings(item, "programs", t.programs);
-        append_strings(item, "userSubscriptions", t.programs);
         {
             auto early = item.find("earlyAccessProductIds");
             if (early != item.end() && early->is_array() && !early->empty())
@@ -599,7 +605,8 @@ std::vector<Game> parse_titles(const json &body) {
             if (t.last_played_epoch == 0) t.last_played_epoch = parse_timestamp_field(*details);
             apply_cloud_availability(*details);
             if (has_user_programs_array(*details)) user_programs_present = true;
-            apply_user_program_entitlements(*details, account_cloud_program, t.entitlement);
+            apply_user_program_entitlements(*details, account_cloud_program, account_game_pass_program,
+                                            t.entitlement);
             if (bool_field(*details, "hasEntitlement", has_entitlement)) {
                 entitlement_known = true;
                 t.entitlement.owned = t.entitlement.owned || has_entitlement;
@@ -609,7 +616,6 @@ std::vector<Game> parse_titles(const json &body) {
                 t.entitlement.free_to_play = t.entitlement.free_to_play || free_store;
             }
             append_strings(*details, "programs", t.programs);
-            append_strings(*details, "userSubscriptions", t.programs);
             auto early = details->find("earlyAccessProductIds");
             if (early != details->end() && early->is_array() && !early->empty())
                 t.entitlement.early_access = true;
@@ -625,6 +631,17 @@ std::vector<Game> parse_titles(const json &body) {
             free_known = true;
             t.entitlement.free_to_play = t.entitlement.free_to_play || free_store;
         }
+        // When `userPrograms` confirms cloud access exclusively via non-Game-Pass paths (BYOG/F2P)
+        // without CALLISTO/DIA/EUROPA, strip subscription-gate GP* tokens so BYOG titles are not
+        // mislabeled as Game Pass (neither here nor after merge_game_record across offerings).
+        const bool non_gp_user_access_only =
+            user_programs_present && account_cloud_program && !account_game_pass_program;
+        if (non_gp_user_access_only) {
+            t.programs.erase(std::remove_if(t.programs.begin(), t.programs.end(),
+                                            [](const std::string &p) { return is_game_pass_program(p); }),
+                             t.programs.end());
+        }
+        if (account_game_pass_program) t.entitlement.game_pass = true;
         for (const auto &p : t.programs) {
             if (is_game_pass_program(p)) t.entitlement.game_pass = true;
             if (is_ea_play_program(p)) t.entitlement.ea_play = true;

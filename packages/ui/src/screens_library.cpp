@@ -73,8 +73,8 @@ application::LibraryGridLayout library_grid_layout(const LibraryState &l, int sc
         if (is_tv) {
             m.section_y = l.keyboard_open ? 560 : kSearchHeadingY;
             m.header_h = l.keyboard_open ? 56 : (kSearchGridY - kSearchHeadingY);
-            m.viewport_bottom = l.keyboard_open ? (560 + 56 + poster_h)
-                                                : std::max(screen_h, kSearchGridY + 2 * poster_h + gap_y);
+            m.viewport_bottom = application::tv_search_viewport_bottom(
+                screen_h, safe.bottom, kLibraryFooterSafe, l.keyboard_open, 560, 56, poster_h);
         } else {
             const int search_y = header_bottom + (mode == LayoutMode::PhoneLandscape ? 8 : 14);
             const int search_h = (mode == LayoutMode::PhonePortrait) ? 76 : (mode == LayoutMode::PhoneLandscape ? 56 : 65);
@@ -172,12 +172,8 @@ void draw_search_poster_tile(Ui &ui, const TitleTile &t, int x, int y, int w, in
     // Subtle resting bottom scrim for monochrome badge readability
     ui.vertical_scrim(cx, cy, cw, ch, 0.65f, 0.88f, 1.0f, 0, 155, 185);
 
-    const bool has_badge =
-        t.badges.game_pass || t.badges.ea_play || t.badges.ubisoft_plus || !t.badges.cloud_playable;
-    const float badge_alpha = 1.0f - motion::clamp01(fp * 1.6f);
-    if (badge_alpha > 0.05f && has_badge) {
-        draw_tile_badge(ui, t.badges, cx + 16, cy + ch - 42, 26, false);
-    }
+    const bool has_badge = t.badges.game_pass || t.badges.ea_play || t.badges.ubisoft_plus ||
+                           t.badges.owned || !t.badges.cloud_playable;
 
     // Focused poster reveals 26px Bold title + 20px Regular publisher
     if (focused && fp > 0.02f) {
@@ -202,11 +198,16 @@ void draw_search_poster_tile(Ui &ui, const TitleTile &t, int x, int y, int w, in
         }
     } else if (!t.art) {
         const std::string name = t.name.empty() ? std::string(T("Cloud game")) : t.name;
-        const int bottom_y = has_badge ? (cy + ch - 52) : (cy + ch - 16);
+        const int bottom_y = cy + ch - 16;
         draw_wrapped(ui, name, cx + 16, bottom_y - ui.line_height(kTypeTitle, Weight::Bold) * 2,
                      kTypeTitle, cw - 32, 2, kText, Weight::Bold, Align::Left, 2);
     }
 
+    // Top-left status badge stays clear of the bottom focused title bar and top-right favorite star.
+    if (has_badge) {
+        const auto br = application::tile_status_badge_rect(cx, cy, cw, cw, 26, t.favorite);
+        draw_tile_badge(ui, t.badges, br.x, br.y, br.h, true);
+    }
     if (t.favorite) draw_favorite_badge(ui, cx, cy, cw);
     ui.mask_corners(cx, cy, cw, ch, r, base_bg);
     if (focused) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);

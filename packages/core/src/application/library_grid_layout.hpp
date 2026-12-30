@@ -66,6 +66,49 @@ struct LibraryGridPageStep {
     int scroll_row = 0;
 };
 
+struct TileCornerRect {
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+
+    bool overlaps(const TileCornerRect &other) const {
+        return x < other.x + other.w && other.x < x + w &&
+               y < other.y + other.h && other.y < y + h;
+    }
+};
+
+// Pure TV Search viewport bottom invariant:
+// - Keyboard open: reserves the single preview row beneath the floating TV OSK.
+// - Keyboard closed: stays strictly inside the visible screen height minus footer/safe margin
+//   so focusing the last row (2 rows or 3+ rows) always scrolls the entire poster + bottom label
+//   above the bottom edge (0 px clipped).
+inline int tv_search_viewport_bottom(int screen_h, int safe_bottom, int footer_safe,
+                                     bool keyboard_open, int osk_section_y, int osk_header_h,
+                                     int poster_h) {
+    if (keyboard_open) return osk_section_y + osk_header_h + poster_h;
+    return std::max(poster_h, screen_h - footer_safe - safe_bottom);
+}
+
+// Top-right favorite star badge rect on a tile (30x30 inset 12px from top-right).
+inline TileCornerRect tile_favorite_badge_rect(int card_x, int card_y, int card_w) {
+    constexpr int kSize = 30;
+    constexpr int kInset = 12;
+    return {card_x + card_w - kInset - kSize, card_y + kInset, kSize, kSize};
+}
+
+// Top-left status badge rect (Game Pass / EA Play / Ubisoft+ / Owned / Unavailable).
+// Anchored top-left so it never collides with the top-right favorite star and stays
+// completely above the focused bottom title/metadata bar in both unfocused and focused states.
+inline TileCornerRect tile_status_badge_rect(int card_x, int card_y, int card_w,
+                                             int badge_w, int badge_h, bool has_favorite) {
+    constexpr int kInset = 12;
+    const int right_limit = has_favorite ? (card_x + card_w - kInset - 30 - 8)
+                                         : (card_x + card_w - kInset);
+    const int clamped_w = std::max(0, std::min(badge_w, right_limit - (card_x + kInset)));
+    return {card_x + kInset, card_y + kInset, clamped_w, badge_h};
+}
+
 struct LibraryGridLayout {
     LibraryGridMetrics metrics;
     int item_count = 0;

@@ -16,9 +16,10 @@ enum class LibrarySort : uint8_t {
     Alphabetical = 1,
     RecentlyAdded = 2,
     FavoritesFirst = 3,
+    OwnedFirst = 4,
 };
 
-inline constexpr int kLibrarySortCount = 4;
+inline constexpr int kLibrarySortCount = 5;
 
 inline LibrarySort clamp_library_sort(int value) {
     if (value < 0 || value >= kLibrarySortCount) return LibrarySort::Default;

@@ -40,8 +40,8 @@ struct SettingsState {
     static constexpr const char *kHudModeCodes[] = {"off", "compact", "detailed"};
     static constexpr int kHudModeCount = 3;
     static constexpr const char *kLibrarySortCodes[] = {"default", "alphabetical", "recently_added",
-                                                        "favorites_first"};
-    static constexpr int kLibrarySortCount = 4;
+                                                        "favorites_first", "owned_first"};
+    static constexpr int kLibrarySortCount = 5;
     static constexpr const char *kRegionBypassLabels[] = {"Off", "Brazil", "Japan", "Korea", "Poland", "United States"};
     static constexpr const char *kRegionBypassCodes[] = {"off", "br", "jp", "kr", "pl", "us"};
     static constexpr int kResolutionCount = 5;
@@ -71,7 +71,7 @@ struct SettingsState {
     int prefer_ipv6 = 0;    // 0 off, 1 prefer IPv6 server candidates
     int local_coop = 0;     // 0 off: V2 aggregates all pads on slot 0; 1 on: legacy per-controller slots
     int companion_receiver = -1;  // -1 unset (default On on receiver-capable TVs), 0 explicit off, 1 explicit on
-    int library_sort = 0;   // 0 Default, 1 A-Z, 2 Recently added, 3 Favorites first
+    int library_sort = 0;   // 0 Default, 1 A-Z, 2 Recently added, 3 Favorites first, 4 Owned first
     std::string region;     // preferred xCloud region name, empty = Auto
     std::string region_bypass = "off";  // stable code into kRegionBypassCodes
     std::string cast_app_id;            // optional Google Cast Custom Receiver App ID (8 uppercase hex chars)

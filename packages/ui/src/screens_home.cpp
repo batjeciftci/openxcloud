@@ -183,14 +183,8 @@ void home_jump_card_meta(Ui &ui, const TitleTile &t, int x, int y, int w, int h,
     const std::string played_line =
         rel.empty() ? std::string() : i18n::tr_replace(T("Played {time}"), "{time}", rel);
     const int pad = 16;
-    const bool has_badge =
-        t.badges.game_pass || t.badges.ea_play || t.badges.ubisoft_plus || !t.badges.cloud_playable;
-
-    // Rest state badge (fades out cleanly as focused metadata reveals)
-    const float badge_alpha = 1.0f - motion::clamp01(fp * 1.6f);
-    if (badge_alpha > 0.05f && has_badge) {
-        draw_tile_badge(ui, t.badges, cx + pad, cy + ch - 42, 26, false);
-    }
+    const bool has_badge = t.badges.game_pass || t.badges.ea_play || t.badges.ubisoft_plus ||
+                           t.badges.owned || !t.badges.cloud_playable;
 
     // Focused state (or art-free fallback): deeper bottom scrim + 26px Bold title + 26px Regular recency
     if (focused && fp > 0.02f) {
@@ -222,11 +216,16 @@ void home_jump_card_meta(Ui &ui, const TitleTile &t, int x, int y, int w, int h,
         auto lines = wrap_lines(ui, name, kTypeTitle, text_w, Weight::Bold);
         const int shown_lines = std::min<int>(2, lines ? static_cast<int>(lines->size()) : 1);
         const int title_lh = ui.line_height(kTypeTitle, Weight::Bold);
-        const int bottom_y = has_badge ? (cy + ch - 50) : (cy + ch - pad);
+        const int bottom_y = cy + ch - pad;
         const int title_y = bottom_y - shown_lines * title_lh;
         draw_wrapped(ui, name, cx + pad, title_y, kTypeTitle, text_w, 2, kText, Weight::Bold, Align::Left, 2);
     }
 
+    // Top-left status badge stays clear of the bottom focused title bar and top-right favorite star.
+    if (has_badge) {
+        const auto br = application::tile_status_badge_rect(cx, cy, cw, cw, 26, t.favorite);
+        draw_tile_badge(ui, t.badges, br.x, br.y, br.h, true);
+    }
     if (t.favorite) draw_favorite_badge(ui, cx, cy, cw);
     ui.mask_corners(cx, cy, cw, ch, r, base_bg);
     if (focused) ds::focus_ring(ui, cx, cy, cw, ch, r, fp, kFocusRing);

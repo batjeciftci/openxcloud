@@ -420,17 +420,48 @@ int draw_styled_badge(Ui &ui, BadgeStyle style, const std::string &label, int x,
 
 int draw_tile_badge(Ui &ui, const Badges &b, int x, int y, int h, bool dark_tag) {
     const std::string label = badge_label(b);
-    if (label.empty()) return 0;
-    return draw_styled_badge(ui, primary_badge_style(b), label, x, y, h, kTypeBadge, dark_tag);
+    if (label.empty() || h <= 0) return 0;
+    const BadgeStyle style = primary_badge_style(b);
+    if (dark_tag) {
+        // Corner pill over arbitrary cover art: crisp contrast on both dark and bright artwork.
+        if (style == BadgeStyle::GamePass) {
+            const int cw = 42, ch = 26;
+            ui.rounded(x, y, cw, ch, 4, kText);
+            ui.rounded_outline(x, y, cw, ch, 4, 1, Color{12, 14, 18, 160});
+            ui.text_raw("GAME", x + cw / 2, y + 1, 10, kTextOnLight, Weight::Bold, Align::Center);
+            ui.text_raw("PASS", x + cw / 2, y + 12, 10, kTextOnLight, Weight::Bold, Align::Center);
+            return cw;
+        }
+        if (style == BadgeStyle::EaPlay || style == BadgeStyle::UbisoftPlus) {
+            const int iw = (style == BadgeStyle::EaPlay) ? 68 : 48;
+            const int pw = iw + 12;
+            const int ph = std::max(h, 28);
+            ui.rounded(x, y, pw, ph, kRadiusPill, Color{12, 14, 18, 204});
+            ui.rounded_outline(x, y, pw, ph, kRadiusPill, 1, Color{255, 255, 255, 42});
+            ui.icon_rect(style == BadgeStyle::EaPlay ? Icon::BadgeEAPlay : Icon::BadgeUbisoftPlus,
+                         x + 6, y + (ph - 26) / 2, iw, 26, kText);
+            return pw;
+        }
+        const int fs = std::max(14, kTypeBadge);
+        const int pad_x = 10;
+        const int ph = std::max(h, 26);
+        const int w = std::max(ph, ui.measure_raw(label, fs, Weight::Bold) + 2 * pad_x);
+        const Color bg = style == BadgeStyle::Unavailable ? Color{66, 20, 24, 224} : Color{12, 14, 18, 214};
+        const Color fg = style == BadgeStyle::Unavailable ? kDangerText : kText;
+        ui.rounded(x, y, w, ph, kRadiusPill, bg);
+        ui.rounded_outline(x, y, w, ph, kRadiusPill, 1, Color{255, 255, 255, 42});
+        ui.text_raw(label, x + w / 2, vcenter(ui, y, ph, fs, Weight::Bold), fs, fg, Weight::Bold,
+                    Align::Center);
+        return w;
+    }
+    return draw_styled_badge(ui, style, label, x, y, h, kTypeBadge, false);
 }
 
 void draw_favorite_badge(Ui &ui, int x, int y, int w) {
-    const int bs = 30;
-    const int bx = x + w - 12 - bs;
-    const int by = y + 12;
-    ui.rounded(bx, by, bs, bs, bs / 2, Color{12, 14, 18, 204});
-    ui.rounded_outline(bx, by, bs, bs, bs / 2, 1, Color{255, 255, 255, 42});
-    ui.icon(Icon::Star, bx + bs / 2, by + bs / 2, 16, kBrandLime);
+    const auto r = application::tile_favorite_badge_rect(x, y, w);
+    ui.rounded(r.x, r.y, r.w, r.h, r.w / 2, Color{12, 14, 18, 204});
+    ui.rounded_outline(r.x, r.y, r.w, r.h, r.w / 2, 1, Color{255, 255, 255, 42});
+    ui.icon(Icon::Star, r.x + r.w / 2, r.y + r.h / 2, 16, kBrandLime);
 }
 
 const char *library_sort_pill_label(LibrarySort sort) {
@@ -438,6 +469,7 @@ const char *library_sort_pill_label(LibrarySort sort) {
         case LibrarySort::Alphabetical: return T("Sort: A-Z");
         case LibrarySort::RecentlyAdded: return T("Sort: Recently added");
         case LibrarySort::FavoritesFirst: return T("Sort: Favorites first");
+        case LibrarySort::OwnedFirst: return T("Sort: Owned first");
         case LibrarySort::Default:
         default: return T("Sort: Default");
     }

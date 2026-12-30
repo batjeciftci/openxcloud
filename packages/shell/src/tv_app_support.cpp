@@ -32,6 +32,7 @@ const char *library_sort_name(LibrarySort sort) {
         case LibrarySort::Alphabetical: return "Sort: A-Z";
         case LibrarySort::RecentlyAdded: return "Sort: Recently added";
         case LibrarySort::FavoritesFirst: return "Sort: Favorites first";
+        case LibrarySort::OwnedFirst: return "Sort: Owned first";
         case LibrarySort::Default:
         default: return "Sort: Default";
     }
