@@ -22,17 +22,14 @@ jobs:
     name: Host tests
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: native-app
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain (host)
         run: sudo apt-get update -qq && sudo apt-get install -y -qq clang cmake ninja-build pkg-config libopus-dev
       - name: Fetch third-party sources (host header deps)
-        run: tools/fetch-deps.sh
+        run: ci/scripts/fetch-deps.sh
       - name: Run host tests
-        run: CXX=clang++ tests/run-host-tests.sh
+        run: CXX=clang++ ci/scripts/run-host-tests.sh
 
   ipk:
     needs: host-tests
@@ -81,10 +78,9 @@ jobs:
         id: cache-deps
         uses: actions/cache@v4
         with:
-          path: native-app/third_party
-          key: webos-deps-${{ env.TOOLCHAIN_SHA256 }}-${{ hashFiles('native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh', 'native-app/patches/*') }}
+          path: third_party
+          key: webos-deps-${{ env.TOOLCHAIN_SHA256 }}-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
       - name: Dependencies (fetch + build for webOS)
-        working-directory: native-app
         run: |
           set -euo pipefail
           need_build=0
@@ -92,26 +88,24 @@ jobs:
           if [[ ! -f third_party/install-webos/lib/libdatachannel.a || ! -f third_party/install-webos/lib/libopus.a ]]; then need_build=1; fi
           if [[ "$(cat third_party/install-webos/.xc-deps-flags 2>/dev/null || true)" != "-O2 -DNDEBUG" ]]; then need_build=1; fi
           if [[ $need_build == 1 ]]; then
-            tools/fetch-deps.sh
-            tools/build-deps.sh webos
+            ci/scripts/fetch-deps.sh
+            ci/scripts/build-deps.sh webos
           else
             echo "Using cached webOS dependencies"
           fi
       - name: Build IPK + manifests
-        working-directory: native-app
         run: |
           set -euo pipefail
           v="${{ steps.version.outputs.version }}"
-          tools/build-webos.sh "$v"
+          release/scripts/build-webos.sh "$v"
       - name: Render release Homebrew description
         run: |
           set -euo pipefail
           v="${{ steps.version.outputs.version }}"
-          python3 native-app/tools/render-homebrew-description.py \
+          python3 release/scripts/render-homebrew-description.py \
             --release "$v" --changelog CHANGELOG.md \
-            --out native-app/dist/full_description.html
+            --out dist/full_description.html
       - name: Verify release IPK and manifest
-        working-directory: native-app
         run: |
           set -euo pipefail
           v="${{ steps.version.outputs.version }}"
@@ -150,18 +144,18 @@ jobs:
         run: |
           set -euo pipefail
           v="${{ steps.version.outputs.version }}"
-          python3 native-app/tools/extract-release-notes.py \
+          python3 release/scripts/extract-release-notes.py \
             "$v" CHANGELOG.md \
-            "native-app/dist/io.github.batjeciftci.openxcloud_${v}_arm.ipk" \
-            native-app/dist/apps.json > "$RUNNER_TEMP/release-notes.md"
+            "dist/io.github.batjeciftci.openxcloud_${v}_arm.ipk" \
+            dist/apps.json > "$RUNNER_TEMP/release-notes.md"
       - uses: actions/upload-artifact@v4
         with:
           name: ipk
           path: |
-            native-app/dist/*.ipk
-            native-app/dist/apps.json
-            native-app/dist/*.manifest.json
-            native-app/dist/full_description.html
+            dist/*.ipk
+            dist/apps.json
+            dist/*.manifest.json
+            dist/full_description.html
 
   tizen-wgt:
     name: Tizen 5.5+ WASM .wgt & E2E
@@ -186,30 +180,28 @@ jobs:
           fi
           echo "version=$v" >> "$GITHUB_OUTPUT"
       - name: Fetch third-party sources
-        working-directory: native-app
-        run: tools/fetch-deps.sh
+        run: ci/scripts/fetch-deps.sh
       - name: Cache Tizen dependencies
         id: cache-tizen-deps
         uses: actions/cache@v4
         with:
-          path: native-app/third_party/install-tizen
-          key: tizen-deps-${{ hashFiles('native-app/tools/containers/tizen-build.Containerfile', 'native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh', 'native-app/patches/*', 'native-app/tizen/patches/*') }}
+          path: third_party/install-tizen
+          key: tizen-deps-${{ hashFiles('ci/containers/tizen-build.Containerfile', 'ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*', 'platforms/tizen/patches/*') }}
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
       - name: Build xc-tizen-build image
         uses: docker/build-push-action@v6
         with:
-          context: native-app/tools/containers
-          file: native-app/tools/containers/tizen-build.Containerfile
+          context: ci/containers
+          file: ci/containers/tizen-build.Containerfile
           tags: xc-tizen-build:latest
           load: true
           cache-from: type=gha,scope=tizen-build
           cache-to: type=gha,scope=tizen-build
       - name: Build signed Tizen WGT
-        working-directory: native-app
         run: |
           set -euo pipefail
-          repo_root=$(cd .. && pwd)
+          repo_root=$(pwd)
           v="${{ steps.version.outputs.version }}"
           need_deps=0
           if [[ "${{ steps.cache-tizen-deps.outputs.cache-hit }}" != "true" ]]; then need_deps=1; fi
@@ -217,14 +209,14 @@ jobs:
           if [[ $need_deps == 1 ]]; then
             rm -rf third_party/install-tizen
             docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e XC_TIZEN_IN_CONTAINER=1 \
-              -v "$repo_root:$repo_root" -w "$repo_root/native-app" \
+              -v "$repo_root:$repo_root" -w "$repo_root" \
               xc-tizen-build:latest bash -euo pipefail -c \
-              'tools/build-deps.sh tizen && tools/build-tizen.sh "$1"' _ "$v"
+              'ci/scripts/build-deps.sh tizen && release/scripts/build-tizen.sh "$1"' _ "$v"
           else
             echo "Using cached Tizen dependencies"
             docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e XC_TIZEN_IN_CONTAINER=1 \
-              -v "$repo_root:$repo_root" -w "$repo_root/native-app" \
-              xc-tizen-build:latest tools/build-tizen.sh "$v"
+              -v "$repo_root:$repo_root" -w "$repo_root" \
+              xc-tizen-build:latest release/scripts/build-tizen.sh "$v"
           fi
           wgt="dist/OpenXCloud_${v}_tizen.wgt"
           test -f "$wgt"
@@ -234,27 +226,26 @@ jobs:
       - name: Build xc-tizen-e2e image
         uses: docker/build-push-action@v6
         with:
-          context: native-app/tools/containers
-          file: native-app/tools/containers/tizen-e2e.Containerfile
+          context: ci/containers
+          file: ci/containers/tizen-e2e.Containerfile
           tags: xc-tizen-e2e:latest
           load: true
           cache-from: type=gha,scope=tizen-e2e
           cache-to: type=gha,scope=tizen-e2e
       - name: Run containerized Tizen E2E
-        working-directory: native-app
         run: |
           set -euo pipefail
-          repo_root=$(cd .. && pwd)
+          repo_root=$(pwd)
           v="${{ steps.version.outputs.version }}"
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp --shm-size=1g \
             -e XC_TIZEN_E2E_IN_CONTAINER=1 \
-            -v "$repo_root:$repo_root" -w "$repo_root/native-app" \
-            xc-tizen-e2e:latest python3 tools/e2e_tizen.py \
+            -v "$repo_root:$repo_root" -w "$repo_root" \
+            xc-tizen-e2e:latest python3 e2e/tizen/e2e_tizen.py \
             --wgt "dist/OpenXCloud_${v}_tizen.wgt" --all-versions --assert-only --out /tmp/e2e-tizen
       - uses: actions/upload-artifact@v4
         with:
           name: tizen-wgt
-          path: native-app/dist/OpenXCloud_*_tizen.wgt
+          path: dist/OpenXCloud_*_tizen.wgt
 
   android-apk:
     name: Android & Android TV universal APK
@@ -336,18 +327,16 @@ jobs:
           echo "$sdk/ndk/${ANDROID_NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin" >> "$GITHUB_PATH"
       - name: Fetch Android third-party sources
         if: steps.check-secrets.outputs.configured == 'true'
-        working-directory: native-app
-        run: tools/fetch-deps.sh android
+        run: ci/scripts/fetch-deps.sh android
       - name: Cache Android third-party dependencies
         if: steps.check-secrets.outputs.configured == 'true'
         id: cache-android-deps
         uses: actions/cache@v4
         with:
-          path: native-app/third_party/install-android
-          key: android-deps-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh', 'native-app/patches/*') }}
+          path: third_party/install-android
+          key: android-deps-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
       - name: Build & verify signed Android universal APK
         if: steps.check-secrets.outputs.configured == 'true'
-        working-directory: native-app
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           XC_ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
@@ -360,12 +349,12 @@ jobs:
           (umask 077 && printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 -d > "$ks")
           export XC_ANDROID_KEYSTORE="$ks"
           v="${{ steps.version.outputs.version }}"
-          tools/build-android.sh "$v" --release
+          release/scripts/build-android.sh "$v" --release
           apk="dist/OpenXCloud_${v}_android.apk"
           test -f "$apk"
           apksigner verify --verbose "$apk"
-          python3 tests/test_android_packaging.py
-          python3 tools/e2e_android.py --validate --apk "$apk"
+          python3 e2e/android/test_android_packaging.py
+          python3 e2e/android/e2e_android.py --validate --apk "$apk"
           sha256sum "$apk"
       - name: Clean up temporary signing keystore
         if: always()
@@ -374,7 +363,7 @@ jobs:
         if: steps.check-secrets.outputs.configured == 'true'
         with:
           name: android-apk
-          path: native-app/dist/OpenXCloud_*_android.apk
+          path: dist/OpenXCloud_*_android.apk
 
   draft-release:
     name: Draft release
@@ -435,7 +424,7 @@ jobs:
               exit 1
             fi
           done
-          python3 native-app/tools/extract-release-notes.py \
+          python3 release/scripts/extract-release-notes.py \
             "$v" CHANGELOG.md "$ipk" "$apps" > "$RUNNER_TEMP/release-notes.md"
           gh release create "$tag" \
             "${assets[@]}" \

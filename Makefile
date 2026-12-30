@@ -7,9 +7,9 @@ CC_FOR_CXX := $(if $(findstring clang++,$(CXX)),$(subst clang++,clang,$(CXX)),$(
 CXX_TAG := $(shell basename "$(CXX)" | tr -d '\n' | tr -c 'A-Za-z0-9._+-' '_')
 JOBS := $(shell nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 
-HOST_BUILD_DIR := native-app/build/host-tests-$(CXX_TAG)
-ASAN_BUILD_DIR := native-app/build/host-asan-$(CXX_TAG)
-TSAN_BUILD_DIR := native-app/build/host-tsan-$(CXX_TAG)
+HOST_BUILD_DIR := build/host-tests-$(CXX_TAG)
+ASAN_BUILD_DIR := build/host-asan-$(CXX_TAG)
+TSAN_BUILD_DIR := build/host-tsan-$(CXX_TAG)
 
 SAN_BASE_TARGETS := \
 	test_mdns_parser \
@@ -22,16 +22,16 @@ SAN_BASE_TARGETS := \
 	test_application
 
 PYTHON_TESTS := \
-	tests/test_ci_routing.py \
-	tests/test_diagnostics_cli.py \
-	tests/test_e2e_beanjar.py \
-	tests/test_e2e_tizen.py \
-	tests/test_e2e_android.py \
-	tests/test_preview_packaging.py \
-	tests/test_tizen_packaging.py \
-	tests/test_android_packaging.py \
-	tests/test_release_tools.py \
-	tests/test_cast_receiver_e2e.py
+	ci/scripts/test_ci_routing.py \
+	e2e/legacy/test_diagnostics_cli.py \
+	e2e/legacy/test_e2e_beanjar.py \
+	e2e/tizen/test_e2e_tizen.py \
+	e2e/android/test_e2e_android.py \
+	e2e/preview/test_preview_packaging.py \
+	e2e/tizen/test_tizen_packaging.py \
+	e2e/android/test_android_packaging.py \
+	release/scripts/test_release_tools.py \
+	e2e/cast/test_cast_receiver_e2e.py
 
 .PHONY: help doctor boundaries test check test-san preview
 
@@ -83,27 +83,27 @@ doctor:
 		printf '  [FAIL] pkg-config missing one of: opus libcurl openssl sdl2\n' >&2; \
 		fail=1; \
 	fi; \
-	want_sha=$$(cd native-app/patches && sha256sum -- *.patch | LC_ALL=C sort | sha256sum | cut -d' ' -f1); \
-	have_sha=$$(cat native-app/third_party/install-host/.xc-common-patches-sha 2>/dev/null || true); \
-	if [[ -f native-app/third_party/install-host/lib/libdatachannel.a ]] && \
-	   grep -q 'iceRtt(' native-app/third_party/install-host/include/rtc/peerconnection.hpp 2>/dev/null && \
+	want_sha=$$(cd ci/patches && sha256sum -- *.patch | LC_ALL=C sort | sha256sum | cut -d' ' -f1); \
+	have_sha=$$(cat third_party/install-host/.xc-common-patches-sha 2>/dev/null || true); \
+	if [[ -f third_party/install-host/lib/libdatachannel.a ]] && \
+	   grep -q 'iceRtt(' third_party/install-host/include/rtc/peerconnection.hpp 2>/dev/null && \
 	   [[ "$$have_sha" == "$$want_sha" ]]; then \
 		printf '  [ok]   install-host libdatachannel patched (sha=%s)\n' "$${have_sha:0:12}"; \
 	else \
-		printf '  [FAIL] native-app/third_party/install-host missing or stale (run: cd native-app && tools/build-deps.sh host)\n' >&2; \
+		printf '  [FAIL] third_party/install-host missing or stale (run: ci/scripts/build-deps.sh host)\n' >&2; \
 		fail=1; \
 	fi; \
 	exit $$fail
 
 boundaries:
-	native-app/tools/check-core-boundaries.sh native-app
-	native-app/tools/check-hygiene.sh
+	ci/scripts/check-core-boundaries.sh .
+	ci/scripts/check-hygiene.sh
 
 test:
 	@need_cfg=0; \
 	if [[ ! -f "$(HOST_BUILD_DIR)/build.ninja" || ! -f "$(HOST_BUILD_DIR)/CMakeCache.txt" ]]; then \
 		need_cfg=1; \
-	elif [[ -f native-app/third_party/install-host/lib/libdatachannel.a ]] && \
+	elif [[ -f third_party/install-host/lib/libdatachannel.a ]] && \
 	     grep -q '^XC_HAVE_LIBDATACHANNEL:INTERNAL=OFF$$' "$(HOST_BUILD_DIR)/CMakeCache.txt" 2>/dev/null; then \
 		need_cfg=1; \
 	fi; \
@@ -123,14 +123,14 @@ test:
 	ctest --test-dir "$(HOST_BUILD_DIR)" --output-on-failure -j"$(JOBS)"
 
 check: boundaries test
-	@cd native-app && for t in $(PYTHON_TESTS); do \
+	@for t in $(PYTHON_TESTS); do \
 		echo "== $$t"; \
 		python3 "$$t"; \
 	done
 
 test-san:
 	@san_targets="$(SAN_BASE_TARGETS)"; \
-	if [[ -f native-app/third_party/install-host/lib/libdatachannel.a ]]; then \
+	if [[ -f third_party/install-host/lib/libdatachannel.a ]]; then \
 		san_targets="$$san_targets test_google_cast_service"; \
 	fi; \
 	san_regex="^$$(printf '%s\n' $$san_targets | paste -sd'|' -)$$"; \
@@ -163,8 +163,8 @@ test-san:
 			-DXC_WERROR=ON; \
 	fi; \
 	cmake --build "$(TSAN_BUILD_DIR)" --target $$san_targets -j"$(JOBS)"; \
-	TSAN_OPTIONS=halt_on_error=1:suppressions=$(CURDIR)/native-app/tests/tsan.supp \
+	TSAN_OPTIONS=halt_on_error=1:suppressions=$(CURDIR)/ci/scripts/tsan.supp \
 		ctest --test-dir "$(TSAN_BUILD_DIR)" --output-on-failure -R "$$san_regex" -j"$(JOBS)"
 
 preview:
-	cd native-app && CXX="$(CXX)" tools/render-ui-preview.sh
+	CXX="$(CXX)" e2e/preview/render-ui-preview.sh

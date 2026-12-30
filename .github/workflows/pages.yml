@@ -1,0 +1,47 @@
+# GitHub Pages: deploy the Google Cast Custom Receiver (App ID 771890A5) at
+# https://batjeciftci.github.io/openxcloud/cast-receiver/ from platforms/cast-receiver/.
+name: Deploy Cast Receiver Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "platforms/cast-receiver/**"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy Cast Receiver to GitHub Pages
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+      - name: Stage Cast Receiver at /cast-receiver/
+        run: |
+          set -euo pipefail
+          rm -rf _site
+          mkdir -p _site/cast-receiver
+          cp -r platforms/cast-receiver/. _site/cast-receiver/
+          test -f _site/cast-receiver/index.html
+          test -f _site/cast-receiver/receiver.js
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

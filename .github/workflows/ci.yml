@@ -93,29 +93,26 @@ jobs:
           else
             echo "(empty)"
           fi
-          python3 native-app/tools/ci-route.py "${route_args[@]}" | tee -a "$GITHUB_OUTPUT"
+          python3 ci/scripts/ci-route.py "${route_args[@]}" | tee -a "$GITHUB_OUTPUT"
           if [[ $diff_ok == true && -n $diff_range ]]; then
             git diff --check "$diff_range"
           fi
       - name: Static repository guards
         run: |
           set -euo pipefail
-          native-app/tools/check-core-boundaries.sh native-app
-          python3 native-app/tests/test_ci_routing.py
-          python3 native-app/tools/check-tizen-js-es2018.py
+          ci/scripts/check-core-boundaries.sh .
+          ci/scripts/check-hygiene.sh
+          python3 ci/scripts/test_ci_routing.py
+          python3 ci/scripts/check-tizen-js-es2018.py
 
   host-tests:
     name: Host tests
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: native-app
     steps:
       - name: Skip unaffected change
         if: needs.changes.outputs.host != 'true'
-        working-directory: .
         run: echo "No host-relevant changes; skipping host tests"
       - uses: actions/checkout@v4
         if: needs.changes.outputs.host == 'true'
@@ -124,14 +121,14 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq clang cmake ninja-build pkg-config libcurl4-openssl-dev libopus-dev libssl-dev zlib1g-dev
       - name: Fetch third-party sources (host deps)
         if: needs.changes.outputs.host == 'true'
-        run: tools/fetch-deps.sh
+        run: ci/scripts/fetch-deps.sh
       - name: Cache host RTP dependencies
         if: needs.changes.outputs.host == 'true'
         id: cache-host-deps
         uses: actions/cache@v4
         with:
-          path: native-app/third_party/install-host
-          key: host-deps-${{ hashFiles('native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh', 'native-app/patches/*') }}
+          path: third_party/install-host
+          key: host-deps-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
       - name: Build host RTP dependencies
         if: needs.changes.outputs.host == 'true'
         run: |
@@ -141,26 +138,22 @@ jobs:
                 ! -f third_party/install-host/lib/libusrsctp.a ||
                 ! -f third_party/install-host/lib/libsrtp2.a ||
                 ! -f third_party/install-host/lib/libjuice.a ]]; then
-            tools/build-deps.sh host
+            ci/scripts/build-deps.sh host
           else
             echo "Using cached host RTP dependencies"
           fi
       - name: Run host tests
         if: needs.changes.outputs.host == 'true'
-        run: CXX=clang++ tests/run-host-tests.sh
+        run: CXX=clang++ ci/scripts/run-host-tests.sh
 
   cross-build:
     name: webOS ARMv7 cross-build
     needs: changes
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: native-app
     steps:
       - name: Skip unaffected change
         if: needs.changes.outputs.webos != 'true'
-        working-directory: .
         run: echo "No webOS-relevant changes; skipping ARMv7 cross-build"
       - uses: actions/checkout@v4
         if: needs.changes.outputs.webos == 'true'
@@ -194,8 +187,8 @@ jobs:
         id: cache-deps
         uses: actions/cache@v4
         with:
-          path: native-app/third_party
-          key: webos-deps-${{ env.TOOLCHAIN_SHA256 }}-${{ hashFiles('native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh', 'native-app/patches/*') }}
+          path: third_party
+          key: webos-deps-${{ env.TOOLCHAIN_SHA256 }}-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
       - name: Dependencies (fetch + build for webOS)
         if: needs.changes.outputs.webos == 'true'
         run: |
@@ -205,25 +198,25 @@ jobs:
           if [[ ! -f third_party/install-webos/lib/libdatachannel.a || ! -f third_party/install-webos/lib/libopus.a ]]; then need_build=1; fi
           if [[ "$(cat third_party/install-webos/.xc-deps-flags 2>/dev/null || true)" != "-O2 -DNDEBUG" ]]; then need_build=1; fi
           if [[ $need_build == 1 ]]; then
-            tools/fetch-deps.sh
-            tools/build-deps.sh webos
+            ci/scripts/fetch-deps.sh
+            ci/scripts/build-deps.sh webos
           else
             echo "Using cached webOS dependencies"
           fi
       - name: Cross-build IPK + Homebrew manifest
         if: needs.changes.outputs.webos == 'true'
         run: |
-          version=$(cat ../VERSION 2>/dev/null || echo 0.0.0-dev)
-          tools/build-webos.sh "$version"
+          version=$(cat VERSION 2>/dev/null || echo 0.0.0-dev)
+          release/scripts/build-webos.sh "$version"
       - uses: actions/upload-artifact@v4
         if: needs.changes.outputs.webos == 'true'
         with:
           name: ipk
           path: |
-            native-app/dist/*.ipk
-            native-app/dist/apps.json
-            native-app/dist/*.manifest.json
-            native-app/dist/full_description.html
+            dist/*.ipk
+            dist/apps.json
+            dist/*.manifest.json
+            dist/full_description.html
 
   tizen-build-e2e:
     name: Tizen 5.5+ WASM build & E2E
@@ -231,26 +224,23 @@ jobs:
     if: needs.changes.outputs.tizen == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: native-app
     steps:
       - uses: actions/checkout@v4
       - name: Fetch third-party sources
-        run: tools/fetch-deps.sh
+        run: ci/scripts/fetch-deps.sh
       - name: Cache Tizen dependencies
         id: cache-tizen-deps
         uses: actions/cache@v4
         with:
-          path: native-app/third_party/install-tizen
-          key: tizen-deps-${{ hashFiles('native-app/tools/containers/tizen-build.Containerfile', 'native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh', 'native-app/patches/*', 'native-app/tizen/patches/*') }}
+          path: third_party/install-tizen
+          key: tizen-deps-${{ hashFiles('ci/containers/tizen-build.Containerfile', 'ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*', 'platforms/tizen/patches/*') }}
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
       - name: Build xc-tizen-build image
         uses: docker/build-push-action@v6
         with:
-          context: native-app/tools/containers
-          file: native-app/tools/containers/tizen-build.Containerfile
+          context: ci/containers
+          file: ci/containers/tizen-build.Containerfile
           tags: xc-tizen-build:latest
           load: true
           cache-from: type=gha,scope=tizen-build
@@ -258,22 +248,22 @@ jobs:
       - name: Build signed Tizen WGT
         run: |
           set -euo pipefail
-          repo_root=$(cd .. && pwd)
-          version=$(cat ../VERSION 2>/dev/null || echo 0.0.0-dev)
+          repo_root=$(pwd)
+          version=$(cat VERSION 2>/dev/null || echo 0.0.0-dev)
           need_deps=0
           if [[ "${{ steps.cache-tizen-deps.outputs.cache-hit }}" != "true" ]]; then need_deps=1; fi
           if [[ ! -f third_party/install-tizen/lib/libdatachannel.a || ! -f third_party/install-tizen/lib/libopus.a ]]; then need_deps=1; fi
           if [[ $need_deps == 1 ]]; then
             rm -rf third_party/install-tizen
             docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e XC_TIZEN_IN_CONTAINER=1 \
-              -v "$repo_root:$repo_root" -w "$repo_root/native-app" \
+              -v "$repo_root:$repo_root" -w "$repo_root" \
               xc-tizen-build:latest bash -euo pipefail -c \
-              'tools/build-deps.sh tizen && tools/build-tizen.sh "$1"' _ "$version"
+              'ci/scripts/build-deps.sh tizen && release/scripts/build-tizen.sh "$1"' _ "$version"
           else
             echo "Using cached Tizen dependencies"
             docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e XC_TIZEN_IN_CONTAINER=1 \
-              -v "$repo_root:$repo_root" -w "$repo_root/native-app" \
-              xc-tizen-build:latest tools/build-tizen.sh "$version"
+              -v "$repo_root:$repo_root" -w "$repo_root" \
+              xc-tizen-build:latest release/scripts/build-tizen.sh "$version"
           fi
           wgt="dist/OpenXCloud_${version}_tizen.wgt"
           test -f "$wgt"
@@ -283,8 +273,8 @@ jobs:
       - name: Build xc-tizen-e2e image
         uses: docker/build-push-action@v6
         with:
-          context: native-app/tools/containers
-          file: native-app/tools/containers/tizen-e2e.Containerfile
+          context: ci/containers
+          file: ci/containers/tizen-e2e.Containerfile
           tags: xc-tizen-e2e:latest
           load: true
           cache-from: type=gha,scope=tizen-e2e
@@ -292,17 +282,17 @@ jobs:
       - name: Run containerized Tizen E2E
         run: |
           set -euo pipefail
-          repo_root=$(cd .. && pwd)
-          version=$(cat ../VERSION 2>/dev/null || echo 0.0.0-dev)
+          repo_root=$(pwd)
+          version=$(cat VERSION 2>/dev/null || echo 0.0.0-dev)
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp --shm-size=1g \
             -e XC_TIZEN_E2E_IN_CONTAINER=1 \
-            -v "$repo_root:$repo_root" -w "$repo_root/native-app" \
-            xc-tizen-e2e:latest python3 tools/e2e_tizen.py \
+            -v "$repo_root:$repo_root" -w "$repo_root" \
+            xc-tizen-e2e:latest python3 e2e/tizen/e2e_tizen.py \
             --wgt "dist/OpenXCloud_${version}_tizen.wgt" --all-versions --assert-only --out /tmp/e2e-tizen
       - uses: actions/upload-artifact@v4
         with:
           name: tizen-wgt
-          path: native-app/dist/OpenXCloud_*_tizen.wgt
+          path: dist/OpenXCloud_*_tizen.wgt
 
   android-build:
     name: Android & Android TV APK build
@@ -310,9 +300,6 @@ jobs:
     if: needs.changes.outputs.android == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: native-app
     env:
       ANDROID_NDK_VERSION: 27.2.12479018
     steps:
@@ -355,28 +342,28 @@ jobs:
             -dname "CN=OpenXCloud Dev, OU=Dev, O=OpenXCloud, L=Local, ST=Local, C=US"
           echo "XC_ANDROID_KEYSTORE=/tmp/openxcloud-ci.keystore" >> "$GITHUB_ENV"
       - name: Fetch Android third-party sources
-        run: tools/fetch-deps.sh android
+        run: ci/scripts/fetch-deps.sh android
       - name: Cache Android third-party dependencies
         id: cache-android-deps
         uses: actions/cache@v4
         with:
-          path: native-app/third_party/install-android
-          key: android-deps-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh', 'native-app/patches/*') }}
+          path: third_party/install-android
+          key: android-deps-${{ env.ANDROID_NDK_VERSION }}-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
       - name: Build Android universal APKs (Release & Debug)
         run: |
           set -euo pipefail
-          version=$(cat ../VERSION 2>/dev/null || echo 1.0.1)
-          tools/build-android.sh "$version" --all-variants
-          python3 tests/test_android_packaging.py
-          python3 tools/e2e_android.py --validate \
+          version=$(cat VERSION 2>/dev/null || echo 1.0.1)
+          release/scripts/build-android.sh "$version" --all-variants
+          python3 e2e/android/test_android_packaging.py
+          python3 e2e/android/e2e_android.py --validate \
             --apk "dist/OpenXCloud_${version}_android.apk" \
             --debug-apk "dist/OpenXCloud_${version}_android-debug.apk"
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
           path: |
-            native-app/dist/OpenXCloud_*_android.apk
-            native-app/dist/OpenXCloud_*_android-debug.apk
+            dist/OpenXCloud_*_android.apk
+            dist/OpenXCloud_*_android-debug.apk
 
   preview-build:
     name: Build preview IPK + channel manifest
@@ -384,9 +371,6 @@ jobs:
     if: github.ref == 'refs/heads/main' && needs.changes.outputs.preview == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: native-app
     steps:
       - uses: actions/checkout@v4
       - name: Tools
@@ -415,8 +399,8 @@ jobs:
         id: cache-deps
         uses: actions/cache@v4
         with:
-          path: native-app/third_party
-          key: webos-deps-${{ env.TOOLCHAIN_SHA256 }}-${{ hashFiles('native-app/tools/fetch-deps.sh', 'native-app/tools/build-deps.sh', 'native-app/patches/*') }}
+          path: third_party
+          key: webos-deps-${{ env.TOOLCHAIN_SHA256 }}-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
       - name: Dependencies (fetch + build for webOS)
         run: |
           set -euo pipefail
@@ -425,25 +409,22 @@ jobs:
           if [[ ! -f third_party/install-webos/lib/libdatachannel.a || ! -f third_party/install-webos/lib/libopus.a ]]; then need_build=1; fi
           if [[ "$(cat third_party/install-webos/.xc-deps-flags 2>/dev/null || true)" != "-O2 -DNDEBUG" ]]; then need_build=1; fi
           if [[ $need_build == 1 ]]; then
-            tools/fetch-deps.sh
-            tools/build-deps.sh webos
+            ci/scripts/fetch-deps.sh
+            ci/scripts/build-deps.sh webos
           else
             echo "Using cached webOS dependencies"
           fi
       - name: Build preview IPK and preview manifest
         run: |
           set -euo pipefail
-          IFS=. read -r major minor _patch < ../VERSION
+          IFS=. read -r major minor _patch < VERSION
           if [[ ! $major =~ ^[0-9]+$ || ! $minor =~ ^[0-9]+$ ]]; then
             echo "Cannot derive preview version from numeric repository VERSION" >&2
             exit 1
           fi
-          # CI-only numeric preview line: next minor ahead of VERSION plus the run number, so it
-          # sorts above local next-patch previews and updates monotonically in Homebrew while
-          # never modifying VERSION or appinfo.json in the repository.
           preview_version="${major}.$((10#$minor + 1)).${GITHUB_RUN_NUMBER}"
           preview_suffix="preview-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
-          PREVIEW_SUFFIX="$preview_suffix" tools/build-webos.sh --preview "$preview_version"
+          PREVIEW_SUFFIX="$preview_suffix" release/scripts/build-webos.sh --preview "$preview_version"
 
           shopt -s nullglob
           ipks=(dist/io.github.batjeciftci.openxcloud.preview_*_arm.ipk)
@@ -455,17 +436,17 @@ jobs:
           channel=dist/preview-channel
           rm -rf "$channel"
           mkdir -p "$channel"
-          tools/make-homebrew.sh --preview "$ipk" "$channel/apps.json" \
+          release/scripts/make-homebrew.sh --preview "$ipk" "$channel/apps.json" \
             "https://github.com/${GITHUB_REPOSITORY}/releases/download/preview"
-          python3 tools/render-homebrew-description.py --preview \
-            --changelog ../CHANGELOG.md --base-version "$(cat ../VERSION)" \
+          python3 release/scripts/render-homebrew-description.py --preview \
+            --changelog CHANGELOG.md --base-version "$(cat VERSION)" \
             --out "$channel/preview_full_description.html"
           cp "$ipk" "$channel/"
           echo "Preview version: $preview_version ($ipk)"
       - uses: actions/upload-artifact@v4
         with:
           name: preview-channel
-          path: native-app/dist/preview-channel/
+          path: dist/preview-channel/
           retention-days: 7
 
   publish-preview:
@@ -507,7 +488,6 @@ jobs:
             gh release edit preview --repo "$GITHUB_REPOSITORY" \
               --title "OpenXCloud Preview" --notes "$notes"
           fi
-          # Publish the IPK and description before the manifest so it never points at a missing asset.
           gh release upload preview --repo "$GITHUB_REPOSITORY" "${ipks[@]}" "$description" --clobber
           gh release upload preview --repo "$GITHUB_REPOSITORY" "$apps" "$single" --clobber
           new_ipk=$(basename "${ipks[0]}")

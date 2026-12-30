@@ -1,0 +1,4 @@
+# Uninstrumented static third_party/install-host/lib/libdatachannel.a uses C++ std::future
+# and ThreadPool synchronization invisible to TSan; suppress only third-party libdatachannel frames.
+race:rtc::impl::
+race:third_party/libdatachannel/

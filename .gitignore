@@ -17,6 +17,7 @@ desktop.ini
 *.code-workspace
 
 # Fetched/built dependencies and toolchains
+/third_party
 /native-app/third_party
 /toolchains/
 /toolchain/
@@ -24,6 +25,8 @@ desktop.ini
 /.ccache/
 
 # Build output and compiler caches
+/dist/
+/build/
 /native-app/dist/
 /native-app/build/
 /cmake-build-*/
