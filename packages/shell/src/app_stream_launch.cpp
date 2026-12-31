@@ -182,10 +182,14 @@ void App::connect_cloud(const Game &t, bool bypass_preflight) {
     meta.is_remote_play = false;
     {
         std::lock_guard<std::mutex> lock(m_);
-        cancel_auto_reconnect_locked(true);
+        stream_adapter_.flush_deferred_session_delete_if_different({PlaySource::Cloud, t.id});
+        cancel_auto_reconnect_locked(false);
         failure_title_ = "Couldn\xE2\x80\x99t start cloud session";
         on_error_ok_ = [this, t] { connect_cloud(t); };
-        on_error_back_ = [this] { set_screen(Screen::Home); };
+        on_error_back_ = [this] {
+            stream_adapter_.flush_deferred_session_delete();
+            set_screen(Screen::Home);
+        };
     }
     quiesce_shell_background_for_session();
     run([this, t] { job_connect_cloud(t); }, "Finding a cloud console", true, false, &meta, true);
@@ -214,10 +218,14 @@ void App::connect_console(const Console &c, bool bypass_preflight) {
     meta.console_type = c.type;
     {
         std::lock_guard<std::mutex> lock(m_);
-        cancel_auto_reconnect_locked(true);
+        stream_adapter_.flush_deferred_session_delete_if_different({PlaySource::Console, c.id});
+        cancel_auto_reconnect_locked(false);
         failure_title_ = "Couldn\xE2\x80\x99t start Remote Play";
         on_error_ok_ = [this, c] { connect_console(c); };
-        on_error_back_ = [this] { set_screen(Screen::Home); };
+        on_error_back_ = [this] {
+            stream_adapter_.flush_deferred_session_delete();
+            set_screen(Screen::Home);
+        };
     }
     quiesce_shell_background_for_session();
     run([this, c] { job_connect_console(c); }, "Waking console", true, false, &meta, true);
@@ -398,7 +406,6 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
     suspend_background_work();
     cancel_tv_approval_prompt();
     bool cancelled = false;
-    bool pause_in_background = false;
     {
         std::lock_guard<std::mutex> lock(m_);
         const bool bg_now = app_backgrounded_.load(std::memory_order_acquire);
@@ -414,9 +421,13 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
             reconnect_target_console_ = stream_console_;
             reconnect_.on_stream_established(clock_.monotonic_ms());
             if (bg_now) {
+                // Pause sink and session BEFORE publishing streaming_screen_ = true and releasing
+                // m_, so the worker performs no post-publish sink_/session_use_case_ mutations
+                // once exclusive ownership transfers to the UI thread.
                 app_paused_stream_ = true;
-                pause_in_background = true;
                 reconnect_.on_backgrounded(clock_.monotonic_ms(), 0, 0);
+                sink_.set_background(true);
+                session_use_case_.set_background(true);
             }
             last_diag_stage_ = "stream";
             stream_remaining_playtime_s_ = cloud ? stream_adapter_.remaining_playtime_seconds() : 0;
@@ -462,10 +473,6 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
         stream_adapter_.set_preserve_remote_on_start_failure(false);
         abort_started_session();
         throw Stream::Cancelled();
-    }
-    if (pause_in_background) {
-        sink_.set_background(true);
-        session_use_case_.set_background(true);
     }
     reset_guide_detectors();
     // Shell notices (coop reset, fresh stream) cross the runtime boundary as an event.

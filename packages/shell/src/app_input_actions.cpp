@@ -69,10 +69,11 @@ void App::on_key(UiAction k) {
         case Screen::Busy:
             if (k == UiAction::Back || k == UiAction::Exit || k == UiAction::Confirm) {
                 bool cancelled_waiting_backoff = false;
-                worker_.clear_pending();
+                bool do_cancel = false;
                 {
                     std::lock_guard<std::mutex> lock(m_);
                     if (k == UiAction::Confirm && busy_meta_.empty()) break;
+                    do_cancel = true;
                     const bool waiting_backoff =
                         reconnect_.phase == application::ReconnectPhase::WaitingBackoff ||
                         reconnect_.phase == application::ReconnectPhase::DeferredUntilForeground;
@@ -94,6 +95,7 @@ void App::on_key(UiAction k) {
                         after_cancel_ = true;
                     }
                 }
+                if (do_cancel) worker_.clear_pending();
                 if (cancelled_waiting_backoff) {
                     LOGI("main", "Auto-reconnect cancelled by user; returning to Home");
                     refresh_background_gate();

@@ -4978,6 +4978,14 @@ static void test_auto_reconnect_policy_and_session_preservation() {
         CHECK(resolve_closed_stream_menu_key(UiAction::Confirm) == ClosedStreamMenuKeyAction::Ignore);
         CHECK(resolve_closed_stream_menu_key(UiAction::Up) == ClosedStreamMenuKeyAction::Ignore);
         CHECK(resolve_closed_stream_menu_key(UiAction::Down) == ClosedStreamMenuKeyAction::Ignore);
+
+        // Manual same-target reconnect preserves deferred session DELETE; switching targets flushes it.
+        const std::optional<SessionTarget> none_preserved;
+        const std::optional<SessionTarget> cloud_game1 = SessionTarget{PlaySource::Cloud, "game-1"};
+        CHECK(!should_flush_preserved_session(none_preserved, {PlaySource::Cloud, "game-1"}));
+        CHECK(!should_flush_preserved_session(cloud_game1, {PlaySource::Cloud, "game-1"}));
+        CHECK(should_flush_preserved_session(cloud_game1, {PlaySource::Cloud, "game-2"}));
+        CHECK(should_flush_preserved_session(cloud_game1, {PlaySource::Console, "game-1"}));
     }
 
     // 14. All 9 non-English locales translate the reconnect Busy strings.

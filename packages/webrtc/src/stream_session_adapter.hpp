@@ -13,6 +13,8 @@
 
 #include "session_teardown.hpp"
 #include "stream.hpp"
+#include "application/reconnect_policy.hpp"
+#include "application/session_use_case.hpp"
 #include "ports/media_ports.hpp"
 #include "ports/session_auth_port.hpp"
 #include "ports/session_port.hpp"
@@ -27,7 +29,8 @@ class StreamSessionAdapter : public ports::SessionPort,
 public:
     using StreamObserver = std::function<void(Stream *)>;
 
-    StreamSessionAdapter(ports::SessionAuthPort &auth, MediaSink &sink);
+    StreamSessionAdapter(ports::SessionAuthPort &auth, MediaSink &sink,
+                         SessionTeardown::DeleteFn delete_fn = {});
     ~StreamSessionAdapter() override;
 
     void set_options(StreamOptions options) { options_ = std::move(options); }
@@ -39,7 +42,10 @@ public:
     }
     // Dispatches any stashed remote DELETE request from a prior stop(false) off-thread.
     void flush_deferred_session_delete();
+    // Dispatches the stashed remote DELETE only when launching a different target than preserved.
+    void flush_deferred_session_delete_if_different(const application::SessionTarget &requested);
     void clear_deferred_session_delete();
+    bool has_deferred_session_delete() const;
     Stream *stream() { return stream_.get(); }
     int remaining_playtime_seconds() const;
     // Cancels and joins the tracked session-DELETE worker before process/static teardown.
@@ -83,11 +89,16 @@ private:
     std::unique_ptr<Stream> stream_;
     StreamObserver observer_;
     Session session_;
+    struct DeferredSessionDelete {
+        application::SessionTarget target;
+        SessionDeleteRequest request;
+    };
     std::atomic<bool> preserve_remote_on_start_failure_{false};
-    std::mutex deferred_delete_mutex_;
-    std::optional<SessionDeleteRequest> deferred_session_delete_;
+    mutable std::mutex deferred_delete_mutex_;
+    std::optional<DeferredSessionDelete> deferred_session_delete_;
     bool background_ = false;
     bool picture_in_picture_ = false;
+    friend struct StreamStopTestAccess;
 };
 
 }  // namespace xs

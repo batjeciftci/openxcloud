@@ -4,6 +4,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
+
+#include "application/session_use_case.hpp"
 
 namespace xs::application {
 
@@ -47,6 +50,14 @@ inline bool should_auto_reconnect(DisconnectReason reason, bool stop_stream_on_b
 inline int64_t auto_reconnect_backoff_ms(int attempt_number) {
     if (attempt_number <= 1) return kAutoReconnectAttempt1DelayMs;
     return kAutoReconnectAttempt2DelayMs;
+}
+
+// Preserves a stashed remote DELETE when manually reconnecting to the exact same target;
+// flushes it whenever switching to a different game or console.
+inline bool should_flush_preserved_session(const std::optional<SessionTarget> &preserved,
+                                           const SessionTarget &requested) {
+    if (!preserved || preserved->id.empty()) return false;
+    return *preserved != requested;
 }
 
 enum class ReconnectPhase {

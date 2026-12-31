@@ -2,7 +2,9 @@
 // ~Stream() idempotency, and StreamSessionAdapter deferred DELETE handling.
 #include <cstdio>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <vector>
 
 #include "stream.hpp"
 #include "stream_session_adapter.hpp"
@@ -62,6 +64,19 @@ struct StreamStopTestAccess {
     }
 
     static bool has_session_path(const Stream &s) { return !s.session_path_.empty(); }
+
+    static void attach_active_stream(StreamSessionAdapter &adapter, PlaySource source,
+                                     const std::string &target_id, const std::string &base,
+                                     const std::string &session_path) {
+        adapter.stream_ = std::make_unique<Stream>(adapter.auth_, adapter.sink_, adapter.options_);
+        arm_active_session(*adapter.stream_, source == PlaySource::Console, base, session_path);
+        adapter.session_ = {};
+        adapter.session_.id = target_id;
+        adapter.session_.source = source;
+        if (source == PlaySource::Console) adapter.session_.console_id = target_id;
+        else adapter.session_.game_id = target_id;
+        adapter.session_.state = SessionState::Streaming;
+    }
 };
 
 static void test_stream_stop_false_preserves_remote_and_destructor_is_idempotent() {
@@ -127,17 +142,77 @@ static void test_stream_stop_true_records_immediate_delete() {
     CHECK(auth.end_calls == 1);
 }
 
-static void test_adapter_deferred_delete_lifecycle_is_safe_when_empty() {
+static void test_adapter_deferred_delete_preserves_same_target_and_flushes_different_target() {
     StubSessionAuth auth;
     NullMediaSink sink;
-    StreamSessionAdapter adapter(auth, sink);
-    adapter.set_preserve_remote_on_start_failure(true);
-    adapter.clear_deferred_session_delete();
-    adapter.flush_deferred_session_delete();
-    adapter.set_preserve_remote_on_start_failure(false);
-    CHECK(adapter.stop("idle", false).ok());
-    CHECK(adapter.stop("idle", true).ok());
-    adapter.shutdown_teardown();
+    std::mutex del_mutex;
+    std::vector<std::string> deleted_urls;
+    {
+        StreamSessionAdapter adapter(
+            auth, sink,
+            [&](const SessionDeleteRequest &req, const SessionTeardown::CancelCheck &) {
+                std::lock_guard<std::mutex> lock(del_mutex);
+                deleted_urls.push_back(req.url);
+            });
+
+        // 1. Transient drop on cloud game-1 preserves remote session in deferred_session_delete_.
+        StreamStopTestAccess::attach_active_stream(
+            adapter, PlaySource::Cloud, "game-1", "https://example.invalid",
+            "v5/sessions/cloud/preserved-1");
+        CHECK(adapter.stop("game-1", false).ok());
+        adapter.quiesce_teardown();
+        CHECK(adapter.has_deferred_session_delete());
+        {
+            std::lock_guard<std::mutex> lock(del_mutex);
+            CHECK(deleted_urls.empty());
+        }
+
+        // 2. Manual Reconnect to the SAME target (Cloud, "game-1") MUST NOT flush deferred DELETE.
+        adapter.flush_deferred_session_delete_if_different({PlaySource::Cloud, "game-1"});
+        adapter.quiesce_teardown();
+        CHECK(adapter.has_deferred_session_delete());
+        {
+            std::lock_guard<std::mutex> lock(del_mutex);
+            CHECK(deleted_urls.empty());
+        }
+
+        // 3. Switching to a DIFFERENT cloud target (Cloud, "game-2") MUST flush deferred DELETE.
+        adapter.flush_deferred_session_delete_if_different({PlaySource::Cloud, "game-2"});
+        adapter.quiesce_teardown();
+        CHECK(!adapter.has_deferred_session_delete());
+        {
+            std::lock_guard<std::mutex> lock(del_mutex);
+            CHECK(deleted_urls.size() == 1u);
+            if (deleted_urls.size() == 1u) {
+                CHECK(deleted_urls[0] == "https://example.invalid/v5/sessions/cloud/preserved-1");
+            }
+        }
+
+        // 4. Different PlaySource with identical ID string (Console vs Cloud) MUST also flush.
+        StreamStopTestAccess::attach_active_stream(
+            adapter, PlaySource::Cloud, "shared-id", "https://example.invalid",
+            "v5/sessions/cloud/preserved-2");
+        CHECK(adapter.stop("shared-id", false).ok());
+        CHECK(adapter.has_deferred_session_delete());
+        adapter.flush_deferred_session_delete_if_different({PlaySource::Console, "shared-id"});
+        adapter.quiesce_teardown();
+        CHECK(!adapter.has_deferred_session_delete());
+        {
+            std::lock_guard<std::mutex> lock(del_mutex);
+            CHECK(deleted_urls.size() == 2u);
+            if (deleted_urls.size() == 2u) {
+                CHECK(deleted_urls[1] == "https://example.invalid/v5/sessions/cloud/preserved-2");
+            }
+        }
+
+        adapter.set_preserve_remote_on_start_failure(true);
+        adapter.clear_deferred_session_delete();
+        adapter.flush_deferred_session_delete();
+        adapter.set_preserve_remote_on_start_failure(false);
+        CHECK(adapter.stop("idle", false).ok());
+        CHECK(adapter.stop("idle", true).ok());
+        adapter.shutdown_teardown();
+    }
 }
 
 }  // namespace xs
@@ -145,7 +220,7 @@ static void test_adapter_deferred_delete_lifecycle_is_safe_when_empty() {
 int main() {
     xs::test_stream_stop_false_preserves_remote_and_destructor_is_idempotent();
     xs::test_stream_stop_true_records_immediate_delete();
-    xs::test_adapter_deferred_delete_lifecycle_is_safe_when_empty();
+    xs::test_adapter_deferred_delete_preserves_same_target_and_flushes_different_target();
     printf("%d checks, %d failures\n", xs::g_checks, xs::g_fail);
     return xs::g_fail == 0 ? 0 : 1;
 }

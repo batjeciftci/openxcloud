@@ -88,7 +88,9 @@ bool App::defer_ui_worker_transition(std::function<void()> continuation) {
 void App::start_worker_run(std::function<void()> job, std::string busy_title, bool stop_session, bool show_log,
                            std::optional<ui::BusyLaunchMeta> launch_meta, bool error_show_log,
                            std::string busy_detail) {
-    if (stop_session) stop_stream();  // a failed attempt may have left a session open
+    if (stop_session && (stream_live_.load(std::memory_order_acquire) != nullptr || session_use_case_.active())) {
+        stop_stream();  // a failed attempt or active session may have left a stream open
+    }
     {
         std::lock_guard<std::mutex> lock(m_);
         cancel_ = false;
