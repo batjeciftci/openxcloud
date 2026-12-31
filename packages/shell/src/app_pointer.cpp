@@ -133,7 +133,7 @@ bool App::apply_portable_scroll_delta_locked(float dy_logical) {
 }
 
 // Continuous vertical scroll from portable touch drag or mouse wheel (no-op on FormFactor::Tv).
-void App::scroll_pointer_logical(float dy_logical) {
+void App::scroll_pointer_logical(float dy_logical, bool track_momentum) {
     if (!std::isfinite(dy_logical) || dy_logical == 0.0f) return;
     const ui::LayoutMode mode = ui_.layout_mode();
     if (!ui::supports_touch_drag_scroll(mode)) return;
@@ -146,7 +146,7 @@ void App::scroll_pointer_logical(float dy_logical) {
         if (modal_owns_input_locked()) return;
         if (scroll_momentum_screen_ != screen_) scroll_momentum_.cancel();
         changed = apply_portable_scroll_delta_locked(dy_logical);
-        if (changed) {
+        if (changed && track_momentum) {
             scroll_momentum_screen_ = screen_;
             scroll_momentum_.note_drag(dy_logical, now_s);
         } else {
@@ -157,6 +157,22 @@ void App::scroll_pointer_logical(float dy_logical) {
         clear_pointer_hover();
         mark_ui_dirty();
     }
+}
+
+void App::cancel_scroll_momentum() {
+    std::lock_guard<std::mutex> lock(m_);
+    cancel_scroll_momentum_locked();
+}
+
+void App::handle_touch_swipe(UiAction action) {
+    if (action == UiAction::None) return;
+    clear_pointer_hover();
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        cancel_scroll_momentum_locked();
+    }
+    set_touch_input_mode(true);
+    on_key(action);
 }
 
 void App::end_scroll_pointer() {

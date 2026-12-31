@@ -325,9 +325,10 @@ void draw_paired_tv_card(Ui &ui, const CastPeerRow &tv, int idx, int x, int y, i
                                    const std::string &lbl, bool primary, bool foc, bool danger) {
         const ClippedRect cr = clip_hit_rect_vertical(bx, by, bw, bh, clip_top, clip_bottom);
         const bool hov = !cr.empty() && ui.hover(hit_id, cr.x, cr.y, cr.w, cr.h);
-        Color bg = primary ? (foc || hov ? kAccentCtaHover : kAccentCta)
-                           : (danger ? (foc || hov ? Color{176, 30, 36, 235} : Color{86, 24, 28, 200})
-                                     : (foc || hov ? kGlassButtonHover : kGlassButton));
+        const bool show_foc = ds::show_focus_ring(ui, foc);
+        Color bg = primary ? (show_foc || hov ? kAccentCtaHover : kAccentCta)
+                           : (danger ? (show_foc || hov ? Color{176, 30, 36, 235} : Color{86, 24, 28, 200})
+                                     : (show_foc || hov ? kGlassButtonHover : kGlassButton));
         ui.rounded(bx, by, bw, bh, kRadiusTile, bg);
         if (!primary) {
             ui.rounded_outline(bx, by, bw, bh, kRadiusTile, 1,
@@ -335,7 +336,7 @@ void draw_paired_tv_card(Ui &ui, const CastPeerRow &tv, int idx, int x, int y, i
         }
         fit_text_raw(ui, lbl, bx + bw / 2, vcenter(ui, by, bh, fs, Weight::Bold), fs, 11,
                      bw - 14, kText, Weight::Bold, Align::Center);
-        if (foc) ds::focus_ring(ui, bx, by, bw, bh, kRadiusTile, 1.0f, kFocusRing);
+        if (show_foc) ds::focus_ring(ui, bx, by, bw, bh, kRadiusTile, 1.0f, kFocusRing);
     };
 
     // Clean 2-button bar: [Use as controller] (primary) + [Forget] (danger).
@@ -350,8 +351,9 @@ void draw_discovered_tv_card(Ui &ui, const CastPeerRow &tv, int idx, int x, int 
                              bool focused, bool phone_port, int clip_top, int clip_bottom) {
     const ClippedRect cr = clip_hit_rect_vertical(x, y, w, h, clip_top, clip_bottom);
     const bool hov = !cr.empty() && ui.hover(hit::kCastModalDiscoveredBase + idx, cr.x, cr.y, cr.w, cr.h);
-    ui.rounded(x, y, w, h, kRadiusCard, focused || hov ? kSurfaceRaised : kCard);
-    ui.rounded_outline(x, y, w, h, kRadiusCard, 1, focused ? alpha(kBrandLime, 150) : kHairline);
+    const bool show_foc = ds::show_focus_ring(ui, focused);
+    ui.rounded(x, y, w, h, kRadiusCard, show_foc || hov ? kSurfaceRaised : kCard);
+    ui.rounded_outline(x, y, w, h, kRadiusCard, 1, show_foc ? alpha(kBrandLime, 150) : kHairline);
 
     const int pad = 16;
     const int btn_w = phone_port ? 132 : 110;
@@ -369,12 +371,12 @@ void draw_discovered_tv_card(Ui &ui, const CastPeerRow &tv, int idx, int x, int 
                  kAccentHighlight, Weight::Regular);
 
     ui.rounded(btn_x, btn_y, btn_w, btn_h, kRadiusTile,
-               focused || hov ? kAccentCtaHover : kAccentCta);
+               show_foc || hov ? kAccentCtaHover : kAccentCta);
     fit_text_raw(ui, T("Connect"), btn_x + btn_w / 2,
                  vcenter(ui, btn_y, btn_h, phone_port ? kTypeMeta : kTypeCaption, Weight::Bold),
                  phone_port ? kTypeMeta : kTypeCaption, 12, btn_w - 16, kText, Weight::Bold,
                  Align::Center);
-    if (focused) ds::focus_ring(ui, x, y, w, h, kRadiusCard, 1.0f, kFocusRing);
+    if (show_foc) ds::focus_ring(ui, x, y, w, h, kRadiusCard, 1.0f, kFocusRing);
 }
 #endif
 

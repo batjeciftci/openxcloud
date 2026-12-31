@@ -78,7 +78,7 @@ void sign_in(Ui &ui, const SignIn &s, double t) {
         const int bw = std::clamp(tw + 76, 240, max_w);
         const int bx = safe.left + (usable_w - bw) / 2;
         const bool hov = ui.hover(hit::kSignInCancel, bx, by, bw, bh);
-        const bool focused = (!show_browser_btn || s.focus == 1);
+        const bool focused = ds::show_focus_ring(ui, !show_browser_btn || s.focus == 1);
         ui.rounded(bx, by, bw, bh, kRadiusPill, (focused || hov) ? kGlassButtonHover : kGlassButton);
         ui.rounded_outline(bx, by, bw, bh, kRadiusPill, 1, kHairline);
         const int max_tw = std::max(40, bw - 68);
@@ -147,14 +147,14 @@ void sign_in(Ui &ui, const SignIn &s, double t) {
 
         if (show_browser_btn) {
             const bool hov = ui.hover(hit::kSignInOpenBrowser, lx, cy, inner_w, btn_h);
-            const bool focused = (!s.can_cancel || s.focus == 0);
+            const bool focused = ds::show_focus_ring(ui, !s.can_cancel || s.focus == 0);
             ui.rounded(lx, cy, inner_w, btn_h, kRadiusCard,
                        (focused || hov) ? kAccentCtaHover : kAccentCta);
             ui.icon(Icon::Globe, lx + 40, cy + btn_h / 2, 28, kText);
             fit_text(ui, T("Sign in in browser"), lx + inner_w / 2 + 12,
                      vcenter(ui, cy, btn_h, kTypeTitle, Weight::Bold), kTypeTitle, 18, inner_w - 92, kText,
                      Weight::Bold, Align::Center);
-            if (focused || hov) ds::focus_ring(ui, lx, cy, inner_w, btn_h, kRadiusCard, 1.0f, kFocusRing);
+            if (focused) ds::focus_ring(ui, lx, cy, inner_w, btn_h, kRadiusCard, 1.0f, kFocusRing);
             cy += btn_h + 20;
         }
 
@@ -228,14 +228,14 @@ void sign_in(Ui &ui, const SignIn &s, double t) {
         if (show_browser_btn) {
             const int btn_y = code_y + code_h + 18, btn_h = 72;
             const bool hov = ui.hover(hit::kSignInOpenBrowser, lx, btn_y, code_w, btn_h);
-            const bool focused = (!s.can_cancel || s.focus == 0);
+            const bool focused = ds::show_focus_ring(ui, !s.can_cancel || s.focus == 0);
             ui.rounded(lx, btn_y, code_w, btn_h, kRadiusCard,
                        (focused || hov) ? kAccentCtaHover : kAccentCta);
             ui.icon(Icon::Globe, lx + 36, btn_y + btn_h / 2, 24, kText);
             fit_text(ui, T("Sign in in browser"), lx + code_w / 2 + 12,
                      vcenter(ui, btn_y, btn_h, kTypeTitle, Weight::Bold), kTypeTitle, 16, code_w - 88, kText,
                      Weight::Bold, Align::Center);
-            if (focused || hov) ds::focus_ring(ui, lx, btn_y, code_w, btn_h, kRadiusCard, 1.0f, kFocusRing);
+            if (focused) ds::focus_ring(ui, lx, btn_y, code_w, btn_h, kRadiusCard, 1.0f, kFocusRing);
             sy = btn_y + btn_h + 20;
         }
         draw_waiting_status(lx, std::min(sy, py + ph - 52), left_w);

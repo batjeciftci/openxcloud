@@ -258,7 +258,7 @@ void draw_osk_panel(Ui &ui, int key_focus, int py_override = 214) {
                 const std::string &key = rows[static_cast<size_t>(r)][static_cast<size_t>(c)];
                 const int kx = px + pad_x + static_cast<int>(std::lround(static_cast<float>(c) * (kw + key_gap)));
                 const int ikw = static_cast<int>(std::lround(kw));
-                const bool focused = (flat == key_focus);
+                const bool focused = ds::show_focus_ring(ui, flat == key_focus);
                 const bool hov = ui.hover(hit::kKeyboardBase + flat, kx, y, ikw, key_h);
                 const bool is_bksp = (key == "BKSP" || key == "DEL");
                 const Color bg = focused ? kGlassButtonHover : (hov ? kGlassButtonHover : (is_bksp ? kGlassButton : kSurfaceRaised));
@@ -285,7 +285,7 @@ void draw_osk_panel(Ui &ui, int key_focus, int py_override = 214) {
                 else if (key == "CLEAR" || key == "DONE" || key == "SEARCH") kw = base_kw * 1.3f;
                 const int kx = static_cast<int>(std::lround(cur_x));
                 const int ikw = static_cast<int>(std::lround(kw));
-                const bool focused = (flat == key_focus);
+                const bool focused = ds::show_focus_ring(ui, flat == key_focus);
                 const bool hov = ui.hover(hit::kKeyboardBase + flat, kx, y, ikw, key_h);
                 const bool is_done = (key == "DONE" || key == "SEARCH");
                 const bool is_special = (key.size() > 1);
@@ -484,7 +484,8 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
 
         // Search capsule
         const bool hov_search = ui.hover(hit::kSearchField, sx, sy, sw, shh);
-        const Color cap_bg = (search_focused || editing || hov_search) ? Color{36, 40, 46, 210} : kField;
+        const bool show_search_foc = ds::show_focus_ring(ui, search_focused);
+        const Color cap_bg = (show_search_foc || editing || hov_search) ? Color{36, 40, 46, 210} : kField;
         ui.rounded(sx, sy, sw, shh, kRadiusPill, cap_bg);
         ui.rounded_outline(sx, sy, sw, shh, kRadiusPill, 1,
                            editing ? kGlassBorderBright : Color{107, 117, 132, 64});
@@ -508,7 +509,7 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
             if (hov_clear) ui.rounded(clear_x, clear_y, clear_s, clear_s, clear_s / 2, kGlassButtonHover);
             ui.icon(Icon::Close, clear_x + clear_s / 2, clear_y + clear_s / 2, 24, muted_color(ui));
         }
-        if (search_focused) ds::focus_ring(ui, sx, sy, sw, shh, kRadiusPill, 1.0f, kFocusRing);
+        if (show_search_foc) ds::focus_ring(ui, sx, sy, sw, shh, kRadiusPill, 1.0f, kFocusRing);
         return;
     }
 

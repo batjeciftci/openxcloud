@@ -30,6 +30,7 @@ struct PlatformCapabilities {
     bool supports_companion_sender = false;    // portable Wireless Phone Controller sender capability
     bool supports_external_display_settings = false;  // portable system Cast / external display settings
     bool supports_google_cast = false;         // portable native Google Cast (CASTV2) sender capability
+    bool stop_stream_on_background = false;    // tear down active streams when entering background (AAOS)
     FormFactor form_factor = FormFactor::Tv;
     bool has_touchscreen = false;
 };

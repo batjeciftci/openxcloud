@@ -23,15 +23,16 @@ namespace {
 void draw_modal_cta(Ui &ui, int x, int y, int w, int h, int hit_id, const std::string &label, bool primary,
                     bool focused) {
     const bool hov = ui.hover(hit_id, x, y, w, h);
-    const Color bg = primary ? (focused || hov ? kAccentCtaHover : kAccentCta)
-                             : (focused || hov ? kGlassButtonHover : kGlassButton);
+    const bool show_foc = ds::show_focus_ring(ui, focused);
+    const Color bg = primary ? (show_foc || hov ? kAccentCtaHover : kAccentCta)
+                             : (show_foc || hov ? kGlassButtonHover : kGlassButton);
     ui.rounded(x, y, w, h, kRadiusIcon, bg);
     if (!primary) {
         ui.rounded_outline(x, y, w, h, kRadiusIcon, 1, Color{107, 117, 132, 64});
     }
     fit_text_raw(ui, label, x + w / 2, vcenter(ui, y, h, kTypeTitle, Weight::Bold), kTypeTitle, 18, w - 32,
                  kText, Weight::Bold, Align::Center);
-    if (focused) ds::focus_ring(ui, x, y, w, h, kRadiusIcon, 1.0f, kFocusRing);
+    if (show_foc) ds::focus_ring(ui, x, y, w, h, kRadiusIcon, 1.0f, kFocusRing);
 }
 
 }  // namespace
@@ -93,7 +94,7 @@ void controller_preflight_modal(Ui &ui, int focus, bool hint_pad) {
     const int close_s = 48;
     const int close_x = x + w - 24 - close_s;  // 1278
     const int close_y = y + (compact_h ? 20 : 32);
-    const bool f_close = focus == 2;
+    const bool f_close = ds::show_focus_ring(ui, focus == 2);
     const bool hov_close = ui.hover(hit::kPreflightClose, close_x, close_y, close_s, close_s);
     if (f_close || hov_close) {
         ui.rounded(close_x, close_y, close_s, close_s, kRadiusPill, kGlassButton);
@@ -344,8 +345,8 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
     const int fy = footer_top + (footer_h - fh) / 2;
     for (int i = 0; i < 4; ++i) {
         const int fx = card_x + i * (fw + dock_gap);
-        const bool dock_f =
-            active_tab == guide_tab::kPrimary && !tab_bar_focused && focus == dock_base_focus + i;
+        const bool dock_f = ds::show_focus_ring(
+            ui, active_tab == guide_tab::kPrimary && !tab_bar_focused && focus == dock_base_focus + i);
         const bool dock_hov = ui.hover(hit::kStreamDockBase + i, fx, fy, fw, fh);
         ui.rounded(fx, fy, fw, fh, kRadiusIcon, (dock_f || dock_hov) ? kGlassButtonHover : kCard);
         ui.icon(footer_icons[i], fx + fw / 2, fy + fh / 2, compact_h ? 22 : 26, i == 3 ? kDanger : kText);

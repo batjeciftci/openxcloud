@@ -99,6 +99,7 @@ ports::PlatformCapabilities android_capabilities(const AndroidDeviceInfo &info) 
     caps.supports_companion_sender = supported && mobile_sender;
     caps.supports_external_display_settings = supported && mobile_sender;
     caps.supports_google_cast = supported && mobile_sender;
+    caps.stop_stream_on_background = android_should_stop_stream_on_background(info);
     caps.has_touchscreen = info.has_touchscreen;
     return caps;
 }

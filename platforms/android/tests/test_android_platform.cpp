@@ -77,6 +77,7 @@ static void test_platform_info() {
     CHECK(!c21.supports_companion_sender);
     CHECK(!c21.supports_external_display_settings);
     CHECK(!c21.has_touchscreen);
+    CHECK(!c21.stop_stream_on_background);
     CHECK_EQ(format_android_release(tv21), std::string("Android TV API 21"));
 
     // Form-factor policy: TV always wins over touchscreen and smallestScreenWidthDp.
@@ -110,6 +111,7 @@ static void test_platform_info() {
     CHECK(c36.supports_companion_sender);
     CHECK(c36.supports_external_display_settings);
     CHECK(c36.has_touchscreen);
+    CHECK(!c36.stop_stream_on_background);
     CHECK(ports::should_bypass_controller_preflight(c36));
     CHECK_EQ(format_android_release(phone36), std::string("Android API 36"));
 
@@ -120,6 +122,7 @@ static void test_platform_info() {
     CHECK(c_tab.supports_companion_sender);
     CHECK(c_tab.supports_external_display_settings);
     CHECK(c_tab.has_touchscreen);
+    CHECK(!c_tab.stop_stream_on_background);
     CHECK(ports::should_bypass_controller_preflight(c_tab));
 
     const AndroidDeviceInfo nontouch_phone{34, false, false, 412};
@@ -151,6 +154,7 @@ static void test_platform_info() {
     CHECK(c_gcloud.supports_companion_sender);
     CHECK(c_gcloud.supports_external_display_settings);
     CHECK(c_gcloud.supports_google_cast);
+    CHECK(!c_gcloud.stop_stream_on_background);
     const auto vp_gcloud = ui::compute_logical_viewport(c_gcloud.form_factor, 1920, 1080);
     CHECK_EQ(vp_gcloud.width, 1920);
     CHECK_EQ(vp_gcloud.height, 1080);
@@ -251,6 +255,7 @@ static void test_platform_info() {
     CHECK(!c_aaos_uw.supports_companion_sender);
     CHECK(!c_aaos_uw.supports_companion_receiver);
     CHECK(!c_aaos_uw.supports_external_display_settings);
+    CHECK(c_aaos_uw.stop_stream_on_background);
     CHECK_EQ(format_android_release(aaos_ultrawide), std::string("Android Automotive API 33"));
 
     const AndroidDeviceInfo aaos_1408{34, false, true, 480, 1408, 768, 160, 160, 240, true};
@@ -258,6 +263,7 @@ static void test_platform_info() {
     CHECK(android_form_factor(aaos_1408) == ports::FormFactor::Tablet);
     const auto c_aaos_1408 = android_capabilities(aaos_1408);
     CHECK(c_aaos_1408.form_factor == ports::FormFactor::Tablet);
+    CHECK(c_aaos_1408.stop_stream_on_background);
     CHECK(!c_aaos_1408.supports_google_cast);
     CHECK(!c_aaos_1408.supports_companion_sender);
     CHECK(!android_should_lock_streaming_orientation(aaos_1408));

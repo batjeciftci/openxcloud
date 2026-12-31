@@ -167,7 +167,7 @@ SettingsLayoutResult build_settings_layout(Ui &ui, const std::vector<SettingRow>
                 cur_y += 16;
             }
             prev_card_group = item.card_group;
-            const int control_w = item.toggle ? (kMobileToggleW + 16) : 176;
+            const int control_w = item.toggle ? (kMobileToggleW + 16) : (item.slider ? 196 : 176);
             const int text_w = std::max(160, out.cw - 40 - control_w - 12);
             item.label_lines = wrap_lines(ui, T(row.label.c_str()), label_fs, text_w, Weight::Bold);
             const int lh = wrap_height(ui, item.label_lines, label_fs, 3, Weight::Bold);
@@ -235,7 +235,7 @@ SettingsLayoutResult build_settings_layout(Ui &ui, const std::vector<SettingRow>
         }
         prev_card_group = item.card_group;
         const int control_reserve = is_phone_land
-                                        ? (item.toggle ? 84 : 210)
+                                        ? (item.slider ? 268 : (item.toggle ? 84 : 210))
                                         : (item.slider ? 344 : (item.toggle ? 120 : 210));
         const int label_w = std::max(220, out.list_w - (is_phone_land ? 40 : 56) - control_reserve);
         item.label_lines = wrap_lines(ui, T(row.label.c_str()), label_fs, label_w, Weight::Bold);
@@ -387,7 +387,7 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
                     ui.fill(M + 20, ry + item.h - 1, cw - 40, 1, Color{255, 255, 255, 20});
                 }
 
-                const int control_w = item.toggle ? (kMobileToggleW + 16) : 176;
+                const int control_w = item.toggle ? (kMobileToggleW + 16) : (item.slider ? 196 : 176);
                 const int text_w = std::max(160, cw - 40 - control_w - 12);
                 const int label_h = wrap_height(ui, item.label_lines, label_fs, 3, Weight::Bold);
                 const int text_y = row.help.empty() ? (ry + (item.h - label_h) / 2) : (ry + 13);
@@ -564,7 +564,8 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
                     const int chev_x = list_x + list_w - 24;
                     ui.icon(Icon::ChevronRight, chev_x, cy, 18, danger ? kDangerText : muted_color(ui));
                     fit_text_raw(ui, val, chev_x - 14, vcenter(ui, ry, item.h, 18, Weight::Regular), 18,
-                                 13, 210, danger ? kDangerText : kTextSoft, Weight::Regular, Align::Right);
+                                 13, 210, danger ? kDangerText : (editing_row ? kAccentHighlight : kTextSoft),
+                                 Weight::Regular, Align::Right);
                 }
                 if (focused) {
                     ds::focus_ring(ui, list_x, ry, list_w, item.h, 16, 1.0f,
@@ -583,7 +584,7 @@ void settings_window(Ui &ui, const std::vector<SettingRow> &rows, const Settings
 
             const int cy = ry + item.h / 2;
             if (item.toggle) {
-                draw_toggle(ui, list_x + list_w - 88, cy - kSettingsToggleH / 2, row.value == "On");
+                draw_toggle(ui, list_x + list_w - 88, cy - kSettingsToggleH / 2, is_setting_toggle_on(row));
             } else if (item.slider) {
                 const int count = std::max(2, row.value_count);
                 const int idx = std::clamp(row.value_index, 0, count - 1);

@@ -1309,19 +1309,29 @@ static void test_mobile_viewport_chrome_touch_and_momentum() {
     non_touch_handheld.has_touchscreen = false;
     CHECK(!initial_touch_input_mode(non_touch_handheld));
 
+    // Android system back (SDL_SCANCODE_AC_BACK / SDLK_AC_BACK) keeps touch_mode active;
+    // directional/confirm keys restore 10-foot focus rings immediately.
+    CHECK(!key_exits_touch_mode(270, 0x4000010E, 270, 0x4000010E));
+    CHECK(!key_exits_touch_mode(270, 0, 270, 0x4000010E));
+    CHECK(!key_exits_touch_mode(0, 0x4000010E, 270, 0x4000010E));
+    CHECK(key_exits_touch_mode(82, 0x40000052, 270, 0x4000010E));
+    CHECK(key_exits_touch_mode(40, 13, 270, 0x4000010E));
+
     // 4. ScrollMomentum physics: smooth exponential decay, max velocity clamp, stop at threshold,
-    //    auto-coast after drag pause, direction reversal, and immediate cancel on touch-down/bounds.
+    //    strict launch on explicit ScrollEnd (never auto-coasts while finger is held still),
+    //    direction reversal, and immediate cancel on touch-down/background/bounds.
     ScrollMomentum mom;
     CHECK(!mom.active());
     CHECK(!mom.needs_tick());
 
-    // Fast upward flick (negative dy = scroll down).
+    // Fast upward flick (negative dy = scroll down) only activates on explicit start_coast().
     mom.note_drag(-40.0f, 1.000);
     mom.note_drag(-48.0f, 1.016);  // ~-3000 px/s
-    CHECK(mom.needs_tick());
+    CHECK(!mom.needs_tick());
     CHECK(!mom.active());
     CHECK(mom.start_coast(1.020));
     CHECK(mom.active());
+    CHECK(mom.needs_tick());
     CHECK(std::fabs(mom.velocity_px_s) <= ScrollMomentum::kMaxVelocity);
 
     int scroll_px = 100;
@@ -1350,16 +1360,24 @@ static void test_mobile_viewport_chrome_touch_and_momentum() {
     CHECK(!mom.active());
     CHECK(!mom.needs_tick());
 
-    // Auto-coast via timestamp step() once drag input pauses past kAutoCoastGapSec.
+    // Holding a finger still after a fast drag must NEVER auto-coast mid-drag.
     mom.note_drag(-30.0f, 3.000);
     mom.note_drag(-32.0f, 3.016);
-    CHECK_EQ(mom.step(3.025), 0.0f);  // within gap, still armed
-    CHECK(mom.needs_tick());
-    const float auto_dy = mom.step(3.050);  // > 25 ms pause -> auto-coasts
-    CHECK(auto_dy < 0.0f);
-    CHECK(mom.active());
+    CHECK_EQ(mom.step(3.050), 0.0f);
+    CHECK_EQ(mom.step(3.100), 0.0f);
+    CHECK(!mom.active());
+    CHECK(!mom.needs_tick());
+    // Lifting after a long pause (> kIdleResetSec) must not launch stale velocity.
+    CHECK(!mom.start_coast(3.250));
+    CHECK(!mom.active());
 
-    // Cancel on touch-down stops immediately.
+    // Lifting promptly (ScrollEnd) launches coasting, and cancel() stops immediately.
+    mom.note_drag(-30.0f, 3.500);
+    mom.note_drag(-32.0f, 3.516);
+    CHECK(mom.start_coast(3.524));
+    CHECK(mom.active());
+    CHECK(mom.needs_tick());
+    CHECK(mom.step(3.540) < 0.0f);
     mom.cancel();
     CHECK(!mom.active());
     CHECK(!mom.needs_tick());

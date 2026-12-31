@@ -192,8 +192,10 @@ public:
     void set_pointer_logical(int lx, int ly);
     void set_pointer_from_window(int wx, int wy, Uint32 window_id);
     void click_pointer_logical(int lx, int ly);
-    void scroll_pointer_logical(float dy_logical);
+    void scroll_pointer_logical(float dy_logical, bool track_momentum = true);
     void end_scroll_pointer();
+    void cancel_scroll_momentum();
+    void handle_touch_swipe(UiAction action);
     void click_hit_target(int hit_id);
     bool touch_input_mode() const { return touch_input_mode_.load(std::memory_order_acquire); }
     void virtual_stream_action(UiAction action);

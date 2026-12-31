@@ -454,7 +454,8 @@ bool App::handle_sdl_event(const SDL_Event &e) {
         if (e.wheel.direction == SDL_MOUSEWHEEL_FLIPPED) wy = -wy;
         if (wy != 0) {
             // Positive wheel.y scrolls content up (same sign as dragging finger down = positive dy).
-            scroll_pointer_logical(static_cast<float>(wy) * 96.0f);
+            // Discrete mouse wheel notches scroll directly without arming touch flick inertia.
+            scroll_pointer_logical(static_cast<float>(wy) * 96.0f, false);
         }
         return true;
     }
@@ -532,14 +533,17 @@ bool App::handle_sdl_event(const SDL_Event &e) {
         std::lock_guard<std::mutex> lock(m_);
         cancel_scroll_momentum_locked();
     }
-    set_touch_input_mode(false);
+    const int sc = static_cast<int>(e.key.keysym.scancode);
+    const int sym = static_cast<int>(e.key.keysym.sym);
+    if (ui::key_exits_touch_mode(sc, sym, static_cast<int>(SDL_SCANCODE_AC_BACK),
+                                 static_cast<int>(SDLK_AC_BACK))) {
+        set_touch_input_mode(false);
+    }
     if (last_input_pad_.exchange(false)) mark_ui_dirty();
     last_input_ps_ = false;
     if (cast_modal_open_atomic_.load(std::memory_order_acquire) && handle_cast_modal_text_key(e.key)) {
         return true;
     }
-    const int sc = static_cast<int>(e.key.keysym.scancode);
-    const int sym = static_cast<int>(e.key.keysym.sym);
     if (sc == SDL_SCANCODE_AUDIOPLAY || sym == SDLK_AUDIOPLAY || sym == 415 || sym == 10252) {
         quick_launch_focused();
         return true;

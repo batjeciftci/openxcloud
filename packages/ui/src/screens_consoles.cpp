@@ -254,7 +254,7 @@ void consoles_contents(Ui &ui, const ConsolesState &c, const Shell &sh, bool dra
         const int bw = std::min(360, pw - 2 * pad_x), bh = (mode == LayoutMode::PhonePortrait) ? 80 : 63;
         const int rbx = px + pad_x, rby = py + ph - 32 - bh;
         const bool hov = ui.hover(hit::kConsolesRefresh, rbx, rby, bw, bh);
-        const bool focused = !sh.header_focused && c.focus == application::kConsolesFocusRefresh;
+        const bool focused = ds::show_focus_ring(ui, !sh.header_focused && c.focus == application::kConsolesFocusRefresh);
         ui.rounded(rbx, rby, bw, bh, kRadiusPill, focused || hov ? kAccentCtaHover : kAccentCta);
         fit_text_raw(ui, T("Check for consoles"), rbx + bw / 2,
                      vcenter(ui, rby, bh, kTypeTitle, Weight::Bold), kTypeTitle, 18, bw - 32,

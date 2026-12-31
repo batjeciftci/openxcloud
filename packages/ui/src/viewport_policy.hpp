@@ -382,6 +382,13 @@ inline bool should_show_focus_ring(ports::FormFactor ff, bool touch_mode, bool f
     return focused && !resolve_touch_input_mode(ff, touch_mode);
 }
 
+// Returns true when an SDL key event should exit touch-first mode and restore 10-foot focus rings.
+// Android system Back (SDL_SCANCODE_AC_BACK / SDLK_AC_BACK) keeps touch mode active.
+inline bool key_exits_touch_mode(int scancode, int keycode, int ac_back_scancode,
+                                 int ac_back_keycode) {
+    return scancode != ac_back_scancode && keycode != ac_back_keycode;
+}
+
 // Pure continuous vertical touch/wheel scroll math (portable form factors only; TV stays at 0).
 inline bool supports_touch_drag_scroll(LayoutMode mode) { return mode != LayoutMode::Tv; }
 
@@ -408,19 +415,18 @@ inline int apply_touch_scroll_delta(int current_px, float dy_logical, int max_sc
 // Pure deterministic touch inertia / momentum scrolling physics (portable form factors only).
 // Uses exponential friction decay v(t) = v0 * exp(-dt / tau) in logical px/s with the same sign
 // convention as dy_logical (negative = finger dragged up = scroll content down).
+// Coasting launches strictly on explicit finger-up (start_coast), never on a drag-pause timer.
 struct ScrollMomentum {
     static constexpr float kTauSec = 0.30f;
     static constexpr float kMaxVelocity = 4200.0f;
     static constexpr float kMinLaunchVelocity = 140.0f;
     static constexpr float kStopVelocity = 24.0f;
     static constexpr double kIdleResetSec = 0.12;
-    static constexpr double kAutoCoastGapSec = 0.025;
 
     float velocity_px_s = 0.0f;
     float residual_px = 0.0f;
     double last_input_s = -1.0;
     double last_step_s = -1.0;
-    bool armed = false;
     bool coasting = false;
 
     void cancel() {
@@ -428,12 +434,11 @@ struct ScrollMomentum {
         residual_px = 0.0f;
         last_input_s = -1.0;
         last_step_s = -1.0;
-        armed = false;
         coasting = false;
     }
 
     bool active() const { return coasting && std::fabs(velocity_px_s) >= kStopVelocity; }
-    bool needs_tick() const { return armed || active(); }
+    bool needs_tick() const { return active(); }
 
     // Records a drag sample `dy_logical` at monotonic time `now_s`.
     void note_drag(float dy_logical, double now_s) {
@@ -457,17 +462,15 @@ struct ScrollMomentum {
         }
         last_input_s = now_s;
         last_step_s = now_s;
-        armed = true;
     }
 
-    // Launches coasting immediately (e.g. on finger-up or auto-coast gap after drag stops).
+    // Launches coasting strictly on explicit finger-up (e.g. ShellGestureKind::ScrollEnd).
     bool start_coast(double now_s) {
-        armed = false;
-        if (!std::isfinite(now_s)) {
+        if (!std::isfinite(now_s) || last_input_s < 0.0) {
             cancel();
             return false;
         }
-        if (last_input_s >= 0.0 && (now_s - last_input_s) > kIdleResetSec) {
+        if ((now_s - last_input_s) > kIdleResetSec) {
             cancel();
             return false;
         }
@@ -498,15 +501,9 @@ struct ScrollMomentum {
         return whole;
     }
 
-    // Frame-loop step: automatically transitions armed drags to coasting once finger input pauses.
+    // Frame-loop step: advances only while explicitly coasting (never auto-coasts mid-drag).
     float step(double now_s) {
-        if (!std::isfinite(now_s)) return 0.0f;
-        if (armed) {
-            if (last_input_s < 0.0 || (now_s - last_input_s) < kAutoCoastGapSec) return 0.0f;
-            if (!start_coast(now_s)) return 0.0f;
-            return step_dt(0.016);
-        }
-        if (!active()) return 0.0f;
+        if (!active() || !std::isfinite(now_s)) return 0.0f;
         if (last_step_s < 0.0) {
             last_step_s = now_s;
             return 0.0f;

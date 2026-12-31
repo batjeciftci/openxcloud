@@ -170,7 +170,7 @@ void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t)
     }
 
     const bool hov_ok = ui.hover(hit::kDialogConfirm, bx, by1, bw, bh);
-    const bool f_ok = !two || focus == 0;
+    const bool f_ok = ds::show_focus_ring(ui, !two || focus == 0);
     const Color primary_bg = spec.primary_danger
                                  ? (f_ok || hov_ok ? Color{204, 24, 30, 255} : kDanger)
                                  : (f_ok || hov_ok ? kAccentCtaHover : kAccentCta);
@@ -181,7 +181,7 @@ void draw_modal_dialog(Ui &ui, const ModalDialogSpec &spec, int focus, double t)
 
     if (two) {
         const bool hov_cancel = ui.hover(hit::kDialogCancel, bx, by2, bw, bh);
-        const bool f_cancel = focus == 1;
+        const bool f_cancel = ds::show_focus_ring(ui, focus == 1);
         ds::glass_surface(ui, bx, by2, bw, bh, kRadiusIcon, f_cancel, hov_cancel);
         fit_text_raw(ui, spec.secondary, bx + bw / 2, vcenter(ui, by2, bh, kTypeTitle, Weight::Bold),
                      kTypeTitle, 18, bw - 32, kText, Weight::Bold, Align::Center);
@@ -291,7 +291,7 @@ void draw_guide_tabs(Ui &ui, int x, int y, int w, int active_tab, bool bar_focus
     for (int i = 0; i < 3; i++) {
         const int tx = x + i * pitch;
         const bool sel = active_tab == i;
-        const bool focused = sel && bar_focused;
+        const bool focused = ds::show_focus_ring(ui, sel && bar_focused);
         const bool hov = ui.hover(hit_base + i, tx, y, tw, th);
         if (focused) {
             ui.rounded(tx, y, tw, th, kRadiusIcon, kGlassButtonFocus);
@@ -555,7 +555,8 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, double t, float progress = 1.0f
         // Last played quick-launch card when available
         if (sh.has_last_played) {
             const int lh = compact_h ? 62 : 92;
-            const bool f_last = !sh.social.tab_bar_focused && sh.overlay_focus == guide_focus::kLastPlayed;
+            const bool f_last = ds::show_focus_ring(
+                ui, !sh.social.tab_bar_focused && sh.overlay_focus == guide_focus::kLastPlayed);
             const bool hov_last = ui.hover(hit::kGuidePlay, rx, ry, inner_w, lh);
             const Color lcard = f_last ? kGlassButtonHover : (hov_last ? kSurfaceRaised : kCard);
             ui.rounded(rx, ry, inner_w, lh, kRadiusTile, lcard);
@@ -624,8 +625,9 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, double t, float progress = 1.0f
     const int fy = bottom_div_y + ((py + ph - bottom_div_y) - fh) / 2;
     for (int i = 0; i < 4; i++) {
         const int fx = exact_tv ? (px + 36 + i * 116) : (rx + i * (fw + dock_gap));
-        const bool f = sh.guide_tab == guide_tab::kPrimary && !sh.social.tab_bar_focused &&
-                       sh.overlay_focus == bars[i].focus;
+        const bool f = ds::show_focus_ring(
+            ui, sh.guide_tab == guide_tab::kPrimary && !sh.social.tab_bar_focused &&
+                    sh.overlay_focus == bars[i].focus);
         const bool hov = ui.hover(bars[i].hit_id, fx, fy, fw, fh);
         const bool danger = bars[i].focus == guide_focus::kSignOut || bars[i].focus == guide_focus::kQuit;
         ui.rounded(fx, fy, fw, fh, kRadiusIcon,

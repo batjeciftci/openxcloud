@@ -4603,21 +4603,67 @@ static void test_mobile_touch_mode_and_scroll_momentum_policy() {
     touch_mode = resolve_touch_input_mode(FormFactor::Phone, true);   // pointer tap/scroll
     CHECK(!should_show_focus_ring(FormFactor::Phone, touch_mode, true));
 
-    // ScrollMomentum decays smoothly, respects TV no-op scroll, and cancels cleanly.
+    // Android system back (AC_BACK) preserves touch_mode; directional/confirm keys restore focus rings.
+    CHECK(!key_exits_touch_mode(270, 0x4000010E, 270, 0x4000010E));
+    CHECK(key_exits_touch_mode(80, 0x40000050, 270, 0x4000010E));
+    CHECK(key_exits_touch_mode(40, 13, 270, 0x4000010E));
+
+    // ScrollMomentum: finger-hold never auto-coasts mid-drag; explicit ScrollEnd launches coast;
+    // TV is always a no-op; cancel() (touch-down or background) stops immediately.
     ScrollMomentum m;
     m.note_drag(-36.0f, 10.000);
     m.note_drag(-36.0f, 10.016);
-    CHECK(m.start_coast(10.020));
+    CHECK(!m.active());
+    CHECK(!m.needs_tick());
+    CHECK_EQ(m.step(10.060), 0.0f);  // holding finger still > 25 ms must NOT auto-coast
+    CHECK(!m.active());
+    CHECK(!m.needs_tick());
+    CHECK(m.start_coast(10.070));    // ScrollEnd within idle window launches fling
     CHECK(m.active());
+    CHECK(m.needs_tick());
     const float dy = m.step_dt(0.016);
     CHECK(dy < 0.0f);
     // TV never scrolls even if fed a non-zero delta.
     CHECK_EQ(apply_touch_scroll_delta(0, dy, 1000, LayoutMode::Tv), 0);
     // Portable scrolls smoothly down on upward finger flick.
     CHECK(apply_touch_scroll_delta(0, dy, 1000, LayoutMode::PhonePortrait) > 0);
+    // Backgrounding or touch-down cancels momentum cleanly with zero lingering wakeups.
     m.cancel();
     CHECK(!m.active());
     CHECK(!m.needs_tick());
+
+    // AAOS safe-parked background stream teardown policy (stop_stream_on_background).
+    using xs::application::BackgroundStreamAction;
+    using xs::application::resolve_background_stream_action;
+    PlatformCapabilities aaos_caps;
+    aaos_caps.form_factor = FormFactor::Tablet;
+    aaos_caps.has_touchscreen = true;
+    aaos_caps.stop_stream_on_background = true;
+    CHECK(resolve_background_stream_action(aaos_caps, true, true, false, false) ==
+          BackgroundStreamAction::Stop);
+    CHECK(resolve_background_stream_action(aaos_caps, true, false, true, false) ==
+          BackgroundStreamAction::Stop);  // paused PiP still tears down cleanly on AAOS
+    CHECK(resolve_background_stream_action(aaos_caps, false, false, false, true) ==
+          BackgroundStreamAction::Stop);  // active launch cancels cleanly on AAOS
+    CHECK(resolve_background_stream_action(aaos_caps, false, false, false, false) ==
+          BackgroundStreamAction::None);
+
+    // Phone / Tablet / TV keep existing pause-on-background policy (never forced Stop).
+    for (FormFactor ff : {FormFactor::Phone, FormFactor::Tablet, FormFactor::Tv}) {
+        PlatformCapabilities std_caps;
+        std_caps.form_factor = ff;
+        std_caps.stop_stream_on_background = false;
+        CHECK(resolve_background_stream_action(std_caps, true, true, false, false) ==
+              BackgroundStreamAction::Pause);
+        CHECK(resolve_background_stream_action(std_caps, true, true, true, false) ==
+              BackgroundStreamAction::None);
+        CHECK(resolve_background_stream_action(std_caps, true, false, false, false) ==
+              BackgroundStreamAction::None);
+        CHECK(resolve_background_stream_action(std_caps, false, false, false, true) ==
+              BackgroundStreamAction::None);
+        CHECK(resolve_background_stream_action(std_caps, false, false, false, false) ==
+              BackgroundStreamAction::None);
+    }
 }
 
 int main() {

@@ -184,22 +184,6 @@ int SDLCALL android_touch_event_filter(void *userdata, SDL_Event *event) {
     return 1;
 }
 
-void push_key_tap(SDL_Scancode scancode, SDL_Keycode keycode) {
-    SDL_Event down{};
-    down.type = SDL_KEYDOWN;
-    down.key.state = SDL_PRESSED;
-    down.key.keysym.scancode = scancode;
-    down.key.keysym.sym = keycode;
-    SDL_PushEvent(&down);
-
-    SDL_Event up{};
-    up.type = SDL_KEYUP;
-    up.key.state = SDL_RELEASED;
-    up.key.keysym.scancode = scancode;
-    up.key.keysym.sym = keycode;
-    SDL_PushEvent(&up);
-}
-
 void push_wake_event() {
     SDL_Event wake{};
     wake.type = SDL_USEREVENT;
@@ -446,8 +430,6 @@ int main(int argc, char *argv[]) {
             const ports::FormFactor form_factor = platform_port.capabilities().form_factor;
             const bool lock_streaming_orientation =
                 android_should_lock_streaming_orientation(platform_port.device_info());
-            const bool stop_stream_on_bg =
-                android_should_stop_stream_on_background(platform_port.device_info());
             ui->set_form_factor(form_factor);
             uint64_t last_insets_gen = UINT64_MAX;
             ui::SafeInsets last_safe_insets{};
@@ -616,11 +598,6 @@ int main(int argc, char *argv[]) {
                         ext_bar_button = 0;
                         if (in_google_cast_controller.load(std::memory_order_acquire)) {
                             google_cast_service.send_input(GamepadState{});
-                        }
-                        if (stop_stream_on_bg &&
-                            (in_streaming.load(std::memory_order_acquire) || sink.video_flowing())) {
-                            LOGI("main", "AAOS entered background; stopping active stream for driving safety");
-                            app.panic();
                         }
                     }
                     bool viewport_changed = false;
@@ -936,6 +913,9 @@ int main(int argc, char *argv[]) {
                             continue;
                         }
                         if (ev.kind == TouchEventKind::Down) {
+                            if (!streaming && !ctrl_mode && !gcast_mode) {
+                                app.cancel_scroll_momentum();
+                            }
                             shell_gesture.on_down(ev.finger_id, lx, ly);
                         } else if (ev.kind == TouchEventKind::Motion) {
                             const auto g = shell_gesture.on_motion(ev.finger_id, lx, ly);
@@ -946,18 +926,23 @@ int main(int argc, char *argv[]) {
                                 }
                             } else if (g.kind == ShellGestureKind::SwipeLeft) {
                                 if (!streaming && !ctrl_mode && !gcast_mode) {
-                                    push_key_tap(SDL_SCANCODE_RIGHT, SDLK_RIGHT);
+                                    app.handle_touch_swipe(UiAction::Right);
                                     push_wake_event();
                                 }
                             } else if (g.kind == ShellGestureKind::SwipeRight) {
                                 if (!streaming && !ctrl_mode && !gcast_mode) {
-                                    push_key_tap(SDL_SCANCODE_LEFT, SDLK_LEFT);
+                                    app.handle_touch_swipe(UiAction::Left);
                                     push_wake_event();
                                 }
                             }
                         } else if (ev.kind == TouchEventKind::Up) {
                             const auto g = shell_gesture.on_up(ev.finger_id, lx, ly);
-                            if (g.kind == ShellGestureKind::Tap) {
+                            if (g.kind == ShellGestureKind::ScrollEnd) {
+                                if (!streaming && !ctrl_mode && !gcast_mode) {
+                                    app.end_scroll_pointer();
+                                    push_wake_event();
+                                }
+                            } else if (g.kind == ShellGestureKind::Tap) {
                                 app.click_pointer_logical(g.x, g.y);
                                 push_wake_event();
                                 if (streaming) {
