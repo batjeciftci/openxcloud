@@ -100,7 +100,6 @@ int read_ui_scale(const json &j) {
             for (int i = 1; i < SettingsState::kUiScaleCount; ++i) {
                 if (v == static_cast<uint64_t>(SettingsState::kUiScalePct[i])) return i;
             }
-            if (v < static_cast<uint64_t>(SettingsState::kUiScaleCount)) return static_cast<int>(v);
             return 0;
         }
         const int64_t v = it->get<int64_t>();
@@ -108,7 +107,6 @@ int read_ui_scale(const json &j) {
         for (int i = 1; i < SettingsState::kUiScaleCount; ++i) {
             if (v == SettingsState::kUiScalePct[i]) return i;
         }
-        if (v < SettingsState::kUiScaleCount) return static_cast<int>(v);
         return 0;
     }
     return 0;

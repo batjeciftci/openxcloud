@@ -65,16 +65,22 @@ application::LibraryGridLayout library_grid_layout(const LibraryState &l, int sc
     m.gap_y = gap_y;
     if (l.search_mode) {
         const int poster_w = (is_tv && grid_w >= kBaseGridW) ? kSearchPosterW : card_w;
-        const int poster_h = (is_tv && grid_w >= kBaseGridW) ? kSearchPosterH
-                                                             : (mode == LayoutMode::PhoneLandscape
-                                                                    ? std::min(poster_w * 3 / 2, 260)
-                                                                    : (poster_w * 3 / 2));
+        int poster_h = (is_tv && grid_w >= kBaseGridW) ? kSearchPosterH
+                                                       : (mode == LayoutMode::PhoneLandscape
+                                                              ? std::min(poster_w * 3 / 2, 260)
+                                                              : (poster_w * 3 / 2));
         m.grouped = false;
         if (is_tv) {
-            m.section_y = l.keyboard_open ? 560 : kSearchHeadingY;
-            m.header_h = l.keyboard_open ? 56 : (kSearchGridY - kSearchHeadingY);
+            const TvSearchOskLayout osk = compute_tv_search_osk_layout(screen_h);
+            m.section_y = l.keyboard_open ? osk.section_y : kSearchHeadingY;
+            m.header_h = l.keyboard_open ? osk.header_h : (kSearchGridY - kSearchHeadingY);
+            if (l.keyboard_open && osk.compact_h) {
+                const int avail_preview_h = std::max(140, screen_h - safe.bottom - 20 - (m.section_y + m.header_h));
+                poster_h = std::min(poster_h, avail_preview_h);
+            }
             m.viewport_bottom = application::tv_search_viewport_bottom(
-                screen_h, safe.bottom, kLibraryFooterSafe, l.keyboard_open, 560, 56, poster_h);
+                screen_h, safe.bottom, kLibraryFooterSafe, l.keyboard_open, osk.section_y,
+                osk.header_h, poster_h);
         } else {
             const int search_y = header_bottom + (mode == LayoutMode::PhoneLandscape ? 8 : 14);
             const int search_h = (mode == LayoutMode::PhonePortrait) ? 76 : (mode == LayoutMode::PhoneLandscape ? 56 : 65);
@@ -233,11 +239,13 @@ void draw_osk_panel(Ui &ui, int key_focus, int py_override = 214) {
     const int pad_outer = (mode == LayoutMode::PhonePortrait) ? 16 : kMargin;
     const int avail_w = std::max(320, W - safe.left - safe.right - 2 * pad_outer);
     const int pw = std::min(1040, avail_w);
-    const bool compact_h = (mode == LayoutMode::PhoneLandscape || H < 800);
+    const bool tv_compact = (mode == LayoutMode::Tv && H < 900);
+    const TvSearchOskLayout tv_osk = compute_tv_search_osk_layout(H);
+    const bool compact_h = (mode == LayoutMode::PhoneLandscape || H < 900);
     const int pad_x = (pw < 760) ? 12 : 24;
-    const int pad_y = compact_h ? 14 : 20;
-    const int key_gap = (pw < 760) ? 6 : 10;
-    const int key_h = compact_h ? 50 : 62;
+    const int pad_y = tv_compact ? tv_osk.pad_y : (compact_h ? 14 : 20);
+    const int key_gap = tv_compact ? tv_osk.key_gap : ((pw < 760) ? 6 : 10);
+    const int key_h = tv_compact ? tv_osk.key_h : (compact_h ? 50 : 62);
     const int ph = pad_y * 2 + 4 * key_h + 3 * key_gap;
     const int px = safe.left + (W - safe.left - safe.right - pw) / 2;
     const int py = std::clamp(py_override, safe.top + 8, std::max(safe.top + 8, content_bottom_y(ui) - ph - 8));
@@ -477,7 +485,7 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
 
         // TV / compact On-Screen Keyboard floating directly under Search capsule
         if (editing) {
-            draw_osk_panel(ui, l.key_focus, is_tv ? 214 : (sy + shh + 14));
+            draw_osk_panel(ui, l.key_focus, is_tv ? compute_tv_search_osk_layout(H).osk_y : (sy + shh + 14));
         }
 
         draw_header(ui, sh, 4);

@@ -792,24 +792,18 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
     if (modal) ui.set_hover_enabled(false);
 
     // 2. Hero H1 title: 96px Bold bottom-aligned above publisher row (y=456 at 1080p), up to 2 lines.
+    //    Steps font size down cleanly when height or text_scale is tight so line 2 never collides.
     const std::string title = tile.name.empty() ? std::string(T("Cloud game")) : tile.name;
     const int title_w = std::min(1180, std::max(320, card_x - M - 40));
-    int title_fs = std::min(kTypeDisplay, dv.max_title_fs);
-    auto h1_lines = wrap_lines(ui, title, title_fs, title_w, Weight::Bold);
-    if (h1_lines && h1_lines->size() > 2) {
-        title_fs = std::min(76, dv.max_title_fs);
-        h1_lines = wrap_lines(ui, title, title_fs, title_w, Weight::Bold);
-    }
-    if (h1_lines && h1_lines->size() > 2) {
-        title_fs = 64;
-        h1_lines = wrap_lines(ui, title, title_fs, title_w, Weight::Bold);
-    }
-    const int shown_h1 = std::min<int>(2, h1_lines ? static_cast<int>(h1_lines->size()) : 1);
-    const int title_lh = ui.line_height(title_fs, Weight::Bold);
-    const int title_gap = 6;
-    const int title_block_h = shown_h1 * title_lh + std::max(0, shown_h1 - 1) * title_gap;
-    const int title_y = std::max(H < 1080 ? 140 : 150, dv.title_bottom_y - title_block_h);
-    draw_wrapped(ui, title, M, title_y, title_fs, title_w, title_gap, kText, Weight::Bold, Align::Left, 2);
+    const DetailTitleFit title_fit = compute_detail_tv_title_fit(
+        H, dv, [&](int cand_fs, int &out_lines, int &out_lh) {
+            const auto lines = wrap_lines(ui, title, cand_fs, title_w, Weight::Bold);
+            out_lines = lines ? static_cast<int>(lines->size()) : 1;
+            out_lh = ui.line_height(cand_fs, Weight::Bold);
+        });
+    constexpr int title_gap = 6;
+    draw_wrapped(ui, title, M, title_fit.title_y, title_fit.font_size, title_w, title_gap, kText,
+                 Weight::Bold, Align::Left, 2);
 
     // 3. Publisher + monochrome subscription badge + ownership label (y=456 at 1080p).
     {

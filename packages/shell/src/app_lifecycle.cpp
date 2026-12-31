@@ -364,7 +364,13 @@ bool App::sync_ui_scale_viewport_locked() {
     const ui::LogicalViewport base_vp = ui::compute_logical_viewport(ff, out_w, out_h, 100);
     const ui::LogicalViewport scaled_vp =
         ui::compute_logical_viewport(ff, out_w, out_h, settings_.effective_ui_scale_pct());
-    return ui_.set_logical_viewport(scaled_vp.width, scaled_vp.height, base_vp.width, base_vp.height);
+    const bool changed =
+        ui_.set_logical_viewport(scaled_vp.width, scaled_vp.height, base_vp.width, base_vp.height);
+    if (changed) {
+        art_hash_valid_ = false;
+        art_req_dirty_.store(true, std::memory_order_release);
+    }
+    return changed;
 }
 
 void App::on_viewport_changed() {
@@ -372,10 +378,13 @@ void App::on_viewport_changed() {
     ui::ViewportVideoResyncMode resync_mode = ui::ViewportVideoResyncMode::None;
     {
         std::lock_guard<std::mutex> lock(m_);
-        (void)sync_ui_scale_viewport_locked();
+        const bool viewport_changed = sync_ui_scale_viewport_locked();
+        art_hash_valid_ = false;
+        art_req_dirty_.store(true, std::memory_order_release);
         clamp_portable_scroll_offsets_locked();
         resync_mode = ui::resolve_viewport_video_resync(ui_.form_factor(), stream_ != nullptr,
-                                                        session_overlay_, pip_live_, pip_paused_);
+                                                        session_overlay_, pip_live_, pip_paused_,
+                                                        viewport_changed);
     }
     if (resync_mode == ui::ViewportVideoResyncMode::PipRect) {
         const screens::PipRect r = screens::pip_rect(ui_);

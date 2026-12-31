@@ -3,26 +3,34 @@
 
 namespace xs::tv::app_detail {
 
-void App::set_ndl_display_rect(const screens::PipRect &r) {
-    const int lw = ui_.width(), lh = ui_.height();
-    if (lw > 0 && lh > 0 && (lw != 1920 || lh != 1080)) {
-        sink_.set_display_area(r.x, r.y, r.w, r.h);
-        return;
+namespace {
+
+ui::VideoDisplayRect base_video_fullscreen_for_ui(const ui::Ui &ui) {
+    int out_w = ui.output_width();
+    int out_h = ui.output_height();
+    if (ui.renderer()) {
+        int rw = 0, rh = 0;
+        SDL_GetRendererOutputSize(ui.renderer(), &rw, &rh);
+        if (rw > 0 && rh > 0) {
+            out_w = rw;
+            out_h = rh;
+        }
     }
-    int sx = lw > 0 ? r.x * 1920 / lw : r.x;
-    int sy = lh > 0 ? r.y * 1080 / lh : r.y;
-    int sw = lw > 0 ? r.w * 1920 / lw : r.w;
-    int sh = lh > 0 ? r.h * 1080 / lh : r.h;
-    sink_.set_display_area(sx, sy, sw, sh);
+    return ui::compute_video_fullscreen_rect(ui.form_factor(), out_w, out_h);
+}
+
+}  // namespace
+
+void App::set_ndl_display_rect(const screens::PipRect &r) {
+    const ui::VideoDisplayRect base = base_video_fullscreen_for_ui(ui_);
+    const ui::VideoDisplayRect mapped = ui::map_ui_rect_to_video_canvas(
+        r.x, r.y, r.w, r.h, ui_.width(), ui_.height(), base.w, base.h);
+    sink_.set_display_area(mapped.x, mapped.y, mapped.w, mapped.h);
 }
 
 void App::set_ndl_fullscreen() {
-    const int lw = ui_.width(), lh = ui_.height();
-    if (lw > 0 && lh > 0 && (lw != 1920 || lh != 1080)) {
-        sink_.set_display_area(0, 0, lw, lh);
-        return;
-    }
-    sink_.set_display_area(0, 0, 1920, 1080);
+    const ui::VideoDisplayRect base = base_video_fullscreen_for_ui(ui_);
+    sink_.set_display_area(base.x, base.y, base.w, base.h);
 }
 
 void App::enter_pip_browse() {

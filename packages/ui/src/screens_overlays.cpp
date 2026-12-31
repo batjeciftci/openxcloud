@@ -186,17 +186,21 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
     const int pad = kGuidePad;
     const int card_x = px + pad;
     const int card_w = pw - 2 * pad;
-    const bool compact_h = ph < 780;
+    const int row_count_all = application::stream_menu_row_count(cloud);
+    const bool tab_bar_focused = social && social->tab_bar_focused;
+    const StreamMenuRowsLayout sml =
+        compute_stream_menu_rows_layout(py, ph, row_count_all, tab_bar_focused ? -1 : focus);
+    const bool compact_h = sml.compact_h;
+    const bool ultra_compact = sml.ultra_compact;
     ds::sheet_panel(ui, px, py, pw, ph, kGuideRadius, kOverlay, 200, kGlassBorderBright);
     ui.hover(hit::kStreamMenuPanel, px, py, pw, ph);
 
     // Top Guide tabs: white Arched Cloud X tab 0, Fluent Trophy tab 1, Fluent People tab 2, Close X.
-    const bool tab_bar_focused = social && social->tab_bar_focused;
     draw_guide_tabs(ui, card_x, py + (compact_h ? 10 : kGuideRailY), card_w, active_tab, tab_bar_focused,
                     "Session", hit::kStreamTabBase, true, hit::kGuideClose, 0);
 
     // Divider below tab bar.
-    const int top_div_y = py + (compact_h ? 76 : 104);
+    const int top_div_y = py + (ultra_compact ? 72 : (compact_h ? 76 : 104));
     ui.fill(px + 24, top_div_y, pw - 48, 1, kHairline);
 
     // Section heading + active game/console subtitle with clean clearance before row 0.
@@ -205,30 +209,31 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
                                 : (active_tab == guide_tab::kFriends
                                        ? "Friends"
                                        : (cloud ? "Cloud session" : "Remote Play session"));
-    ui.text(T(tab_title), px + 28, py + (compact_h ? 86 : 122), kTypeSection, kText, Weight::Bold);
+    ui.text(T(tab_title), px + 28, py + (ultra_compact ? 78 : (compact_h ? 86 : 122)),
+            ultra_compact ? kTypeTitle : kTypeSection, kText, Weight::Bold);
 
-    const int footer_h = compact_h ? 72 : 104;
-    const int footer_top = py + ph - footer_h;
+    const int footer_h = sml.footer_h;
+    const int footer_top = sml.footer_top;
     if (active_tab == guide_tab::kAchievements && social) {
-        const int list_y = py + (compact_h ? 132 : 190);
+        const int list_y = py + (ultra_compact ? 116 : (compact_h ? 132 : 190));
         draw_achievements_list(ui, *social, card_x, list_y, card_w, footer_top - list_y - 12);
     } else if (active_tab == guide_tab::kFriends && social) {
-        const int list_y = py + (compact_h ? 132 : 190);
+        const int list_y = py + (ultra_compact ? 116 : (compact_h ? 132 : 190));
         draw_friends_list(ui, *social, card_x, list_y, card_w, footer_top - list_y - 12);
     } else {
         // Active title subtitle (with optional remaining playtime tag on Cloud).
         const std::string rem_label =
             cloud ? format_remaining_ui(remaining_playtime_seconds) : std::string();
         int sub_max = card_w - 8;
-        const int sub_y = py + (compact_h ? 122 : 166);
+        const int sub_y = py + (ultra_compact ? 110 : (compact_h ? 122 : 166));
         if (!rem_label.empty()) {
             const int rw = ui.measure_raw(rem_label, kTypeBadge, Weight::Bold) + 22;
             ds::pill_badge(ui, rem_label, px + pw - 28 - rw, sub_y + 2, 26, alpha(kWarning, 44), kWarning,
                            kTypeBadge, 11, Weight::Bold);
             sub_max = std::max(140, card_w - rw - 18);
         }
-        fit_text_raw(ui, title.empty() ? std::string(T("Session")) : title, px + 28, sub_y, kTypeBody,
-                     16, sub_max, muted_color(ui), Weight::Regular);
+        fit_text_raw(ui, title.empty() ? std::string(T("Session")) : title, px + 28, sub_y,
+                     ultra_compact ? kTypeMeta : kTypeBody, 14, sub_max, muted_color(ui), Weight::Regular);
 
         // Clean Cloud (7) and Remote Play (8) session controls from single-source spec.
         enum class RowControl { Action, Toggle, HudCycle };
@@ -253,56 +258,66 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
             return RowControl::Action;
         };
         const auto *rows = application::stream_menu_rows(cloud);
-        const int row_count = application::stream_menu_row_count(cloud);
+        const int row_count = row_count_all;
         const int clamped_hud = std::clamp(hud_mode, 0, xs::SettingsState::kHudModeCount - 1);
 
-        const int iy0 = py + (compact_h ? 156 : 214);
-        const int avail_rows_h = std::max(row_count * 36, footer_top - iy0 - 10);
-        int igap = compact_h ? 5 : 8;
-        int ih = 66;
-        if (row_count * ih + (row_count - 1) * igap > avail_rows_h) {
-            ih = std::max(36, (avail_rows_h - (row_count - 1) * igap) / std::max(1, row_count));
-        }
+        const int iy0 = sml.rows_y0;
+        const int igap = sml.row_gap;
+        const int ih = sml.row_h;
+        const int row_w = sml.scrollable ? (card_w - 10) : card_w;
         const int row_fs = ih < 52 ? kTypeMeta : kTypeBody;
-        for (int i = 0; i < row_count; ++i) {
-            const int iy = iy0 + i * (ih + igap);
-            const bool f = ds::show_focus_ring(ui, !tab_bar_focused && focus == i);
-            const bool hov = ui.hover(hit::kStreamItemBase + i, card_x, iy, card_w, ih);
-            ui.rounded(card_x, iy, card_w, ih, kRadiusCard, f || hov ? kGlassButtonHover : kCard);
-            const Color ico_col = rows[i].danger ? kDanger : kText;
-            const RowControl control = row_control(rows[i].action);
-            ui.icon(row_icon(rows[i].action), card_x + 34, iy + ih / 2, ih < 52 ? 22 : 26, ico_col);
-            std::string mode_label;
-            int chip_w = 0;
-            if (control == RowControl::HudCycle) {
-                mode_label = T(xs::SettingsState::kHudModes[clamped_hud]);
-                chip_w = std::clamp(ui.measure_raw(mode_label, kTypeCaption, Weight::Bold) + 28, 86, 132);
+        {
+            std::optional<ScopedClipRect> clip;
+            if (sml.scrollable) {
+                clip.emplace(ui, px, iy0, pw, sml.avail_h);
             }
-            const int text_max =
-                control == RowControl::HudCycle
-                    ? std::max(80, card_w - 64 - 16 - chip_w - 12)
-                    : card_w - (control == RowControl::Toggle ? 160 : 108);
-            fit_text(ui, T(rows[i].label), card_x + 64,
-                     vcenter(ui, iy, ih, row_fs, Weight::Bold), row_fs, 14, text_max, kText,
-                     Weight::Bold);
-            if (control == RowControl::Toggle) {
-                draw_toggle(ui, card_x + card_w - 78, iy + (ih - kSettingsToggleH) / 2, local_coop_on);
-            } else if (control == RowControl::HudCycle) {
-                const int px_chip = card_x + card_w - 16 - chip_w;
-                const int py_chip = iy + (ih - 32) / 2;
-                const Color chip_bg = clamped_hud > 0 ? kAccentCta : kGlassButton;
-                ui.rounded(px_chip, py_chip, chip_w, 32, kRadiusPill, chip_bg);
-                fit_text_raw(ui, mode_label, px_chip + chip_w / 2,
-                             vcenter(ui, py_chip, 32, kTypeCaption, Weight::Bold), kTypeCaption, 13, chip_w - 16,
-                             kText, Weight::Bold, Align::Center);
-            } else {
-                ui.icon(Icon::ChevronRight, card_x + card_w - 28, iy + ih / 2, 20, muted_color(ui));
+            for (int i = 0; i < row_count; ++i) {
+                const int iy = iy0 + i * (ih + igap) - sml.scroll_y;
+                if (sml.scrollable && (iy + ih <= iy0 || iy >= sml.clip_bottom)) continue;
+                const bool f = ds::show_focus_ring(ui, !tab_bar_focused && focus == i);
+                const bool hov = sml.scrollable
+                                     ? hover_clipped(ui, hit::kStreamItemBase + i, card_x, iy, row_w, ih,
+                                                     iy0, sml.clip_bottom)
+                                     : ui.hover(hit::kStreamItemBase + i, card_x, iy, row_w, ih);
+                ui.rounded(card_x, iy, row_w, ih, kRadiusCard, f || hov ? kGlassButtonHover : kCard);
+                const Color ico_col = rows[i].danger ? kDanger : kText;
+                const RowControl control = row_control(rows[i].action);
+                ui.icon(row_icon(rows[i].action), card_x + 34, iy + ih / 2, ih < 52 ? 22 : 26, ico_col);
+                std::string mode_label;
+                int chip_w = 0;
+                if (control == RowControl::HudCycle) {
+                    mode_label = T(xs::SettingsState::kHudModes[clamped_hud]);
+                    chip_w = std::clamp(ui.measure_raw(mode_label, kTypeCaption, Weight::Bold) + 28, 86, 132);
+                }
+                const int text_max =
+                    control == RowControl::HudCycle
+                        ? std::max(80, row_w - 64 - 16 - chip_w - 12)
+                        : row_w - (control == RowControl::Toggle ? 160 : 108);
+                fit_text(ui, T(rows[i].label), card_x + 64,
+                         vcenter(ui, iy, ih, row_fs, Weight::Bold), row_fs, 14, text_max, kText,
+                         Weight::Bold);
+                if (control == RowControl::Toggle) {
+                    draw_toggle(ui, card_x + row_w - 78, iy + (ih - kSettingsToggleH) / 2, local_coop_on);
+                } else if (control == RowControl::HudCycle) {
+                    const int px_chip = card_x + row_w - 16 - chip_w;
+                    const int py_chip = iy + (ih - 32) / 2;
+                    const Color chip_bg = clamped_hud > 0 ? kAccentCta : kGlassButton;
+                    ui.rounded(px_chip, py_chip, chip_w, 32, kRadiusPill, chip_bg);
+                    fit_text_raw(ui, mode_label, px_chip + chip_w / 2,
+                                 vcenter(ui, py_chip, 32, kTypeCaption, Weight::Bold), kTypeCaption, 13, chip_w - 16,
+                                 kText, Weight::Bold, Align::Center);
+                } else {
+                    ui.icon(Icon::ChevronRight, card_x + row_w - 28, iy + ih / 2, 20, muted_color(ui));
+                }
+                if (f) ds::focus_ring(ui, card_x, iy, row_w, ih, kRadiusCard, 1.0f, kFocusRing);
             }
-            if (f) ds::focus_ring(ui, card_x, iy, card_w, ih, kRadiusCard, 1.0f, kFocusRing);
+        }
+        if (sml.scrollable) {
+            draw_slim_scrollbar(ui, px + pw - 10, iy0, sml.avail_h, sml.avail_h, sml.content_h, sml.scroll_y);
         }
 
         // Optional compact session note & achievement progress strip above footer dock.
-        int info_y = iy0 + row_count * (ih + igap) + 8;
+        int info_y = sml.scrollable ? footer_top : (iy0 + row_count * (ih + igap) + 8);
         const bool has_ach =
             game_achievement != nullptr && (game_achievement->total > 0 || game_achievement->unlocked > 0);
         if (has_ach && info_y + 72 < footer_top) {
@@ -341,7 +356,7 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
     const int dock_base_focus = application::stream_menu_row_count(cloud);
     const int dock_gap = compact_h ? 12 : 16;
     const int fw = (card_w - 3 * dock_gap) / 4;
-    const int fh = compact_h ? 50 : 64;
+    const int fh = ultra_compact ? 44 : (compact_h ? 50 : 64);
     const int fy = footer_top + (footer_h - fh) / 2;
     for (int i = 0; i < 4; ++i) {
         const int fx = card_x + i * (fw + dock_gap);

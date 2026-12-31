@@ -266,9 +266,11 @@ void App::apply_cycle_settings_locked(int dir, std::unique_lock<std::mutex> &loc
     }
     if (ui_scale_changed) {
         (void)sync_ui_scale_viewport_locked();
+        art_hash_valid_ = false;
+        art_req_dirty_.store(true, std::memory_order_release);
         clamp_portable_scroll_offsets_locked();
         const auto resync_mode = ui::resolve_viewport_video_resync(
-            ui_.form_factor(), stream_ != nullptr, session_overlay_, pip_live_, pip_paused_);
+            ui_.form_factor(), stream_ != nullptr, session_overlay_, pip_live_, pip_paused_, true);
         drew_transparent_ = false;
         drew_stream_menu_ = false;
         drawn_pad_lost_ = false;
@@ -508,9 +510,11 @@ void App::settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
                     lock.unlock();
                     sign_out();
                 } else if (action == 2) {
+                    const int ui_scale_before = settings_.ui_scale;
                     restore_defaults();
                     const auto resync_mode = ui::resolve_viewport_video_resync(
-                        ui_.form_factor(), stream_ != nullptr, session_overlay_, pip_live_, pip_paused_);
+                        ui_.form_factor(), stream_ != nullptr, session_overlay_, pip_live_, pip_paused_,
+                        settings_.ui_scale != ui_scale_before);
                     lock.unlock();
                     if (resync_mode == ui::ViewportVideoResyncMode::PipRect) {
                         const screens::PipRect r = screens::pip_rect(ui_);

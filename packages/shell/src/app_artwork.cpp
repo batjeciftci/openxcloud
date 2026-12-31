@@ -117,9 +117,11 @@ std::vector<App::ArtNeed> App::collect_art_needs_locked() const {
             const int vis_lower = hl.clamped_lower_count(cn + fn);
             if (vis_lower > cn) lower_vis = {0, std::min(fn, vis_lower - cn)};
         } else {
+            const ui::HomeTvHorizontalMetrics hm =
+                ui::compute_home_tv_horizontal_metrics(ui_.width(), ui_.safe_insets());
             lower_vis = art::home_visible_featured_range(
-                home_.focus, home_.lower_focus, cn, fn, ui_.width(), ui::tok::kHomeMargin,
-                ui::tok::kLowerCardW, ui::tok::kLowerGap);
+                home_.focus, home_.lower_focus, cn, fn, ui_.width(), hm.margin_x,
+                hm.lower_w, ui::tok::kLowerGap);
         }
         for (int i = lower_vis.start; i < lower_vis.end; i++)
             add(home_.featured[static_cast<size_t>(i)].product_id, true);
@@ -213,9 +215,11 @@ void App::refresh_art_pointers_locked() {
             const int vis_lower = hl.clamped_lower_count(cn + fn);
             if (vis_lower > cn) lower_vis = {0, std::min(fn, vis_lower - cn)};
         } else {
+            const ui::HomeTvHorizontalMetrics hm =
+                ui::compute_home_tv_horizontal_metrics(ui_.width(), ui_.safe_insets());
             lower_vis = art::home_visible_featured_range(
-                home_.focus, home_.lower_focus, cn, fn, ui_.width(), ui::tok::kHomeMargin,
-                ui::tok::kLowerCardW, ui::tok::kLowerGap);
+                home_.focus, home_.lower_focus, cn, fn, ui_.width(), hm.margin_x,
+                hm.lower_w, ui::tok::kLowerGap);
         }
         for (int i = 0; i < fn; i++) {
             auto &tile = home_.featured[static_cast<size_t>(i)];

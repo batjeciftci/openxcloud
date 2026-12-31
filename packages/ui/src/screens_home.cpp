@@ -294,18 +294,21 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
         const int jump_cols = hl.jump_cols;
         const int gap = is_phone_port ? 14 : (is_phone_land ? 14 : 20);
         const int card_w = (cw - (jump_cols - 1) * gap) / jump_cols;
-        const int card_h = is_phone_port ? std::min(228, card_w * 68 / 100)
-                                         : (is_phone_land ? 220 : (card_w * 7 / 8));
         const int max_jump_slots = hl.max_jump_slots;
         const int heading_fs = is_phone_port ? 26 : (is_phone_land ? 24 : kTypeSection);
+        const int heading_lh = ui.line_height(heading_fs, Weight::Bold);
+        const int head_y = cm.header_bottom + (is_phone_land ? 10 : (is_phone_port ? 14 : 24));
+        const int cards_y = head_y + heading_lh + (is_phone_land ? 10 : 12);
+        const PhoneLandscapeHomeHeights plh =
+            is_phone_land ? compute_phone_landscape_home_heights(H, cards_y, bottom_lim, heading_lh)
+                          : PhoneLandscapeHomeHeights{};
+        const int card_h = is_phone_port ? std::min(228, card_w * 68 / 100)
+                                         : (is_phone_land ? plh.jump_card_h : (card_w * 7 / 8));
 
         ui.radial_wash(-32, 0, W + 64, H + 36,
                        kHomeAmbientCenterX, kHomeAmbientCenterY,
                        kHomeAmbientRadiusX, kHomeAmbientRadiusY,
                        kHomeAmbientDefault);
-
-        const int head_y = cm.header_bottom + (is_phone_land ? 10 : (is_phone_port ? 14 : 24));
-        const int cards_y = head_y + ui.line_height(heading_fs, Weight::Bold) + (is_phone_land ? 10 : 12);
 
         if (h.loading) {
             const float shimmer = motion::shimmer_phase(t, motion ? motion->tier : MotionTier::Fluid);
@@ -375,9 +378,10 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
         }
 
         // Lower shelf ("Your consoles" or featured cloud spotlight) cleanly bounded above bottom bar.
-        const int lower_head_y = jump_bottom + (is_phone_land ? 18 : (is_phone_port ? 24 : 32));
-        const int lower_y = lower_head_y + ui.line_height(heading_fs, Weight::Bold) + 12;
-        if (lower_n > 0 && lower_y + 100 <= bottom_lim) {
+        const int lower_head_y = jump_bottom + (is_phone_land ? plh.lower_gap : (is_phone_port ? 24 : 32));
+        const int lower_y = lower_head_y + heading_lh + (is_phone_land ? plh.lower_heading_gap : 12);
+        const int min_lower_h = is_phone_land ? 80 : 100;
+        if (lower_n > 0 && lower_y + min_lower_h <= bottom_lim) {
             ui.text(T(consoles_n > 0 ? "Your consoles" : "Featured"), M, lower_head_y,
                     heading_fs, kText, Weight::Bold);
             const int avail_lower_h = bottom_lim - lower_y;
@@ -437,17 +441,13 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
         return;
     }
 
-    const int M_l = kHomeMargin + safe.left;
-    const int M_r = kHomeMargin + safe.right;
-    const int avail_w = std::max(320, W - M_l - M_r);
-    const int row_base_w = kHomeColumns * kJumpCardW + (kHomeColumns - 1) * kJumpGap;  // 1760
-    const int M = (avail_w > row_base_w) ? (M_l + (avail_w - row_base_w) / 2) : M_l;
-    const int cw = std::min(avail_w, row_base_w);
-    const int jump_w = (cw >= row_base_w) ? kJumpCardW
-                                          : std::max(140, (cw - (kHomeColumns - 1) * kJumpGap) / kHomeColumns);
+    const HomeTvHorizontalMetrics hm = compute_home_tv_horizontal_metrics(W, safe);
+    const int M = hm.margin_x;
+    const int cw = hm.cw;
+    const int jump_w = hm.jump_w;
     const int jump_h = jump_w;
-    const int lower_w = (cw >= row_base_w) ? kLowerCardW : std::max(320, (cw - kLowerGap) / 2);
-    const int lower_h = (cw >= row_base_w) ? kLowerCardH : (lower_w * 9 / 16);
+    const int lower_w = hm.lower_w;
+    const int lower_h = hm.lower_h;
 
     const bool lower_focused = !h.loading && h.focus == -4 && lower_n > 0;
     const HomeTvVerticalLayout vlay = compute_home_tv_vertical_layout(H, jump_h, lower_h, lower_focused);
@@ -644,13 +644,14 @@ uint64_t home_backdrop_key(Ui &ui, const Home &h, const Shell &sh) {
         const int end = std::min(titles_n, 9);
         for (int i = 0; i < end; i++) hash_title_tile(k, h.titles[static_cast<size_t>(i)]);
 
-        const int pitch = kLowerCardW + kLowerGap;
+        const HomeTvHorizontalMetrics hm = compute_home_tv_horizontal_metrics(ui.width(), ui.safe_insets());
+        const int pitch = hm.lower_w + kLowerGap;
         const int scroll_x = tv::art::home_lower_shelf_scroll_x(
-            h.focus, h.lower_focus, lower_n, ui.width(), kHomeMargin, kLowerCardW, kLowerGap);
+            h.focus, h.lower_focus, lower_n, ui.width(), hm.margin_x, hm.lower_w, kLowerGap);
         hash_mix(k, static_cast<uint64_t>(scroll_x));
         for (int i = 0; i < lower_n; i++) {
-            const int x = kHomeMargin + i * pitch - scroll_x;
-            if (x + kLowerCardW <= 0 || x >= ui.width()) continue;
+            const int x = hm.margin_x + i * pitch - scroll_x;
+            if (x + hm.lower_w <= 0 || x >= ui.width()) continue;
             if (i < consoles_n) hash_console_tile(k, h.consoles[static_cast<size_t>(i)]);
             else hash_title_tile(k, h.featured[static_cast<size_t>(i - consoles_n)]);
         }

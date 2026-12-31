@@ -108,6 +108,78 @@ inline HomeTvVerticalLayout compute_home_tv_vertical_layout(int logical_h, int j
     return out;
 }
 
+// Pure horizontal geometry for TV / TabletLandscape Home screen (shared across draw, backdrop key,
+// and artwork visibility so scaled widths 85%/115%/130% never drift).
+struct HomeTvHorizontalMetrics {
+    int margin_x = 80;
+    int cw = 1760;
+    int jump_w = 280;
+    int lower_w = 724;
+    int lower_h = 407;
+};
+
+inline HomeTvHorizontalMetrics compute_home_tv_horizontal_metrics(int logical_w, SafeInsets safe = {}) {
+    constexpr int kHomeMargin = 80;
+    constexpr int kHomeColumns = 6;
+    constexpr int kJumpCardW = 280;
+    constexpr int kJumpGap = 16;
+    constexpr int kLowerCardW = 724;
+    constexpr int kLowerCardH = 407;
+    constexpr int kLowerGap = 16;
+    constexpr int kRowBaseW = kHomeColumns * kJumpCardW + (kHomeColumns - 1) * kJumpGap;  // 1760
+
+    HomeTvHorizontalMetrics out;
+    const int m_l = kHomeMargin + safe.left;
+    const int m_r = kHomeMargin + safe.right;
+    const int avail_w = std::max(320, logical_w - m_l - m_r);
+    out.margin_x = (avail_w > kRowBaseW) ? (m_l + (avail_w - kRowBaseW) / 2) : m_l;
+    out.cw = std::min(avail_w, kRowBaseW);
+    out.jump_w = (out.cw >= kRowBaseW)
+                     ? kJumpCardW
+                     : std::max(140, (out.cw - (kHomeColumns - 1) * kJumpGap) / kHomeColumns);
+    out.lower_w = (out.cw >= kRowBaseW) ? kLowerCardW : std::max(320, (out.cw - kLowerGap) / 2);
+    out.lower_h = (out.cw >= kRowBaseW) ? kLowerCardH : (out.lower_w * 9 / 16);
+    return out;
+}
+
+// Pure responsive vertical sizing for PhoneLandscape Home so Jump Back In and lower shelf both fit
+// on short landscape viewports (e.g. PhoneLandscape 130% H=554 with notch/gesture safe insets).
+struct PhoneLandscapeHomeHeights {
+    int jump_card_h = 220;
+    int lower_gap = 18;
+    int lower_heading_gap = 12;
+    int lower_card_h = 220;
+    bool lower_visible = true;
+};
+
+inline PhoneLandscapeHomeHeights compute_phone_landscape_home_heights(int logical_h, int cards_y,
+                                                                      int bottom_lim, int heading_lh) {
+    PhoneLandscapeHomeHeights out;
+    const int avail_v = bottom_lim - cards_y;
+    if (logical_h >= 640) {
+        const int lower_y = cards_y + out.jump_card_h + out.lower_gap + heading_lh + out.lower_heading_gap;
+        const int avail_lower = bottom_lim - lower_y;
+        out.lower_visible = avail_lower >= 100;
+        out.lower_card_h = out.lower_visible ? std::min(220, avail_lower) : 0;
+        return out;
+    }
+    out.lower_gap = 12;
+    out.lower_heading_gap = 8;
+    const int overhead = out.lower_gap + heading_lh + out.lower_heading_gap;
+    const int budget = std::max(0, avail_v - overhead);
+    // Split available vertical budget cleanly so both rows stay >= 100px whenever budget >= 200px.
+    if (budget >= 200) {
+        out.jump_card_h = std::clamp(budget * 48 / 100, 100, 220);
+    } else {
+        out.jump_card_h = std::clamp(avail_v / 2, 88, 220);
+    }
+    const int lower_y = cards_y + out.jump_card_h + overhead;
+    const int avail_lower = bottom_lim - lower_y;
+    out.lower_visible = avail_lower >= 80;
+    out.lower_card_h = out.lower_visible ? std::min(220, avail_lower) : 0;
+    return out;
+}
+
 // Pure vertical geometry for TV / TabletLandscape GameDetail screen.
 // Exact 1080p reference coordinates when logical_h >= 1080; shifts cleanly upward at scaled heights
 // (e.g. 830px at 130% / 940px at 115%) so title, CTAs, rating card, About, and Capabilities all fit.
@@ -134,6 +206,281 @@ inline DetailTvVerticalLayout compute_detail_tv_vertical_layout(int logical_h) {
     out.rating_card_y -= shift;
     out.lower_y -= shift;
     if (logical_h < 900) out.max_title_fs = 72;
+    return out;
+}
+
+struct DetailTitleFit {
+    int font_size = 96;
+    int shown_lines = 1;
+    int title_y = 150;
+    int block_h = 96;
+};
+
+// Steps title font size down until the wrapped title fits cleanly inside [min_y, dv.title_bottom_y]
+// (at most 2 lines) across text_scale 0..2 so line 2 never collides with publisher_y.
+template <typename MeasureFn>
+inline DetailTitleFit compute_detail_tv_title_fit(int logical_h, const DetailTvVerticalLayout &dv,
+                                                  MeasureFn &&measure_lines_and_lh) {
+    const int min_y = logical_h < 1080 ? 140 : 150;
+    const int max_h = std::max(40, dv.title_bottom_y - min_y);
+    constexpr int kTitleGap = 6;
+    constexpr int kCandidates[] = {96, 76, 64, 54, 46, 40, 34, 28};
+
+    DetailTitleFit best;
+    for (int cand : kCandidates) {
+        if (cand > dv.max_title_fs) continue;
+        int lines = 1;
+        int lh = cand;
+        measure_lines_and_lh(cand, lines, lh);
+        const int shown = std::clamp(lines, 1, 2);
+        const int block_h = shown * lh + std::max(0, shown - 1) * kTitleGap;
+        best.font_size = cand;
+        best.shown_lines = shown;
+        best.block_h = block_h;
+        best.title_y = std::max(min_y, dv.title_bottom_y - block_h);
+        if (lines <= 2 && block_h <= max_h) {
+            return best;
+        }
+    }
+    return best;
+}
+
+// Single-source TV Search On-Screen Keyboard & preview row geometry.
+// Preserves exact 1080p TV coordinates when logical_h >= 900; compacts OSK height on 130% H=830
+// so the preview poster row fits cleanly above the bottom edge.
+struct TvSearchOskLayout {
+    bool compact_h = false;
+    int osk_y = 214;
+    int pad_y = 20;
+    int key_gap = 10;
+    int key_h = 62;
+    int osk_h = 318;
+    int section_y = 560;
+    int header_h = 56;
+};
+
+inline TvSearchOskLayout compute_tv_search_osk_layout(int logical_h) {
+    TvSearchOskLayout out;
+    if (logical_h >= 900 || logical_h <= 0) {
+        return out;
+    }
+    out.compact_h = true;
+    out.osk_y = 206;
+    out.pad_y = 12;
+    out.key_gap = 8;
+    out.key_h = 46;
+    out.osk_h = out.pad_y * 2 + 4 * out.key_h + 3 * out.key_gap;  // 232
+    out.section_y = out.osk_y + out.osk_h + 14;                    // 452
+    out.header_h = 44;                                             // grid starts at 496
+    return out;
+}
+
+// Pure layout & scroll-to-focus math for in-stream menu drawer rows.
+// Exact 1080p TV coordinates when ph >= 820; compact when ph < 820; clips & scrolls cleanly inside
+// [rows_y0, footer_top - 4] when ph < 600 (e.g. PhoneLandscape 130% 1232x554 with safe insets).
+struct StreamMenuRowsLayout {
+    bool compact_h = false;
+    bool ultra_compact = false;
+    bool scrollable = false;
+    int footer_h = 104;
+    int footer_top = 0;
+    int rows_y0 = 0;
+    int clip_bottom = 0;
+    int row_h = 66;
+    int row_gap = 8;
+    int content_h = 0;
+    int avail_h = 0;
+    int scroll_y = 0;
+};
+
+inline StreamMenuRowsLayout compute_stream_menu_rows_layout(int py, int ph, int row_count, int focus) {
+    StreamMenuRowsLayout out;
+    const int n = std::max(1, row_count);
+    out.compact_h = (ph < 820);
+    out.ultra_compact = (ph < 600);
+    out.footer_h = out.ultra_compact ? 60 : (out.compact_h ? 72 : 104);
+    out.footer_top = py + ph - out.footer_h;
+    out.rows_y0 = py + (out.ultra_compact ? 140 : (out.compact_h ? 156 : 214));
+    out.clip_bottom = std::max(out.rows_y0 + 36, out.footer_top - 6);
+    out.avail_h = std::max(36, out.clip_bottom - out.rows_y0);
+    out.row_gap = out.ultra_compact ? 4 : (out.compact_h ? 5 : 8);
+
+    const int max_row_h = 66;
+    const int min_row_h = out.ultra_compact ? 38 : 36;
+    const int fit_h = (out.avail_h - (n - 1) * out.row_gap) / n;
+    if (fit_h >= min_row_h) {
+        out.row_h = std::min(max_row_h, fit_h);
+        out.content_h = n * out.row_h + (n - 1) * out.row_gap;
+        out.scrollable = false;
+        out.scroll_y = 0;
+        return out;
+    }
+
+    out.row_h = min_row_h;
+    out.content_h = n * out.row_h + (n - 1) * out.row_gap;
+    out.scrollable = (out.content_h > out.avail_h);
+    const int max_scroll = std::max(0, out.content_h - out.avail_h);
+    if (out.scrollable && focus >= 0 && focus < n) {
+        const int pitch = out.row_h + out.row_gap;
+        const int item_top = focus * pitch;
+        const int item_bot = item_top + out.row_h;
+        int s = 0;
+        if (item_bot > out.avail_h) {
+            s = item_bot - out.avail_h;
+        }
+        out.scroll_y = std::clamp(s, 0, max_scroll);
+    }
+    return out;
+}
+
+// Pure layout & scroll-to-focus math for Home Guide drawer primary tab rows.
+// Exact 1080p TV metrics when ph >= 820; compact when ph < 820; scrolls cleanly inside
+// [list_top_y, bottom_div_y - 4] when ph < 600 so all 5 nav rows stay reachable & visible.
+struct GuideRowsLayout {
+    bool compact_h = false;
+    bool ultra_compact = false;
+    bool scrollable = false;
+    int bottom_div_y = 0;
+    int list_top_y = 0;
+    int clip_bottom = 0;
+    int avail_h = 0;
+    int row_gap = 12;
+    int profile_h = 72;
+    int last_played_h = 92;
+    int nav_h = 76;
+    int content_h = 0;
+    int scroll_y = 0;
+};
+
+// focused_slot: 0 = Profile, 1 = LastPlayed (if has_last_played), next 5 = navs (Home..Search);
+// negative or >= total_slots means focus is on tabs or bottom dock (keeps scroll at 0).
+inline GuideRowsLayout compute_guide_rows_layout(int py, int ph, bool has_last_played, int focused_slot) {
+    GuideRowsLayout out;
+    out.compact_h = (ph < 820);
+    out.ultra_compact = (ph < 600);
+    out.bottom_div_y = py + ph - (out.ultra_compact ? 64 : (out.compact_h ? 76 : 104));
+    out.list_top_y = py + (out.ultra_compact ? 118 : (out.compact_h ? 132 : 184));
+    out.clip_bottom = std::max(out.list_top_y + 44, out.bottom_div_y - 4);
+    out.avail_h = std::max(44, out.clip_bottom - out.list_top_y);
+    out.row_gap = out.ultra_compact ? 5 : (out.compact_h ? 6 : 12);
+    out.profile_h = out.ultra_compact ? 46 : (out.compact_h ? 56 : 72);
+    out.last_played_h = out.ultra_compact ? 52 : (out.compact_h ? 62 : 92);
+
+    const int header_used = out.profile_h + out.row_gap +
+                            (has_last_played ? (out.last_played_h + out.row_gap) : 0);
+    const int default_nav_h = has_last_played ? 70 : 76;
+    if (!out.ultra_compact) {
+        const int avail_nav_h = std::max(44 * 5, (out.bottom_div_y - 10 - out.list_top_y) - header_used);
+        const int fitted = (avail_nav_h - 4 * out.row_gap) / 5;
+        out.nav_h = out.compact_h ? std::clamp(fitted, 44, default_nav_h) : default_nav_h;
+    } else {
+        out.nav_h = 44;
+    }
+
+    const int nav_block = 5 * out.nav_h + 4 * out.row_gap;
+    out.content_h = header_used + nav_block;
+    out.scrollable = (out.content_h > out.avail_h);
+    if (!out.scrollable) return out;
+
+    const int total_slots = (has_last_played ? 2 : 1) + 5;
+    if (focused_slot < 0 || focused_slot >= total_slots) return out;
+
+    int cur_y = 0;
+    int foc_y = 0;
+    int foc_h = out.profile_h;
+    for (int slot = 0; slot < total_slots; ++slot) {
+        int h = out.nav_h;
+        if (slot == 0) h = out.profile_h;
+        else if (has_last_played && slot == 1) h = out.last_played_h;
+        if (slot == focused_slot) {
+            foc_y = cur_y;
+            foc_h = h;
+            break;
+        }
+        cur_y += h + out.row_gap;
+    }
+    const int max_scroll = std::max(0, out.content_h - out.avail_h);
+    int s = 0;
+    if (foc_y + foc_h > out.avail_h) {
+        s = foc_y + foc_h - out.avail_h;
+    }
+    out.scroll_y = std::clamp(s, 0, max_scroll);
+    return out;
+}
+
+// Pure layout & scroll-to-focus math for right-anchored Profile drawer.
+// Exact 1080p TV coordinates when ph >= 820; clips & scrolls cleanly on short viewports (ph < 600)
+// so every saved account and action row stays visible inside the sheet with zero overflow.
+struct ProfileRowsLayout {
+    bool compact_h = false;
+    bool tight_multi = false;
+    bool ultra_compact = false;
+    bool scrollable = false;
+    int div_y = 0;
+    int list_top = 0;
+    int list_bottom = 0;
+    int avail_h = 0;
+    int row_h = 64;
+    int row_gap = 10;
+    int switch_header_h = 34;
+    int divider_step = 14;
+    int content_h = 0;
+    int scroll_y = 0;
+};
+
+// focused_visual_idx: [0..visible_switch_accounts-1] switch accounts,
+// [visible_switch_accounts] Add account (when can_add_account), followed by 5 action rows.
+inline ProfileRowsLayout compute_profile_rows_layout(int py, int ph, int visible_switch_accounts,
+                                                     bool can_add_account, int focused_visual_idx) {
+    ProfileRowsLayout out;
+    const int vis_accts = std::max(0, visible_switch_accounts);
+    const bool has_others = vis_accts > 0;
+    out.compact_h = (ph < 820);
+    out.ultra_compact = (ph < 600);
+    out.tight_multi = out.compact_h && has_others;
+    out.div_y = py + (out.ultra_compact ? 124 : (out.tight_multi ? 148 : (out.compact_h ? 168 : 270)));
+    out.list_top = out.div_y + (out.ultra_compact ? 6 : (out.tight_multi ? 8 : (out.compact_h ? 12 : 16)));
+    out.list_bottom = py + ph - (out.ultra_compact ? 10 : 14);
+    out.avail_h = std::max(44, out.list_bottom - out.list_top);
+    out.row_gap = out.ultra_compact ? 4 : (out.tight_multi ? 4 : (out.compact_h ? 6 : (has_others ? 8 : 10)));
+    out.row_h = out.ultra_compact ? 40 : (out.tight_multi ? 44 : (out.compact_h ? 48 : (has_others ? 56 : 64)));
+    out.switch_header_h = (out.ultra_compact || out.tight_multi) ? 24 : 34;
+    out.divider_step = out.ultra_compact ? 10 : 14;
+
+    int cur_y = 0;
+    int foc_y = -1;
+    int visual_idx = 0;
+    if (has_others) {
+        cur_y += out.switch_header_h;
+        for (int i = 0; i < vis_accts; ++i) {
+            if (visual_idx == focused_visual_idx) foc_y = cur_y;
+            cur_y += out.row_h + out.row_gap;
+            ++visual_idx;
+        }
+    }
+    if (can_add_account) {
+        if (visual_idx == focused_visual_idx) foc_y = cur_y;
+        cur_y += out.row_h + out.row_gap;
+        ++visual_idx;
+    }
+    if (has_others || can_add_account) {
+        cur_y += out.divider_step;
+    }
+    for (int i = 0; i < 5; ++i) {
+        if (visual_idx == focused_visual_idx) foc_y = cur_y;
+        cur_y += out.row_h + (i + 1 < 5 ? out.row_gap : 0);
+        ++visual_idx;
+    }
+    out.content_h = cur_y;
+    out.scrollable = (out.content_h > out.avail_h);
+    if (out.scrollable && foc_y >= 0) {
+        const int max_scroll = std::max(0, out.content_h - out.avail_h);
+        int s = 0;
+        if (foc_y + out.row_h > out.avail_h) {
+            s = foc_y + out.row_h - out.avail_h;
+        }
+        out.scroll_y = std::clamp(s, 0, max_scroll);
+    }
     return out;
 }
 
@@ -787,8 +1134,43 @@ inline PointerCoords resolve_pointer_from_window(int wx, int wy, int ren_lw, int
     return {std::clamp(lx, 0, max_x), std::clamp(ly, 0, max_y)};
 }
 
+// Hardware video plane rectangle expressed in the sink's 100% base video canvas coordinates
+// (1920x1080 on TV; compute_logical_viewport(ff, out_w, out_h, 100) on Android Phone/Tablet).
+struct VideoDisplayRect {
+    int x = 0;
+    int y = 0;
+    int w = 1920;
+    int h = 1080;
+};
+
+inline VideoDisplayRect compute_video_fullscreen_rect(ports::FormFactor ff, int out_w, int out_h) {
+    const LogicalViewport base = compute_logical_viewport(ff, out_w, out_h, 100);
+    return {0, 0, base.width, base.height};
+}
+
+// Maps a UI-logical rectangle (e.g. PiP dock in scaled UI coordinates) onto the sink's 100% base
+// video canvas so webOS NDL/SS4S, Tizen EMSS (1920x1080), and Android MediaCodec SurfaceView stay
+// aligned at every UI scale (85%, 100%, 115%, 130%).
+inline VideoDisplayRect map_ui_rect_to_video_canvas(int rx, int ry, int rw, int rh,
+                                                    int ui_w, int ui_h,
+                                                    int base_w, int base_h) {
+    if (base_w <= 0 || base_h <= 0) return {rx, ry, rw, rh};
+    if (ui_w <= 0 || ui_h <= 0 || (ui_w == base_w && ui_h == base_h)) {
+        return {rx, ry, rw, rh};
+    }
+    auto scale_axis = [](int v, int src_dim, int dst_dim) {
+        return static_cast<int>(std::lround(static_cast<double>(v) * static_cast<double>(dst_dim) /
+                                            static_cast<double>(src_dim)));
+    };
+    const int x0 = std::clamp(scale_axis(rx, ui_w, base_w), 0, base_w);
+    const int y0 = std::clamp(scale_axis(ry, ui_h, base_h), 0, base_h);
+    const int x1 = std::clamp(scale_axis(rx + rw, ui_w, base_w), x0, base_w);
+    const int y1 = std::clamp(scale_axis(ry + rh, ui_h, base_h), y0, base_h);
+    return {x0, y0, x1 - x0, y1 - y0};
+}
+
 // Selects which native video display rect to resync when the logical viewport or safe insets
-// change (e.g. rotating between Portrait PiP and Landscape fullscreen).
+// change (e.g. rotating between Portrait PiP and Landscape fullscreen, or changing UI scale).
 enum class ViewportVideoResyncMode : uint8_t {
     None,
     PipRect,
@@ -798,13 +1180,16 @@ enum class ViewportVideoResyncMode : uint8_t {
 inline ViewportVideoResyncMode resolve_viewport_video_resync(ports::FormFactor form_factor,
                                                              bool stream_active,
                                                              bool session_overlay,
-                                                             bool pip_live, bool pip_paused) {
+                                                             bool pip_live, bool pip_paused,
+                                                             bool ui_scale_changed = false) {
     if (!stream_active) return ViewportVideoResyncMode::None;
     if (!session_overlay) {
-        // TV stays permanently 1920x1080 fullscreen; skip redundant mid-playback fullscreen
-        // area resyncs (e.g. webOS 4 NDL_DirectVideoSetArea on spurious SDL resize events).
-        return form_factor == ports::FormFactor::Tv ? ViewportVideoResyncMode::None
-                                                    : ViewportVideoResyncMode::Fullscreen;
+        // TV stays on the 1920x1080 base video plane; skip redundant mid-playback fullscreen
+        // area resyncs on spurious SDL resize events unless UI scale itself changed.
+        if (form_factor == ports::FormFactor::Tv && !ui_scale_changed) {
+            return ViewportVideoResyncMode::None;
+        }
+        return ViewportVideoResyncMode::Fullscreen;
     }
     if (pip_live && !pip_paused) return ViewportVideoResyncMode::PipRect;
     return ViewportVideoResyncMode::None;

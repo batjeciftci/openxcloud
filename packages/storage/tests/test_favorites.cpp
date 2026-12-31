@@ -189,6 +189,10 @@ static void test_settings_ui_scale_roundtrip() {
         CHECK_EQ(pct_int.ui_scale, 4);
 
         for (const char *bad : {"{\"ui_scale\": \"200\"}", "{\"ui_scale\": \"huge\"}",
+                                "{\"ui_scale\": \"1\"}", "{\"ui_scale\": \"4\"}",
+                                "{\"ui_scale\": 1}", "{\"ui_scale\": 2}",
+                                "{\"ui_scale\": 3}", "{\"ui_scale\": 4}",
+                                "{\"ui_scale\": 115.5}", "{\"ui_scale\": 85.0}",
                                 "{\"ui_scale\": -5}", "{\"ui_scale\": 999}",
                                 "{\"ui_scale\": true}", "{\"ui_scale\": null}"}) {
             SettingsState fb;

@@ -488,7 +488,24 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, double t, float progress = 1.0f
     const int ph = ui.height() - safe.top - safe.bottom - 2 * kGuideY;
     const int rx = px + kGuidePad;
     const int inner_w = pw - 2 * kGuidePad;
-    const bool compact_h = ph < 820;
+    int focused_slot = -1;
+    if (sh.guide_tab == guide_tab::kPrimary && !sh.social.tab_bar_focused) {
+        if (sh.overlay_focus == guide_focus::kProfile) {
+            focused_slot = 0;
+        } else if (sh.has_last_played && sh.overlay_focus == guide_focus::kLastPlayed) {
+            focused_slot = 1;
+        } else {
+            const int nav_base = sh.has_last_played ? 2 : 1;
+            if (sh.overlay_focus == guide_focus::kHome) focused_slot = nav_base + 0;
+            else if (sh.overlay_focus == guide_focus::kLibrary) focused_slot = nav_base + 1;
+            else if (sh.overlay_focus == guide_focus::kConsoles) focused_slot = nav_base + 2;
+            else if (sh.overlay_focus == guide_focus::kRecent) focused_slot = nav_base + 3;
+            else if (sh.overlay_focus == guide_focus::kSearch) focused_slot = nav_base + 4;
+        }
+    }
+    const GuideRowsLayout gl = compute_guide_rows_layout(py, ph, sh.has_last_played, focused_slot);
+    const bool compact_h = gl.compact_h;
+    const bool ultra_compact = gl.ultra_compact;
 
     ds::sheet_panel(ui, px, py, pw, ph, kGuideRadius, kElevation2Translucent, 190, kGlassBorderBright);
 
@@ -500,18 +517,18 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, double t, float progress = 1.0f
                     "Guide", hit::kGuideTabBase, false, hit::kGuideClose, 0);
 
     // Subtle divider below tab bar
-    const int top_div_y = py + (compact_h ? 78 : 104);
+    const int top_div_y = py + (ultra_compact ? 74 : (compact_h ? 78 : 104));
     ui.fill(px + 24, top_div_y, pw - 48, 1, kHairline);
 
     // Section heading inside Guide
     const char *tab_title = sh.guide_tab == guide_tab::kAchievements
                                 ? T("Achievements")
                                 : (sh.guide_tab == guide_tab::kFriends ? T("Friends") : T("Guide"));
-    const int heading_y = py + (compact_h ? 88 : 124);
-    ui.text_raw(tab_title, px + 28, heading_y, kTypeSection, kText, Weight::Bold);
+    const int heading_y = py + (ultra_compact ? 80 : (compact_h ? 88 : 124));
+    ui.text_raw(tab_title, px + 28, heading_y, ultra_compact ? kTypeTitle : kTypeSection, kText, Weight::Bold);
 
-    const int bottom_div_y = py + ph - (compact_h ? 76 : 104);
-    const int list_top_y = py + (compact_h ? 132 : 184);
+    const int bottom_div_y = gl.bottom_div_y;
+    const int list_top_y = gl.list_top_y;
     const MotionTier shimmer_tier = (t > 0.0) ? tier : MotionTier::Minimal;
     if (sh.guide_tab == guide_tab::kAchievements) {
         draw_achievements_list_impl(ui, sh.social, rx, list_top_y, inner_w,
@@ -520,88 +537,113 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, double t, float progress = 1.0f
         draw_friends_list_impl(ui, sh.social, rx, list_top_y, inner_w,
                                bottom_div_y - (list_top_y + 10), t, shimmer_tier);
     } else {
-        int ry = list_top_y;
-        const int row_gap = compact_h ? 6 : 12;
+        int ry = list_top_y - gl.scroll_y;
+        const int row_gap = gl.row_gap;
+        const int row_w = gl.scrollable ? (inner_w - 10) : inner_w;
+        auto hover_row = [&](int id, int y, int h) -> bool {
+            return gl.scrollable ? hover_clipped(ui, id, rx, y, row_w, h, list_top_y, gl.clip_bottom)
+                                 : ui.hover(id, rx, y, row_w, h);
+        };
+        auto row_visible = [&](int y, int h) -> bool {
+            return !gl.scrollable || (y + h > list_top_y && y < gl.clip_bottom);
+        };
 
-        // Compact profile row (keeps guide_focus::kProfile reachable and clean)
         {
-            const int rh = compact_h ? 56 : 72;
-            const bool f = !sh.social.tab_bar_focused && sh.overlay_focus == guide_focus::kProfile;
-            const bool hov = ui.hover(hit::kGuideProfile, rx, ry, inner_w, rh);
-            ds::action_row(ui, rx, ry, inner_w, rh, kRadiusTile, f, hov);
-            const int av = compact_h ? 36 : 44;
-            const int ax = rx + 14;
-            const int ay = ry + (rh - av) / 2;
-            if (sh.avatar) {
-                ui.image_cover(sh.avatar, ax, ay, av, av);
-            } else {
-                ui.rounded(ax, ay, av, av, av / 2, kAvatarBackdrop);
-                ui.icon(Icon::User, ax + av / 2, ay + av / 2, compact_h ? 22 : 26, kText);
+            std::optional<ScopedClipRect> clip;
+            if (gl.scrollable) {
+                clip.emplace(ui, px, list_top_y, pw, gl.avail_h);
             }
-            const OwnPresenceStyle presence = own_presence_style(ui, sh.own_presence);
-            if (presence.show_dot) {
-                ui.rounded(ax + av - 11, ay + av - 11, 12, 12, 6, f ? kGlassButtonHover : kCard);
-                ui.rounded(ax + av - 9, ay + av - 9, 8, 8, 4, presence.dot_color);
+
+            // Compact profile row (keeps guide_focus::kProfile reachable and clean)
+            {
+                const int rh = gl.profile_h;
+                if (row_visible(ry, rh)) {
+                    const bool f = !sh.social.tab_bar_focused && sh.overlay_focus == guide_focus::kProfile;
+                    const bool hov = hover_row(hit::kGuideProfile, ry, rh);
+                    ds::action_row(ui, rx, ry, row_w, rh, kRadiusTile, f, hov);
+                    const int av = ultra_compact ? 32 : (compact_h ? 36 : 44);
+                    const int ax = rx + 14;
+                    const int ay = ry + (rh - av) / 2;
+                    if (sh.avatar) {
+                        ui.image_cover(sh.avatar, ax, ay, av, av);
+                    } else {
+                        ui.rounded(ax, ay, av, av, av / 2, kAvatarBackdrop);
+                        ui.icon(Icon::User, ax + av / 2, ay + av / 2, compact_h ? 22 : 26, kText);
+                    }
+                    const OwnPresenceStyle presence = own_presence_style(ui, sh.own_presence);
+                    if (presence.show_dot) {
+                        ui.rounded(ax + av - 11, ay + av - 11, 12, 12, 6, f ? kGlassButtonHover : kCard);
+                        ui.rounded(ax + av - 9, ay + av - 9, 8, 8, 4, presence.dot_color);
+                    }
+                    const int text_max_w = row_w - av - 84;
+                    fit_optional(ui, sh.gamertag, "Player", ax + av + 14,
+                                 ry + (ultra_compact ? 3 : (compact_h ? 6 : 12)), kTypeMeta, 14,
+                                 text_max_w, kText, Weight::Bold);
+                    fit_text(ui, T(presence.label), ax + av + 14,
+                             ry + (ultra_compact ? 24 : (compact_h ? 30 : 40)), kTypeCaption, 12,
+                             text_max_w, presence.text_color, Weight::Regular);
+                    ui.icon(Icon::ChevronRight, rx + row_w - 28, ry + rh / 2, 22, muted_color(ui));
+                }
+                ry += rh + row_gap;
             }
-            const int text_max_w = inner_w - av - 84;
-            fit_optional(ui, sh.gamertag, "Player", ax + av + 14, ry + (compact_h ? 6 : 12), kTypeMeta, 14,
-                         text_max_w, kText, Weight::Bold);
-            fit_text(ui, T(presence.label), ax + av + 14, ry + (compact_h ? 30 : 40), kTypeCaption, 12,
-                     text_max_w, presence.text_color, Weight::Regular);
-            ui.icon(Icon::ChevronRight, rx + inner_w - 28, ry + rh / 2, 22, muted_color(ui));
-            ry += rh + row_gap;
-        }
 
-        // Last played quick-launch card when available
-        if (sh.has_last_played) {
-            const int lh = compact_h ? 62 : 92;
-            const bool f_last = ds::show_focus_ring(
-                ui, !sh.social.tab_bar_focused && sh.overlay_focus == guide_focus::kLastPlayed);
-            const bool hov_last = ui.hover(hit::kGuidePlay, rx, ry, inner_w, lh);
-            const Color lcard = f_last ? kGlassButtonHover : (hov_last ? kSurfaceRaised : kCard);
-            ui.rounded(rx, ry, inner_w, lh, kRadiusTile, lcard);
-            const int asz = compact_h ? 44 : 68;
-            const int pad_lp = (lh - asz) / 2;
-            art_rounded(ui, sh.last_played.art, rx + 12, ry + pad_lp, asz, asz, 10, lcard, Icon::Cloud);
-            const int tx = rx + 12 + asz + 14;
-            const int tw = inner_w - (tx - rx) - 44;
-            ui.text(T("Last played"), tx, ry + (compact_h ? 8 : 16), kTypeCaption, muted_color(ui), Weight::Regular);
-            const std::string lp_name =
-                sh.last_played.name.empty() ? std::string(T("Cloud game")) : sh.last_played.name;
-            fit_text_raw(ui, lp_name, tx, ry + (compact_h ? 32 : 44), kTypeMeta, 14, tw, kText, Weight::Bold);
-            ui.icon(Icon::ChevronRight, rx + inner_w - 28, ry + lh / 2, 22, muted_color(ui));
-            if (f_last) ds::focus_ring(ui, rx, ry, inner_w, lh, kRadiusTile, 1.0f, kFocusRing);
-            ry += lh + row_gap;
-        }
+            // Last played quick-launch card when available
+            if (sh.has_last_played) {
+                const int lh = gl.last_played_h;
+                if (row_visible(ry, lh)) {
+                    const bool f_last = ds::show_focus_ring(
+                        ui, !sh.social.tab_bar_focused && sh.overlay_focus == guide_focus::kLastPlayed);
+                    const bool hov_last = hover_row(hit::kGuidePlay, ry, lh);
+                    const Color lcard = f_last ? kGlassButtonHover : (hov_last ? kSurfaceRaised : kCard);
+                    ui.rounded(rx, ry, row_w, lh, kRadiusTile, lcard);
+                    const int asz = ultra_compact ? 38 : (compact_h ? 44 : 68);
+                    const int pad_lp = (lh - asz) / 2;
+                    art_rounded(ui, sh.last_played.art, rx + 12, ry + pad_lp, asz, asz, 10, lcard, Icon::Cloud);
+                    const int tx = rx + 12 + asz + 14;
+                    const int tw = row_w - (tx - rx) - 44;
+                    ui.text(T("Last played"), tx, ry + (ultra_compact ? 4 : (compact_h ? 8 : 16)),
+                            kTypeCaption, muted_color(ui), Weight::Regular);
+                    const std::string lp_name =
+                        sh.last_played.name.empty() ? std::string(T("Cloud game")) : sh.last_played.name;
+                    fit_text_raw(ui, lp_name, tx, ry + (ultra_compact ? 25 : (compact_h ? 32 : 44)),
+                                 kTypeMeta, 14, tw, kText, Weight::Bold);
+                    ui.icon(Icon::ChevronRight, rx + row_w - 28, ry + lh / 2, 22, muted_color(ui));
+                    if (f_last) ds::focus_ring(ui, rx, ry, row_w, lh, kRadiusTile, 1.0f, kFocusRing);
+                }
+                ry += lh + row_gap;
+            }
 
-        // Primary navigation rows (dynamically fitted so all 5 stay visible on H=720).
-        struct NavRow {
-            Icon icon;
-            const char *label;
-            int focus;
-            int hit_id;
-        };
-        const NavRow navs[5] = {
-            {Icon::Home, "Home", guide_focus::kHome, hit::kGuideRowBase + 0},
-            {Icon::Library, "My library", guide_focus::kLibrary, hit::kGuideRowBase + 1},
-            {Icon::Console, "My consoles", guide_focus::kConsoles, hit::kGuideRowBase + 2},
-            {Icon::Clock, "Recently played", guide_focus::kRecent, hit::kGuideRowBase + 3},
-            {Icon::Search, "Search", guide_focus::kSearch, hit::kGuideRowBase + 4},
-        };
-        const int default_rh = sh.has_last_played ? 70 : 76;
-        const int avail_nav_h = std::max(44 * 5, bottom_div_y - 10 - ry);
-        const int fitted_rh = (avail_nav_h - 4 * row_gap) / 5;
-        const int row_h = compact_h ? std::clamp(fitted_rh, 44, default_rh) : default_rh;
-        for (const auto &row : navs) {
-            if (ry + row_h > bottom_div_y - 4) break;
-            const bool f = !sh.social.tab_bar_focused && sh.overlay_focus == row.focus;
-            const bool hov = ui.hover(row.hit_id, rx, ry, inner_w, row_h);
-            ds::action_row(ui, rx, ry, inner_w, row_h, kRadiusTile, f, hov);
-            ui.icon(row.icon, rx + 34, ry + row_h / 2, compact_h ? 24 : 28, kText);
-            fit_text(ui, T(row.label), rx + 64, vcenter(ui, ry, row_h, kTypeMeta, Weight::Bold),
-                     kTypeMeta, 15, inner_w - 110, kText, Weight::Bold);
-            ui.icon(Icon::ChevronRight, rx + inner_w - 28, ry + row_h / 2, 22, muted_color(ui));
-            ry += row_h + row_gap;
+            // Primary navigation rows (dynamically fitted; scrolls cleanly on short viewports).
+            struct NavRow {
+                Icon icon;
+                const char *label;
+                int focus;
+                int hit_id;
+            };
+            const NavRow navs[5] = {
+                {Icon::Home, "Home", guide_focus::kHome, hit::kGuideRowBase + 0},
+                {Icon::Library, "My library", guide_focus::kLibrary, hit::kGuideRowBase + 1},
+                {Icon::Console, "My consoles", guide_focus::kConsoles, hit::kGuideRowBase + 2},
+                {Icon::Clock, "Recently played", guide_focus::kRecent, hit::kGuideRowBase + 3},
+                {Icon::Search, "Search", guide_focus::kSearch, hit::kGuideRowBase + 4},
+            };
+            const int row_h = gl.nav_h;
+            for (const auto &row : navs) {
+                if (row_visible(ry, row_h)) {
+                    const bool f = !sh.social.tab_bar_focused && sh.overlay_focus == row.focus;
+                    const bool hov = hover_row(row.hit_id, ry, row_h);
+                    ds::action_row(ui, rx, ry, row_w, row_h, kRadiusTile, f, hov);
+                    ui.icon(row.icon, rx + 34, ry + row_h / 2, compact_h ? 24 : 28, kText);
+                    fit_text(ui, T(row.label), rx + 64, vcenter(ui, ry, row_h, kTypeMeta, Weight::Bold),
+                             kTypeMeta, 15, row_w - 110, kText, Weight::Bold);
+                    ui.icon(Icon::ChevronRight, rx + row_w - 28, ry + row_h / 2, 22, muted_color(ui));
+                }
+                ry += row_h + row_gap;
+            }
+        }
+        if (gl.scrollable) {
+            draw_slim_scrollbar(ui, px + pw - 10, list_top_y, gl.avail_h, gl.avail_h, gl.content_h,
+                                gl.scroll_y);
         }
     }
 
@@ -621,7 +663,7 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, double t, float progress = 1.0f
     const bool exact_tv = (pw == kGuideW && !compact_h);
     const int dock_gap = exact_tv ? 20 : 12;
     const int fw = exact_tv ? 96 : (inner_w - 3 * dock_gap) / 4;
-    const int fh = compact_h ? 52 : 64;
+    const int fh = ultra_compact ? 46 : (compact_h ? 52 : 64);
     const int fy = bottom_div_y + ((py + ph - bottom_div_y) - fh) / 2;
     for (int i = 0; i < 4; i++) {
         const int fx = exact_tv ? (px + 36 + i * 116) : (rx + i * (fw + dock_gap));
@@ -672,15 +714,28 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progr
         application::build_profile_rows(sh.other_accounts.size(), sh.can_add_account);
     const int other_n = static_cast<int>(sh.other_accounts.size());
     const bool has_others = other_n > 0;
-    const bool tight_multi = compact_h && has_others;
-    const int av = tight_multi ? 54 : (compact_h ? 60 : 84);
+    const int focus = rows.empty() ? 0 : std::clamp(sh.overlay_focus, 0, static_cast<int>(rows.size()) - 1);
+    const auto win = application::profile_switch_account_window(
+        focus, sh.profile_account_scroll, other_n, application::kProfileMaxVisibleSwitchAccounts);
+    const int vis_accts = has_others ? std::max(0, win.end - win.start) : 0;
+    int focused_visual_idx = -1;
+    if (has_others && focus >= win.start && focus < win.end) {
+        focused_visual_idx = focus - win.start;
+    } else if (focus >= other_n) {
+        focused_visual_idx = vis_accts + (focus - other_n);
+    }
+    const ProfileRowsLayout pl =
+        compute_profile_rows_layout(py, ph, vis_accts, sh.can_add_account, focused_visual_idx);
+    const bool tight_multi = pl.tight_multi;
+    const bool ultra_compact = pl.ultra_compact;
+    const int av = ultra_compact ? 42 : (tight_multi ? 54 : (compact_h ? 60 : 84));
     const int ax = cx - av / 2;
-    const int ay = py + (tight_multi ? 16 : (compact_h ? 20 : 44));
+    const int ay = py + (ultra_compact ? 12 : (tight_multi ? 16 : (compact_h ? 20 : 44)));
     if (sh.avatar) {
         ui.image_cover(sh.avatar, ax, ay, av, av);
     } else {
         ui.rounded(ax, ay, av, av, av / 2, kAvatarBackdrop);
-        ui.icon(Icon::User, cx, ay + av / 2, tight_multi ? 30 : (compact_h ? 34 : 48), kText);
+        ui.icon(Icon::User, cx, ay + av / 2, ultra_compact ? 24 : (tight_multi ? 30 : (compact_h ? 34 : 48)), kText);
     }
     const OwnPresenceStyle presence = own_presence_style(ui, sh.own_presence);
     if (presence.show_dot) {
@@ -689,15 +744,18 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progr
     }
 
     // Centered Gamertag
-    fit_optional(ui, sh.gamertag, "Player", cx, py + (tight_multi ? 76 : (compact_h ? 86 : 142)),
-                 compact_h ? kTypeTitle : kTypeSection, 18, pw - 56, kText, Weight::Bold, Align::Center);
+    fit_optional(ui, sh.gamertag, "Player", cx,
+                 py + (ultra_compact ? 58 : (tight_multi ? 76 : (compact_h ? 86 : 142))),
+                 ultra_compact ? kTypeMeta : (compact_h ? kTypeTitle : kTypeSection), 16, pw - 56, kText,
+                 Weight::Bold, Align::Center);
 
     // Centered status pill (expands up to sheet inner width for long translations)
     const std::string status_text = T(presence.label);
     const int max_pill_w = pw - 56;
     const int pill_w = std::clamp(ui.measure_raw(status_text, kTypeCaption, Weight::Bold) + 40, 200, max_pill_w);
-    const int pill_h = tight_multi ? 28 : (compact_h ? 30 : 34);
-    const int pill_x = cx - pill_w / 2, pill_y = py + (tight_multi ? 110 : (compact_h ? 124 : 188));
+    const int pill_h = ultra_compact ? 26 : (tight_multi ? 28 : (compact_h ? 30 : 34));
+    const int pill_x = cx - pill_w / 2;
+    const int pill_y = py + (ultra_compact ? 88 : (tight_multi ? 110 : (compact_h ? 124 : 188)));
     ui.rounded(pill_x, pill_y, pill_w, pill_h, kRadiusPill, presence.pill_bg);
     ui.rounded_outline(pill_x, pill_y, pill_w, pill_h, kRadiusPill, 1, presence.pill_border);
     fit_text_raw(ui, status_text, cx, vcenter(ui, pill_y, pill_h, kTypeCaption, Weight::Bold),
@@ -716,108 +774,133 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progr
         }
     }
 
-    const int div_y = py + (tight_multi ? 148 : (compact_h ? 168 : 270));
+    const int div_y = pl.div_y;
     ui.fill(px + 28, div_y, pw - 56, 1, kHairline);
 
     const int rx = px + kProfileRowInset;
-    const int rw = pw - 2 * kProfileRowInset;
-    const int row_gap = tight_multi ? 4 : (compact_h ? 6 : (has_others ? 8 : 10));
-    const int row_h = tight_multi ? 44 : (compact_h ? 48 : (has_others ? 56 : 64));
-    const int focus = rows.empty() ? 0 : std::clamp(sh.overlay_focus, 0, static_cast<int>(rows.size()) - 1);
-    int ry = div_y + (tight_multi ? 8 : (compact_h ? 12 : 16));
+    const int rw = pw - 2 * kProfileRowInset - (pl.scrollable ? 10 : 0);
+    const int row_gap = pl.row_gap;
+    const int row_h = pl.row_h;
+    int ry = pl.list_top - pl.scroll_y;
+    auto hover_prow = [&](int id, int x, int y, int w, int h) -> bool {
+        if (!interactive) return false;
+        return pl.scrollable ? hover_clipped(ui, id, x, y, w, h, pl.list_top, pl.list_bottom)
+                             : ui.hover(id, x, y, w, h);
+    };
+    auto prow_visible = [&](int y, int h) -> bool {
+        return !pl.scrollable || (y + h > pl.list_top && y < pl.list_bottom);
+    };
 
-    // Household Account Switcher section (2-click switching from Home -> Profile -> account).
-    if (has_others) {
-        fit_text(ui, T("Switch account"), rx + 4, ry, kTypeCaption, 13, rw - 8, muted_color(ui),
-                 Weight::Bold);
-        ry += tight_multi ? 26 : 34;
-        const auto win = application::profile_switch_account_window(
-            focus, sh.profile_account_scroll, other_n, application::kProfileMaxVisibleSwitchAccounts);
-        const bool show_scroll = other_n > application::kProfileMaxVisibleSwitchAccounts;
-        const int acct_w = show_scroll ? rw - 16 : rw;
-        const int list_top = ry;
-        for (int idx = win.start; idx < win.end; ++idx) {
-            const auto &acct = sh.other_accounts[static_cast<size_t>(idx)];
-            const application::ProfileRowItem item{application::ProfileRowKind::SwitchAccount, idx};
-            const bool f = focus == idx;
-            const bool hov = interactive && ui.hover(profile_hit_for_item(item), rx, ry, acct_w, row_h);
-            if (interactive) ds::action_row(ui, rx, ry, acct_w, row_h, kRadiusTile, f, hov);
-            else ui.rounded(rx, ry, acct_w, row_h, kRadiusTile, kCard);
+    {
+        std::optional<ScopedClipRect> clip;
+        if (pl.scrollable) {
+            clip.emplace(ui, px, pl.list_top, pw, pl.avail_h);
+        }
 
-            const int av_sm = 36;
-            const int av_x = rx + 14;
-            const int av_y = ry + (row_h - av_sm) / 2;
-            ui.rounded(av_x, av_y, av_sm, av_sm, av_sm / 2, kAvatarBackdrop);
-            ui.icon(Icon::User, av_x + av_sm / 2, av_y + av_sm / 2, 22, kText);
+        // Household Account Switcher section (2-click switching from Home -> Profile -> account).
+        if (has_others) {
+            if (prow_visible(ry, pl.switch_header_h)) {
+                fit_text(ui, T("Switch account"), rx + 4, ry, kTypeCaption, 13, rw - 8, muted_color(ui),
+                         Weight::Bold);
+            }
+            ry += pl.switch_header_h;
+            const bool show_scroll = other_n > application::kProfileMaxVisibleSwitchAccounts;
+            const int acct_w = show_scroll ? rw - 16 : rw;
+            const int list_top_acct = ry;
+            for (int idx = win.start; idx < win.end; ++idx) {
+                if (prow_visible(ry, row_h)) {
+                    const auto &acct = sh.other_accounts[static_cast<size_t>(idx)];
+                    const application::ProfileRowItem item{application::ProfileRowKind::SwitchAccount, idx};
+                    const bool f = focus == idx;
+                    const bool hov = hover_prow(profile_hit_for_item(item), rx, ry, acct_w, row_h);
+                    if (interactive) ds::action_row(ui, rx, ry, acct_w, row_h, kRadiusTile, f, hov);
+                    else ui.rounded(rx, ry, acct_w, row_h, kRadiusTile, kCard);
 
-            const std::string &label = !acct.gamertag.empty()
-                                           ? acct.gamertag
-                                           : (!acct.display_name.empty() ? acct.display_name
-                                                                         : std::string(T("Player")));
-            fit_text_raw(ui, label, rx + 62, vcenter(ui, ry, row_h, kTypeMeta, Weight::Bold), kTypeMeta,
-                         15, acct_w - 102, kText, Weight::Bold);
-            ui.icon(Icon::ChevronRight, rx + acct_w - 24, ry + row_h / 2, 20, muted_color(ui));
+                    const int av_sm = ultra_compact ? 30 : 36;
+                    const int av_x = rx + 14;
+                    const int av_y = ry + (row_h - av_sm) / 2;
+                    ui.rounded(av_x, av_y, av_sm, av_sm, av_sm / 2, kAvatarBackdrop);
+                    ui.icon(Icon::User, av_x + av_sm / 2, av_y + av_sm / 2, ultra_compact ? 18 : 22, kText);
+
+                    const std::string &label = !acct.gamertag.empty()
+                                                   ? acct.gamertag
+                                                   : (!acct.display_name.empty() ? acct.display_name
+                                                                                 : std::string(T("Player")));
+                    fit_text_raw(ui, label, rx + 62, vcenter(ui, ry, row_h, kTypeMeta, Weight::Bold), kTypeMeta,
+                                 15, acct_w - 102, kText, Weight::Bold);
+                    ui.icon(Icon::ChevronRight, rx + acct_w - 24, ry + row_h / 2, 20, muted_color(ui));
+                }
+                ry += row_h + row_gap;
+            }
+            if (show_scroll && win.end > win.start) {
+                const int sw = 4;
+                const int sx = rx + rw - sw;
+                const int vis = win.end - win.start;
+                const int track_h = std::max(40, vis * (row_h + row_gap) - row_gap);
+                const int max_scroll = std::max(1, other_n - vis);
+                const int thumb_h = std::max(28, track_h * vis / other_n);
+                const int thumb_y = list_top_acct + (track_h - thumb_h) * win.start / max_scroll;
+                ui.rounded(sx, list_top_acct, sw, track_h, sw / 2, alpha(kSurfaceHigh, 180));
+                ui.rounded(sx, thumb_y, sw, thumb_h, sw / 2, muted_color(ui));
+            }
+        }
+
+        if (sh.can_add_account) {
+            if (prow_visible(ry, row_h)) {
+                const application::ProfileRowItem add_item{application::ProfileRowKind::AddAccount, -1};
+                const int add_idx = application::find_profile_row_index(rows, application::ProfileRowKind::AddAccount);
+                const bool f = focus == add_idx;
+                const bool hov = hover_prow(profile_hit_for_item(add_item), rx, ry, rw, row_h);
+                if (interactive) ds::action_row(ui, rx, ry, rw, row_h, kRadiusTile, f, hov);
+                else ui.rounded(rx, ry, rw, row_h, kRadiusTile, kCard);
+                ui.icon(Icon::Plus, rx + 32, ry + row_h / 2, 24, kAccentHighlight);
+                fit_text(ui, T("Add account"), rx + 62, vcenter(ui, ry, row_h, kTypeMeta, Weight::Bold),
+                         kTypeMeta, 15, rw - 102, kText, Weight::Bold);
+                ui.icon(Icon::ChevronRight, rx + rw - 24, ry + row_h / 2, 20, muted_color(ui));
+            }
             ry += row_h + row_gap;
         }
-        if (show_scroll && win.end > win.start) {
-            const int sw = 4;
-            const int sx = rx + rw - sw;
-            const int vis = win.end - win.start;
-            const int track_h = std::max(40, vis * (row_h + row_gap) - row_gap);
-            const int max_scroll = std::max(1, other_n - vis);
-            const int thumb_h = std::max(28, track_h * vis / other_n);
-            const int thumb_y = list_top + (track_h - thumb_h) * win.start / max_scroll;
-            ui.rounded(sx, list_top, sw, track_h, sw / 2, alpha(kSurfaceHigh, 180));
-            ui.rounded(sx, thumb_y, sw, thumb_h, sw / 2, muted_color(ui));
+
+        if (has_others || sh.can_add_account) {
+            if (prow_visible(ry, pl.divider_step)) {
+                ui.fill(px + 28, ry + 3, pw - 56, 1, kHairline);
+            }
+            ry += pl.divider_step;
+        }
+
+        struct ActionSpec {
+            application::ProfileRowKind kind;
+            Icon icon;
+            const char *label;
+            bool danger;
+        };
+        std::vector<ActionSpec> actions;
+        actions.reserve(5);
+        actions.push_back({application::ProfileRowKind::Consoles, Icon::Console, "My consoles", false});
+        actions.push_back({application::ProfileRowKind::Controllers, Icon::Controller, "Controllers", false});
+        actions.push_back({application::ProfileRowKind::Settings, Icon::Settings, "Settings", false});
+        actions.push_back({application::ProfileRowKind::Search, Icon::Search, "Search", false});
+        actions.push_back(
+            {application::ProfileRowKind::SignOut, Icon::SignOut, has_others ? "Remove account" : "Sign out", true});
+        for (const auto &act : actions) {
+            if (prow_visible(ry, row_h)) {
+                const application::ProfileRowItem item{act.kind, -1};
+                const int row_idx = application::find_profile_row_index(rows, act.kind);
+                const bool f = focus == row_idx;
+                const bool hov = hover_prow(profile_hit_for_item(item), rx, ry, rw, row_h);
+                if (interactive) ds::action_row(ui, rx, ry, rw, row_h, kRadiusTile, f, hov);
+                else ui.rounded(rx, ry, rw, row_h, kRadiusTile, kCard);
+                const Color ic_col = act.danger ? kDanger : kText;
+                ui.icon(act.icon, rx + 32, ry + row_h / 2, 24, ic_col);
+                fit_text(ui, T(act.label), rx + 62, vcenter(ui, ry, row_h, kTypeMeta, Weight::Bold),
+                         kTypeMeta, 15, rw - 102, kText, Weight::Bold);
+                ui.icon(Icon::ChevronRight, rx + rw - 24, ry + row_h / 2, 20, muted_color(ui));
+            }
+            ry += row_h + row_gap;
         }
     }
-
-    if (sh.can_add_account) {
-        const application::ProfileRowItem add_item{application::ProfileRowKind::AddAccount, -1};
-        const int add_idx = application::find_profile_row_index(rows, application::ProfileRowKind::AddAccount);
-        const bool f = focus == add_idx;
-        const bool hov = interactive && ui.hover(profile_hit_for_item(add_item), rx, ry, rw, row_h);
-        if (interactive) ds::action_row(ui, rx, ry, rw, row_h, kRadiusTile, f, hov);
-        else ui.rounded(rx, ry, rw, row_h, kRadiusTile, kCard);
-        ui.icon(Icon::Plus, rx + 32, ry + row_h / 2, 24, kAccentHighlight);
-        fit_text(ui, T("Add account"), rx + 62, vcenter(ui, ry, row_h, kTypeMeta, Weight::Bold),
-                 kTypeMeta, 15, rw - 102, kText, Weight::Bold);
-        ui.icon(Icon::ChevronRight, rx + rw - 24, ry + row_h / 2, 20, muted_color(ui));
-        ry += row_h + row_gap;
-    }
-
-    if (has_others || sh.can_add_account) {
-        ui.fill(px + 28, ry + 3, pw - 56, 1, kHairline);
-        ry += 14;
-    }
-
-    struct ActionSpec {
-        application::ProfileRowKind kind;
-        Icon icon;
-        const char *label;
-        bool danger;
-    };
-    std::vector<ActionSpec> actions;
-    actions.reserve(5);
-    actions.push_back({application::ProfileRowKind::Consoles, Icon::Console, "My consoles", false});
-    actions.push_back({application::ProfileRowKind::Controllers, Icon::Controller, "Controllers", false});
-    actions.push_back({application::ProfileRowKind::Settings, Icon::Settings, "Settings", false});
-    actions.push_back({application::ProfileRowKind::Search, Icon::Search, "Search", false});
-    actions.push_back(
-        {application::ProfileRowKind::SignOut, Icon::SignOut, has_others ? "Remove account" : "Sign out", true});
-    for (const auto &act : actions) {
-        const application::ProfileRowItem item{act.kind, -1};
-        const int row_idx = application::find_profile_row_index(rows, act.kind);
-        const bool f = focus == row_idx;
-        const bool hov = interactive && ui.hover(profile_hit_for_item(item), rx, ry, rw, row_h);
-        if (interactive) ds::action_row(ui, rx, ry, rw, row_h, kRadiusTile, f, hov);
-        else ui.rounded(rx, ry, rw, row_h, kRadiusTile, kCard);
-        const Color ic_col = act.danger ? kDanger : kText;
-        ui.icon(act.icon, rx + 32, ry + row_h / 2, 24, ic_col);
-        fit_text(ui, T(act.label), rx + 62, vcenter(ui, ry, row_h, kTypeMeta, Weight::Bold),
-                 kTypeMeta, 15, rw - 102, kText, Weight::Bold);
-        ui.icon(Icon::ChevronRight, rx + rw - 24, ry + row_h / 2, 20, muted_color(ui));
-        ry += row_h + row_gap;
+    if (pl.scrollable) {
+        draw_slim_scrollbar(ui, px + pw - 10, pl.list_top, pl.avail_h, pl.avail_h, pl.content_h, pl.scroll_y);
     }
 }
 
