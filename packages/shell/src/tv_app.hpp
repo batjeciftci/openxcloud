@@ -836,8 +836,9 @@ private:
     ui::BusyLaunchMeta busy_meta_;
     ui::LaunchProgressTracker launch_progress_;
     std::atomic<int> rumble_atomic_{1};
-    std::atomic<uint16_t> last_pad_buttons_{0};
+    std::array<std::atomic<uint16_t>, 4> last_pad_buttons_{};
     std::atomic<uint16_t> last_pad_pressed_buttons_{0};
+    std::atomic<int> last_pad_pressed_slot_{-1};
     std::atomic<bool> last_pad_activity_{false};
     std::string last_pad_test_label_;
     int64_t last_pad_test_ms_ = 0;

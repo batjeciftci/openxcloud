@@ -1232,9 +1232,16 @@ static void test_connected_controllers_merge() {
     CHECK_EQ(bt_only.size(), 1u);
     CHECK_EQ(bt_only[0], std::string("DualSense Wireless Controller"));
 
-    auto evdev_only = merge_connected_controllers({"8BitDo Pro 2", "8bitdo pro 2"}, {});
-    CHECK_EQ(evdev_only.size(), 1u);
-    CHECK_EQ(evdev_only[0], std::string("8BitDo Pro 2"));
+    // Two open controllers of the same model are two rows, and rows keep the slot order.
+    const std::vector<std::string> open_pads = {"Xbox Wireless Controller", "DualSense Wireless Controller",
+                                                "Xbox Wireless Controller"};
+    CHECK(merge_connected_controllers(open_pads, {"Xbox Wireless Controller", "DualSense Wireless Controller"}) ==
+          open_pads);
+
+    // A paired twin that is switched off must not appear next to the one that is open.
+    auto one_open = merge_connected_controllers({"Xbox Wireless Controller"},
+                                                {"Xbox Wireless Controller", "Xbox Wireless Controller"});
+    CHECK_EQ(one_open.size(), 1u);
 
     auto none = merge_connected_controllers({}, {});
     CHECK(none.empty());

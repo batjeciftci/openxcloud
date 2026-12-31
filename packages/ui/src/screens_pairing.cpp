@@ -31,10 +31,12 @@ void draw_controller_status_card(Ui &ui, const PairState &s, int x, int y, int w
     ds::sheet_panel(ui, x, y, w, h, kRadiusDialog, kOverlay, 120, kHairline);
 
     const bool has_pad = s.pad_present || !s.connected.empty();
+    // Name the controller in use; the "+N" badge counts the others.
+    const size_t active_row = s.last_button_row > 0 ? static_cast<size_t>(s.last_button_row) : 0;
     const std::string active_name =
-        s.pad_present && !s.pad_name.empty()
-            ? s.pad_name
-            : (!s.connected.empty() ? s.connected.front() : std::string(T("No controllers connected")));
+        active_row < s.connected.size()
+            ? s.connected[active_row]
+            : (s.pad_present && !s.pad_name.empty() ? s.pad_name : std::string(T("No controllers connected")));
     const bool ps = s.pad_playstation || is_playstation_name(active_name);
 
     const int icon_box = scaled(68);
@@ -283,7 +285,8 @@ void pairing(Ui &ui, const PairState &s, bool pip) {
             const int ry = ry0 + i * (row_h + row_gap);
             if (ry + row_h > right_y + right_h - 12) break;
             const int rx = right_x + pad, rw = right_w - 2 * pad;
-            ui.rounded(rx, ry, rw, row_h, kRadiusCard, kCard);
+            const bool pressed = i == s.last_button_row && s.last_button_age_s < 1.6;
+            ui.rounded(rx, ry, rw, row_h, kRadiusCard, pressed ? alpha(kAccentCta, 64) : kCard);
             ui.icon(Icon::Controller, rx + scaled(30), ry + row_h / 2, scaled(24), kText);
             const int pill_w = ds::pill_badge(ui, T("Active"), rx + rw - scaled(106),
                                               ry + (row_h - scaled(26)) / 2, scaled(26), kAccentCta,

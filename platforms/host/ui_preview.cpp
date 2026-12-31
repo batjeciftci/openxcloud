@@ -1142,7 +1142,10 @@ int main(int argc, char *argv[]) {
             auto p = base_pair;
             p.can_pair = false;
             p.status.clear();
-            p.connected = {"Xbox Wireless Controller", "DualSense Wireless Controller"};
+            p.connected = {"Xbox Wireless Controller", "Xbox Wireless Controller",
+                           "DualSense Wireless Controller"};
+            p.last_button = "Cross";
+            p.last_button_row = 2;
             screens::pairing(ui, p);
         }});
         shots.push_back({"pairing-tvsettings-empty", [&] {

@@ -16,6 +16,10 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 - Native touch-first mobile and portable UI/UX redesign (keeping `FormFactor::Tv` 1080p pixel-for-pixel identical): added explicit touch-input mode that hides 10-foot TV focus rings on touch taps, scrolls, `SDLK_AC_BACK`, and horizontal touch swipes while immediately restoring focus rings on physical gamepad or keyboard navigation; refined `PhonePortrait` and `PhoneLandscape` header/bottom-tab chrome, Home rhythm, and Game Detail layout while extending the `compute_logical_viewport` ultrawide aspect clamp to `3.0`; redesigned portable Settings into grouped cards with tactile pill toggle switches across all 9 locales; and wired deterministic `ScrollMomentum` inertia scrolling directly to Android `ScrollEnd` with immediate cancellation on touch-down and backgrounding (pending physical Android phone, tablet, and AAOS head-unit hardware verification).
 
+### Fixed
+
+- **Controllers** screen counted two connected controllers of the same model as one: the "Active controllers" list now has a row for every open controller, which lights up briefly when you press a button on it, and the status card names the controller in use instead of an untranslated "2 controllers".
+
 ## [1.10.0] - 2026-12-30
 
 ### Added
