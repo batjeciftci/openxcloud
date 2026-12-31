@@ -497,7 +497,7 @@ int main(int argc, char *argv[]) {
 
             window.set_streaming_change_callback(
                 [&in_streaming, &in_companion_controller, &in_google_cast_controller,
-                 &touch_gamepad, &shell_gesture, &touch_barrier, &prev_menu_open,
+                 &gamepads, &touch_gamepad, &shell_gesture, &touch_barrier, &prev_menu_open,
                  &ext_bar_finger_active, &ext_bar_button, &last_ext_display_gen,
                  &last_ext_display_active, &last_drawn_overlay, &force_overlay_redraw,
                  &last_drawn_rev, &platform_port, &has_physical_controller,
@@ -537,6 +537,10 @@ int main(int argc, char *argv[]) {
                         last_drawn_overlay = false;
                         last_drawn_rev = UINT64_MAX;
                     } else {
+                        for (int i = 0; i < AndroidGamepadPort::kMaxPads; ++i) {
+                            gamepads.set_rumble(i, {});
+                        }
+                        jni::set_gamepad_rumble_fallback(0, 0, 0, false);
                         sync_external_display_touch_mode(touch_gamepad, false, ext_now, false,
                                                          ctrl_active || gcast_active);
                         if (!hold_locks) {
@@ -744,16 +748,16 @@ int main(int argc, char *argv[]) {
                 SDL_GetRendererOutputSize(window.renderer(), &out_w, &out_h);
                 const ui::CompanionControllerBarLayout ctrl_bar =
                     ctrl_mode ? ui::compute_companion_controller_bar(ui->width(), ui->height(),
-                                                                     last_safe_insets)
+                                                                     ui->safe_insets())
                               : ui::CompanionControllerBarLayout{};
                 const ui::GoogleCastControllerBarLayout gcast_bar =
                     gcast_mode ? ui::compute_google_cast_controller_bar(ui->width(), ui->height(),
-                                                                        last_safe_insets)
+                                                                        ui->safe_insets())
                                : ui::GoogleCastControllerBarLayout{};
                 const ui::ExternalDisplayBarLayout ext_bar =
                     (streaming && stream_route.external_bar)
                         ? ui::compute_external_display_bar(ui->width(), ui->height(),
-                                                           last_safe_insets)
+                                                           ui->safe_insets())
                         : ui::ExternalDisplayBarLayout{};
 
                 bool gcast_touch_updated = false;

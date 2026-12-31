@@ -309,8 +309,11 @@ def check_resources_and_activity():
     )
     assert "Api26VibratorHelper" in java, "API 26 VibrationEffect must be isolated in Api26VibratorHelper"
     assert "Api31RumbleHelper" in java, "API 31 VibratorManager/CombinedVibration must be isolated in Api31RumbleHelper"
-    assert "if (!allowDeviceVibrator || isTv() || isAutomotiveDevice())" in java, (
+    assert "if (!allowDeviceVibrator || mIsTv || mIsAutomotive)" in java, (
         "device vibrator fallback must never run on Android TV or AAOS"
+    )
+    assert "mIsTv = isTv();" in java and "mIsAutomotive = isAutomotiveDevice();" in java, (
+        "mIsTv and mIsAutomotive must be cached in onCreate to avoid per-packet Binder IPC"
     )
     assert re.search(
         r"protected void onPause\(\).*?cancelGamepadRumbleFallback\(\)",

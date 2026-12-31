@@ -160,6 +160,8 @@ public class OpenXCloudActivity extends SDLActivity {
     private boolean mCompanionMulticastWanted = false;
     private boolean mCastDiscoveryMulticastWanted = false;
     private volatile boolean mInForeground = false;
+    private volatile boolean mIsTv = false;
+    private volatile boolean mIsAutomotive = false;
     private final Object mRumbleLock = new Object();
     private Vibrator mDeviceVibrator = null;
     private boolean mGamepadRumbleActive = false;
@@ -210,6 +212,8 @@ public class OpenXCloudActivity extends SDLActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         sInstance = this;
+        mIsTv = isTv();
+        mIsAutomotive = isAutomotiveDevice();
         installCrashHandler(getApplicationContext());
         updateDebugFlagFromIntent(getIntent());
         if (isTv()) {
@@ -1753,10 +1757,10 @@ public class OpenXCloudActivity extends SDLActivity {
             }
 
             cancelGamepadVibratorsLocked();
-            if (!allowDeviceVibrator || isTv() || isAutomotiveDevice()) {
-                return;
-            }
             try {
+                if (!allowDeviceVibrator || mIsTv || mIsAutomotive) {
+                    return;
+                }
                 Vibrator vib = getOrResolveDeviceVibratorLocked();
                 if (vib == null || !vib.hasVibrator()) return;
                 if (Build.VERSION.SDK_INT >= 26) {
