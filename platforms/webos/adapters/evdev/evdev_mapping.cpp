@@ -148,7 +148,9 @@ bool axis_layout_rest_evidence(const AxisRoleSpecs &axes, AxisLayout &layout) {
     return false;
 }
 
-AnalogState map_analog_axes(const AxisRoleSpecs &axes, AxisLayout layout, bool lt_digital, bool rt_digital) {
+AnalogState map_analog_axes(const AxisRoleSpecs &axes, AxisLayout layout, bool lt_digital, bool rt_digital,
+                            ButtonLayout buttons) {
+    if (buttons == ButtonLayout::SequentialXboxBluetooth) lt_digital = rt_digital = false;
     AnalogState out;
     out.lx = normalize_stick(axes.x, axes.x.value);
     out.ly = static_cast<int16_t>(-normalize_stick(axes.y, axes.y.value));
@@ -190,6 +192,12 @@ bool apply_runtime_axis_range(AxisSpec &axis, int minimum, int maximum, int curr
     return axis.present;
 }
 
+bool is_sequential_xbox_bluetooth(unsigned bus, unsigned vendor, unsigned product, unsigned version,
+                                  const SequentialBluetoothCapabilities &caps) {
+    return bus == 5 && vendor == 0x045e && product == 0x02e0 && version == 0x0903 &&
+           caps.sequential_buttons && caps.key_menu && !caps.conventional_buttons && caps.expected_axes;
+}
+
 ButtonLayout classify_button_layout(bool has_btn_c, bool playstation, bool has_tl2_tr2, bool signed_sticks) {
     if (has_btn_c) return playstation ? ButtonLayout::LegacyPlayStation : ButtonLayout::GenericHid;
     if (!playstation && !has_tl2_tr2 && signed_sticks) return ButtonLayout::XInput;
@@ -198,7 +206,19 @@ ButtonLayout classify_button_layout(bool has_btn_c, bool playstation, bool has_t
 
 uint16_t map_buttons(const ButtonBits &in, ButtonLayout layout) {
     uint16_t buttons = 0;
-    if (layout == ButtonLayout::LegacyPlayStation) {
+    if (layout == ButtonLayout::SequentialXboxBluetooth) {
+        if (in.south) buttons |= GamepadButton::kA;
+        if (in.east) buttons |= GamepadButton::kB;
+        if (in.c) buttons |= GamepadButton::kX;
+        if (in.north) buttons |= GamepadButton::kY;
+        if (in.west) buttons |= GamepadButton::kLB;
+        if (in.z) buttons |= GamepadButton::kRB;
+        if (in.tl) buttons |= GamepadButton::kView;
+        if (in.tr) buttons |= GamepadButton::kMenu;
+        if (in.tl2) buttons |= GamepadButton::kLS;
+        if (in.tr2) buttons |= GamepadButton::kRS;
+        if (in.mode) buttons |= GamepadButton::kGuide;
+    } else if (layout == ButtonLayout::LegacyPlayStation) {
         if (in.south) buttons |= GamepadButton::kX;
         if (in.east) buttons |= GamepadButton::kA;
         if (in.c) buttons |= GamepadButton::kB;

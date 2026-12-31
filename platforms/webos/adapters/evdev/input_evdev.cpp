@@ -249,6 +249,19 @@ GamepadProbe probe_gamepad_caps(int fd, const std::string &name, evdev::ButtonLa
             signed_sticks = x_signed > 0 || y_signed > 0;
         }
         *layout = evdev::classify_button_layout(btn_c, playstation, tl2_tr2, signed_sticks);
+        input_id id{};
+        evdev::SequentialBluetoothCapabilities caps;
+        caps.sequential_buttons = gamepad;
+        caps.key_menu = bit(keys, KEY_MENU);
+        caps.conventional_buttons = bit(keys, BTN_SELECT) || bit(keys, BTN_START) || bit(keys, BTN_MODE);
+        caps.expected_axes = true;
+        for (int code = BTN_SOUTH; code <= BTN_TR2; ++code)
+            caps.sequential_buttons = caps.sequential_buttons && bit(keys, code);
+        for (int code : {ABS_X, ABS_Y, ABS_Z, ABS_RX, ABS_RY, ABS_RZ, ABS_HAT0X, ABS_HAT0Y})
+            caps.expected_axes = caps.expected_axes && bit(axes, code);
+        if (ioctl_retry(fd, EVIOCGID, &id) >= 0 &&
+            evdev::is_sequential_xbox_bluetooth(id.bustype, id.vendor, id.product, id.version, caps))
+            *layout = evdev::ButtonLayout::SequentialXboxBluetooth;
     }
     return gamepad ? GamepadProbe::Gamepad : GamepadProbe::NotGamepad;
 }
@@ -366,7 +379,8 @@ void update_axis_layout(Slot &s, bool log_change, bool allow_rest) {
     specs.brake = s.axes[ABS_BRAKE];
     evdev::AxisLayout chosen = s.layout;
     bool resolved = evdev::axis_layout_evidence(specs, chosen);
-    if (!resolved && allow_rest && s.buttons == evdev::ButtonLayout::GenericHid)
+    if (!resolved && allow_rest && (s.buttons == evdev::ButtonLayout::GenericHid ||
+                                    s.buttons == evdev::ButtonLayout::SequentialXboxBluetooth))
         resolved = evdev::axis_layout_rest_evidence(specs, chosen);
     if (!resolved) {
         s.layout = evdev::axis_layout_hint(s.buttons);
@@ -398,7 +412,8 @@ GamepadState rebuild(Slot &s) {
     bits.tr2 = keybit(BTN_TR2);
     bits.select = keybit(BTN_SELECT);
     bits.start = keybit(BTN_START);
-    bits.mode = keybit(BTN_MODE);
+    bits.mode = keybit(BTN_MODE) ||
+                (s.buttons == evdev::ButtonLayout::SequentialXboxBluetooth && keybit(KEY_MENU));
     bits.thumbl = keybit(BTN_THUMBL);
     bits.thumbr = keybit(BTN_THUMBR);
     bits.dpad_up = keybit(BTN_DPAD_UP);
@@ -422,7 +437,7 @@ GamepadState rebuild(Slot &s) {
     const int lt_btn = legacy_ps ? BTN_TL : BTN_TL2;
     const int rt_btn = legacy_ps ? BTN_TR : BTN_TR2;
     const evdev::AnalogState analog =
-        evdev::map_analog_axes(axes, s.layout, keybit(lt_btn), keybit(rt_btn));
+        evdev::map_analog_axes(axes, s.layout, keybit(lt_btn), keybit(rt_btn), s.buttons);
     p.lx = analog.lx;
     p.ly = analog.ly;
     p.rx = analog.rx;

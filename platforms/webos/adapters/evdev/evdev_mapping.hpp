@@ -39,6 +39,7 @@ enum class AxisLayout {
 enum class ButtonLayout {
     Standard,           // positional Linux gamepad codes (hid-playstation, hid-nintendo)
     XInput,             // xpad label-coded BTN_NORTH/BTN_WEST (BTN_X/BTN_Y)
+    SequentialXboxBluetooth,  // sequential evdev buttons for the observed Bluetooth profile
     GenericHid,         // hid-generic sequential HID buttons (A, B, X, Y order)
     LegacyPlayStation,  // webOS 4 uhid sequential PlayStation button order
 };
@@ -74,7 +75,8 @@ bool axis_layout_rest_evidence(const AxisRoleSpecs &axes, AxisLayout &layout);
 
 // Maps left stick, right stick and triggers for the resolved layout, including digital trigger
 // fallback when no analog trigger axis is present.
-AnalogState map_analog_axes(const AxisRoleSpecs &axes, AxisLayout layout, bool lt_digital, bool rt_digital);
+AnalogState map_analog_axes(const AxisRoleSpecs &axes, AxisLayout layout, bool lt_digital, bool rt_digital,
+                            ButtonLayout buttons = ButtonLayout::Standard);
 
 // Returns true when a signed axis pair identifies sticks rather than triggers.
 bool axis_pair_is_signed(const AxisSpec &x, const AxisSpec &y);
@@ -95,6 +97,14 @@ struct ButtonBits {
 // Selects the button mapping from driver capabilities rather than names: BTN_C marks
 // hid-generic sequential pads, while xpad-style pads expose signed sticks without BTN_C or
 // digital TL2/TR2 and report label-coded BTN_NORTH/BTN_WEST (BTN_X/BTN_Y) for X/Y.
+struct SequentialBluetoothCapabilities {
+    bool sequential_buttons = false;
+    bool key_menu = false;
+    bool conventional_buttons = false;
+    bool expected_axes = false;
+};
+bool is_sequential_xbox_bluetooth(unsigned bus, unsigned vendor, unsigned product, unsigned version,
+                                  const SequentialBluetoothCapabilities &caps);
 ButtonLayout classify_button_layout(bool has_btn_c, bool playstation, bool has_tl2_tr2, bool signed_sticks);
 
 // Maps Linux evdev button/d-pad states to Xbox wire button bits for positional drivers,

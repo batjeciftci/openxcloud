@@ -8,6 +8,11 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Fixed
+
+- Map sequential Bluetooth gamepad buttons on webOS for the observed 045e:02e0:0903
+  capability profile, including Guide, without changing other controller layouts.
+
 ## [1.11.0] - 2026-12-31
 
 ### Added

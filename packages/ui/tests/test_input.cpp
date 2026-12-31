@@ -377,6 +377,55 @@ static void test_evdev_axis_mapping() {
              uint16_t(GamepadButton::kA | GamepadButton::kB | GamepadButton::kX | GamepadButton::kY |
                       GamepadButton::kLB | GamepadButton::kRB | GamepadButton::kView | GamepadButton::kMenu |
                       GamepadButton::kGuide | GamepadButton::kLS | GamepadButton::kRS));
+    // webOS hid-generic sequential Bluetooth profile: individual press/release and Guide.
+    const auto sequential = evdev::ButtonLayout::SequentialXboxBluetooth;
+    const evdev::SequentialBluetoothCapabilities observed{true, true, false, true};
+    const evdev::SequentialBluetoothCapabilities xbox{false, false, true, true};
+    const evdev::SequentialBluetoothCapabilities elite{true, false, true, true};
+    CHECK(evdev::is_sequential_xbox_bluetooth(5, 0x045e, 0x02e0, 0x0903, observed));
+    CHECK(!evdev::is_sequential_xbox_bluetooth(5, 0x045e, 0x02e0, 0x0903, xbox));
+    CHECK(!evdev::is_sequential_xbox_bluetooth(5, 0x045e, 0x02e0, 0x0903, elite));
+    CHECK(!evdev::is_sequential_xbox_bluetooth(5, 0x045e, 0x02e0, 0x0903, evdev::SequentialBluetoothCapabilities{}));
+    CHECK(!evdev::is_sequential_xbox_bluetooth(5, 0x045e, 0x02e0, 0x0904, observed));
+    CHECK(!evdev::is_sequential_xbox_bluetooth(3, 0x045e, 0x02e0, 0x0903, observed));
+    const std::pair<bool evdev::ButtonBits::*, uint16_t> buttons[] = {
+        {&evdev::ButtonBits::south, GamepadButton::kA}, {&evdev::ButtonBits::east, GamepadButton::kB},
+        {&evdev::ButtonBits::c, GamepadButton::kX}, {&evdev::ButtonBits::north, GamepadButton::kY},
+        {&evdev::ButtonBits::west, GamepadButton::kLB}, {&evdev::ButtonBits::z, GamepadButton::kRB},
+        {&evdev::ButtonBits::tl, GamepadButton::kView}, {&evdev::ButtonBits::tr, GamepadButton::kMenu},
+        {&evdev::ButtonBits::tl2, GamepadButton::kLS}, {&evdev::ButtonBits::tr2, GamepadButton::kRS},
+        {&evdev::ButtonBits::mode, GamepadButton::kGuide},
+    };
+    for (const auto &button : buttons) {
+        evdev::ButtonBits pressed;
+        pressed.*button.first = true;
+        CHECK_EQ(evdev::map_buttons(pressed, sequential), button.second);
+        pressed.*button.first = false;
+        CHECK_EQ(evdev::map_buttons(pressed, sequential), uint16_t(0));
+    }
+    const evdev::AxisRoleSpecs no_axes;
+    const auto stick_clicks = evdev::map_analog_axes(no_axes, evdev::AxisLayout::Standard, true, true, sequential);
+    CHECK_EQ(stick_clicks.lt, uint16_t(0));
+    CHECK_EQ(stick_clicks.rt, uint16_t(0));
+    const auto digital_triggers = evdev::map_analog_axes(no_axes, evdev::AxisLayout::Standard, true, true);
+    CHECK_EQ(digital_triggers.lt, uint16_t(65535));
+    CHECK_EQ(digital_triggers.rt, uint16_t(65535));
+    application::ControllerInputState same_name(0, 0);
+    same_name.set_live(true);
+    GamepadState a_press;
+    a_press.buttons = GamepadButton::kA;
+    same_name.update_pad(0, a_press, true, "Wireless Controller", false);
+    same_name.update_pad(1, a_press, true, "Wireless Controller", false);
+    CHECK_EQ(same_name.pads_mask(), uint8_t(3));
+    same_name.update_pad(0, GamepadState{}, false, "", false);
+    CHECK_EQ(same_name.pads_mask(), uint8_t(2));
+    same_name.update_pad(0, GamepadState{}, true, "Wireless Controller", false);
+    std::array<GamepadState, 4> reconnected{};
+    uint8_t reconnected_mask = 0;
+    same_name.build_stream_state(reconnected, reconnected_mask);
+    CHECK_EQ(reconnected_mask, uint8_t(3));
+    CHECK_EQ(reconnected[0].buttons, uint16_t(0));
+    CHECK_EQ(reconnected[1].buttons, uint16_t(GamepadButton::kA));
     evdev::ButtonBits north_west;
     north_west.north = north_west.west = true;
     CHECK_EQ(evdev::map_buttons(north_west, evdev::ButtonLayout::Standard),
