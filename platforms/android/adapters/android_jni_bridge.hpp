@@ -42,6 +42,7 @@ void set_streaming_wifi_lock(bool active);
 void set_stream_keep_alive(bool active);
 void set_companion_multicast_lock(bool active);
 void set_cast_discovery_multicast_lock(bool active);
+void set_gamepad_rumble_fallback(int low_pct, int high_pct, int duration_ms, bool allow_device_vibrator);
 bool external_display_active();
 ExternalDisplaySize external_display_size();
 uint32_t external_display_generation();

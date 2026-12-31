@@ -20,6 +20,7 @@ constexpr const char *kActivityClassName = "io/github/batjeciftci/openxcloud/Ope
 std::mutex g_jni_mutex;
 JavaVM *g_vm = nullptr;
 jclass g_activity_class = nullptr;
+jmethodID g_rumble_fallback_mid = nullptr;
 
 std::mutex g_surface_mutex;
 ANativeWindow *g_video_window = nullptr;
@@ -323,6 +324,31 @@ void set_cast_discovery_multicast_lock(bool active) {
         return;
     }
     env->CallStaticVoidMethod(cls, mid, active ? JNI_TRUE : JNI_FALSE);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+void set_gamepad_rumble_fallback(int low_pct, int high_pct, int duration_ms, bool allow_device_vibrator) {
+    ScopedJniEnv scoped;
+    JNIEnv *env = scoped.get();
+    jclass cls = get_activity_class(env);
+    if (!env || !cls) return;
+    jmethodID mid = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_jni_mutex);
+        mid = g_rumble_fallback_mid;
+    }
+    if (!mid) {
+        mid = env->GetStaticMethodID(cls, "setGamepadRumbleFallback", "(IIIZ)V");
+        if (!mid) {
+            if (env->ExceptionCheck()) env->ExceptionClear();
+            return;
+        }
+        std::lock_guard<std::mutex> lock(g_jni_mutex);
+        g_rumble_fallback_mid = mid;
+    }
+    env->CallStaticVoidMethod(cls, mid, static_cast<jint>(low_pct), static_cast<jint>(high_pct),
+                              static_cast<jint>(duration_ms),
+                              allow_device_vibrator ? JNI_TRUE : JNI_FALSE);
     if (env->ExceptionCheck()) env->ExceptionClear();
 }
 

@@ -304,6 +304,24 @@ def check_resources_and_activity():
         java,
         re.DOTALL,
     ), "onDestroy must stop StreamKeepAliveService"
+    assert "public static void setGamepadRumbleFallback(" in java, (
+        "setGamepadRumbleFallback JNI helper required for handheld/API 31+ rumble"
+    )
+    assert "Api26VibratorHelper" in java, "API 26 VibrationEffect must be isolated in Api26VibratorHelper"
+    assert "Api31RumbleHelper" in java, "API 31 VibratorManager/CombinedVibration must be isolated in Api31RumbleHelper"
+    assert "if (!allowDeviceVibrator || isTv() || isAutomotiveDevice())" in java, (
+        "device vibrator fallback must never run on Android TV or AAOS"
+    )
+    assert re.search(
+        r"protected void onPause\(\).*?cancelGamepadRumbleFallback\(\)",
+        java,
+        re.DOTALL,
+    ), "onPause must cancel active fallback rumble"
+    assert re.search(
+        r"protected void onDestroy\(\).*?cancelGamepadRumbleFallback\(\)",
+        java,
+        re.DOTALL,
+    ), "onDestroy must cancel active fallback rumble"
 
     assert KEEP_ALIVE_SERVICE.is_file(), f"missing {KEEP_ALIVE_SERVICE}"
     svc_java = KEEP_ALIVE_SERVICE.read_text(encoding="utf-8")
@@ -552,6 +570,7 @@ def check_built_apks():
             for marker in (
                 b"setVideoVisible",
                 b"setStreamKeepAlive",
+                b"setGamepadRumbleFallback",
                 b"StreamKeepAliveService",
                 b"reportStartupFailure",
                 b"AudioTrack init failed: ",

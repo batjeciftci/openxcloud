@@ -26,15 +26,20 @@ import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CombinedVibration;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.provider.Settings;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Display;
 import android.view.DisplayCutout;
 import android.view.Gravity;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
@@ -154,7 +159,12 @@ public class OpenXCloudActivity extends SDLActivity {
     private WifiManager.MulticastLock mMulticastLock = null;
     private boolean mCompanionMulticastWanted = false;
     private boolean mCastDiscoveryMulticastWanted = false;
-    private boolean mInForeground = false;
+    private volatile boolean mInForeground = false;
+    private final Object mRumbleLock = new Object();
+    private Vibrator mDeviceVibrator = null;
+    private boolean mGamepadRumbleActive = false;
+    private boolean mDeviceVibratorActive = false;
+    private boolean mLoggedRumbleError = false;
     private DisplayManager mDisplayManager = null;
     private DisplayManager.DisplayListener mDisplayListener = null;
     private Display mExternalDisplay = null;
@@ -312,6 +322,7 @@ public class OpenXCloudActivity extends SDLActivity {
     @Override
     protected void onPause() {
         mInForeground = false;
+        cancelGamepadRumbleFallback();
         dismissExternalPresentation();
         releaseStreamingWifiLock();
         mCastDiscoveryMulticastWanted = false;
@@ -431,6 +442,10 @@ public class OpenXCloudActivity extends SDLActivity {
         mStreamingActive = false;
         mVideoWantedVisible = false;
         mInForeground = false;
+        cancelGamepadRumbleFallback();
+        synchronized (mRumbleLock) {
+            mDeviceVibrator = null;
+        }
         mStreamKeepAliveWanted = false;
         mStreamKeepAliveActive = false;
         StreamKeepAliveService.stop(getApplicationContext());
@@ -1693,6 +1708,192 @@ public class OpenXCloudActivity extends SDLActivity {
         }
     }
 
+    public static void setGamepadRumbleFallback(int lowPct, int highPct, int durationMs,
+                                                boolean allowDeviceVibrator) {
+        OpenXCloudActivity act = sInstance;
+        if (act == null) return;
+        act.applyGamepadRumbleFallback(lowPct, highPct, durationMs, allowDeviceVibrator);
+    }
+
+    private void applyGamepadRumbleFallback(int lowPct, int highPct, int durationMs,
+                                            boolean allowDeviceVibrator) {
+        synchronized (mRumbleLock) {
+            int clampedLow = clamp(lowPct, 0, 100);
+            int clampedHigh = clamp(highPct, 0, 100);
+            if ((clampedLow == 0 && clampedHigh == 0) || !mInForeground || isFinishing() || isDestroyed()) {
+                cancelRumbleLocked();
+                return;
+            }
+            int lowAmp = rumblePercentToAmplitude(clampedLow);
+            int highAmp = rumblePercentToAmplitude(clampedHigh);
+            int combinedAmp = Math.max(lowAmp, highAmp);
+            int clampedDuration = clamp(durationMs > 0 ? durationMs : 250, 1, 5000);
+            if (combinedAmp <= 0) {
+                cancelRumbleLocked();
+                return;
+            }
+
+            boolean handledByGamepad = false;
+            try {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    handledByGamepad = Api31RumbleHelper.vibrateGamepad(
+                            lowAmp, highAmp, combinedAmp, clampedDuration);
+                } else {
+                    handledByGamepad = vibrateLegacyGamepad(combinedAmp, clampedDuration);
+                }
+            } catch (SecurityException e) {
+                logRumbleErrorOnce("Gamepad rumble denied", e);
+            } catch (RuntimeException e) {
+                logRumbleErrorOnce("Gamepad rumble failed", e);
+            }
+            if (handledByGamepad) {
+                cancelDeviceVibratorLocked();
+                mGamepadRumbleActive = true;
+                return;
+            }
+
+            cancelGamepadVibratorsLocked();
+            if (!allowDeviceVibrator || isTv() || isAutomotiveDevice()) {
+                return;
+            }
+            try {
+                Vibrator vib = getOrResolveDeviceVibratorLocked();
+                if (vib == null || !vib.hasVibrator()) return;
+                if (Build.VERSION.SDK_INT >= 26) {
+                    Api26VibratorHelper.vibrate(vib, clampedDuration, combinedAmp);
+                } else {
+                    vibrateLegacy(vib, clampedDuration);
+                }
+                mDeviceVibratorActive = true;
+            } catch (SecurityException e) {
+                logRumbleErrorOnce("Device vibrator denied", e);
+            } catch (RuntimeException e) {
+                logRumbleErrorOnce("Device vibrator failed", e);
+            }
+        }
+    }
+
+    private void cancelGamepadRumbleFallback() {
+        synchronized (mRumbleLock) {
+            cancelRumbleLocked();
+        }
+    }
+
+    private void cancelRumbleLocked() {
+        cancelGamepadVibratorsLocked();
+        cancelDeviceVibratorLocked();
+    }
+
+    private void cancelGamepadVibratorsLocked() {
+        if (!mGamepadRumbleActive) return;
+        mGamepadRumbleActive = false;
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                Api31RumbleHelper.cancelGamepads();
+            } else {
+                cancelLegacyGamepads();
+            }
+        } catch (SecurityException e) {
+            logRumbleErrorOnce("Cancel gamepad rumble denied", e);
+        } catch (RuntimeException e) {
+            logRumbleErrorOnce("Cancel gamepad rumble failed", e);
+        }
+    }
+
+    private void cancelDeviceVibratorLocked() {
+        if (!mDeviceVibratorActive) return;
+        mDeviceVibratorActive = false;
+        if (mDeviceVibrator == null) return;
+        try {
+            mDeviceVibrator.cancel();
+        } catch (SecurityException e) {
+            logRumbleErrorOnce("Cancel device vibrator denied", e);
+        } catch (RuntimeException e) {
+            logRumbleErrorOnce("Cancel device vibrator failed", e);
+        }
+    }
+
+    private Vibrator getOrResolveDeviceVibratorLocked() {
+        if (mDeviceVibrator != null) return mDeviceVibrator;
+        Context appCtx = getApplicationContext();
+        if (appCtx == null) return null;
+        if (Build.VERSION.SDK_INT >= 31) {
+            mDeviceVibrator = Api31RumbleHelper.getDefaultVibrator(appCtx);
+        } else {
+            mDeviceVibrator = getLegacyDefaultVibrator(appCtx);
+        }
+        return mDeviceVibrator;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static Vibrator getLegacyDefaultVibrator(Context appCtx) {
+        return (Vibrator) appCtx.getSystemService(Context.VIBRATOR_SERVICE);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void vibrateLegacy(Vibrator vibrator, int durationMs) {
+        vibrator.vibrate(durationMs);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean vibrateLegacyGamepad(int combinedAmp, int durationMs) {
+        int[] deviceIds = InputDevice.getDeviceIds();
+        if (deviceIds == null) return false;
+        for (int id : deviceIds) {
+            if (id < 0) continue;
+            InputDevice dev = InputDevice.getDevice(id);
+            if (!isGamepadInputDevice(dev)) continue;
+            Vibrator vib = dev.getVibrator();
+            if (vib == null || !vib.hasVibrator()) continue;
+            if (Build.VERSION.SDK_INT >= 26) {
+                Api26VibratorHelper.vibrate(vib, durationMs, combinedAmp);
+            } else {
+                vibrateLegacy(vib, durationMs);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void cancelLegacyGamepads() {
+        int[] deviceIds = InputDevice.getDeviceIds();
+        if (deviceIds == null) return;
+        for (int id : deviceIds) {
+            if (id < 0) continue;
+            InputDevice dev = InputDevice.getDevice(id);
+            if (!isGamepadInputDevice(dev)) continue;
+            Vibrator vib = dev.getVibrator();
+            if (vib == null || !vib.hasVibrator()) continue;
+            try {
+                vib.cancel();
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    private static boolean isGamepadInputDevice(InputDevice device) {
+        if (device == null || device.isVirtual()) return false;
+        int sources = device.getSources();
+        boolean isGamepad = (sources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD;
+        boolean isJoystick = (sources & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+        return isGamepad || isJoystick;
+    }
+
+    private static int rumblePercentToAmplitude(int pct) {
+        int clamped = clamp(pct, 0, 100);
+        if (clamped == 0) return 0;
+        int amp = (int) Math.round((clamped / 100.0) * 255.0);
+        return clamp(amp, 1, 255);
+    }
+
+    private void logRumbleErrorOnce(String prefix, Exception e) {
+        if (!mLoggedRumbleError) {
+            mLoggedRumbleError = true;
+            Log.w(TAG, prefix + ": " + e.getMessage());
+        }
+    }
+
     public static void reportStartupFailure(final String reason) {
         final String cleanReason = sanitizeDiagnosticText(reason, 240);
         final String summary = !cleanReason.isEmpty()
@@ -1818,6 +2019,76 @@ public class OpenXCloudActivity extends SDLActivity {
 
     private static int clamp(int value, int lo, int hi) {
         return Math.max(lo, Math.min(hi, value));
+    }
+
+    // Isolated class so API 21-25 ART/Dalvik never loads API 26 VibrationEffect symbols.
+    private static final class Api26VibratorHelper {
+        static void vibrate(Vibrator vibrator, int durationMs, int amplitude) {
+            vibrator.vibrate(VibrationEffect.createOneShot(durationMs, clamp(amplitude, 1, 255)));
+        }
+    }
+
+    // Isolated class so API 21-30 ART/Dalvik never loads API 31 VibratorManager/CombinedVibration symbols.
+    private static final class Api31RumbleHelper {
+        static Vibrator getDefaultVibrator(Context appContext) {
+            VibratorManager vm =
+                    (VibratorManager) appContext.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+            return vm != null ? vm.getDefaultVibrator() : null;
+        }
+
+        static boolean vibrateGamepad(int lowAmp, int highAmp, int combinedAmp, int durationMs) {
+            int[] deviceIds = InputDevice.getDeviceIds();
+            if (deviceIds == null) return false;
+            for (int id : deviceIds) {
+                if (id < 0) continue;
+                InputDevice dev = InputDevice.getDevice(id);
+                if (!isGamepadInputDevice(dev)) continue;
+                VibratorManager vm = dev.getVibratorManager();
+                if (vm == null) continue;
+                int[] vibIds = vm.getVibratorIds();
+                if (vibIds == null || vibIds.length == 0) continue;
+                if (vibIds.length >= 2) {
+                    CombinedVibration.ParallelCombination combo = CombinedVibration.startParallel();
+                    boolean added = false;
+                    if (lowAmp > 0) {
+                        combo.addVibrator(vibIds[0], VibrationEffect.createOneShot(durationMs, lowAmp));
+                        added = true;
+                    }
+                    if (highAmp > 0) {
+                        combo.addVibrator(vibIds[1], VibrationEffect.createOneShot(durationMs, highAmp));
+                        added = true;
+                    }
+                    if (added) {
+                        vm.vibrate(combo.combine());
+                    } else {
+                        vm.cancel();
+                    }
+                } else {
+                    vm.vibrate(CombinedVibration.createParallel(
+                            VibrationEffect.createOneShot(durationMs, combinedAmp)));
+                }
+                return true;
+            }
+            return false;
+        }
+
+        static void cancelGamepads() {
+            int[] deviceIds = InputDevice.getDeviceIds();
+            if (deviceIds == null) return;
+            for (int id : deviceIds) {
+                if (id < 0) continue;
+                InputDevice dev = InputDevice.getDevice(id);
+                if (!isGamepadInputDevice(dev)) continue;
+                VibratorManager vm = dev.getVibratorManager();
+                if (vm == null) continue;
+                int[] vibIds = vm.getVibratorIds();
+                if (vibIds == null || vibIds.length == 0) continue;
+                try {
+                    vm.cancel();
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
     }
 
     // Isolated class so API 21-27 ART/Dalvik never loads API 28 DisplayCutout symbols.

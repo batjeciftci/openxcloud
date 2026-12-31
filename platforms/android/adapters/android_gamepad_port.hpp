@@ -22,7 +22,8 @@ public:
     using TouchStateProvider = std::function<TouchSnapshot()>;
     using PhysicalInputCallback = std::function<void(const GamepadState &raw)>;
 
-    AndroidGamepadPort() = default;
+    explicit AndroidGamepadPort(bool allow_device_vibrator = false)
+        : allow_device_vibrator_(allow_device_vibrator) {}
     ~AndroidGamepadPort() override { stop(); }
 
     AndroidGamepadPort(const AndroidGamepadPort &) = delete;
@@ -63,6 +64,9 @@ private:
     static bool is_playstation_controller(SDL_GameController *ctrl, const std::string &name);
 
     std::mutex mutex_;
+    // Serializes JNI fallback rumble start/cancel outside mutex_ so poll() never blocks on Binder IPC
+    // and stop() cannot race with an in-flight stream-thread rumble call.
+    std::mutex rumble_jni_mutex_;
     std::array<Slot, kMaxPads> slots_{};
     EventCallback callback_;
     TouchStateProvider touch_provider_;
@@ -71,7 +75,9 @@ private:
     bool slot0_virtual_present_ = false;
     std::atomic<uint8_t> virtual_pads_mask_{0};
     std::atomic<int> deadzone_{0};
-    bool started_ = false;
+    bool allow_device_vibrator_ = false;
+    std::atomic<bool> fallback_rumble_active_{false};
+    std::atomic<bool> started_{false};
     bool subsystem_init_ = false;
 };
 

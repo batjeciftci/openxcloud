@@ -5,6 +5,8 @@
 #include <vector>
 
 #include "adapters/android_input_map.hpp"
+#include "adapters/android_jni_bridge.hpp"
+#include "adapters/android_rumble_policy.hpp"
 #include "ports/log_port.hpp"
 
 namespace xs::android {
@@ -59,7 +61,7 @@ void AndroidGamepadPort::start(EventCallback cb) {
                 LOGW("input", "SDL_INIT_GAMECONTROLLER failed: %s", SDL_GetError());
             }
         }
-        started_ = true;
+        started_.store(true, std::memory_order_release);
         sync_devices_locked(pending);
     }
     if (!cb_copy) return;
@@ -69,28 +71,34 @@ void AndroidGamepadPort::start(EventCallback cb) {
 }
 
 void AndroidGamepadPort::stop() {
-    std::lock_guard<std::mutex> lock(mutex_);
-    started_ = false;
-    for (auto &slot : slots_) {
-        if (slot.controller) {
-            SDL_GameControllerClose(slot.controller);
-            slot.controller = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        started_.store(false, std::memory_order_release);
+        for (auto &slot : slots_) {
+            if (slot.controller) {
+                SDL_GameControllerClose(slot.controller);
+                slot.controller = nullptr;
+            }
+            slot.instance_id = -1;
+            slot.present = false;
+            slot.name.clear();
+            slot.playstation = false;
+            slot.last_state = {};
         }
-        slot.instance_id = -1;
-        slot.present = false;
-        slot.name.clear();
-        slot.playstation = false;
-        slot.last_state = {};
+        slot0_virtual_present_ = false;
+        virtual_pads_mask_.store(0, std::memory_order_release);
+        last_merged_slot0_ = {};
+        callback_ = nullptr;
+        touch_provider_ = nullptr;
+        physical_input_cb_ = nullptr;
+        if (subsystem_init_) {
+            SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK);
+            subsystem_init_ = false;
+        }
     }
-    slot0_virtual_present_ = false;
-    virtual_pads_mask_.store(0, std::memory_order_release);
-    last_merged_slot0_ = {};
-    callback_ = nullptr;
-    touch_provider_ = nullptr;
-    physical_input_cb_ = nullptr;
-    if (subsystem_init_) {
-        SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK);
-        subsystem_init_ = false;
+    std::lock_guard<std::mutex> rlock(rumble_jni_mutex_);
+    if (fallback_rumble_active_.exchange(false, std::memory_order_acq_rel)) {
+        jni::set_gamepad_rumble_fallback(0, 0, 0, false);
     }
 }
 
@@ -116,18 +124,51 @@ bool AndroidGamepadPort::is_virtual_pad(int index) const {
 
 void AndroidGamepadPort::set_rumble(int index, const RumbleState &rumble) {
     if (index < 0 || index >= kMaxPads) return;
-    std::lock_guard<std::mutex> lock(mutex_);
-    SDL_GameController *ctrl = slots_[static_cast<size_t>(index)].controller;
-    if (!ctrl) return;
-    const Uint16 low = motor_from_percent(rumble.left_motor);
-    const Uint16 high = motor_from_percent(rumble.right_motor);
-    const Uint32 duration = rumble.duration_ms > 0 ? rumble.duration_ms : 250u;
-    SDL_GameControllerRumble(ctrl, low, high, (low == 0 && high == 0) ? 0u : duration);
-    const Uint16 lt = motor_from_percent(rumble.left_trigger);
-    const Uint16 rt = motor_from_percent(rumble.right_trigger);
-    if (lt > 0 || rt > 0) {
-        SDL_GameControllerRumbleTriggers(ctrl, lt, rt, duration);
+    const AndroidRumbleCommand cmd = normalize_android_rumble(rumble);
+    bool call_fallback = false;
+    bool fallback_cancel_only = false;
+    bool allow_dev = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!started_.load(std::memory_order_acquire)) return;
+        SDL_GameController *ctrl = slots_[static_cast<size_t>(index)].controller;
+        if (!ctrl) return;
+        const Uint16 low = motor_from_percent(static_cast<uint8_t>(cmd.low_pct));
+        const Uint16 high = motor_from_percent(static_cast<uint8_t>(cmd.high_pct));
+        const int sdl_rc = SDL_GameControllerRumble(ctrl, low, high, cmd.cancel ? 0u : cmd.duration_ms);
+        if (sdl_rc == 0) {
+            const Uint16 lt = motor_from_percent(rumble.left_trigger);
+            const Uint16 rt = motor_from_percent(rumble.right_trigger);
+            if (lt > 0 || rt > 0) {
+                SDL_GameControllerRumbleTriggers(ctrl, lt, rt, clamp_rumble_duration_ms(rumble.duration_ms));
+            }
+            if (fallback_rumble_active_.load(std::memory_order_acquire)) {
+                call_fallback = true;
+                fallback_cancel_only = true;
+            }
+        } else {
+            allow_dev = allow_device_vibrator_ && index == 0;
+            if (cmd.cancel) {
+                if (fallback_rumble_active_.load(std::memory_order_acquire)) {
+                    call_fallback = true;
+                    fallback_cancel_only = true;
+                }
+            } else {
+                call_fallback = true;
+            }
+        }
     }
+    if (!call_fallback) return;
+    std::lock_guard<std::mutex> rlock(rumble_jni_mutex_);
+    if (fallback_cancel_only) {
+        if (fallback_rumble_active_.exchange(false, std::memory_order_acq_rel)) {
+            jni::set_gamepad_rumble_fallback(0, 0, 0, false);
+        }
+        return;
+    }
+    if (!started_.load(std::memory_order_acquire)) return;
+    fallback_rumble_active_.store(true, std::memory_order_release);
+    jni::set_gamepad_rumble_fallback(cmd.low_pct, cmd.high_pct, static_cast<int>(cmd.duration_ms), allow_dev);
 }
 
 void AndroidGamepadPort::poll() {
@@ -141,9 +182,10 @@ void AndroidGamepadPort::poll() {
     GamepadState slot0_phys_state{};
     std::string slot0_phys_name;
     bool slot0_phys_ps = false;
+    bool cancel_fallback_after_disconnect = false;
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!started_) return;
+        if (!started_.load(std::memory_order_acquire)) return;
         cb_copy = callback_;
         touch_copy = touch_provider_;
         physical_cb_copy = physical_input_cb_;
@@ -152,9 +194,11 @@ void AndroidGamepadPort::poll() {
             sync_devices_locked(updates);
 
             const int dz = deadzone_.load(std::memory_order_acquire);
+            bool any_physical_present = false;
             for (int i = 0; i < kMaxPads; ++i) {
                 auto &slot = slots_[static_cast<size_t>(i)];
                 if (!slot.controller || !slot.present) continue;
+                any_physical_present = true;
                 const GamepadState next = read_controller(slot.controller, dz);
                 if (is_physical_gamepad_active(next) && !physical_active) {
                     physical_active = true;
@@ -167,6 +211,9 @@ void AndroidGamepadPort::poll() {
                     }
                 }
             }
+            if (!any_physical_present && fallback_rumble_active_.load(std::memory_order_acquire)) {
+                cancel_fallback_after_disconnect = true;
+            }
         }
         const auto &slot0 = slots_[0];
         if (slot0.controller && slot0.present) {
@@ -174,6 +221,13 @@ void AndroidGamepadPort::poll() {
             slot0_phys_state = slot0.last_state;
             slot0_phys_name = slot0.name;
             slot0_phys_ps = slot0.playstation;
+        }
+    }
+
+    if (cancel_fallback_after_disconnect) {
+        std::lock_guard<std::mutex> rlock(rumble_jni_mutex_);
+        if (fallback_rumble_active_.exchange(false, std::memory_order_acq_rel)) {
+            jni::set_gamepad_rumble_fallback(0, 0, 0, false);
         }
     }
 
@@ -185,7 +239,7 @@ void AndroidGamepadPort::poll() {
     const TouchSnapshot touch = touch_copy ? touch_copy() : TouchSnapshot{};
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (!started_) return;
+        if (!started_.load(std::memory_order_acquire)) return;
         if (slot0_phys_present) {
             virtual_pads_mask_.store(0, std::memory_order_release);
             const GamepadState merged = merge_gamepad_state(slot0_phys_state, touch.state);

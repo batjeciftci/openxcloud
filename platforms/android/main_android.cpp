@@ -43,6 +43,7 @@
 #include "adapters/android_gamepad_port.hpp"
 #include "adapters/android_jni_bridge.hpp"
 #include "adapters/android_platform_port.hpp"
+#include "adapters/android_rumble_policy.hpp"
 #include "adapters/android_touch_gamepad.hpp"
 #include "adapters/android_touch_overlay.hpp"
 #include "adapters/android_window.hpp"
@@ -390,8 +391,12 @@ int main(int argc, char *argv[]) {
             screens::set_logo(logo);
             screens::set_logo_mask(logo);
 
+            const ports::FormFactor form_factor = platform_port.capabilities().form_factor;
+            const bool allow_device_vibrator =
+                android_allows_device_vibrator(form_factor, platform_port.device_info().is_automotive);
+
             audio::BootChimePlayer boot_chime;
-            AndroidGamepadPort android_gamepads;
+            AndroidGamepadPort android_gamepads(allow_device_vibrator);
             CompositeGamepadPort gamepads(android_gamepads);
             AndroidTouchGamepad touch_gamepad;
             AndroidTouchOverlay touch_overlay;
@@ -427,7 +432,6 @@ int main(int argc, char *argv[]) {
                 return false;
             };
 
-            const ports::FormFactor form_factor = platform_port.capabilities().form_factor;
             const bool lock_streaming_orientation =
                 android_should_lock_streaming_orientation(platform_port.device_info());
             ui->set_form_factor(form_factor);

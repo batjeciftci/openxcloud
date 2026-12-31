@@ -22,6 +22,7 @@
 #include "adapters/android_debug_bridge.hpp"
 #include "adapters/android_input_map.hpp"
 #include "adapters/android_platform_info.hpp"
+#include "adapters/android_rumble_policy.hpp"
 #include "adapters/android_touch_gamepad.hpp"
 #include "adapters/mediacodec_media_sink_policy.hpp"
 // Keep run-host-tests.sh untouched (disjoint ownership) by compiling the pure unit here.
@@ -2810,10 +2811,99 @@ static void test_portable_regression_fixes() {
     }
 }
 
+static void test_rumble_policy() {
+    // Amplitude mapping: 0 stays 0, non-zero never drops to 0 (invalid for createOneShot), >100 clamps to 255.
+    CHECK_EQ(rumble_percent_to_amplitude(-10), 0);
+    CHECK_EQ(rumble_percent_to_amplitude(0), 0);
+    CHECK_EQ(rumble_percent_to_amplitude(1), 3);
+    CHECK_EQ(rumble_percent_to_amplitude(50), 128);
+    CHECK_EQ(rumble_percent_to_amplitude(100), 255);
+    CHECK_EQ(rumble_percent_to_amplitude(255), 255);
+
+    // Combined amplitude preserves full strength for single-motor hits and clamps cleanly.
+    CHECK_EQ(combined_rumble_amplitude(0, 0), 0);
+    CHECK_EQ(combined_rumble_amplitude(100, 0), 255);
+    CHECK_EQ(combined_rumble_amplitude(0, 100), 255);
+    CHECK_EQ(combined_rumble_amplitude(100, 100), 255);
+    CHECK_EQ(combined_rumble_amplitude(25, 75), rumble_percent_to_amplitude(75));
+    CHECK(combined_rumble_amplitude(1, 0) >= 1);
+    CHECK(combined_rumble_amplitude(0, 1) >= 1);
+
+    // Stop detection: 0/0 always produces cancel=true and duration_ms=0 regardless of incoming duration.
+    RumbleState stop_req{};
+    stop_req.left_motor = 0;
+    stop_req.right_motor = 0;
+    stop_req.duration_ms = 500;
+    const AndroidRumbleCommand stop_cmd = normalize_android_rumble(stop_req);
+    CHECK(stop_cmd.cancel);
+    CHECK_EQ(stop_cmd.duration_ms, uint32_t{0});
+    CHECK_EQ(stop_cmd.low_amp, 0);
+    CHECK_EQ(stop_cmd.high_amp, 0);
+    CHECK_EQ(stop_cmd.combined_amp, 0);
+
+    // Default duration applies when duration_ms == 0 on active rumble.
+    RumbleState default_dur{};
+    default_dur.left_motor = 60;
+    default_dur.right_motor = 20;
+    default_dur.duration_ms = 0;
+    const AndroidRumbleCommand def_cmd = normalize_android_rumble(default_dur);
+    CHECK(!def_cmd.cancel);
+    CHECK_EQ(def_cmd.low_pct, 60);
+    CHECK_EQ(def_cmd.high_pct, 20);
+    CHECK_EQ(def_cmd.low_amp, 153);
+    CHECK_EQ(def_cmd.high_amp, 51);
+    CHECK_EQ(def_cmd.combined_amp, 153);
+    CHECK_EQ(def_cmd.duration_ms, kAndroidRumbleDefaultDurationMs);
+
+    // Duration clamping: excessive Xbox durations cap at kAndroidRumbleMaxDurationMs (5000 ms),
+    // and out-of-range percentages clamp to 100 / 255.
+    RumbleState huge_req{};
+    huge_req.left_motor = 200;
+    huge_req.right_motor = 0;
+    huge_req.duration_ms = 65535;
+    const AndroidRumbleCommand huge_cmd = normalize_android_rumble(huge_req);
+    CHECK(!huge_cmd.cancel);
+    CHECK_EQ(huge_cmd.low_pct, 100);
+    CHECK_EQ(huge_cmd.high_pct, 0);
+    CHECK_EQ(huge_cmd.low_amp, 255);
+    CHECK_EQ(huge_cmd.high_amp, 0);
+    CHECK_EQ(huge_cmd.combined_amp, 255);
+    CHECK_EQ(huge_cmd.duration_ms, kAndroidRumbleMaxDurationMs);
+
+    RumbleState min_dur{};
+    min_dur.right_motor = 40;
+    min_dur.duration_ms = 1;
+    const AndroidRumbleCommand min_cmd = normalize_android_rumble(min_dur);
+    CHECK(!min_cmd.cancel);
+    CHECK_EQ(min_cmd.duration_ms, uint32_t{1});
+    CHECK_EQ(min_cmd.low_amp, 0);
+    CHECK_EQ(min_cmd.high_amp, 102);
+    CHECK_EQ(min_cmd.combined_amp, 102);
+
+    // System device vibrator eligibility: strictly false on TV and AAOS, true on Phone & Tablet/handhelds.
+    CHECK(!android_allows_device_vibrator(ports::FormFactor::Tv, false));
+    CHECK(!android_allows_device_vibrator(ports::FormFactor::Tv, true));
+    CHECK(!android_allows_device_vibrator(ports::FormFactor::Tablet, true));
+    CHECK(!android_allows_device_vibrator(ports::FormFactor::Phone, true));
+    CHECK(android_allows_device_vibrator(ports::FormFactor::Phone, false));
+    CHECK(android_allows_device_vibrator(ports::FormFactor::Tablet, false));
+
+    // Verify end-to-end with real AndroidDeviceInfo profiles (TV, AAOS, phone, 7" handheld).
+    const AndroidDeviceInfo tv_box{34, true, false, 960};
+    const AndroidDeviceInfo aaos_hu{33, false, true, 480, 1920, 720, 160, 160, 240, true};
+    const AndroidDeviceInfo phone_kishi{35, false, true, 412, 1080, 2400, 428, 428, 420, false};
+    const AndroidDeviceInfo odin_handheld{33, false, true, 540, 1920, 1080, 315, 315, 320, false};
+    CHECK(!android_allows_device_vibrator(android_capabilities(tv_box).form_factor, tv_box.is_automotive));
+    CHECK(!android_allows_device_vibrator(android_capabilities(aaos_hu).form_factor, aaos_hu.is_automotive));
+    CHECK(android_allows_device_vibrator(android_capabilities(phone_kishi).form_factor, phone_kishi.is_automotive));
+    CHECK(android_allows_device_vibrator(android_capabilities(odin_handheld).form_factor, odin_handheld.is_automotive));
+}
+
 int main() {
     test_platform_info();
     test_egl_attempts_and_startup_hints();
     test_input_map();
+    test_rumble_policy();
     test_mediacodec_policy();
     test_debug_bridge();
     test_touch_gamepad();
