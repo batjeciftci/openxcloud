@@ -268,6 +268,45 @@ void Ui::set_accessibility(bool high_contrast, int text_scale) {
     text_scale_ = std::clamp(text_scale, 0, 2);
 }
 
+void Ui::set_safe_insets_logical(SafeInsets insets) {
+    base_safe_insets_ = insets;
+    if (form_factor_ == ports::FormFactor::Tv) {
+        safe_insets_ = {};
+        return;
+    }
+    if (safe_base_w_ > 0 && safe_base_h_ > 0 && (safe_base_w_ != logical_w_ || safe_base_h_ != logical_h_)) {
+        safe_insets_ = rescale_safe_insets(base_safe_insets_, safe_base_w_, safe_base_h_, logical_w_, logical_h_);
+    } else {
+        safe_insets_ = insets;
+    }
+}
+
+bool Ui::set_logical_viewport(int logical_w, int logical_h, int base_w, int base_h) {
+    if (logical_w <= 0 || logical_h <= 0) return false;
+    const bool size_changed = (logical_w_ != logical_w || logical_h_ != logical_h);
+    if (size_changed) {
+        if (ren_) {
+            SDL_RenderSetLogicalSize(ren_, logical_w, logical_h);
+            refresh_render_state();
+            clear_text_caches();
+        } else {
+            logical_w_ = logical_w;
+            logical_h_ = logical_h;
+        }
+    }
+    safe_base_w_ = base_w;
+    safe_base_h_ = base_h;
+    const SafeInsets next_insets =
+        (form_factor_ == ports::FormFactor::Tv)
+            ? SafeInsets{}
+            : ((base_w > 0 && base_h > 0)
+                   ? rescale_safe_insets(base_safe_insets_, base_w, base_h, logical_w_, logical_h_)
+                   : base_safe_insets_);
+    const bool insets_changed = (next_insets != safe_insets_);
+    safe_insets_ = next_insets;
+    return size_changed || insets_changed;
+}
+
 uint64_t Ui::render_state_key() const {
     uint64_t h = 1469598103934665603ull;
     auto mix = [&](uint64_t v) {

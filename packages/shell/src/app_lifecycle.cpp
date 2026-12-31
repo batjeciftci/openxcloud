@@ -81,6 +81,7 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
     sync_controller_settings();
     sync_motion_tier_locked();
     sync_accessibility_locked();
+    (void)sync_ui_scale_viewport_locked();
     apply_language();
     refresh_settings_rows();
     init_companion();
@@ -348,11 +349,30 @@ void App::clamp_portable_scroll_offsets_locked() {
     detail_.scroll_px = dm.scrollable ? ui::clamp_scroll_px(detail_.scroll_px, dm.max_scroll_px, mode) : 0;
 }
 
+bool App::sync_ui_scale_viewport_locked() {
+    const ports::FormFactor ff = ui_.form_factor();
+    int out_w = ui_.output_width();
+    int out_h = ui_.output_height();
+    if (ui_.renderer()) {
+        int rw = 0, rh = 0;
+        SDL_GetRendererOutputSize(ui_.renderer(), &rw, &rh);
+        if (rw > 0 && rh > 0) {
+            out_w = rw;
+            out_h = rh;
+        }
+    }
+    const ui::LogicalViewport base_vp = ui::compute_logical_viewport(ff, out_w, out_h, 100);
+    const ui::LogicalViewport scaled_vp =
+        ui::compute_logical_viewport(ff, out_w, out_h, settings_.effective_ui_scale_pct());
+    return ui_.set_logical_viewport(scaled_vp.width, scaled_vp.height, base_vp.width, base_vp.height);
+}
+
 void App::on_viewport_changed() {
     ui_.refresh_render_state();
     ui::ViewportVideoResyncMode resync_mode = ui::ViewportVideoResyncMode::None;
     {
         std::lock_guard<std::mutex> lock(m_);
+        (void)sync_ui_scale_viewport_locked();
         clamp_portable_scroll_offsets_locked();
         resync_mode = ui::resolve_viewport_video_resync(ui_.form_factor(), stream_ != nullptr,
                                                         session_overlay_, pip_live_, pip_paused_);
@@ -376,6 +396,7 @@ void App::handle_render_device_reset() {
     ui_.refresh_render_state();
     {
         std::lock_guard<std::mutex> lock(m_);
+        (void)sync_ui_scale_viewport_locked();
         for (auto &[key, tex] : art_tex_) {
             if (tex) SDL_DestroyTexture(tex);
             art_.release_image(key);

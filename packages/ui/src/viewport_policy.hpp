@@ -30,26 +30,111 @@ struct LogicalViewport {
 
 enum class LayoutMode { Tv, TabletLandscape, TabletPortrait, PhoneLandscape, PhonePortrait };
 
-// Computes the SDL logical canvas size for the active form factor and physical output dimensions.
-// TV always stays on the exact 1920x1080 contract. Phone uses short_edge = 720 and Tablet/Desktop
-// use short_edge = 1080 in both portrait and landscape for comfortable physical touch/text density.
-inline LogicalViewport compute_logical_viewport(ports::FormFactor ff, int out_w, int out_h) {
+// Computes the SDL logical canvas size for the active form factor, physical output dimensions,
+// and user UI scale percentage (0 or 100 = Auto/default; otherwise clamped to [85, 130]).
+// Auto/100% preserves exact byte-for-byte parity (TV 1920x1080, Phone short_edge=720, Tablet=1080).
+// Explicit non-100% scales shrink/expand the logical canvas (e.g. 130% -> smaller logical canvas ->
+// larger physical UI elements on handhelds, phones, tablets, and TVs).
+inline LogicalViewport compute_logical_viewport(ports::FormFactor ff, int out_w, int out_h,
+                                                int ui_scale_pct = 100) {
+    const bool scaled = (ui_scale_pct != 0 && ui_scale_pct != 100);
+    if (!scaled) {
+        if (ff == ports::FormFactor::Tv || out_w <= 0 || out_h <= 0) {
+            return {1920, 1080, false, false};
+        }
+        const bool portrait = out_h > out_w;
+        const bool is_phone = (ff == ports::FormFactor::Phone);
+        const int short_edge = is_phone ? 720 : 1080;
+        auto even_round = [](double v) {
+            const int n = std::max(320, static_cast<int>(std::lround(v)));
+            return n + (n & 1);
+        };
+        if (portrait) {
+            const double aspect = std::clamp(static_cast<double>(out_h) / static_cast<double>(out_w), 1.0, 3.0);
+            return {short_edge, even_round(static_cast<double>(short_edge) * aspect), true, is_phone};
+        }
+        const double aspect = std::clamp(static_cast<double>(out_w) / static_cast<double>(out_h), 1.0, 3.0);
+        return {even_round(static_cast<double>(short_edge) * aspect), short_edge, false, is_phone};
+    }
+
+    const int pct = std::clamp(ui_scale_pct, 85, 130);
+    auto nearest_even = [](double v) {
+        const int n = static_cast<int>(std::lround(v / 2.0)) * 2;
+        return std::max(320, n);
+    };
     if (ff == ports::FormFactor::Tv || out_w <= 0 || out_h <= 0) {
-        return {1920, 1080, false, false};
+        const int short_edge = nearest_even(1080.0 * 100.0 / static_cast<double>(pct));
+        const int width = nearest_even(static_cast<double>(short_edge) * (16.0 / 9.0));
+        return {width, short_edge, false, false};
     }
     const bool portrait = out_h > out_w;
     const bool is_phone = (ff == ports::FormFactor::Phone);
-    const int short_edge = is_phone ? 720 : 1080;
-    auto even_round = [](double v) {
-        const int n = std::max(320, static_cast<int>(std::lround(v)));
-        return n + (n & 1);
-    };
+    const int base_short_edge = is_phone ? 720 : 1080;
+    const int short_edge = nearest_even(static_cast<double>(base_short_edge) * 100.0 / static_cast<double>(pct));
     if (portrait) {
         const double aspect = std::clamp(static_cast<double>(out_h) / static_cast<double>(out_w), 1.0, 3.0);
-        return {short_edge, even_round(static_cast<double>(short_edge) * aspect), true, is_phone};
+        return {short_edge, nearest_even(static_cast<double>(short_edge) * aspect), true, is_phone};
     }
     const double aspect = std::clamp(static_cast<double>(out_w) / static_cast<double>(out_h), 1.0, 3.0);
-    return {even_round(static_cast<double>(short_edge) * aspect), short_edge, false, is_phone};
+    return {nearest_even(static_cast<double>(short_edge) * aspect), short_edge, false, is_phone};
+}
+
+// Pure vertical geometry for TV / TabletLandscape Home screen.
+// Exact 1080p reference coordinates when logical_h == 1080; adapts cleanly for scaled heights
+// (e.g. 830px at 130% or 1270px at 85%) so focused lower shelf never clips off the bottom edge.
+struct HomeTvVerticalLayout {
+    int jump_heading_y = 432;
+    int jump_cards_y = 496;
+    int lower_tiles_y = 812;
+    int scroll_y = 0;
+};
+
+inline HomeTvVerticalLayout compute_home_tv_vertical_layout(int logical_h, int jump_h, int lower_h,
+                                                            bool lower_focused) {
+    HomeTvVerticalLayout out;
+    if (logical_h == 1080) {
+        out.scroll_y = lower_focused ? 200 : 0;
+        return out;
+    }
+    if (logical_h < 1080) {
+        out.jump_heading_y = std::max(152, logical_h * 432 / 1080);
+        out.jump_cards_y = out.jump_heading_y + 64;
+        out.lower_tiles_y = out.jump_cards_y + std::max(120, jump_h) + 36;
+    }
+    if (lower_focused) {
+        const int target_bottom = std::max(240, logical_h - 48);
+        out.scroll_y = std::max(0, out.lower_tiles_y + std::max(0, lower_h) - target_bottom);
+    }
+    return out;
+}
+
+// Pure vertical geometry for TV / TabletLandscape GameDetail screen.
+// Exact 1080p reference coordinates when logical_h >= 1080; shifts cleanly upward at scaled heights
+// (e.g. 830px at 130% / 940px at 115%) so title, CTAs, rating card, About, and Capabilities all fit.
+struct DetailTvVerticalLayout {
+    int title_bottom_y = 444;
+    int publisher_y = 456;
+    int meta_y = 508;
+    int buttons_y = 574;
+    int buttons_h = 95;
+    int rating_card_y = 478;
+    int rating_card_h = 191;
+    int lower_y = 734;
+    int max_title_fs = 96;
+};
+
+inline DetailTvVerticalLayout compute_detail_tv_vertical_layout(int logical_h) {
+    DetailTvVerticalLayout out;
+    if (logical_h >= 1080 || logical_h <= 0) return out;
+    const int shift = std::min(160, (1080 - logical_h) * 65 / 100);
+    out.title_bottom_y -= shift;
+    out.publisher_y -= shift;
+    out.meta_y -= shift;
+    out.buttons_y -= shift;
+    out.rating_card_y -= shift;
+    out.lower_y -= shift;
+    if (logical_h < 900) out.max_title_fs = 72;
+    return out;
 }
 
 // Single-source layout classification derived from form factor and active logical canvas size.
@@ -349,6 +434,13 @@ inline SafeInsets physical_to_logical_insets(SafeInsets px, int out_w, int out_h
         convert(px.bottom, out_h, logical_h),
         convert(px.left, out_w, logical_w),
     };
+}
+
+// Rescales logical safe-area insets computed for (base_w, base_h) into a UI-scaled logical canvas.
+inline SafeInsets rescale_safe_insets(SafeInsets base, int base_w, int base_h, int target_w,
+                                      int target_h) {
+    if (base_w == target_w && base_h == target_h) return base;
+    return physical_to_logical_insets(base, base_w, base_h, target_w, target_h);
 }
 
 // Clipped hit-region geometry for vertically scrolled lists so off-screen rows never steal taps.

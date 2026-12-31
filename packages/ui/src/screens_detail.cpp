@@ -333,7 +333,7 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         const int clip_bottom = content_bottom_y(ui);
         const bool header_owns_focus = shell && shell->header_focused;
         const bool playable = tile.badges.cloud_playable;
-        const std::string play_label = playable ? std::string(T("Play with cloud")) : std::string(T("Unavailable"));
+        const std::string play_label = playable ? std::string(T("Play with cloud")) : std::string(T("Requires purchase"));
         const std::string fav_label_off = T("Favorite");
         const std::string fav_label_on = T("Favorited");
         const std::string &fav_label = tile.favorite ? fav_label_on : fav_label_off;
@@ -405,8 +405,14 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
                     if (rem_w > 80) {
                         const Color own_col{191, 240, 176, 255};
                         if (!tile.badges.cloud_playable) {
-                            ds::pill_badge(ui, T("Unavailable"), mx, by, bh, alpha(kDanger, 68), kDangerText,
-                                           kTypeBadge, 10, Weight::Bold);
+                            const std::string req_label = T("Requires purchase");
+                            const int pad_x = 10;
+                            const int pw = std::min(rem_w, std::max(bh, ui.measure_raw(req_label, kTypeBadge, Weight::Bold) + 2 * pad_x));
+                            const int inner_pad = std::min(pad_x, std::max(0, (pw - 4) / 2));
+                            ui.rounded(mx, by, pw, bh, bh / 2, alpha(kDanger, 68));
+                            fit_text_raw(ui, req_label, mx + pw / 2, vcenter(ui, by, bh, kTypeBadge, Weight::Bold),
+                                         kTypeBadge, 11, std::max(1, pw - 2 * inner_pad), kDangerText, Weight::Bold,
+                                         Align::Center);
                         } else if (tile.badges.game_pass) {
                             fit_text_raw(ui, T("Included with Game Pass"), mx, cy, pub_fs, 13, rem_w, own_col,
                                          Weight::Bold);
@@ -765,6 +771,7 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
     const int cw = std::max(320, right - M);
     const int card_w_r = std::min(421, cw / 3);
     const int card_x = right - card_w_r;
+    const DetailTvVerticalLayout dv = compute_detail_tv_vertical_layout(H);
 
     // 1. Full-bleed hero artwork + dual smooth scrims blending into #060709.
     SDL_Texture *bg = tile.hero_art ? tile.hero_art : tile.art;
@@ -773,23 +780,24 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
             allows_fade ? motion->art_fades.sample(reinterpret_cast<uintptr_t>(bg), t, tier) : 1.0f;
         const int hero_x = std::min(320, W / 6);
         const int scrim_w = std::min(1360, W * 71 / 100);
-        ds::cover_image(ui, bg, hero_x, 0, W - hero_x, 900, 0, art_alpha, t, tier, kStage, Icon::Cloud);
-        ui.horizontal_scrim(0, 0, scrim_w, 960, kStage, 0.22f, 0.56f, 1.0f, 255, 200, 0);
-        ui.vertical_scrim(0, 320, W, H - 320, 0.0f, 0.55f, 0.90f, 0, 165, 255);
+        ds::cover_image(ui, bg, hero_x, 0, W - hero_x, std::min(900, H), 0, art_alpha, t, tier, kStage, Icon::Cloud);
+        ui.horizontal_scrim(0, 0, scrim_w, std::min(960, H), kStage, 0.22f, 0.56f, 1.0f, 255, 200, 0);
+        const int vscrim_y = std::min(320, H / 3);
+        ui.vertical_scrim(0, vscrim_y, W, std::max(1, H - vscrim_y), 0.0f, 0.55f, 0.90f, 0, 165, 255);
         ui.vertical_scrim(0, 0, W, 180, 0.0f, 0.55f, 1.0f, 185, 90, 0);
     } else {
-        ui.radial_wash(0, 0, W, 920, 0.65f, 0.25f, 0.50f, 0.65f, kHomeAmbientDefault);
+        ui.radial_wash(0, 0, W, std::min(920, H), 0.65f, 0.25f, 0.50f, 0.65f, kHomeAmbientDefault);
     }
 
     if (modal) ui.set_hover_enabled(false);
 
-    // 2. Hero H1 title: 96px Bold bottom-aligned above publisher row (y=456), up to 2 lines.
+    // 2. Hero H1 title: 96px Bold bottom-aligned above publisher row (y=456 at 1080p), up to 2 lines.
     const std::string title = tile.name.empty() ? std::string(T("Cloud game")) : tile.name;
     const int title_w = std::min(1180, std::max(320, card_x - M - 40));
-    int title_fs = kTypeDisplay;
+    int title_fs = std::min(kTypeDisplay, dv.max_title_fs);
     auto h1_lines = wrap_lines(ui, title, title_fs, title_w, Weight::Bold);
     if (h1_lines && h1_lines->size() > 2) {
-        title_fs = 76;
+        title_fs = std::min(76, dv.max_title_fs);
         h1_lines = wrap_lines(ui, title, title_fs, title_w, Weight::Bold);
     }
     if (h1_lines && h1_lines->size() > 2) {
@@ -800,13 +808,13 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
     const int title_lh = ui.line_height(title_fs, Weight::Bold);
     const int title_gap = 6;
     const int title_block_h = shown_h1 * title_lh + std::max(0, shown_h1 - 1) * title_gap;
-    const int title_y = std::max(150, 444 - title_block_h);
+    const int title_y = std::max(H < 1080 ? 140 : 150, dv.title_bottom_y - title_block_h);
     draw_wrapped(ui, title, M, title_y, title_fs, title_w, title_gap, kText, Weight::Bold, Align::Left, 2);
 
-    // 3. Publisher + monochrome subscription badge + ownership label (y=456).
+    // 3. Publisher + monochrome subscription badge + ownership label (y=456 at 1080p).
     {
         int mx = M;
-        const int my = 456;
+        const int my = dv.publisher_y;
         if (!tile.publisher.empty()) {
             const int mw =
                 fit_text_raw(ui, tile.publisher, mx, my, kTypeTitle, 18, 620, kText, Weight::Regular);
@@ -823,8 +831,16 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         }
         const Color own_col{191, 240, 176, 255};
         if (!tile.badges.cloud_playable) {
-            ds::pill_badge(ui, T("Unavailable"), mx, by, bh, alpha(kDanger, 68), kDangerText, kTypeBadge,
-                           11, Weight::Bold);
+            const std::string req_label = T("Requires purchase");
+            const int pad_x = 11;
+            const int max_pill_w = std::max(80, card_x - 24 - mx);
+            const int pw = std::min(max_pill_w,
+                                    std::max(bh, ui.measure_raw(req_label, kTypeBadge, Weight::Bold) + 2 * pad_x));
+            const int inner_pad = std::min(pad_x, std::max(0, (pw - 4) / 2));
+            ui.rounded(mx, by, pw, bh, bh / 2, alpha(kDanger, 68));
+            fit_text_raw(ui, req_label, mx + pw / 2, vcenter(ui, by, bh, kTypeBadge, Weight::Bold),
+                         kTypeBadge, 11, std::max(1, pw - 2 * inner_pad), kDangerText, Weight::Bold,
+                         Align::Center);
         } else if (tile.badges.game_pass) {
             fit_text_raw(ui, T("Included with Game Pass"), mx, my, kTypeTitle, 18, 420, own_col,
                          Weight::Bold);
@@ -837,10 +853,10 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         }
     }
 
-    // 4. Languages + Playtime metadata strip with Fluent Globe & Clock icons (y=508).
+    // 4. Languages + Playtime metadata strip with Fluent Globe & Clock icons (y=508 at 1080p).
     {
         int mx = M;
-        const int my = 508;
+        const int my = dv.meta_y;
         const int lh = ui.line_height(kTypeBody, Weight::Regular);
         const int cy = my + lh / 2;
         if (tile.supported_language_count > 0) {
@@ -874,7 +890,7 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
     // 5. Primary CTA [80, 574, 458, 95] (#008746) + secondary Favorite toggle (+ Back when unavailable).
     const bool header_owns_focus = shell && shell->header_focused;
     const bool playable = tile.badges.cloud_playable;
-    const std::string play_label = playable ? std::string(T("Play with cloud")) : std::string(T("Unavailable"));
+    const std::string play_label = playable ? std::string(T("Play with cloud")) : std::string(T("Requires purchase"));
     const std::string fav_label_off = T("Favorite");
     const std::string fav_label_on = T("Favorited");
     const std::string &fav_label = tile.favorite ? fav_label_on : fav_label_off;
@@ -920,7 +936,7 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
         fav_w_clamped = std::max(96, avail - play_w);
     }
     const detail_layout::ActionButtons btns =
-        detail_layout::compute_buttons(M, 574, play_w, fav_w_clamped, back_w, 95, kBtnGap);
+        detail_layout::compute_buttons(M, dv.buttons_y, play_w, fav_w_clamped, back_w, dv.buttons_h, kBtnGap);
     draw_detail_button(ui, btns.play, hit::kDetailPlay, play_label, playable ? Icon::Play : Icon::Warning,
                        true, play_focused, playable, !playable, fluid, focus_p);
     draw_detail_button(ui, btns.favorite, hit::kDetailFavorite, fav_label,
@@ -937,7 +953,7 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
 
     // 6. Right-side frosted rating card anchored to right safe edge (exact [1419,478,421,191] at 1920).
     if (!tile.age_rating.empty() || !tile.genre.empty() || !tile.badges.cloud_playable) {
-        const int card_y_r = 478, card_h_r = 191;
+        const int card_y_r = dv.rating_card_y, card_h_r = dv.rating_card_h;
         ui.rounded(card_x, card_y_r, card_w_r, card_h_r, kRadiusDialog, Color{19, 21, 22, 184});
         ui.rounded_outline(card_x, card_y_r, card_w_r, card_h_r, kRadiusDialog, 1,
                            Color{255, 255, 255, 38});
@@ -971,12 +987,16 @@ void game_detail(Ui &ui, const GameDetailState &d, MotionState *motion, double t
     }
 
     // 7. Lower section: "About" description + XDS pill "Capabilities" chips.
-    const int lower_y = 734;
+    const int lower_y = dv.lower_y;
     const int about_w = tile.description.empty() ? 0 : std::min(940, cw * 53 / 100);
     if (!tile.description.empty()) {
+        const int about_max_lines = std::clamp(
+            max_wrapped_lines_for_height(H - 24 - (lower_y + 52),
+                                         ui.line_height(kTypeTitle, Weight::Regular), 8),
+            1, 4);
         ui.text(T("About"), M, lower_y, kTypeSection, kText, Weight::Bold);
         draw_wrapped(ui, tile.description, M, lower_y + 52, kTypeTitle, about_w, 8, muted_color(ui),
-                     Weight::Regular, Align::Left, 4);
+                     Weight::Regular, Align::Left, about_max_lines);
     }
 
     std::vector<std::string> caps;

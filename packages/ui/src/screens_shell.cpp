@@ -488,7 +488,7 @@ void draw_guide_overlay(Ui &ui, const Shell &sh, double t, float progress = 1.0f
     const int ph = ui.height() - safe.top - safe.bottom - 2 * kGuideY;
     const int rx = px + kGuidePad;
     const int inner_w = pw - 2 * kGuidePad;
-    const bool compact_h = ph < 780;
+    const bool compact_h = ph < 820;
 
     ds::sheet_panel(ui, px, py, pw, ph, kGuideRadius, kElevation2Translucent, 190, kGlassBorderBright);
 
@@ -647,7 +647,7 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progr
     // Exact floating 480x1048 right-anchored sheet on TV; clamped cleanly on smaller displays.
     const int pw = std::min(kProfileW, W - safe.left - safe.right - 2 * kProfileRight);
     const int ph = H - safe.top - safe.bottom - 2 * kProfileTop;
-    const bool compact_h = ph < 780;
+    const bool compact_h = ph < 820;
     const int slide_x = static_cast<int>(std::lround((1.0f - p) * 500.0f));
     const int px = W - safe.right - kProfileRight - pw + slide_x;
     const int py = safe.top + kProfileTop;

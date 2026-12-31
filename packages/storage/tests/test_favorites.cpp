@@ -152,10 +152,58 @@ static void test_settings_library_sort_roundtrip() {
     CHECK_EQ(clamped.library_sort, SettingsState::kLibrarySortCount - 1);
 }
 
+static void test_settings_ui_scale_roundtrip() {
+    // All 5 clean UI scale options round-trip via stable string codes.
+    CHECK_EQ(SettingsState::kUiScaleCount, 5);
+    for (int idx = 0; idx < SettingsState::kUiScaleCount; ++idx) {
+        SettingsState s;
+        s.ui_scale = idx;
+        const std::string saved = storage::save_settings_text(s);
+        const std::string expected_kv =
+            std::string("\"ui_scale\": \"") + SettingsState::kUiScaleCodes[idx] + "\"";
+        CHECK(saved.find(expected_kv) != std::string::npos);
+        SettingsState loaded;
+        loaded.ui_scale = (idx + 1) % SettingsState::kUiScaleCount;
+        storage::load_settings_text(saved, loaded);
+        CHECK_EQ(loaded.ui_scale, idx);
+        CHECK_EQ(loaded.effective_ui_scale_pct(), SettingsState::kUiScalePct[idx]);
+    }
+
+    // Backwards-compatible default: missing field -> Auto (0).
+    {
+        SettingsState missing;
+        missing.ui_scale = 3;
+        storage::load_settings_text("{\"max_kbps\": 15000}", missing);
+        CHECK_EQ(missing.ui_scale, 0);
+        CHECK_EQ(missing.effective_ui_scale_pct(), 0);
+    }
+
+    // Accepts optional % suffix and percentage integers; unknown/invalid falls back to Auto (0).
+    {
+        SettingsState pct_str;
+        storage::load_settings_text("{\"ui_scale\": \"115%\"}", pct_str);
+        CHECK_EQ(pct_str.ui_scale, 3);
+
+        SettingsState pct_int;
+        storage::load_settings_text("{\"ui_scale\": 130}", pct_int);
+        CHECK_EQ(pct_int.ui_scale, 4);
+
+        for (const char *bad : {"{\"ui_scale\": \"200\"}", "{\"ui_scale\": \"huge\"}",
+                                "{\"ui_scale\": -5}", "{\"ui_scale\": 999}",
+                                "{\"ui_scale\": true}", "{\"ui_scale\": null}"}) {
+            SettingsState fb;
+            fb.ui_scale = 3;
+            storage::load_settings_text(bad, fb);
+            CHECK_EQ(fb.ui_scale, 0);
+        }
+    }
+}
+
 int main() {
     test_favorites_store_roundtrip_and_bounds();
     test_favorites_store_corrupt_and_unsupported_recovery();
     test_settings_library_sort_roundtrip();
+    test_settings_ui_scale_roundtrip();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

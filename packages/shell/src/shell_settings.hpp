@@ -163,6 +163,10 @@ struct Settings : SettingsState {
         out.push_back({"Text size", kTextScales[std::clamp(text_scale, 0, kTextScaleCount - 1)],
                        "Increases UI text size for easier reading from the couch.",
                        false, ui::Icon::Display, screens::kGroupAccount, std::clamp(text_scale, 0, kTextScaleCount - 1), kTextScaleCount});
+        const int clamped_ui_scale = std::clamp(ui_scale, 0, kUiScaleCount - 1);
+        out.push_back({"UI scale", kUiScaleLabels[clamped_ui_scale],
+                       "Scales the interface size for handhelds, phones, tablets and TVs. Auto uses the default layout.",
+                       false, ui::Icon::Display, screens::kGroupAccount, clamped_ui_scale, kUiScaleCount});
         out.push_back({"Diagnostics", "Open",
                        "Show sanitized device, version and last error details for troubleshooting. No personal or account data is included.",
                        true, ui::Icon::Info, screens::kGroupAccount, -1, 0});

@@ -63,6 +63,7 @@ std::string setting_slug(const std::string &label) {
     if (label == "Previous versions") return "previous_versions";
     if (label == "High contrast") return "high_contrast";
     if (label == "Text size") return "text_size";
+    if (label == "UI scale") return "ui_scale";
     if (label == "Diagnostics") return "diagnostics";
     if (label == "Restore defaults") return "restore_defaults";
     if (label == "Sign out") return "sign_out";

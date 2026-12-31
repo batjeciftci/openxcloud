@@ -369,7 +369,7 @@ BadgeStyle primary_badge_style(const Badges &b) {
 }
 
 std::string badge_label(const Badges &b) {
-    if (!b.cloud_playable) return T("Unavailable");
+    if (!b.cloud_playable) return T("Requires purchase");
     if (b.game_pass) return "GAME PASS";
     if (b.ea_play) return "EA PLAY";
     if (b.ubisoft_plus) return "UBISOFT+";

@@ -450,7 +450,8 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
     const int lower_h = (cw >= row_base_w) ? kLowerCardH : (lower_w * 9 / 16);
 
     const bool lower_focused = !h.loading && h.focus == -4 && lower_n > 0;
-    const int scroll_y = lower_focused ? 200 : 0;
+    const HomeTvVerticalLayout vlay = compute_home_tv_vertical_layout(H, jump_h, lower_h, lower_focused);
+    const int scroll_y = vlay.scroll_y;
 
     // 2. Measured play.xbox.com atmospheric dithered radial ambient hero wash
     ui.radial_wash(-32, -scroll_y * 35 / 100, W + 64, H + 36,
@@ -461,18 +462,18 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
     // 3. Dark shimmer loading skeleton state
     if (h.loading) {
         const float shimmer = motion::shimmer_phase(t, motion ? motion->tier : MotionTier::Fluid);
-        ui.shimmer_rect(M, 438, 244, 30, 8, shimmer, kStage);
+        ui.shimmer_rect(M, vlay.jump_heading_y + 6, 244, 30, 8, shimmer, kStage);
         for (int i = 0; i < 6; i++) {
             const int tx = M + i * (jump_w + kJumpGap);
             const int r = (i == 5) ? kRadiusWide : kRadiusTile;
-            ui.rounded(tx, kJumpCardsY, jump_w, jump_h, r, kCard);
-            ui.shimmer_rect(tx, kJumpCardsY, jump_w, jump_h, r,
+            ui.rounded(tx, vlay.jump_cards_y, jump_w, jump_h, r, kCard);
+            ui.shimmer_rect(tx, vlay.jump_cards_y, jump_w, jump_h, r,
                             shimmer - static_cast<float>(i) * 0.06f, kStage);
         }
         for (int i = 0; i < 3; i++) {
             const int sx = M + i * (lower_w + kLowerGap);
-            ui.rounded(sx, kLowerTilesY, lower_w, lower_h, kLowerCardRadius, kCard);
-            ui.shimmer_rect(sx, kLowerTilesY, lower_w, lower_h, kLowerCardRadius,
+            ui.rounded(sx, vlay.lower_tiles_y, lower_w, lower_h, kLowerCardRadius, kCard);
+            ui.shimmer_rect(sx, vlay.lower_tiles_y, lower_w, lower_h, kLowerCardRadius,
                             shimmer - static_cast<float>(i) * 0.08f, kStage);
         }
         draw_header(ui, sh, 1);
@@ -482,7 +483,7 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
     if (titles_n == 0 && lower_n == 0) {
         draw_header(ui, sh, 1);
         empty_panel(ui, Icon::Cloud, "Nothing here yet", "Cloud games and consoles will appear here.", M,
-                    kJumpCardsY, cw, jump_h);
+                    vlay.jump_cards_y, cw, jump_h);
         return;
     }
 
@@ -491,9 +492,9 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
     const int jump_slots = has_recent_tile ? 6 : titles_n;
     const int jump_focus_idx = (h.focus >= 1 && h.focus <= jump_slots) ? h.focus - 1 : -1;
 
-    // 4. Row 1: "Jump back in" [M, 432 - scroll_y] + 5x square tiles + 6th 2x2 collage tile
-    const int heading_y = kJumpHeadingY - scroll_y;
-    const int card_y = kJumpCardsY - scroll_y;
+    // 4. Row 1: "Jump back in" [M, jump_heading_y - scroll_y] + 5x square tiles + 6th 2x2 collage tile
+    const int heading_y = vlay.jump_heading_y - scroll_y;
+    const int card_y = vlay.jump_cards_y - scroll_y;
     if (heading_y + 40 > kHeaderHeight - 20) {
         ui.text(T("Jump back in"), M, heading_y, kTypeSection, kText, Weight::Bold);
     }
@@ -528,7 +529,7 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
 
         // Draw Row 2 unfocused items before Row 1 focused halo, or draw Row 2 after so focused item is always on top
         if (lower_n > 0 && !lower_focused) {
-            const int tile_y = kLowerTilesY - scroll_y;
+            const int tile_y = vlay.lower_tiles_y - scroll_y;
             const int pitch = lower_w + kLowerGap;
             for (int i = 0; i < lower_n; i++) {
                 const int x = M + i * pitch;
@@ -561,9 +562,9 @@ void home_contents(Ui &ui, const Home &h, const Shell &sh, bool draw_hints,
         }
     }
 
-    // 5. Row 2 when focused (scrolled up by 200px to y=612, matching xbox-tv-ui-port 04_home_spotlight_scrolled)
+    // 5. Row 2 when focused (scrolled up by 200px to y=612 at 1080p, adapted cleanly at scaled heights)
     if (lower_n > 0 && (lower_focused || titles_n == 0)) {
-        const int tile_y = kLowerTilesY - scroll_y;
+        const int tile_y = vlay.lower_tiles_y - scroll_y;
         const int pitch = lower_w + kLowerGap;
         const int scroll_x = tv::art::home_lower_shelf_scroll_x(
             h.focus, h.lower_focus, lower_n, W, M, lower_w, kLowerGap);

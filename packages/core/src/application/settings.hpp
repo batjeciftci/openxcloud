@@ -36,6 +36,10 @@ struct SettingsState {
     static constexpr int kAspectRatioCount = 2;
     static constexpr const char *kUiAnimationCodes[] = {"auto", "smooth", "reduced", "minimal"};
     static constexpr const char *kTextScales[] = {"Normal", "Large", "Extra large"};
+    static constexpr const char *kUiScaleLabels[] = {"Auto", "85%", "100%", "115%", "130%"};
+    static constexpr const char *kUiScaleCodes[] = {"auto", "85", "100", "115", "130"};
+    static constexpr int kUiScalePct[] = {0, 85, 100, 115, 130};
+    static constexpr int kUiScaleCount = 5;
     static constexpr const char *kHudModes[] = {"Off", "Compact", "Detailed"};
     static constexpr const char *kHudModeCodes[] = {"off", "compact", "detailed"};
     static constexpr int kHudModeCount = 3;
@@ -72,6 +76,7 @@ struct SettingsState {
     int startup_sound = 1;  // 0 off, 1 on (procedural boot chime during BootIntro)
     int high_contrast = 0;  // 0 off, 1 stronger borders, muted text and focus rings
     int text_scale = 0;     // 0 normal, 1 large (1.14x), 2 extra large (1.28x) UI text scale
+    int ui_scale = 0;       // 0 Auto (100%), 1 85%, 2 100%, 3 115%, 4 130% logical UI scale
     int prefer_ipv6 = 0;    // 0 off, 1 prefer IPv6 server candidates
     int local_coop = 0;     // 0 off: V2 aggregates all pads on slot 0; 1 on: legacy per-controller slots
     int companion_receiver = -1;  // -1 unset (default On on receiver-capable TVs), 0 explicit off, 1 explicit on
@@ -97,6 +102,11 @@ struct SettingsState {
         if (ui_animations == 1) return true;
         if (ui_animations == 2 || ui_animations == 3) return false;
         return modern_decoder;
+    }
+
+    int effective_ui_scale_pct() const {
+        const int idx = (ui_scale < 0 || ui_scale >= kUiScaleCount) ? 0 : ui_scale;
+        return kUiScalePct[idx];
     }
 
     int effective_fps(bool modern) const {

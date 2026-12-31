@@ -488,7 +488,7 @@ ports::DiagnosticState App::build_diagnostics_state() {
             const bool back_foc = !shell_.header_focused && detail_.focus == screens::detail_focus::kBack;
             const bool cast_foc = !shell_.header_focused && detail_.focus == screens::detail_focus::kCast;
             add_action("detail:play",
-                       i18n::tr(detail_game_.cloud_playable ? "Play with cloud" : "Unavailable"),
+                       i18n::tr(detail_game_.cloud_playable ? "Play with cloud" : "Requires purchase"),
                        "action", play_foc, play_foc);
             add_action("detail:favorite",
                        i18n::tr(detail_.tile.favorite ? "Favorited" : "Favorite"),
@@ -520,7 +520,7 @@ ports::DiagnosticState App::build_diagnostics_state() {
             } else {
                 st.focus.kind = "action";
                 st.focus.id = "detail:play";
-                st.focus.label = i18n::tr(detail_game_.cloud_playable ? "Play with cloud" : "Unavailable");
+                st.focus.label = i18n::tr(detail_game_.cloud_playable ? "Play with cloud" : "Requires purchase");
                 st.focus.path = "game_detail/detail:play";
             }
         }

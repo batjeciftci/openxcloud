@@ -283,6 +283,7 @@ private:
     void switch_stream_menu_tab_locked(int tab);
     const AchievementSummary *find_running_game_achievement_locked() const;
     void sync_accessibility_locked();
+    bool sync_ui_scale_viewport_locked();
     void mark_stream_dirty() { stream_dirty_.store(true, std::memory_order_release); }
     SDL_Texture *art_texture(const std::string &product_id, bool hero) const;
     static bool has_display_name(const Game &t);

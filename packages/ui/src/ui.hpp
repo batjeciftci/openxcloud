@@ -55,9 +55,12 @@ public:
     void refresh_render_state();
     uint64_t render_state_key() const;
 
-    // Logical safe-area insets (always {0,0,0,0} on TV).
-    void set_safe_insets_logical(SafeInsets insets) { safe_insets_ = insets; }
+    // Logical safe-area insets (always {0,0,0,0} on TV). Rescales cleanly when UI scale changes.
+    void set_safe_insets_logical(SafeInsets insets);
     SafeInsets safe_insets() const { return safe_insets_; }
+    // Applies a new logical viewport size (and rescales safe insets from the 100% base canvas).
+    // Returns true when logical dimensions or safe insets changed.
+    bool set_logical_viewport(int logical_w, int logical_h, int base_w, int base_h);
 
     // Active form factor (defaults to Tv for zero-regression on webOS/Tizen/Android TV).
     void set_form_factor(ports::FormFactor ff) {
@@ -282,6 +285,8 @@ private:
     SDL_Renderer *ren_;
     int logical_w_ = 1920, logical_h_ = 1080, out_w_ = 1920, out_h_ = 1080;
     SafeInsets safe_insets_{};
+    SafeInsets base_safe_insets_{};
+    int safe_base_w_ = 0, safe_base_h_ = 0;
     ports::FormFactor form_factor_ = ports::FormFactor::Tv;
     float scale_ = 1.0f, scale_y_ = 1.0f;
     uint64_t draw_calls_ = 0;

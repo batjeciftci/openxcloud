@@ -21,6 +21,7 @@
 #include "wrap_cache.hpp"
 #include "application/boot_chime.hpp"
 #include "application/frame_policy.hpp"
+#include "application/library_grid_layout.hpp"
 #include "application/time_format.hpp"
 
 static int g_fail = 0, g_checks = 0;
@@ -1398,6 +1399,158 @@ static void test_mobile_viewport_chrome_touch_and_momentum() {
     CHECK(!mom.active());
 }
 
+static void test_ui_scale_viewport_layouts_and_tile_badge_clamping() {
+    using namespace xs::ui;
+    using namespace xs::application;
+    using xs::ports::FormFactor;
+
+    // 1. Auto (0) and 100% return exact byte-for-byte parity across TV, Phone, Tablet.
+    for (int pct : {0, 100}) {
+        const auto tv_4k = compute_logical_viewport(FormFactor::Tv, 3840, 2160, pct);
+        CHECK_EQ(tv_4k.width, 1920);
+        CHECK_EQ(tv_4k.height, 1080);
+        CHECK(!tv_4k.portrait);
+        CHECK(!tv_4k.compact);
+
+        const auto tv_720 = compute_logical_viewport(FormFactor::Tv, 1280, 720, pct);
+        CHECK_EQ(tv_720.width, 1920);
+        CHECK_EQ(tv_720.height, 1080);
+
+        const auto gcloud = compute_logical_viewport(FormFactor::Tablet, 1920, 1080, pct);
+        CHECK_EQ(gcloud.width, 1920);
+        CHECK_EQ(gcloud.height, 1080);
+        CHECK(!gcloud.portrait);
+        CHECK(!gcloud.compact);
+
+        const auto phone_port = compute_logical_viewport(FormFactor::Phone, 1080, 2400, pct);
+        CHECK_EQ(phone_port.width, 720);
+        CHECK_EQ(phone_port.height, 1600);
+        CHECK(phone_port.portrait);
+        CHECK(phone_port.compact);
+    }
+
+    // 2. Explicit 85% / 115% / 130% scaling on G Cloud (1920x1080 Tablet), PhonePortrait (1080x2400),
+    //    and TV (1920x1080 & 3840x2160): always even dimensions, monotonic sizing, clamped to [85, 130].
+    {
+        const auto g85 = compute_logical_viewport(FormFactor::Tablet, 1920, 1080, 85);
+        const auto g115 = compute_logical_viewport(FormFactor::Tablet, 1920, 1080, 115);
+        const auto g130 = compute_logical_viewport(FormFactor::Tablet, 1920, 1080, 130);
+        CHECK_EQ(g85.width, 2258);
+        CHECK_EQ(g85.height, 1270);
+        CHECK_EQ(g115.width, 1672);
+        CHECK_EQ(g115.height, 940);
+        CHECK_EQ(g130.width, 1476);
+        CHECK_EQ(g130.height, 830);
+        for (const auto &vp : {g85, g115, g130}) {
+            CHECK_EQ(vp.width & 1, 0);
+            CHECK_EQ(vp.height & 1, 0);
+            CHECK(!vp.portrait);
+            CHECK(!vp.compact);
+        }
+        // Out-of-range scale values clamp to [85, 130].
+        const auto g_low = compute_logical_viewport(FormFactor::Tablet, 1920, 1080, 50);
+        const auto g_high = compute_logical_viewport(FormFactor::Tablet, 1920, 1080, 200);
+        CHECK_EQ(g_low.width, g85.width);
+        CHECK_EQ(g_low.height, g85.height);
+        CHECK_EQ(g_high.width, g130.width);
+        CHECK_EQ(g_high.height, g130.height);
+
+        // PhonePortrait 1080x2400 keeps portrait orientation, compact=true, even dimensions.
+        const auto p85 = compute_logical_viewport(FormFactor::Phone, 1080, 2400, 85);
+        const auto p115 = compute_logical_viewport(FormFactor::Phone, 1080, 2400, 115);
+        const auto p130 = compute_logical_viewport(FormFactor::Phone, 1080, 2400, 130);
+        CHECK(p85.portrait && p85.compact);
+        CHECK(p115.portrait && p115.compact);
+        CHECK(p130.portrait && p130.compact);
+        CHECK(p85.width > 720 && p115.width < 720 && p130.width < p115.width);
+        CHECK(p85.height > 1600 && p115.height < 1600 && p130.height < p115.height);
+        for (const auto &vp : {p85, p115, p130}) {
+            CHECK_EQ(vp.width & 1, 0);
+            CHECK_EQ(vp.height & 1, 0);
+        }
+
+        // TV scales cleanly to 16:9 logical dimensions at 85%/115%/130%.
+        for (int pct : {85, 115, 130}) {
+            const auto tv_1080 = compute_logical_viewport(FormFactor::Tv, 1920, 1080, pct);
+            const auto tv_4k = compute_logical_viewport(FormFactor::Tv, 3840, 2160, pct);
+            CHECK_EQ(tv_1080.width, tv_4k.width);
+            CHECK_EQ(tv_1080.height, tv_4k.height);
+            CHECK_EQ(tv_1080.width & 1, 0);
+            CHECK_EQ(tv_1080.height & 1, 0);
+            CHECK(!tv_1080.portrait);
+            CHECK(!tv_1080.compact);
+        }
+    }
+
+    // 3. Safe insets rescaling preserves exact values at 100% and scales proportionally at 85%/115%/130%.
+    {
+        const SafeInsets base{60, 48, 36, 48};
+        CHECK(rescale_safe_insets(base, 720, 1600, 720, 1600) == base);
+        const SafeInsets scaled_130 = rescale_safe_insets(base, 720, 1600, 554, 1232);
+        CHECK(scaled_130.top > 0 && scaled_130.top < base.top);
+        CHECK(scaled_130.bottom > 0 && scaled_130.bottom < base.bottom);
+        CHECK(scaled_130.left > 0 && scaled_130.left < base.left);
+        CHECK(scaled_130.right == scaled_130.left);
+    }
+
+    // 4. TV / TabletLandscape Home & GameDetail vertical layouts stay 100% exact at 1080p
+    //    and have zero bottom/header clipping across 85%, 100%, 115%, 130%.
+    {
+        // Exact 1080p parity.
+        const auto h1080_top = compute_home_tv_vertical_layout(1080, 280, 407, false);
+        CHECK_EQ(h1080_top.jump_heading_y, 432);
+        CHECK_EQ(h1080_top.jump_cards_y, 496);
+        CHECK_EQ(h1080_top.lower_tiles_y, 812);
+        CHECK_EQ(h1080_top.scroll_y, 0);
+        const auto h1080_low = compute_home_tv_vertical_layout(1080, 280, 407, true);
+        CHECK_EQ(h1080_low.scroll_y, 200);
+
+        const auto d1080 = compute_detail_tv_vertical_layout(1080);
+        CHECK_EQ(d1080.title_bottom_y, 444);
+        CHECK_EQ(d1080.publisher_y, 456);
+        CHECK_EQ(d1080.meta_y, 508);
+        CHECK_EQ(d1080.buttons_y, 574);
+        CHECK_EQ(d1080.rating_card_y, 478);
+        CHECK_EQ(d1080.lower_y, 734);
+        CHECK_EQ(d1080.max_title_fs, 96);
+
+        // Zero clipping across all 4 UI scale percentages on 1920x1080 TV & G Cloud.
+        for (int pct : {85, 100, 115, 130}) {
+            const auto vp = compute_logical_viewport(FormFactor::Tv, 1920, 1080, pct);
+            const int cw = std::min(vp.width - 160, 1760);
+            const int jump_w = (cw >= 1760) ? 280 : std::max(140, (cw - 5 * 16) / 6);
+            const int lower_w = (cw >= 1760) ? 724 : std::max(320, (cw - 16) / 2);
+            const int lower_h = (cw >= 1760) ? 407 : (lower_w * 9 / 16);
+
+            const auto hv_top = compute_home_tv_vertical_layout(vp.height, jump_w, lower_h, false);
+            CHECK(hv_top.jump_heading_y >= 129);  // clear of top header
+            CHECK(hv_top.jump_cards_y + jump_w < hv_top.lower_tiles_y);
+            const auto hv_low = compute_home_tv_vertical_layout(vp.height, jump_w, lower_h, true);
+            const int focused_lower_bottom = (hv_low.lower_tiles_y - hv_low.scroll_y) + lower_h;
+            CHECK(focused_lower_bottom <= vp.height);  // focused lower tile never clipped off bottom
+
+            const auto dv = compute_detail_tv_vertical_layout(vp.height);
+            CHECK(dv.title_bottom_y > 150);
+            CHECK(dv.publisher_y > dv.title_bottom_y);
+            CHECK(dv.buttons_y + dv.buttons_h < dv.lower_y);
+            CHECK(dv.rating_card_y + dv.rating_card_h < dv.lower_y);
+            // At least one full row of capability pills (lower_y + 56 + 48) fits inside viewport.
+            CHECK(dv.lower_y + 56 + 48 <= vp.height - 24);
+        }
+    }
+
+    // 5. Narrow-tile clamping keeps "Requires purchase" (even long localized text) clear of top-right star.
+    for (int tile_w : {150, 206, 280}) {
+        const auto fav = tile_favorite_badge_rect(100, 200, tile_w);
+        const auto status_with_fav = tile_status_badge_rect(100, 200, tile_w, 260, 26, true);
+        const auto status_no_fav = tile_status_badge_rect(100, 200, tile_w, 260, 26, false);
+        CHECK(!status_with_fav.overlaps(fav));
+        CHECK(status_with_fav.x + status_with_fav.w + 8 <= fav.x);
+        CHECK(status_with_fav.w > 0);
+        CHECK(status_no_fav.x + status_no_fav.w <= 100 + tile_w - 12);
+    }
+}
+
 int main() {
     test_bounded_lru();
     test_rounded_mask_cache_rules();
@@ -1409,6 +1562,7 @@ int main() {
     test_boot_intro_and_chime();
     test_time_format_and_badge_hash();
     test_mobile_viewport_chrome_touch_and_momentum();
+    test_ui_scale_viewport_layouts_and_tile_badge_clamping();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

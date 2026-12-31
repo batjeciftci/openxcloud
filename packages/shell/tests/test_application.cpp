@@ -3582,6 +3582,7 @@ static void test_boot_chime_bounce_rollback_and_defaults() {
         s.startup_sound = 0;
         s.high_contrast = 1;
         s.text_scale = 2;
+        s.ui_scale = 4;
         s.prefer_ipv6 = 1;
         s.local_coop = 1;
         s.library_sort = 2;
@@ -3607,6 +3608,7 @@ static void test_boot_chime_bounce_rollback_and_defaults() {
         CHECK_EQ(s.startup_sound, def.startup_sound);
         CHECK_EQ(s.high_contrast, def.high_contrast);
         CHECK_EQ(s.text_scale, def.text_scale);
+        CHECK_EQ(s.ui_scale, def.ui_scale);
         CHECK_EQ(s.prefer_ipv6, def.prefer_ipv6);
         CHECK_EQ(s.local_coop, def.local_coop);
         CHECK_EQ(s.library_sort, def.library_sort);
@@ -5007,7 +5009,99 @@ static void test_auto_reconnect_policy_and_session_preservation() {
     }
 }
 
+static void test_ui_scale_settings_and_purchase_badge() {
+    // 1. Settings::rows() exposes "UI scale" right after "Text size" in Account/Accessibility
+    //    with clean 5-option stepper values and stable slug "ui_scale".
+    {
+        tv::app_detail::Settings s;
+        CHECK_EQ(s.ui_scale, 0);
+        CHECK_EQ(s.effective_ui_scale_pct(), 0);
+        const auto rows = s.rows(true, false);
+        int text_size_idx = -1;
+        int ui_scale_idx = -1;
+        for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
+            if (rows[static_cast<size_t>(i)].label == "Text size") text_size_idx = i;
+            if (rows[static_cast<size_t>(i)].label == "UI scale") ui_scale_idx = i;
+        }
+        CHECK(text_size_idx >= 0);
+        CHECK_EQ(ui_scale_idx, text_size_idx + 1);
+        const auto &row = rows[static_cast<size_t>(ui_scale_idx)];
+        CHECK_EQ(row.group, screens::kGroupAccount);
+        CHECK_EQ(row.value, std::string("Auto"));
+        CHECK_EQ(row.value_index, 0);
+        CHECK_EQ(row.value_count, SettingsState::kUiScaleCount);
+
+        // Verify all 5 labels & percentages.
+        static const char *const kExpectedLabels[] = {"Auto", "85%", "100%", "115%", "130%"};
+        static const int kExpectedPcts[] = {0, 85, 100, 115, 130};
+        for (int i = 0; i < SettingsState::kUiScaleCount; ++i) {
+            s.ui_scale = i;
+            CHECK_EQ(s.effective_ui_scale_pct(), kExpectedPcts[i]);
+            const auto cycled = s.rows(true, false);
+            CHECK_EQ(cycled[static_cast<size_t>(ui_scale_idx)].value, std::string(kExpectedLabels[i]));
+            CHECK_EQ(cycled[static_cast<size_t>(ui_scale_idx)].value_index, i);
+        }
+    }
+
+    // 2. settings_store persists ui_scale codes and falls back safely to "auto" on unknown/missing.
+    {
+        for (int i = 0; i < SettingsState::kUiScaleCount; ++i) {
+            SettingsState out;
+            out.ui_scale = i;
+            const std::string saved = storage::save_settings_text(out);
+            SettingsState loaded;
+            storage::load_settings_text(saved, loaded);
+            CHECK_EQ(loaded.ui_scale, i);
+        }
+        SettingsState fb;
+        fb.ui_scale = 4;
+        storage::load_settings_text(R"({"ui_scale":"invalid"})", fb);
+        CHECK_EQ(fb.ui_scale, 0);
+    }
+
+    // 3. "Requires purchase", "UI scale", and UI scale help translate cleanly across all 9 locales,
+    //    while "Unavailable" and ConsoleStatus::Unavailable remain intact for consoles/Bluetooth.
+    {
+        const std::string saved_lang = i18n::language();
+        struct LocaleExpect {
+            const char *code;
+            const char *requires_purchase;
+        };
+        static const LocaleExpect kExpected[] = {
+            {"nl-NL", "Aankoop vereist"},
+            {"tr-TR", "Sat\xC4\xB1n alma gerekli"},
+            {"fr-FR", "Achat requis"},
+            {"de-DE", "Kauf erforderlich"},
+            {"es-ES", "Compra requerida"},
+            {"it-IT", "Acquisto richiesto"},
+            {"pt-PT", "Compra necess\xC3\xA1ria"},
+            {"pl-PL", "Wymaga zakupu"},
+            {"ru-RU", "\xD0\xA2\xD1\x80\xD0\xB5\xD0\xB1\xD1\x83\xD0\xB5\xD1\x82\xD1\x81\xD1\x8F \xD0\xBF\xD0\xBE\xD0\xBA\xD1\x83\xD0\xBF\xD0\xBA\xD0\xB0"},
+        };
+        const char *kHelp =
+            "Scales the interface size for handhelds, phones, tablets and TVs. Auto uses the default layout.";
+        for (const auto &ex : kExpected) {
+            i18n::set_language(ex.code);
+            CHECK_EQ(std::string(i18n::tr("Requires purchase")), std::string(ex.requires_purchase));
+            const std::string scale_lbl = i18n::tr("UI scale");
+            const std::string scale_help = i18n::tr(kHelp);
+            const std::string unavail = i18n::tr("Unavailable");
+            CHECK(!scale_lbl.empty() && scale_lbl != "UI scale");
+            CHECK(!scale_help.empty() && scale_help != kHelp);
+            CHECK(!unavail.empty() && unavail != "Unavailable");
+        }
+        i18n::set_language("en-US");
+        CHECK_EQ(std::string(i18n::tr("Requires purchase")), std::string("Requires purchase"));
+        CHECK_EQ(std::string(i18n::tr("Unavailable")), std::string("Unavailable"));
+        // ConsoleStatus::Unavailable stays untouched.
+        Console c;
+        CHECK(c.status == ConsoleStatus::Unavailable);
+        i18n::set_language(saved_lang);
+    }
+}
+
 int main() {
+    test_ui_scale_settings_and_purchase_badge();
     test_auto_reconnect_policy_and_session_preservation();
     test_mobile_touch_mode_and_scroll_momentum_policy();
     test_animated_loading_policies();

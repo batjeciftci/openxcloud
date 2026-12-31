@@ -97,7 +97,7 @@ inline TileCornerRect tile_favorite_badge_rect(int card_x, int card_y, int card_
     return {card_x + card_w - kInset - kSize, card_y + kInset, kSize, kSize};
 }
 
-// Top-left status badge rect (Game Pass / EA Play / Ubisoft+ / Owned / Unavailable).
+// Top-left status badge rect (Game Pass / EA Play / Ubisoft+ / Owned / Requires purchase).
 // Anchored top-left so it never collides with the top-right favorite star and stays
 // completely above the focused bottom title/metadata bar in both unfocused and focused states.
 inline TileCornerRect tile_status_badge_rect(int card_x, int card_y, int card_w,

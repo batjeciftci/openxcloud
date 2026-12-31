@@ -101,6 +101,9 @@ void App::cycle_setting(int dir) {
         settings_.text_scale =
             (settings_.text_scale + dir + Settings::kTextScaleCount) % Settings::kTextScaleCount;
         sync_accessibility_locked();
+    } else if (label == "UI scale") {
+        settings_.ui_scale =
+            (settings_.ui_scale + dir + Settings::kUiScaleCount) % Settings::kUiScaleCount;
     } else if (label == "Local co-op") settings_.local_coop = (settings_.local_coop + dir + 2) % 2;
     else if (label == "Google Cast (Experimental)") {
         settings_.experimental_google_cast = !settings_.experimental_google_cast;
@@ -207,8 +210,14 @@ void App::restore_defaults() {
     sync_controller_settings();
     sync_motion_tier_locked();
     sync_accessibility_locked();
+    (void)sync_ui_scale_viewport_locked();
+    clamp_portable_scroll_offsets_locked();
     apply_language();
     ui_.clear_text_caches();
+    drew_transparent_ = false;
+    drew_stream_menu_ = false;
+    drawn_pad_lost_ = false;
+    drew_idle_ = 0;
     mark_ui_dirty();
     mark_stream_dirty();
     settings_category_ = screens::kGroupAudioVideo;
@@ -244,14 +253,38 @@ void App::apply_cycle_settings_locked(int dir, std::unique_lock<std::mutex> &loc
     const bool coop_before = settings_.local_coop != 0;
     const bool rx_before = companion_receiver_active_setting();
     const int ui_locale_before = settings_.ui_locale;
+    const int ui_scale_before = settings_.ui_scale;
     cycle_setting(dir);
     cycle_controller_setting(dir);
     const bool coop_changed = coop_before != (settings_.local_coop != 0);
     const bool rx_changed = rx_before != companion_receiver_active_setting();
+    const bool ui_scale_changed = settings_.ui_scale != ui_scale_before;
     if (settings_.ui_locale != ui_locale_before) {
         apply_language();
         ui_.clear_text_caches();
         mark_ui_dirty();
+    }
+    if (ui_scale_changed) {
+        (void)sync_ui_scale_viewport_locked();
+        clamp_portable_scroll_offsets_locked();
+        const auto resync_mode = ui::resolve_viewport_video_resync(
+            ui_.form_factor(), stream_ != nullptr, session_overlay_, pip_live_, pip_paused_);
+        drew_transparent_ = false;
+        drew_stream_menu_ = false;
+        drawn_pad_lost_ = false;
+        drew_idle_ = 0;
+        mark_ui_dirty();
+        mark_stream_dirty();
+        if (resync_mode != ui::ViewportVideoResyncMode::None) {
+            lock.unlock();
+            if (resync_mode == ui::ViewportVideoResyncMode::PipRect) {
+                const screens::PipRect r = screens::pip_rect(ui_);
+                set_ndl_display_rect(r);
+            } else if (resync_mode == ui::ViewportVideoResyncMode::Fullscreen) {
+                set_ndl_fullscreen();
+            }
+            lock.lock();
+        }
     }
     apply_language();
     settings_.save(storage_);
@@ -476,7 +509,15 @@ void App::settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
                     sign_out();
                 } else if (action == 2) {
                     restore_defaults();
+                    const auto resync_mode = ui::resolve_viewport_video_resync(
+                        ui_.form_factor(), stream_ != nullptr, session_overlay_, pip_live_, pip_paused_);
                     lock.unlock();
+                    if (resync_mode == ui::ViewportVideoResyncMode::PipRect) {
+                        const screens::PipRect r = screens::pip_rect(ui_);
+                        set_ndl_display_rect(r);
+                    } else if (resync_mode == ui::ViewportVideoResyncMode::Fullscreen) {
+                        set_ndl_fullscreen();
+                    }
                     wipe_companion_state(false);
                     sync_companion_receiver_state();
                     lock.lock();
