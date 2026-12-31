@@ -67,10 +67,10 @@ struct Settings : SettingsState {
         if (fps_mode == 2) return "30 fps";
         return std::string(i18n::tr("Auto")) + (modern ? " (60 fps)" : " (30 fps)");
     }
-    std::string resolution_label(bool modern) const {
+    std::string resolution_label(bool modern, bool supports_1440p = true) const {
         if (resolution == 0) return std::string(i18n::tr("Auto")) + (modern ? " (1080p)" : " (720p)");
         if (resolution == 3) return i18n::tr("1080p HQ");
-        if (resolution == 4) return modern ? i18n::tr("1440p") : i18n::tr("1080p");
+        if (resolution == 4) return (modern && supports_1440p) ? i18n::tr("1440p") : i18n::tr("1080p");
         return kResolutions[std::clamp(resolution, 1, 2)];
     }
     std::string ui_animations_label(bool fluid_motion) const {
@@ -89,7 +89,8 @@ struct Settings : SettingsState {
                                           bool supports_companion_sender = false,
                                           int companion_paired_count = 0,
                                           bool supports_external_display_settings = false,
-                                          bool supports_google_cast = false) const {
+                                          bool supports_google_cast = false,
+                                          bool supports_1440p = true) const {
         std::string b = kBitrates[bitrate] ? std::to_string(kBitrates[bitrate] / 1000) + " Mbit/s"
                                            : std::string(i18n::tr("Auto"));
         std::string region_value = i18n::tr("Auto");
@@ -100,9 +101,10 @@ struct Settings : SettingsState {
         std::string bypass_value = i18n::tr("Off");
         for (int i = 0; i < kRegionBypassCount; i++)
             if (region_bypass == kRegionBypassCodes[i]) bypass_value = i18n::tr(kRegionBypassLabels[i]);
+        const bool allow_1440p = modern && supports_1440p;
         std::vector<screens::SettingRow> out = {
-            {"Video quality", resolution_label(modern),
-             "Auto picks 1080p on modern TVs and 720p on legacy TVs. 1080p HQ requests the high-quality 1080p profile; 1440p uses the modern web profile on modern TVs. Some titles may deliver lower.", false, ui::Icon::Display, screens::kGroupAudioVideo, effective_resolution(modern), modern ? kResolutionCount : kResolutionCount - 1},
+            {"Video quality", resolution_label(modern, supports_1440p),
+             "Auto picks 1080p on modern TVs and 720p on legacy TVs. 1080p HQ requests the high-quality 1080p profile; 1440p uses the modern web profile on modern TVs. Some titles may deliver lower.", false, ui::Icon::Display, screens::kGroupAudioVideo, effective_resolution(modern, supports_1440p), allow_1440p ? kResolutionCount : kResolutionCount - 1},
             {"Frame rate", fps_label(modern),
              "Auto uses this TV's maximum decoder rate: 60 fps on modern TVs, 30 fps on legacy TVs.", false, ui::Icon::Gauge, screens::kGroupAudioVideo, fps_mode, 3},
             {"Maximum bitrate", b,

@@ -58,7 +58,13 @@ void Stream::record_delivered_resolution(uint32_t width, uint32_t height, const 
 
 void Stream::fallback_to_1080p() {
     options_.modern_web_profile = false;
-    options_.resolution_alias.clear();
+    const auto *sink_port = dynamic_cast<const ports::MediaSinkPort *>(&sink_);
+    const bool sink_supports_1440p = !sink_port || sink_port->supports_video_resolution(2560, 1440);
+    if (!home_mode_ && !sink_supports_1440p) {
+        options_.resolution_alias = "1080";
+    } else {
+        options_.resolution_alias.clear();
+    }
     options_.os_name = "windows";
     options_.width = 1920;
     options_.height = 1080;
@@ -682,6 +688,14 @@ void Stream::negotiate() {
     LOGD("webrtc", "Local SDP:\n%s", sdp.c_str());
     // Only an explicit user cap goes into the offer's b=AS; Auto adaptive caps stay REMB-only.
     std::string offer_sdp = patch_sdp_video_bitrate(sdp, options_.max_kbps);
+    if (!home_mode_) {
+        const auto *sink_port = dynamic_cast<const ports::MediaSinkPort *>(&sink_);
+        const bool sink_supports_1440p = !sink_port || sink_port->supports_video_resolution(2560, 1440);
+        if (!sink_supports_1440p) {
+            offer_sdp = patch_sdp_video_imageattr(offer_sdp, std::min(options_.width, 1920),
+                                                  std::min(options_.height, 1080));
+        }
+    }
 
     Response post = session_api("POST", endpoints::kSdp, make_sdp_offer_body(offer_sdp, input_offer_));
     check_cancel();

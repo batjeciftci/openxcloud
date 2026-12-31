@@ -32,6 +32,9 @@ inline StreamProfile stream_profile_for(bool modern_tv, bool console, int resolu
     profile.os_name = hq ? "tizen" : (hd ? "windows" : "android");
     profile.width = hd ? 1920 : 1280;
     profile.height = hd ? 1080 : 720;
+    if (!console && !supports_1440p) {
+        profile.resolution_alias = hq ? "1080HQ" : (hd ? "1080" : "720");
+    }
     return profile;
 }
 

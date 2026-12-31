@@ -826,7 +826,8 @@ ports::DiagnosticState App::build_diagnostics_state() {
     sv.codec_profile = settings_.codec_profile;
     sv.prefer_ipv6 = settings_.prefer_ipv6;
     sv.local_coop = settings_.local_coop;
-    sv.resolution_label = settings_.resolution_label(platform_.capabilities().modern_decoder);
+    sv.resolution_label = settings_.resolution_label(platform_.capabilities().modern_decoder,
+                                                     sink_.supports_video_resolution(2560, 1440));
     sv.fps_label = settings_.fps_label(platform_.capabilities().modern_decoder);
     int bi = std::clamp(settings_.bitrate, 0, Settings::kBitrateCount - 1);
     sv.bitrate_label = Settings::kBitrates[bi] ? std::to_string(Settings::kBitrates[bi] / 1000) + " Mbit/s"

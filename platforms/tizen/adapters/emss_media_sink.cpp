@@ -1139,7 +1139,8 @@ bool EmssMediaSink::video_frame(const std::byte *data, size_t size, bool keyfram
                  static_cast<unsigned>(video_limits_.max_level_idc % 10u));
         }
         if (unsupported_res_escalate) {
-            fail("Incoming video resolution exceeds TV 1080p H.264 L4.2 hardware limit");
+            fail("Incoming video resolution exceeds this TV's 1080p H.264 L4.2 hardware limit. "
+                 "Try setting Video quality to 720p in Settings.");
         }
         return false;
     }
@@ -1206,7 +1207,8 @@ bool EmssMediaSink::video_frame(const std::byte *data, size_t size, bool keyfram
                      static_cast<unsigned>(video_limits_.max_level_idc % 10u));
             }
             if (escalate) {
-                fail("Incoming video resolution exceeds TV 1080p H.264 L4.2 hardware limit");
+                fail("Incoming video resolution exceeds this TV's 1080p H.264 L4.2 hardware limit. "
+                     "Try setting Video quality to 720p in Settings.");
             }
             return false;
         }

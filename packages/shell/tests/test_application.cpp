@@ -1314,28 +1314,53 @@ static void test_settings_resolution_and_stream_profiles() {
     CHECK_EQ(p.width, 1920);
     CHECK_EQ(p.height, 1080);
     CHECK(!p.modern_web);
+    CHECK_EQ(std::string(p.resolution_alias), std::string("1080"));
+    // 1080p-capped Cloud sinks (e.g. Tizen 5.5) always populate resolution_alias so the service
+    // receives userRequestedResolutionUpdate before authorizationRequest; Remote Play stays empty.
+    p = application::stream_profile_for(true, false, 0, false);
+    CHECK_EQ(std::string(p.resolution_alias), std::string("1080"));
+    p = application::stream_profile_for(true, false, 1, false);
+    CHECK_EQ(std::string(p.resolution_alias), std::string("720"));
+    p = application::stream_profile_for(true, false, 2, false);
+    CHECK_EQ(std::string(p.resolution_alias), std::string("1080"));
+    p = application::stream_profile_for(true, false, 3, false);
+    CHECK_EQ(std::string(p.os_name), std::string("tizen"));
+    CHECK_EQ(std::string(p.resolution_alias), std::string("1080HQ"));
+    p = application::stream_profile_for(false, false, 0, false);
+    CHECK_EQ(std::string(p.resolution_alias), std::string("720"));
+    p = application::stream_profile_for(true, true, 2, false);
     CHECK_EQ(std::string(p.resolution_alias), std::string(""));
     p = application::stream_profile_for(false, false, 4, true);
     CHECK_EQ(std::string(p.os_name), std::string("windows"));
     CHECK_EQ(p.width, 1920);
     CHECK_EQ(p.height, 1080);
     CHECK(!p.modern_web);
+    CHECK_EQ(std::string(p.resolution_alias), std::string(""));
     p = application::stream_profile_for(false, true, 4, true);
     CHECK_EQ(std::string(p.os_name), std::string("android"));
     CHECK_EQ(p.width, 1280);
     CHECK_EQ(p.height, 720);
     CHECK(!p.modern_web);
 
-    // 1440p is a modern-only option; legacy cycle never lands on index 4.
+    // 1440p is selectable only when modern && supports_1440p; 1080p-capped modern sinks hide index 4.
     s.resolution = 4;
+    CHECK_EQ(s.effective_resolution(true, true), 4);
+    CHECK_EQ(s.effective_resolution(true, false), 2);
+    CHECK(s.effective_1440p(true, true));
+    CHECK(!s.effective_1440p(true, false));
     CHECK_EQ(s.cycle_resolution(1, true), 0);
     CHECK_EQ(s.cycle_resolution(-1, true), 3);
+    CHECK_EQ(s.cycle_resolution(1, true, false), 3);
+    CHECK_EQ(s.cycle_resolution(-1, true, false), 1);
     CHECK_EQ(s.cycle_resolution(1, false), 3);
     CHECK_EQ(s.cycle_resolution(-1, false), 1);
     s.resolution = 3;
+    CHECK_EQ(s.cycle_resolution(1, true, false), 0);
+    CHECK_EQ(s.cycle_resolution(-1, true, false), 2);
     CHECK_EQ(s.cycle_resolution(1, false), 0);
     CHECK_EQ(s.cycle_resolution(-1, false), 2);
     s.resolution = 0;
+    CHECK_EQ(s.cycle_resolution(-1, true, false), 3);
     CHECK_EQ(s.cycle_resolution(-1, false), 3);
 }
 

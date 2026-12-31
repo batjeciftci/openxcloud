@@ -103,8 +103,8 @@ struct SettingsState {
         if (!modern) return 30;
         return fps_mode == 2 ? 30 : 60;
     }
-    int effective_resolution(bool modern) const {
-        if (resolution == 4) return modern ? 4 : 2;  // legacy webOS cannot request 1440p
+    int effective_resolution(bool modern, bool supports_1440p = true) const {
+        if (resolution == 4) return (modern && supports_1440p) ? 4 : 2;
         return resolution < 0 || resolution >= kResolutionCount ? 0 : resolution;
     }
     bool effective_hd(bool console, bool modern) const {
@@ -118,7 +118,9 @@ struct SettingsState {
         if (console && !modern) return false;
         return resolution == 3;
     }
-    bool effective_1440p(bool modern) const { return resolution == 4 && modern; }
+    bool effective_1440p(bool modern, bool supports_1440p = true) const {
+        return resolution == 4 && modern && supports_1440p;
+    }
     const char *resolution_alias() const {
         switch (resolution) {
             case 4: return "1440";
@@ -128,9 +130,10 @@ struct SettingsState {
             default: return "Auto";
         }
     }
-    int cycle_resolution(int dir, bool modern) const {
-        const int count = modern ? kResolutionCount : kResolutionCount - 1;
-        int cur = (!modern && resolution >= 4) ? 2 : resolution;
+    int cycle_resolution(int dir, bool modern, bool supports_1440p = true) const {
+        const bool allow_1440p = modern && supports_1440p;
+        const int count = allow_1440p ? kResolutionCount : kResolutionCount - 1;
+        int cur = (!allow_1440p && resolution >= 4) ? 2 : resolution;
         if (cur < 0 || cur >= count) cur = 0;
         return (cur + dir + count) % count;
     }

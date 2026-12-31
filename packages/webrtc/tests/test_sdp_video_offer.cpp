@@ -129,12 +129,80 @@ void test_remote_play_parity_and_tizen60_1440p_offers() {
     }
 }
 
+void test_patch_sdp_video_imageattr() {
+    // Multi-PT SDP with audio section, H.264 PTs (with and without fmtp), and RTX PTs.
+    const std::string crlf_sdp =
+        "v=0\r\n"
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+        "a=rtpmap:111 opus/48000/2\r\n"
+        "a=fmtp:111 minptime=10;useinbandfec=1\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 96 98 100 97 99\r\n"
+        "a=rtpmap:96 H264/90000\r\n"
+        "a=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64002a;max-fs=8704;max-mbps=522240\r\n"
+        "a=rtpmap:98 h264/90000\r\n"
+        "a=rtpmap:100 VP8/90000\r\n"
+        "a=rtpmap:97 rtx/90000\r\n"
+        "a=fmtp:97 apt=96\r\n"
+        "a=rtpmap:99 rtx/90000\r\n"
+        "a=fmtp:99 apt=98\r\n";
+
+    const std::string patched_1080 = patch_sdp_video_imageattr(crlf_sdp, 1920, 1080);
+    const std::string expected_1080 =
+        "v=0\r\n"
+        "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n"
+        "a=rtpmap:111 opus/48000/2\r\n"
+        "a=fmtp:111 minptime=10;useinbandfec=1\r\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 96 98 100 97 99\r\n"
+        "a=rtpmap:96 H264/90000\r\n"
+        "a=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64002a;max-fs=8704;max-mbps=522240\r\n"
+        "a=imageattr:96 recv [x=[16:1920],y=[16:1080]]\r\n"
+        "a=rtpmap:98 h264/90000\r\n"
+        "a=imageattr:98 recv [x=[16:1920],y=[16:1080]]\r\n"
+        "a=rtpmap:100 VP8/90000\r\n"
+        "a=rtpmap:97 rtx/90000\r\n"
+        "a=fmtp:97 apt=96\r\n"
+        "a=rtpmap:99 rtx/90000\r\n"
+        "a=fmtp:99 apt=98\r\n";
+    CHECK_EQ(patched_1080, expected_1080);
+    CHECK(!contains(patched_1080, "a=imageattr:111"));
+    CHECK(!contains(patched_1080, "a=imageattr:100"));
+    CHECK(!contains(patched_1080, "a=imageattr:97"));
+    CHECK(!contains(patched_1080, "a=imageattr:99"));
+
+    // Replacing existing/duplicate a=imageattr lines for H.264 PTs and capping to 720p (LF endings).
+    const std::string dup_sdp =
+        "v=0\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 102 103\n"
+        "a=rtpmap:102 H264/90000\n"
+        "a=imageattr:102 recv [x=[16:2560],y=[16:1440]]\n"
+        "a=fmtp:102 packetization-mode=1;profile-level-id=42e01f\n"
+        "a=imageattr:102 recv [x=[16:1920],y=[16:1080]]\n"
+        "a=rtpmap:103 rtx/90000\n"
+        "a=fmtp:103 apt=102";
+    const std::string expected_720 =
+        "v=0\n"
+        "m=video 9 UDP/TLS/RTP/SAVPF 102 103\n"
+        "a=rtpmap:102 H264/90000\n"
+        "a=fmtp:102 packetization-mode=1;profile-level-id=42e01f\n"
+        "a=imageattr:102 recv [x=[16:1280],y=[16:720]]\n"
+        "a=rtpmap:103 rtx/90000\n"
+        "a=fmtp:103 apt=102";
+    CHECK_EQ(patch_sdp_video_imageattr(dup_sdp, 1280, 720), expected_720);
+
+    // Audio-only SDP, invalid bounds, or empty SDP remain byte-for-byte unchanged.
+    const std::string audio_only = "v=0\nm=audio 9 RTP/AVP 111\na=rtpmap:111 opus/48000/2\n";
+    CHECK_EQ(patch_sdp_video_imageattr(audio_only, 1920, 1080), audio_only);
+    CHECK_EQ(patch_sdp_video_imageattr(crlf_sdp, 0, 1080), crlf_sdp);
+    CHECK_EQ(patch_sdp_video_imageattr(std::string(), 1920, 1080), std::string());
+}
+
 }  // namespace
 
 int main() {
     test_parse_fmtp_level_idc();
     test_tizen55_cloud_1080p_and_clamped_1440p_offers();
     test_remote_play_parity_and_tizen60_1440p_offers();
+    test_patch_sdp_video_imageattr();
     if (g_fail != 0) {
         std::fprintf(stderr, "sdp-video-offer: %d/%d checks FAILED\n", g_fail, g_checks);
         return 1;

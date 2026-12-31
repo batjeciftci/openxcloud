@@ -12,7 +12,8 @@ void App::refresh_settings_rows() {
     settings_rows_ = settings_.rows(caps.modern_decoder, caps.in_app_bluetooth_pairing,
                                     auth_.selected_cloud_region(), auth_.cloud_regions(), current_version_,
                                     caps.supports_fluid_motion, rx, tx, paired_count,
-                                    caps.supports_external_display_settings, google_cast_supported());
+                                    caps.supports_external_display_settings, google_cast_supported(),
+                                    sink_.supports_video_resolution(2560, 1440));
     sync_settings_selection_locked();
 }
 
@@ -37,7 +38,8 @@ void App::cycle_setting(int dir) {
     if (settings_focus_ < 0 || settings_focus_ >= static_cast<int>(settings_rows_.size())) return;
     const std::string &label = settings_rows_[settings_focus_].label;
     if (label == "Video quality")
-        settings_.resolution = settings_.cycle_resolution(dir, platform_.capabilities().modern_decoder);
+        settings_.resolution = settings_.cycle_resolution(
+            dir, platform_.capabilities().modern_decoder, sink_.supports_video_resolution(2560, 1440));
     else if (label == "Frame rate") settings_.fps_mode = (settings_.fps_mode + dir + 3) % 3;
     else if (label == "Maximum bitrate")
         settings_.bitrate =
