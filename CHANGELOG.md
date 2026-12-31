@@ -8,6 +8,14 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Added
+
+- Android Automotive OS (AAOS) parked-app support: added optional `android.hardware.type.automotive` manifest metadata (`automotive_app_desc.xml`, `distractionOptimized="false"`), `minSdk 21`-safe AAOS detection (`FEATURE_AUTOMOTIVE` / `UI_MODE_TYPE_CAR`), `FormFactor::Tablet` layout selection across ultrawide landscape and tall portrait car head-unit displays without orientation locking, disabled phone-only Cast/Companion sender and external-display controls on AAOS while keeping touch and physical gamepad input enabled, and safe-parked stream teardown (`BackgroundStreamAction::Stop` for active fullscreen/PiP streams and cooperative `CancelLaunch` for in-flight launches) when the car shifts out of Park or backgrounds the app (pending physical AAOS head-unit hardware verification).
+
+### Changed
+
+- Native touch-first mobile and portable UI/UX redesign (keeping `FormFactor::Tv` 1080p pixel-for-pixel identical): added explicit touch-input mode that hides 10-foot TV focus rings on touch taps, scrolls, `SDLK_AC_BACK`, and horizontal touch swipes while immediately restoring focus rings on physical gamepad or keyboard navigation; refined `PhonePortrait` and `PhoneLandscape` header/bottom-tab chrome, Home rhythm, and Game Detail layout while extending the `compute_logical_viewport` ultrawide aspect clamp to `3.0`; redesigned portable Settings into grouped cards with tactile pill toggle switches across all 9 locales; and wired deterministic `ScrollMomentum` inertia scrolling directly to Android `ScrollEnd` with immediate cancellation on touch-down and backgrounding (pending physical Android phone, tablet, and AAOS head-unit hardware verification).
+
 ## [1.10.0] - 2026-12-30
 
 ### Added
