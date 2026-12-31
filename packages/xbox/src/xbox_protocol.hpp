@@ -11,6 +11,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include "application/reconnect_policy.hpp"
 #include "domain/console.hpp"
 #include "domain/game.hpp"
 #include "domain/input.hpp"
@@ -43,6 +44,7 @@ std::string describe_cloud_failure(long http_status, const nlohmann::json &body,
 bool should_retry_cloud_play_1080p(bool modern_web_profile, long http_status, const nlohmann::json &body,
                                    const std::string &raw);
 std::string describe_console_disconnect(const std::string &raw);
+application::DisconnectReason classify_console_disconnect_reason(const std::string &raw);
 
 // Xbox auth (XSTS) failure classification. Wire XErr values and HTTP/transport errors map to
 // stable domain-like codes and user-safe messages; no tokens or PII are inspected.

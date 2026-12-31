@@ -3,8 +3,11 @@
 // application SessionUseCase drive cloud/console start, keepalive and stop through ports.
 #pragma once
 
+#include <atomic>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -29,6 +32,14 @@ public:
 
     void set_options(StreamOptions options) { options_ = std::move(options); }
     void set_stream_observer(StreamObserver observer) { observer_ = std::move(observer); }
+    // When true, transient non-Cancelled start_session failures preserve the remote session
+    // instead of sending HTTP DELETE (used while another auto-reconnect attempt remains).
+    void set_preserve_remote_on_start_failure(bool preserve) {
+        preserve_remote_on_start_failure_.store(preserve, std::memory_order_release);
+    }
+    // Dispatches any stashed remote DELETE request from a prior stop(false) off-thread.
+    void flush_deferred_session_delete();
+    void clear_deferred_session_delete();
     Stream *stream() { return stream_.get(); }
     int remaining_playtime_seconds() const;
     // Cancels and joins the tracked session-DELETE worker before process/static teardown.
@@ -72,6 +83,9 @@ private:
     std::unique_ptr<Stream> stream_;
     StreamObserver observer_;
     Session session_;
+    std::atomic<bool> preserve_remote_on_start_failure_{false};
+    std::mutex deferred_delete_mutex_;
+    std::optional<SessionDeleteRequest> deferred_session_delete_;
     bool background_ = false;
     bool picture_in_picture_ = false;
 };

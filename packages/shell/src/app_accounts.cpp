@@ -89,6 +89,7 @@ void App::switch_account(std::string target_id) {
             application::find_account_by_id(roster_, target_id) == nullptr) {
             return;
         }
+        cancel_auto_reconnect_locked(true);
     }
     LOGI("main", "Switching active household account to %s", target_id.c_str());
     if (defer_ui_worker_transition([this, target_id = std::move(target_id)]() mutable {
@@ -147,6 +148,7 @@ void App::start_add_account() {
             mark_ui_dirty();
             return;
         }
+        cancel_auto_reconnect_locked(true);
     }
     LOGI("main", "Starting Add account flow");
     if (defer_ui_worker_transition([this] { start_add_account(); })) return;
@@ -380,6 +382,7 @@ void App::sign_out() {
             mark_ui_dirty();
             return;
         }
+        cancel_auto_reconnect_locked(true);
     }
     LOGI("main", "Signing out");
     if (defer_ui_worker_transition([this] { sign_out(); })) return;
@@ -418,6 +421,7 @@ void App::sign_out() {
 }
 
 void App::clear_account_state_locked() {
+    cancel_auto_reconnect_locked(true);
     social_cancel_.store(true, std::memory_order_release);
     social_epoch_.fetch_add(1, std::memory_order_acq_rel);
     {

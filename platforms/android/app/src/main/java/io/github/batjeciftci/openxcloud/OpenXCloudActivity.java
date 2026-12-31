@@ -149,6 +149,7 @@ public class OpenXCloudActivity extends SDLActivity {
     private AlertDialog mPreviousCrashDialog = null;
     private WifiManager.WifiLock mWifiLock = null;
     private boolean mStreamingWifiLockWanted = false;
+    private boolean mStreamKeepAliveWanted = false;
     private boolean mStreamKeepAliveActive = false;
     private WifiManager.MulticastLock mMulticastLock = null;
     private boolean mCompanionMulticastWanted = false;
@@ -298,6 +299,7 @@ public class OpenXCloudActivity extends SDLActivity {
         mInForeground = true;
         applyKeepScreenOn();
         updateStreamingWifiLock();
+        updateStreamKeepAliveService();
         updateCompanionMulticastLock();
         if (!isTv() && !isAutomotive()) {
             mExternalRecoveryCount = 0;
@@ -429,6 +431,7 @@ public class OpenXCloudActivity extends SDLActivity {
         mStreamingActive = false;
         mVideoWantedVisible = false;
         mInForeground = false;
+        mStreamKeepAliveWanted = false;
         mStreamKeepAliveActive = false;
         StreamKeepAliveService.stop(getApplicationContext());
         unregisterExternalDisplayListener();
@@ -1552,20 +1555,21 @@ public class OpenXCloudActivity extends SDLActivity {
         act.runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                act.updateStreamKeepAliveService(active);
+                act.mStreamKeepAliveWanted = active;
+                act.updateStreamKeepAliveService();
             }
         });
     }
 
-    private void updateStreamKeepAliveService(boolean active) {
-        if (active && !isAutomotiveDevice() && !isFinishing() && !isDestroyed()) {
-            if (!mStreamKeepAliveActive) {
-                if (StreamKeepAliveService.start(getApplicationContext())) {
-                    mStreamKeepAliveActive = true;
-                }
-            }
-        } else {
+    private void updateStreamKeepAliveService() {
+        if (!mStreamKeepAliveWanted || isAutomotiveDevice() || isFinishing() || isDestroyed()) {
             stopStreamKeepAliveService();
+            return;
+        }
+        if (mInForeground && !mStreamKeepAliveActive) {
+            if (StreamKeepAliveService.start(getApplicationContext())) {
+                mStreamKeepAliveActive = true;
+            }
         }
     }
 

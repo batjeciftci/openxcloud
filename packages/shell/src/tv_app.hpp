@@ -236,9 +236,10 @@ private:
     void set_boot_target_screen_locked(Screen s);
     void run(std::function<void()> job, const std::string &busy_title, bool stop_session = true,
              bool show_log = false, const ui::BusyLaunchMeta *launch_meta = nullptr,
-             bool error_show_log = false);
+             bool error_show_log = false, std::string busy_detail = {});
     void start_worker_run(std::function<void()> job, std::string busy_title, bool stop_session, bool show_log,
-                          std::optional<ui::BusyLaunchMeta> launch_meta, bool error_show_log);
+                          std::optional<ui::BusyLaunchMeta> launch_meta, bool error_show_log,
+                          std::string busy_detail = {});
     bool defer_ui_worker_transition(std::function<void()> continuation);
     bool queue_ui_worker_transition(std::function<void()> &continuation);
     bool drain_before_exit();
@@ -572,7 +573,10 @@ private:
     void sync_stream_keep_alive();
     void service_auto_reconnect();
     void launch_auto_reconnect_attempt();
-    void cancel_auto_reconnect_locked();
+    void cancel_auto_reconnect_locked(bool flush_deferred_delete = true);
+    void dismiss_shell_modals_for_reconnect_locked();
+    void enter_reconnect_busy_locked(bool cloud, const Game &game, const Console &console,
+                                     const std::string &target_name, const std::string &detail);
     void show_stream_ended_error(bool cloud, bool console_disconnected, const std::string &detail,
                                  const Game &game, const Console &console);
     std::string format_reconnect_detail(int attempt, int max_attempts,
@@ -829,7 +833,7 @@ private:
     bool stream_keep_alive_active_ = false;
     std::atomic<int> stream_width_{1280}, stream_height_{720};
     bool session_overlay_ = false;
-    bool app_backgrounded_ = false;
+    std::atomic<bool> app_backgrounded_{false};
     bool app_paused_stream_ = false;
     std::string stream_desc_;
     std::string avatar_bytes_;

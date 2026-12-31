@@ -4733,56 +4733,35 @@ static void test_mobile_touch_mode_and_scroll_momentum_policy() {
 static void test_auto_reconnect_policy_and_session_preservation() {
     using namespace xs::application;
 
-    // 1. Disconnect reason classification.
-    CHECK(classify_disconnect_reason(true, false, "") == DisconnectReason::ConnectionLost);
-    CHECK(classify_disconnect_reason(false, true, "") == DisconnectReason::ConsoleDisconnected);
-    CHECK(classify_disconnect_reason(false, true, R"({"reason":"KickByNewSession"})") ==
-          DisconnectReason::KickByNewSession);
-    CHECK(classify_disconnect_reason(false, true, R"({"reason":"KickForBeingIdle"})") ==
-          DisconnectReason::KickForBeingIdle);
-    CHECK(classify_disconnect_reason(false, true, R"({"reason":"KickForStopCommand"})") ==
-          DisconnectReason::KickForStopCommand);
-    CHECK(classify_disconnect_reason(false, true, R"({"reason":"KickForServerShutdown"})") ==
-          DisconnectReason::KickForServerShutdown);
-    CHECK(classify_disconnect_reason(false, true, R"({"reason":"KickForOutOfStreamingTime"})") ==
-          DisconnectReason::KickForOutOfStreamingTime);
-    CHECK(classify_disconnect_reason(false, false, "") == DisconnectReason::None);
-
-    // 2. Remote session preservation (should_delete_remote_session).
+    // 1. Remote session preservation (should_delete_remote_session) and non-transient refusal.
     CHECK(!should_delete_remote_session(DisconnectReason::ConnectionLost, false, false));
     CHECK(should_delete_remote_session(DisconnectReason::ConnectionLost, true, false));   // explicit user stop
-    CHECK(should_delete_remote_session(DisconnectReason::ConnectionLost, false, true));   // AAOS always deletes
-    for (DisconnectReason permanent : {DisconnectReason::ConsoleDisconnected,
-                                       DisconnectReason::KickByNewSession,
-                                       DisconnectReason::KickForBeingIdle,
-                                       DisconnectReason::KickForStopCommand,
-                                       DisconnectReason::KickForServerShutdown,
-                                       DisconnectReason::KickForOutOfStreamingTime,
-                                       DisconnectReason::UserStop,
-                                       DisconnectReason::SinkFailed,
-                                       DisconnectReason::BackgroundPolicyStop,
+    CHECK(should_delete_remote_session(DisconnectReason::ConnectionLost, false, true));   // background-teardown platform
+    for (DisconnectReason permanent : {DisconnectReason::RemoteEnded,
+                                       DisconnectReason::KickedByNewSession,
+                                       DisconnectReason::KickedForIdle,
+                                       DisconnectReason::KickedForStop,
+                                       DisconnectReason::KickedForServerShutdown,
+                                       DisconnectReason::KickedForPlaytimeLimit,
                                        DisconnectReason::None}) {
         CHECK(should_delete_remote_session(permanent, false, false));
         CHECK(!should_auto_reconnect(permanent, false, 0));
     }
 
-    // 3. Auto-reconnect eligibility and bounded backoff.
+    // 2. Auto-reconnect eligibility and bounded backoff.
     CHECK(should_auto_reconnect(DisconnectReason::ConnectionLost, false, 0));
     CHECK(should_auto_reconnect(DisconnectReason::ConnectionLost, false, 1));
     CHECK(!should_auto_reconnect(DisconnectReason::ConnectionLost, false, 2));
     CHECK(!should_auto_reconnect(DisconnectReason::ConnectionLost, true, 0));  // AAOS never auto-reconnects
-    CHECK_EQ(auto_reconnect_backoff_ms(1, false), 1000);
-    CHECK_EQ(auto_reconnect_backoff_ms(2, false), 3000);
-    CHECK_EQ(auto_reconnect_backoff_ms(1, true), 0);
-    CHECK_EQ(auto_reconnect_backoff_ms(2, true), 0);
+    CHECK_EQ(auto_reconnect_backoff_ms(1), 1000);
+    CHECK_EQ(auto_reconnect_backoff_ms(2), 3000);
 
-    // 4. Foreground transient drop -> attempt 1 (1000ms) -> launch fails -> attempt 2 (3000ms) -> fails -> Error.
+    // 3. Foreground transient drop -> attempt 1 (1000ms) -> launch fails -> attempt 2 (3000ms) -> fails -> Error.
     {
         AutoReconnectState st;
-        st.on_manual_launch();
         st.on_stream_established(1000);
 
-        auto d1 = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 5000, true);
+        auto d1 = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 5000, 120, 4000);
         CHECK(d1.disposition == DisconnectDisposition::ScheduleForegroundRetry);
         CHECK(!d1.delete_remote_session);
         CHECK_EQ(d1.attempt_number, 1);
@@ -4793,7 +4772,7 @@ static void test_auto_reconnect_policy_and_session_preservation() {
         CHECK(st.poll_backoff_ready(6000));
         CHECK(st.phase == ReconnectPhase::Connecting);
 
-        // Attempt 1 launch fails -> schedules attempt 2 with 3000ms backoff.
+        // Attempt 1 launch fails -> schedules attempt 2 with 3000ms backoff, preserving remote session.
         auto d2 = st.on_reconnect_launch_failed(false, false, 6500);
         CHECK(d2.disposition == DisconnectDisposition::ScheduleForegroundRetry);
         CHECK(!d2.delete_remote_session);
@@ -4804,52 +4783,87 @@ static void test_auto_reconnect_policy_and_session_preservation() {
         CHECK(st.poll_backoff_ready(9500));
         CHECK(st.phase == ReconnectPhase::Connecting);
 
-        // Attempt 2 launch fails -> falls back cleanly to Error.
+        // Attempt 2 launch fails -> falls back cleanly to Error with delete_remote_session = true.
         auto d3 = st.on_reconnect_launch_failed(false, false, 10000);
         CHECK(d3.disposition == DisconnectDisposition::ShowError);
         CHECK(d3.delete_remote_session);
         CHECK(st.phase == ReconnectPhase::Idle);
     }
 
-    // 5. Healthy playback >= 15s resets retry budget; < 15s does NOT; background time does NOT count.
+    // 4. Stalled/frozen link (1 frame then 20s freeze) MUST NOT reset retry budget (prevents infinite loop).
     {
         AutoReconnectState st;
-        st.on_manual_launch();
         st.on_stream_established(1000);
-
-        // First drop -> attempt 1.
-        auto d1 = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 3000, true);
+        auto d1 = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 2000, 10, 500);
         CHECK_EQ(d1.attempt_number, 1);
-        CHECK(st.poll_backoff_ready(4000));
-        st.on_stream_established(4500);
+        CHECK(st.poll_backoff_ready(3000));
+        st.on_stream_established(3500);
 
-        // Backgrounded after 5s of video, stays backgrounded for 20s -> must NOT count as 15s healthy video!
-        st.on_backgrounded(9500, true);
-        st.on_foreground_stream_resumed(29500);
-        // Drop 5s later (total healthy video = 10s < 15s) -> still consumes attempt 2!
-        auto d2 = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 34500, true);
+        // Single frame arrives at t=4000, then link freezes for 20s with 0 new frames (media_flowing_segment_ms=0).
+        CHECK(!st.note_healthy_playback(4000, 1, 0));
+        CHECK(!st.note_healthy_playback(24000, 1, 0));
+        auto d2 = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 24500, 1, 0);
         CHECK(d2.disposition == DisconnectDisposition::ScheduleForegroundRetry);
-        CHECK_EQ(d2.attempt_number, 2);
-        CHECK_EQ(d2.delay_ms, 3000);
-        CHECK(st.poll_backoff_ready(37500));
-        st.on_stream_established(38000);
+        CHECK_EQ(d2.attempt_number, 2);  // NOT reset!
+        CHECK(st.poll_backoff_ready(27500));
+        st.on_stream_established(28000);
 
-        // Play cleanly in foreground for 15s (dormant shell, checked on disconnect) -> budget resets to 0!
-        auto d3 = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 53000, true);
+        // Another immediate disconnect at attempts_used == max_attempts -> ShowError, preserving remote
+        // session for manual Reconnect button (flushed on Back/Exit).
+        auto d3 = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 30000, 1, 0);
+        CHECK(d3.disposition == DisconnectDisposition::ShowError);
+        CHECK(!d3.delete_remote_session);
+        CHECK(st.phase == ReconnectPhase::Idle);
+    }
+
+    // 5. Background time + dead-NAT foreground resume with 0 new frames MUST NOT reset retry budget.
+    {
+        AutoReconnectState st;
+        st.on_stream_established(1000);
+        auto d1 = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 2000, 30, 1000);
+        CHECK_EQ(d1.attempt_number, 1);
+        CHECK(st.poll_backoff_ready(3000));
+        st.on_stream_established(3500);
+
+        // Play 1s (30 frames) -> background for 20s -> resume into dead NAT for 20s with 0 new frames.
+        st.on_backgrounded(4500, 30, 1000);
+        st.on_foreground_stream_resumed(30);
+        auto d2 = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 44500, 30, 0);
+        CHECK(d2.disposition == DisconnectDisposition::ScheduleForegroundRetry);
+        CHECK_EQ(d2.attempt_number, 2);  // Still attempt 2; dead NAT did NOT reset budget!
+        CHECK(st.poll_backoff_ready(47500));
+        st.on_stream_established(48000);
+
+        // Real healthy foreground playback >= 15s (dormant shell with media_flowing_segment_ms=15000) resets budget!
+        auto d3 = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 63500, 450, 15000);
         CHECK(d3.disposition == DisconnectDisposition::ScheduleForegroundRetry);
         CHECK(!d3.delete_remote_session);
         CHECK_EQ(d3.attempt_number, 1);
         CHECK_EQ(d3.delay_ms, 1000);
     }
 
-    // 6. Background transient drop defers without wasting retry attempts; foreground resume starts at 0ms.
+    // 6. Periodic advancing frame observations >= 15s reset budget even when media_flowing_segment_ms is 0.
     {
         AutoReconnectState st;
-        st.on_manual_launch();
         st.on_stream_established(1000);
-        st.on_backgrounded(4000, true);
+        auto d1 = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 2000, 5, 0);
+        CHECK_EQ(d1.attempt_number, 1);
+        CHECK(st.poll_backoff_ready(3000));
+        st.on_stream_established(3500);
 
-        auto d = st.on_disconnect(DisconnectReason::ConnectionLost, false, true, 12000, true);
+        CHECK(!st.note_healthy_playback(4000, 10, 0));
+        CHECK(!st.note_healthy_playback(12000, 250, 0));
+        CHECK(st.note_healthy_playback(19000, 500, 0));  // 15s of advancing frames -> resets attempts_used!
+        CHECK_EQ(st.attempts_used, 0);
+    }
+
+    // 7. Background transient drop defers without wasting retry attempts; foreground resume starts at 0ms.
+    {
+        AutoReconnectState st;
+        st.on_stream_established(1000);
+        st.on_backgrounded(4000, 90, 3000);
+
+        auto d = st.on_disconnect(DisconnectReason::ConnectionLost, false, true, 12000, 90, 0);
         CHECK(d.disposition == DisconnectDisposition::DeferUntilForeground);
         CHECK(!d.delete_remote_session);
         CHECK_EQ(st.attempts_used, 0);
@@ -4864,16 +4878,15 @@ static void test_auto_reconnect_policy_and_session_preservation() {
         CHECK(!st.on_foreground_resumed(false, 25001));  // one-shot
     }
 
-    // 7. Foreground backoff interrupted by backgrounding rolls back unused attempt & defers.
+    // 8. Foreground backoff interrupted by backgrounding rolls back unused attempt & defers.
     {
         AutoReconnectState st;
-        st.on_manual_launch();
         st.on_stream_established(1000);
-        auto d = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 2000, true);
+        auto d = st.on_disconnect(DisconnectReason::ConnectionLost, false, false, 2000, 30, 1000);
         CHECK_EQ(d.attempt_number, 1);
         CHECK(st.phase == ReconnectPhase::WaitingBackoff);
 
-        st.on_backgrounded(2400, false);
+        st.on_backgrounded(2400, 30, 0);
         CHECK(st.phase == ReconnectPhase::DeferredUntilForeground);
         CHECK_EQ(st.attempts_used, 0);
         CHECK(st.on_foreground_resumed(false, 8000));
@@ -4881,37 +4894,34 @@ static void test_auto_reconnect_policy_and_session_preservation() {
         CHECK(st.phase == ReconnectPhase::Connecting);
     }
 
-    // 8. Cancel immediately aborts backoff or deferred reconnect.
+    // 9. Cancel immediately aborts backoff or deferred reconnect.
     {
         AutoReconnectState st;
-        st.on_manual_launch();
         st.on_stream_established(1000);
-        (void)st.on_disconnect(DisconnectReason::ConnectionLost, false, true, 2000, true);
-        CHECK(st.pending());
+        (void)st.on_disconnect(DisconnectReason::ConnectionLost, false, true, 2000, 10, 0);
+        CHECK(st.phase == ReconnectPhase::DeferredUntilForeground);
         st.cancel();
-        CHECK(!st.pending());
+        CHECK(st.phase == ReconnectPhase::Idle);
         CHECK(!st.on_foreground_resumed(false, 5000));
     }
 
-    // 9. AAOS (stop_stream_on_background) and ConsoleDisconnected never auto-reconnect and always delete.
+    // 10. AAOS (stop_stream_on_background) and RemoteEnded/Kicked never auto-reconnect and always delete.
     {
         AutoReconnectState st;
-        st.on_manual_launch();
         st.on_stream_established(1000);
-        auto aaos_d = st.on_disconnect(DisconnectReason::ConnectionLost, true, false, 3000, true);
+        auto aaos_d = st.on_disconnect(DisconnectReason::ConnectionLost, true, false, 3000, 60, 2000);
         CHECK(aaos_d.disposition == DisconnectDisposition::ShowError);
         CHECK(aaos_d.delete_remote_session);
-        CHECK(!st.pending());
+        CHECK(st.phase == ReconnectPhase::Idle);
 
-        st.on_manual_launch();
         st.on_stream_established(1000);
-        auto kick_d = st.on_disconnect(DisconnectReason::KickByNewSession, false, false, 3000, true);
+        auto kick_d = st.on_disconnect(DisconnectReason::KickedByNewSession, false, false, 3000, 60, 2000);
         CHECK(kick_d.disposition == DisconnectDisposition::ShowError);
         CHECK(kick_d.delete_remote_session);
-        CHECK(!st.pending());
+        CHECK(st.phase == ReconnectPhase::Idle);
     }
 
-    // 10. SessionUseCase propagates delete_session=false vs delete_session=true to SessionPort.
+    // 11. SessionUseCase propagates delete_session=false vs delete_session=true to SessionPort.
     {
         std::vector<std::string> events;
         RecordingSessionPort sessions(events);
@@ -4931,15 +4941,46 @@ static void test_auto_reconnect_policy_and_session_preservation() {
         CHECK(sessions.stopped_delete_flags[1]);
     }
 
-    // 11. Frame wait policy clamps to reconnect_remaining_ms even when animations are minimal/off.
+    // 12. Tizen nonblocking cancel clears pending deferred reconnect worker transition.
     {
+        xs::tv::app_detail::AppWorker worker;
+        worker.set_nonblocking(true);
+        bool ghost_launched = false;
+        std::function<void()> cont = [&] { ghost_launched = true; };
+        CHECK(worker.defer_for_background(true, true, cont));
+        CHECK(worker.has_pending());
+        worker.clear_pending();
+        CHECK(!worker.has_pending());
+        xs::tv::app_detail::run_deferred_ui_transition_if_idle(worker, true);
+        CHECK(!ghost_launched);
+    }
+
+    // 13. Launch progress recognizes "Reconnecting to your session..." and frame_wait_ms clamps backoff.
+    {
+        const auto cloud_prog =
+            xs::ui::evaluate_launch_progress(false, "Reconnecting to your session...", "", "");
+        CHECK_EQ(cloud_prog.step_index, 2);
+        CHECK(cloud_prog.progress >= 0.34f && cloud_prog.progress <= 0.36f);
+        const auto remote_prog =
+            xs::ui::evaluate_launch_progress(true, "Reconnecting to your session...", "", "");
+        CHECK_EQ(remote_prog.step_index, 2);
+        CHECK(remote_prog.progress >= 0.34f && remote_prog.progress <= 0.36f);
+
         FrameWaitInputs in;
         in.animating = false;
         in.reconnect_remaining_ms = 25;
         CHECK_EQ(frame_wait_ms(in), 25);
+
+        // Accidental-exit guard when Screen::Streaming receives shell keys with !menu_open_.
+        CHECK(resolve_closed_stream_menu_key(UiAction::Back) == ClosedStreamMenuKeyAction::OpenMenu);
+        CHECK(resolve_closed_stream_menu_key(UiAction::Exit) == ClosedStreamMenuKeyAction::OpenMenu);
+        CHECK(resolve_closed_stream_menu_key(UiAction::Menu) == ClosedStreamMenuKeyAction::OpenMenu);
+        CHECK(resolve_closed_stream_menu_key(UiAction::Confirm) == ClosedStreamMenuKeyAction::Ignore);
+        CHECK(resolve_closed_stream_menu_key(UiAction::Up) == ClosedStreamMenuKeyAction::Ignore);
+        CHECK(resolve_closed_stream_menu_key(UiAction::Down) == ClosedStreamMenuKeyAction::Ignore);
     }
 
-    // 12. All 9 non-English locales translate the reconnect Busy strings.
+    // 14. All 9 non-English locales translate the reconnect Busy strings.
     {
         const std::string saved_lang = i18n::language();
         static const char *const kLocales[] = {"nl", "tr", "fr", "de", "es", "it", "pt", "pl", "ru"};

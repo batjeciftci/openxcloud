@@ -23,7 +23,8 @@ void App::set_screen(App::Screen s) {
 // Starts `job` on the worker thread (after the previous one), showing a busy screen titled
 // `busy_title` unless it is empty.
 void App::run(std::function<void()> job, const std::string &busy_title, bool stop_session,
-              bool show_log, const ui::BusyLaunchMeta *launch_meta, bool error_show_log) {
+              bool show_log, const ui::BusyLaunchMeta *launch_meta, bool error_show_log,
+              std::string busy_detail) {
     if (stop_session) {
         std::lock_guard<std::mutex> lock(m_);
         if (stream_) stream_->cancel();
@@ -32,9 +33,10 @@ void App::run(std::function<void()> job, const std::string &busy_title, bool sto
     std::optional<ui::BusyLaunchMeta> meta;
     if (launch_meta) meta = *launch_meta;
     auto start = [this, job = std::move(job), busy_title = std::string(busy_title), stop_session, show_log,
-                  meta = std::move(meta), error_show_log]() mutable {
+                  meta = std::move(meta), error_show_log,
+                  busy_detail = std::move(busy_detail)]() mutable {
         start_worker_run(std::move(job), std::move(busy_title), stop_session, show_log, std::move(meta),
-                         error_show_log);
+                         error_show_log, std::move(busy_detail));
     };
     std::function<void()> continuation = [this, start = std::move(start)]() mutable {
         end_background_join();
@@ -84,7 +86,8 @@ bool App::defer_ui_worker_transition(std::function<void()> continuation) {
 }
 
 void App::start_worker_run(std::function<void()> job, std::string busy_title, bool stop_session, bool show_log,
-                           std::optional<ui::BusyLaunchMeta> launch_meta, bool error_show_log) {
+                           std::optional<ui::BusyLaunchMeta> launch_meta, bool error_show_log,
+                           std::string busy_detail) {
     if (stop_session) stop_stream();  // a failed attempt may have left a session open
     {
         std::lock_guard<std::mutex> lock(m_);
@@ -96,7 +99,7 @@ void App::start_worker_run(std::function<void()> job, std::string busy_title, bo
         if (launch_meta && !launch_meta->hero_product_id.empty()) art_hash_valid_ = false;
         if (!busy_title.empty()) {
             busy_title_ = std::move(busy_title);
-            busy_detail_.clear();
+            busy_detail_ = std::move(busy_detail);
             set_boot_target_screen_locked(Screen::Busy);
             streaming_screen_.store(false, std::memory_order_release);
         }

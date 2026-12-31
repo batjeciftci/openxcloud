@@ -67,6 +67,10 @@ if (XC_BUILD_HOST_TESTS)
         xc_add_host_test(test_rtp_receive_pipeline
             SOURCES tests/test_rtp_receive_pipeline.cpp
             LIBS xc_core xc_webrtc Threads::Threads)
+
+        xc_add_host_test(test_stream_stop
+            SOURCES tests/test_stream_stop.cpp
+            LIBS xc_core xc_webrtc Threads::Threads)
     else ()
         message(STATUS "Skipping RTP host tests: third_party/install-host/lib/libdatachannel.a missing")
     endif ()

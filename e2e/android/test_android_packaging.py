@@ -167,6 +167,11 @@ def check_resources_and_activity():
     assert (res / "mipmap-anydpi-v26" / "ic_launcher.xml").is_file()
     assert (res / "drawable" / "ic_launcher_background.xml").is_file()
     assert (res / "drawable" / "ic_launcher_foreground.xml").is_file()
+    stat_icon = res / "drawable" / "ic_stat_openxcloud.xml"
+    assert stat_icon.is_file(), "missing transparent monochrome notification icon ic_stat_openxcloud.xml"
+    stat_xml = stat_icon.read_text(encoding="utf-8")
+    assert 'android:fillColor="#FFFFFFFF"' in stat_xml, "ic_stat_openxcloud.xml must use solid white monochrome fill"
+    assert "#FF000000" not in stat_xml, "ic_stat_openxcloud.xml must keep a transparent background"
 
     auto_desc = res / "xml" / "automotive_app_desc.xml"
     assert auto_desc.is_file(), "missing AAOS parked-app descriptor res/xml/automotive_app_desc.xml"
@@ -283,11 +288,17 @@ def check_resources_and_activity():
         re.DOTALL,
     ), "pushActiveVideoSurface must guard against unhiding mVideoSurface while !mInForeground"
     assert "public static void setStreamKeepAlive(" in java, "setStreamKeepAlive JNI helper required"
+    assert "mStreamKeepAliveWanted" in java, "mStreamKeepAliveWanted flag required for foreground sync"
     assert re.search(
-        r"updateStreamKeepAliveService\(.*?&& !isAutomotiveDevice\(\)",
+        r"protected void onResume\(\).*?updateStreamKeepAliveService\(\)",
         java,
         re.DOTALL,
-    ), "StreamKeepAliveService must never start on AAOS devices"
+    ), "onResume must sync StreamKeepAliveService when mStreamKeepAliveWanted is true"
+    assert re.search(
+        r"updateStreamKeepAliveService\(\).*?isAutomotiveDevice\(\).*?mInForeground",
+        java,
+        re.DOTALL,
+    ), "StreamKeepAliveService must guard AAOS and require mInForeground before starting"
     assert re.search(
         r"protected void onDestroy\(\).*?StreamKeepAliveService\.stop\(",
         java,
@@ -304,9 +315,21 @@ def check_resources_and_activity():
     assert "PackageManager.FEATURE_AUTOMOTIVE" not in svc_java, (
         "StreamKeepAliveService must not reference API 23 PackageManager.FEATURE_AUTOMOTIVE"
     )
+    assert "R.drawable.ic_stat_openxcloud" in svc_java, (
+        "StreamKeepAliveService must use monochrome R.drawable.ic_stat_openxcloud as small icon"
+    )
+    assert "R.mipmap.ic_launcher" not in svc_java, (
+        "StreamKeepAliveService must not use adaptive/opaque R.mipmap.ic_launcher as small icon"
+    )
+    assert "appCtx.startService(intent)" in svc_java, (
+        "StreamKeepAliveService must use foreground startService() to avoid API 26-30 rapid-stop crash"
+    )
+    assert "startForegroundService(" not in svc_java, (
+        "StreamKeepAliveService must not call startForegroundService() (API 26-30 RemoteServiceException on rapid stop)"
+    )
     assert "Api23PendingIntentHelper" in svc_java, "API 23 PendingIntent.FLAG_IMMUTABLE must be isolated"
     assert "Api24StopHelper" in svc_java, "API 24 STOP_FOREGROUND_REMOVE must be isolated"
-    assert "Api26Helper" in svc_java, "API 26 NotificationChannel/startForegroundService must be isolated"
+    assert "Api26Helper" in svc_java, "API 26 NotificationChannel must be isolated"
     assert "Api29ForegroundHelper" in svc_java, "API 29 FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK must be isolated"
     assert "FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK" in svc_java
     assert "START_NOT_STICKY" in svc_java, "StreamKeepAliveService must return START_NOT_STICKY"

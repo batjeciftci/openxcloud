@@ -69,13 +69,14 @@ void App::on_key(UiAction k) {
         case Screen::Busy:
             if (k == UiAction::Back || k == UiAction::Exit || k == UiAction::Confirm) {
                 bool cancelled_waiting_backoff = false;
+                worker_.clear_pending();
                 {
                     std::lock_guard<std::mutex> lock(m_);
                     if (k == UiAction::Confirm && busy_meta_.empty()) break;
                     const bool waiting_backoff =
                         reconnect_.phase == application::ReconnectPhase::WaitingBackoff ||
                         reconnect_.phase == application::ReconnectPhase::DeferredUntilForeground;
-                    cancel_auto_reconnect_locked();
+                    cancel_auto_reconnect_locked(true);
                     if (waiting_backoff && worker_.finished()) {
                         busy_meta_.clear();
                         cancel_ = false;
@@ -126,7 +127,8 @@ void App::on_key(UiAction k) {
             break;
         case Screen::Streaming: {  // in-stream menu open (guard against accidental exit if closed)
             if (!menu_open_) {
-                if (k == UiAction::Menu || k == UiAction::Exit || k == UiAction::Back) {
+                if (application::resolve_closed_stream_menu_key(k) ==
+                    application::ClosedStreamMenuKeyAction::OpenMenu) {
                     open_stream_menu();
                 }
                 break;

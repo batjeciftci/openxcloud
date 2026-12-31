@@ -546,6 +546,21 @@ std::string describe_console_disconnect(const std::string &raw) {
     return out;
 }
 
+application::DisconnectReason classify_console_disconnect_reason(const std::string &raw) {
+    using application::DisconnectReason;
+    if (raw.empty() || raw == "\"\"" || raw == "{}") return DisconnectReason::RemoteEnded;
+    json j = json::parse(raw, nullptr, false);
+    if (j.is_object() && j.contains("reason") && j["reason"].is_string()) {
+        const std::string code = j["reason"].get<std::string>();
+        if (code == "KickByNewSession") return DisconnectReason::KickedByNewSession;
+        if (code == "KickForBeingIdle") return DisconnectReason::KickedForIdle;
+        if (code == "KickForStopCommand") return DisconnectReason::KickedForStop;
+        if (code == "KickForServerShutdown") return DisconnectReason::KickedForServerShutdown;
+        if (code == "KickForOutOfStreamingTime") return DisconnectReason::KickedForPlaytimeLimit;
+    }
+    return DisconnectReason::RemoteEnded;
+}
+
 
 
 

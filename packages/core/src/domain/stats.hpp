@@ -110,6 +110,9 @@ struct StreamStats {
     uint64_t video_bytes = 0;
     uint64_t keyframes = 0;
     uint64_t audio_packets = 0;
+    // Active span (ms) between the first and latest decoded video frame in the current
+    // foreground segment (0 until at least two frames advance; reset across pause/resume).
+    uint32_t video_flowing_ms = 0;
 
     // Bounded media queue and resync counters (cumulative, receive-side enqueue/worker events).
     uint64_t video_queue_overflows = 0;       // video overflow events clearing queued video

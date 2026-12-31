@@ -84,6 +84,8 @@ inline LaunchProgress evaluate_launch_progress(bool is_remote_play, std::string_
             set(2, 0.45f);
         else if (has("connecting stream"))
             set(3, 0.72f);
+        else if (has("reconnecting"))
+            set(2, 0.35f);
         else
             set(1, 0.20f);
         if (has("waiting in queue") || has("queued")) out.is_queued = true;
@@ -99,6 +101,8 @@ inline LaunchProgress evaluate_launch_progress(bool is_remote_play, std::string_
             set(2, 0.28f);
         else if (has("starting cloud session"))
             set(2, 0.22f);
+        else if (has("reconnecting"))
+            set(2, 0.35f);
         else
             set(1, 0.16f);
         out.is_queued = has("waiting in queue") || has("queued") || has("in queue") ||

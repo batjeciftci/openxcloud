@@ -3,29 +3,69 @@
 
 namespace xs::tv::app_detail {
 
-void App::cancel_auto_reconnect_locked() {
+void App::cancel_auto_reconnect_locked(bool flush_deferred_delete) {
     reconnect_.cancel();
     reconnect_target_cloud_ = true;
     reconnect_target_game_ = {};
     reconnect_target_console_ = {};
+    stream_adapter_.set_preserve_remote_on_start_failure(false);
+    if (flush_deferred_delete) stream_adapter_.flush_deferred_session_delete();
+}
+
+void App::dismiss_shell_modals_for_reconnect_locked() {
+    preflight_state_.close();
+    preflight_open_.store(false, std::memory_order_release);
+    shell_.overlay = screens::Overlay::None;
+    shell_.confirm = screens::kConfirmNone;
+    shell_.dialog_focus = 1;
+    settings_confirm_action_ = 0;
+    pair_state_.confirm_unpair = false;
+    close_cast_modal_locked();
+    close_google_cast_modal_locked();
+    (void)close_tv_companion_pair_modal_locked();
+    (void)close_tv_approval_modal_locked();
+    close_update_dialog_locked();
+    close_rollback_dialog_locked();
+    close_diagnostics_dialog_locked();
+}
+
+void App::enter_reconnect_busy_locked(bool cloud, const Game &game, const Console &console,
+                                      const std::string &target_name, const std::string &detail) {
+    dismiss_shell_modals_for_reconnect_locked();
+    ui::BusyLaunchMeta meta;
+    if (cloud) {
+        meta.hero_product_id = game.product_id;
+        meta.display_name = target_name;
+        meta.is_remote_play = false;
+    } else {
+        meta.display_name = target_name;
+        meta.is_remote_play = true;
+        meta.console_type = console.type;
+    }
+    busy_meta_.apply_for_run(&meta);
+    launch_progress_.reset();
+    busy_title_ = "Reconnecting to your session...";
+    busy_detail_ = detail;
+    busy_show_log_ = false;
+    run_error_show_log_ = true;
+    cancel_ = false;
+    after_cancel_ = false;
+    screen_ = Screen::Busy;
+    streaming_screen_.store(false, std::memory_order_release);
+    refresh_input_live_locked();
 }
 
 std::string App::format_reconnect_detail(int attempt, int max_attempts,
                                          const std::string &target_name) const {
     if (attempt >= 2 && max_attempts >= 2) {
-        auto replace_token = [](std::string s, const char *tok, const std::string &val) {
-            const std::string t(tok);
-            size_t pos = 0;
-            while ((pos = s.find(t, pos)) != std::string::npos) {
-                s.replace(pos, t.size(), val);
-                pos += val.size();
-            }
-            return s;
-        };
-        const std::string attempt_str = replace_token(
-            replace_token(i18n::tr("Attempt {attempt} of {max}"), "{attempt}",
-                          std::to_string(attempt)),
-            "{max}", std::to_string(max_attempts));
+        std::string attempt_str = i18n::tr_replace(
+            "Attempt {attempt} of {max}", "{attempt}", std::to_string(attempt));
+        const std::string max_val = std::to_string(max_attempts);
+        size_t pos = 0;
+        while ((pos = attempt_str.find("{max}", pos)) != std::string::npos) {
+            attempt_str.replace(pos, 5, max_val);
+            pos += max_val.size();
+        }
         if (!target_name.empty()) return target_name + " \xC2\xB7 " + attempt_str;
         return attempt_str;
     }
@@ -39,32 +79,44 @@ void App::show_stream_ended_error(bool cloud, bool console_disconnected, const s
                            : (cloud ? "The connection to your cloud session was lost."
                                     : "The connection to your Xbox was lost.");
     if (!detail.empty()) text += "\n\n" + std::string(i18n::tr("Reason given")) + ": " + detail;
-    show_error("The stream ended", text, "Reconnect");
-    if (cloud && !game.id.empty()) {
-        on_error_ok_ = [this, game] { connect_cloud(game, true); };
-    } else if (!cloud && !console.id.empty()) {
-        on_error_ok_ = [this, console] { connect_console(console, true); };
-    } else {
-        on_error_ok_ = [this] { set_screen(Screen::Home); };
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        if (cloud && !game.id.empty()) {
+            on_error_ok_ = [this, game] { connect_cloud(game, true); };
+        } else if (!cloud && !console.id.empty()) {
+            on_error_ok_ = [this, console] { connect_console(console, true); };
+        } else {
+            on_error_ok_ = [this] { set_screen(Screen::Home); };
+        }
+        on_error_back_ = [this] {
+            stream_adapter_.flush_deferred_session_delete();
+            set_screen(Screen::Home);
+        };
     }
-    on_error_back_ = [this] { set_screen(Screen::Home); };
+    show_error("The stream ended", text, "Reconnect");
 }
 
 void App::sync_stream_keep_alive() {
     if (std::this_thread::get_id() != ui_thread_id_) return;
-    const bool want = !platform_.capabilities().stop_stream_on_background &&
-                      stream_live_.load(std::memory_order_acquire) != nullptr;
+    bool want = false;
+    if (!platform_.capabilities().stop_stream_on_background) {
+        std::lock_guard<std::mutex> lock(m_);
+        const bool published = streaming_screen_.load(std::memory_order_acquire) || session_overlay_;
+        want = published && stream_ != nullptr && stream_->running();
+    }
     if (want == stream_keep_alive_active_) return;
     stream_keep_alive_active_ = want;
     platform_.set_stream_keep_alive(want);
 }
 
 void App::service_auto_reconnect() {
-    if (app_backgrounded_) return;
+    if (app_backgrounded_.load(std::memory_order_acquire) || quit_.load(std::memory_order_acquire))
+        return;
     if (!worker_.finished() || worker_.has_pending()) return;
     bool ready = false;
     {
         std::lock_guard<std::mutex> lock(m_);
+        if (screen_ != Screen::Busy) return;
         ready = reconnect_.poll_backoff_ready(clock_.monotonic_ms());
     }
     if (ready) launch_auto_reconnect_attempt();
@@ -87,7 +139,7 @@ void App::launch_auto_reconnect_attempt() {
     if (is_cloud ? game.id.empty() : console.id.empty()) {
         {
             std::lock_guard<std::mutex> lock(m_);
-            cancel_auto_reconnect_locked();
+            cancel_auto_reconnect_locked(true);
         }
         set_screen(Screen::Home);
         return;
@@ -105,12 +157,28 @@ void App::launch_auto_reconnect_attempt() {
     const std::string detail = format_reconnect_detail(attempt, max_attempts, meta.display_name);
     LOGI("main", "Auto-reconnecting %s session (attempt %d/%d: %s)",
          is_cloud ? "cloud" : "Remote Play", attempt, max_attempts, meta.display_name.c_str());
-    set_failure_title("The stream ended");
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        failure_title_ = "The stream ended";
+        if (is_cloud) {
+            on_error_ok_ = [this, game] { connect_cloud(game, true); };
+        } else {
+            on_error_ok_ = [this, console] { connect_console(console, true); };
+        }
+        on_error_back_ = [this] {
+            stream_adapter_.flush_deferred_session_delete();
+            set_screen(Screen::Home);
+        };
+    }
+    const bool preserve_on_failure =
+        !platform_.capabilities().stop_stream_on_background && attempt < max_attempts;
+    stream_adapter_.set_preserve_remote_on_start_failure(preserve_on_failure);
     quiesce_shell_background_for_session();
     run(
         [this, is_cloud, game, console, detail, target_name = meta.display_name] {
             {
                 std::lock_guard<std::mutex> lock(m_);
+                if (cancel_.load(std::memory_order_acquire)) throw Stream::Cancelled();
                 busy_title_ = "Reconnecting to your session...";
                 busy_detail_ = detail;
                 mark_ui_dirty();
@@ -120,15 +188,19 @@ void App::launch_auto_reconnect_attempt() {
                 if (is_cloud) job_connect_cloud(game);
                 else job_connect_console(console);
             } catch (const Stream::Cancelled &) {
+                stream_adapter_.set_preserve_remote_on_start_failure(false);
                 throw;
             } catch (const std::exception &e) {
+                stream_adapter_.set_preserve_remote_on_start_failure(false);
+                if (cancel_.load(std::memory_order_acquire)) throw Stream::Cancelled();
                 LOGW("main", "Auto-reconnect attempt failed: %s", e.what());
                 application::DisconnectDecision next;
                 {
                     std::lock_guard<std::mutex> lock(m_);
+                    if (cancel_.load(std::memory_order_acquire)) throw Stream::Cancelled();
                     next = reconnect_.on_reconnect_launch_failed(
-                        platform_.capabilities().stop_stream_on_background, app_backgrounded_,
-                        clock_.monotonic_ms());
+                        platform_.capabilities().stop_stream_on_background,
+                        app_backgrounded_.load(std::memory_order_acquire), clock_.monotonic_ms());
                     if (next.disposition == application::DisconnectDisposition::DeferUntilForeground) {
                         busy_title_ = "Reconnecting to your session...";
                         busy_detail_ = target_name;
@@ -144,7 +216,7 @@ void App::launch_auto_reconnect_attempt() {
                         streaming_screen_.store(false, std::memory_order_release);
                         mark_ui_dirty();
                     } else {
-                        cancel_auto_reconnect_locked();
+                        cancel_auto_reconnect_locked(true);
                     }
                 }
                 if (next.disposition == application::DisconnectDisposition::DeferUntilForeground ||
@@ -155,13 +227,7 @@ void App::launch_auto_reconnect_attempt() {
                 show_stream_ended_error(is_cloud, false, e.what(), game, console);
             }
         },
-        "Reconnecting to your session...", false, false, &meta, true);
-    if (is_cloud) {
-        on_error_ok_ = [this, game] { connect_cloud(game, true); };
-    } else {
-        on_error_ok_ = [this, console] { connect_console(console, true); };
-    }
-    on_error_back_ = [this] { set_screen(Screen::Home); };
+        "Reconnecting to your session...", false, false, &meta, true, detail);
 }
 
 void App::service_stream_events() {
@@ -175,12 +241,16 @@ void App::service_stream_events() {
         const auto why = stream->end_reason();
         const std::string raw_detail = stream->end_detail();
         const std::string detail = describe_console_disconnect(raw_detail);  // before stop_stream() frees it
-        const bool video_flowing = stream->stats().video_frames > 0;
-        const auto reason = application::classify_disconnect_reason(
-            why == Stream::EndReason::ConnectionLost,
-            why == Stream::EndReason::ConsoleDisconnected, raw_detail);
+        const StreamStats snap = stream->stats();
+        const auto reason =
+            why == Stream::EndReason::ConsoleDisconnected
+                ? classify_console_disconnect_reason(raw_detail)
+                : (why == Stream::EndReason::ConnectionLost
+                       ? application::DisconnectReason::ConnectionLost
+                       : application::DisconnectReason::None);
+        const bool backgrounded = app_backgrounded_.load(std::memory_order_acquire);
         LOGI("main", "Stream ended (end_reason=%d, classified=%d, bg=%d)",
-             static_cast<int>(why), static_cast<int>(reason), app_backgrounded_ ? 1 : 0);
+             static_cast<int>(why), static_cast<int>(reason), backgrounded ? 1 : 0);
 
         bool cloud = true;
         Game game;
@@ -217,73 +287,31 @@ void App::service_stream_events() {
                 reconnect_target_console_ = console;
             }
             decision = reconnect_.on_disconnect(
-                reason, platform_.capabilities().stop_stream_on_background, app_backgrounded_,
-                clock_.monotonic_ms(), video_flowing);
+                reason, platform_.capabilities().stop_stream_on_background, backgrounded,
+                clock_.monotonic_ms(), snap.video_frames,
+                static_cast<int64_t>(snap.video_flowing_ms));
         }
 
-        if (decision.disposition == application::DisconnectDisposition::DeferUntilForeground) {
-            LOGI("main", "Transient drop while backgrounded; preserving remote session and deferring reconnect");
-            stop_stream(false, true);
-            {
-                std::lock_guard<std::mutex> lock(m_);
-                ui::BusyLaunchMeta meta;
-                if (cloud) {
-                    meta.hero_product_id = game.product_id;
-                    meta.display_name = target_name;
-                    meta.is_remote_play = false;
-                } else {
-                    meta.display_name = target_name;
-                    meta.is_remote_play = true;
-                    meta.console_type = console.type;
-                }
-                busy_meta_.apply_for_run(&meta);
-                launch_progress_.reset();
-                busy_title_ = "Reconnecting to your session...";
-                busy_detail_ = target_name;
-                busy_show_log_ = false;
-                run_error_show_log_ = true;
-                cancel_ = false;
-                after_cancel_ = false;
-                screen_ = Screen::Busy;
-                streaming_screen_.store(false, std::memory_order_release);
-                refresh_input_live_locked();
+        if (decision.disposition == application::DisconnectDisposition::DeferUntilForeground ||
+            decision.disposition == application::DisconnectDisposition::ScheduleForegroundRetry) {
+            const bool deferred =
+                decision.disposition == application::DisconnectDisposition::DeferUntilForeground;
+            if (deferred) {
+                LOGI("main", "Transient drop while backgrounded; preserving remote session and deferring reconnect");
+            } else {
+                LOGI("main",
+                     "Transient drop in foreground; preserving remote session and retrying (%d/%d in %lld ms)",
+                     decision.attempt_number, decision.max_attempts,
+                     static_cast<long long>(decision.delay_ms));
             }
-            refresh_background_gate();
-            mark_ui_dirty();
-            wake_ui();
-            return;
-        }
-
-        if (decision.disposition == application::DisconnectDisposition::ScheduleForegroundRetry) {
-            LOGI("main",
-                 "Transient drop in foreground; preserving remote session and retrying (%d/%d in %lld ms)",
-                 decision.attempt_number, decision.max_attempts,
-                 static_cast<long long>(decision.delay_ms));
             stop_stream(false, true);
             {
                 std::lock_guard<std::mutex> lock(m_);
-                ui::BusyLaunchMeta meta;
-                if (cloud) {
-                    meta.hero_product_id = game.product_id;
-                    meta.display_name = target_name;
-                    meta.is_remote_play = false;
-                } else {
-                    meta.display_name = target_name;
-                    meta.is_remote_play = true;
-                    meta.console_type = console.type;
-                }
-                busy_meta_.apply_for_run(&meta);
-                launch_progress_.reset();
-                busy_title_ = "Reconnecting to your session...";
-                busy_detail_ =
-                    format_reconnect_detail(decision.attempt_number, decision.max_attempts, target_name);
-                busy_show_log_ = false;
-                run_error_show_log_ = true;
-                cancel_ = false;
-                after_cancel_ = false;
-                screen_ = Screen::Busy;
-                streaming_screen_.store(false, std::memory_order_release);
-                refresh_input_live_locked();
+                const std::string busy_detail =
+                    deferred ? target_name
+                             : format_reconnect_detail(decision.attempt_number, decision.max_attempts,
+                                                       target_name);
+                enter_reconnect_busy_locked(cloud, game, console, target_name, busy_detail);
             }
             refresh_background_gate();
             mark_ui_dirty();
@@ -296,9 +324,13 @@ void App::service_stream_events() {
                                 console);
         return;
     }
-    if (!app_backgrounded_ && stream->stats().video_frames > 0) {
-        std::lock_guard<std::mutex> lock(m_);
-        (void)reconnect_.note_healthy_playback(clock_.monotonic_ms(), true);
+    if (!app_backgrounded_.load(std::memory_order_acquire)) {
+        const StreamStats snap = stream->stats();
+        if (snap.video_frames > 0) {
+            std::lock_guard<std::mutex> lock(m_);
+            (void)reconnect_.note_healthy_playback(clock_.monotonic_ms(), snap.video_frames,
+                                                   static_cast<int64_t>(snap.video_flowing_ms));
+        }
     }
     if (sink_.failed()) {
         stop_stream(true, false);
@@ -432,7 +464,7 @@ void App::stop_stream(bool delete_session, bool preserve_reconnect) {
         drawn_pad_lost_pointer_revision_ = 0;
         if (!preserve_reconnect) {
             busy_meta_.clear();
-            cancel_auto_reconnect_locked();
+            cancel_auto_reconnect_locked(delete_session);
         }
         active_coop_notice_ = application::InputCoopNotice::None;
         toasts_.dismiss("coop_share");

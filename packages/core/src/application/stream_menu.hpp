@@ -4,6 +4,8 @@
 
 #include <cstdint>
 
+#include "domain/input.hpp"
+
 namespace xs::application {
 
 enum class StreamMenuAction : uint8_t {
@@ -71,6 +73,17 @@ inline int stream_menu_focus_for_hit(int hit_id, int item_base, int dock_base, b
     if (hit_id >= dock_base && hit_id < dock_base + kStreamMenuDockCount)
         return count + (hit_id - dock_base);
     return -1;
+}
+
+// Accidental-exit guard for shell keys reaching Screen::Streaming while the In-Stream Guide is
+// closed: Back/Exit/Menu open the Guide safely instead of firing a hidden menu action or exiting.
+enum class ClosedStreamMenuKeyAction : uint8_t { Ignore = 0, OpenMenu = 1 };
+
+inline ClosedStreamMenuKeyAction resolve_closed_stream_menu_key(UiAction action) {
+    if (action == UiAction::Menu || action == UiAction::Exit || action == UiAction::Back) {
+        return ClosedStreamMenuKeyAction::OpenMenu;
+    }
+    return ClosedStreamMenuKeyAction::Ignore;
 }
 
 }  // namespace xs::application

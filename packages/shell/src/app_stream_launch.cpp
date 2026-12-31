@@ -126,9 +126,12 @@ bool App::try_resume_target(const application::SessionTarget &requested) {
         running = stream_ && stream_->running();
         if (!running && stream_) {
             const auto why = stream_->end_reason();
-            const auto reason = application::classify_disconnect_reason(
-                why == Stream::EndReason::ConnectionLost,
-                why == Stream::EndReason::ConsoleDisconnected, stream_->end_detail());
+            const auto reason =
+                why == Stream::EndReason::ConsoleDisconnected
+                    ? classify_console_disconnect_reason(stream_->end_detail())
+                    : (why == Stream::EndReason::ConnectionLost
+                           ? application::DisconnectReason::ConnectionLost
+                           : application::DisconnectReason::None);
             preserve_remote = !application::should_delete_remote_session(
                 reason, false, platform_.capabilities().stop_stream_on_background);
         }
@@ -177,11 +180,15 @@ void App::connect_cloud(const Game &t, bool bypass_preflight) {
     meta.hero_product_id = t.product_id;
     meta.display_name = game_label(t);
     meta.is_remote_play = false;
-    set_failure_title("Couldn\xE2\x80\x99t start cloud session");
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        cancel_auto_reconnect_locked(true);
+        failure_title_ = "Couldn\xE2\x80\x99t start cloud session";
+        on_error_ok_ = [this, t] { connect_cloud(t); };
+        on_error_back_ = [this] { set_screen(Screen::Home); };
+    }
     quiesce_shell_background_for_session();
     run([this, t] { job_connect_cloud(t); }, "Finding a cloud console", true, false, &meta, true);
-    on_error_ok_ = [this, t] { connect_cloud(t); };
-    on_error_back_ = [this] { set_screen(Screen::Home); };
 }
 
 void App::connect_console(const Console &c, bool bypass_preflight) {
@@ -205,11 +212,15 @@ void App::connect_console(const Console &c, bool bypass_preflight) {
     meta.display_name = console_label(c);
     meta.is_remote_play = true;
     meta.console_type = c.type;
-    set_failure_title("Couldn\xE2\x80\x99t start Remote Play");
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        cancel_auto_reconnect_locked(true);
+        failure_title_ = "Couldn\xE2\x80\x99t start Remote Play";
+        on_error_ok_ = [this, c] { connect_console(c); };
+        on_error_back_ = [this] { set_screen(Screen::Home); };
+    }
     quiesce_shell_background_for_session();
     run([this, c] { job_connect_console(c); }, "Waking console", true, false, &meta, true);
-    on_error_ok_ = [this, c] { connect_console(c); };
-    on_error_back_ = [this] { set_screen(Screen::Home); };
 }
 
 void App::quiesce_shell_background_for_session() {
@@ -387,10 +398,14 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
     suspend_background_work();
     cancel_tv_approval_prompt();
     bool cancelled = false;
+    bool pause_in_background = false;
     {
         std::lock_guard<std::mutex> lock(m_);
-        cancelled = cancel_.load();
+        const bool bg_now = app_backgrounded_.load(std::memory_order_acquire);
+        cancelled = cancel_.load(std::memory_order_acquire) ||
+                    (bg_now && platform_.capabilities().stop_stream_on_background);
         if (!cancelled) {
+            stream_adapter_.set_preserve_remote_on_start_failure(false);
             stream_kind_cloud_ = cloud;
             stream_console_id_ = cloud ? ConsoleId{} : console_id;
             stream_desc_ = desc;
@@ -398,6 +413,11 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
             reconnect_target_game_ = stream_game_;
             reconnect_target_console_ = stream_console_;
             reconnect_.on_stream_established(clock_.monotonic_ms());
+            if (bg_now) {
+                app_paused_stream_ = true;
+                pause_in_background = true;
+                reconnect_.on_backgrounded(clock_.monotonic_ms(), 0, 0);
+            }
             last_diag_stage_ = "stream";
             stream_remaining_playtime_s_ = cloud ? stream_adapter_.remaining_playtime_seconds() : 0;
             session_overlay_ = false;
@@ -439,8 +459,13 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
         }
     }
     if (cancelled) {
+        stream_adapter_.set_preserve_remote_on_start_failure(false);
         abort_started_session();
         throw Stream::Cancelled();
+    }
+    if (pause_in_background) {
+        sink_.set_background(true);
+        session_use_case_.set_background(true);
     }
     reset_guide_detectors();
     // Shell notices (coop reset, fresh stream) cross the runtime boundary as an event.

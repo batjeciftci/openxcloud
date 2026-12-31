@@ -297,6 +297,7 @@ void App::start_google_cast_launch(const cast::CastDevice &device) {
         req.max_fps = opt.max_fps;
         req.max_kbps = static_cast<int>(opt.max_kbps);
         req.resolution_alias = opt.resolution_alias;
+        cancel_auto_reconnect_locked(true);
     }
 
     // If a discovery scan is running (or finishing before its thread has been reaped), cancel it

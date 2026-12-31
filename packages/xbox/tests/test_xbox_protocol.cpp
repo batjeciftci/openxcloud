@@ -570,6 +570,22 @@ static void test_failure() {
     auto kick = describe_console_disconnect(R"({"reason":"KickForOutOfStreamingTime"})");
     CHECK(kick.find("Xbox Cloud Gaming streaming time limit was reached") != std::string::npos);
     CHECK(kick.find("KickForOutOfStreamingTime") != std::string::npos);
+
+    using xs::application::DisconnectReason;
+    CHECK(classify_console_disconnect_reason(R"({"reason":"KickByNewSession"})") ==
+          DisconnectReason::KickedByNewSession);
+    CHECK(classify_console_disconnect_reason(R"({"reason":"KickForBeingIdle"})") ==
+          DisconnectReason::KickedForIdle);
+    CHECK(classify_console_disconnect_reason(R"({"reason":"KickForStopCommand"})") ==
+          DisconnectReason::KickedForStop);
+    CHECK(classify_console_disconnect_reason(R"({"reason":"KickForServerShutdown"})") ==
+          DisconnectReason::KickedForServerShutdown);
+    CHECK(classify_console_disconnect_reason(R"({"reason":"KickForOutOfStreamingTime"})") ==
+          DisconnectReason::KickedForPlaytimeLimit);
+    CHECK(classify_console_disconnect_reason(R"({"reason":"UnknownFutureCode"})") ==
+          DisconnectReason::RemoteEnded);
+    CHECK(classify_console_disconnect_reason("") == DisconnectReason::RemoteEnded);
+    CHECK(classify_console_disconnect_reason("not-json") == DisconnectReason::RemoteEnded);
 }
 
 static void test_keepalive_expiry() {

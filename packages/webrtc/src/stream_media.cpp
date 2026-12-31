@@ -269,10 +269,13 @@ void Stream::process_video_frame(const VideoJob &job) {
         video_bytes_.fetch_add(job.payload.size(), std::memory_order_relaxed);
         {
             std::lock_guard<std::mutex> lock(stats_mutex_);
+            const int64_t frame_ms = steady_ms();
             first = stats_.video_frames++ == 0;
+            if (video_segment_first_ms_ == 0) video_segment_first_ms_ = frame_ms;
+            video_segment_last_ms_ = frame_ms;
             if (key) {
                 stats_.keyframes++;
-                last_keyframe_ms_.store(steady_ms());
+                last_keyframe_ms_.store(frame_ms);
             }
         }
         if (first) LOGI("stream", "First video frame (%zu bytes, key=%d)", job.payload.size(), key);

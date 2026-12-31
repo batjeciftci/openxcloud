@@ -103,8 +103,11 @@ public:
     // records the session DELETE request for the owning adapter's tracked teardown worker when
     // delete_session is true (set false on transient drops to preserve the remote cloud session).
     void stop(bool delete_session = true);
-    // Returns the pending session DELETE recorded by stop() so the adapter can dispatch it.
+    // Returns the pending session DELETE recorded by stop(true) so the adapter can dispatch it.
     std::optional<SessionDeleteRequest> take_session_delete();
+    // Returns the deferred session DELETE stashed by stop(false) so the adapter can dispatch it
+    // only if the user explicitly cancels reconnect or switches targets.
+    std::optional<SessionDeleteRequest> take_preserved_session_delete();
 
     // Abandons start() from another thread: its waits throw Cancelled soon after.
     struct Cancelled : std::runtime_error {
@@ -222,6 +225,7 @@ private:
     std::string base_, session_path_, transfer_uri_;
     std::vector<std::string> console_candidates_;  // Remote Play /configuration serverDetails hosts
     std::optional<SessionDeleteRequest> pending_session_delete_;
+    std::optional<SessionDeleteRequest> preserved_session_delete_;
 
     // Declared before pc_ so media-handler gates referencing it cannot outlive it on teardown.
     StreamPauseControl pause_control_;
@@ -352,6 +356,8 @@ private:
     std::mutex media_log_mutex_;
     mutable std::mutex stats_mutex_;
     StreamStats stats_;
+    int64_t video_segment_first_ms_ = 0;
+    int64_t video_segment_last_ms_ = 0;
     // Per-frame/packet processing on the media worker (not the bounded DTLS receive enqueue):
     // video_onframe covers H.264 inspection + sink feed; audio_onframe covers Opus decode/feed.
     FeedTimingCounter video_onframe_timing_;
@@ -362,6 +368,7 @@ private:
     mutable std::mutex rumble_mutex_;
     std::function<void(int gamepad_index, const RumbleState &)> rumble_cb_;
     bool auth_pinned_ = false;
+    friend struct StreamStopTestAccess;
 };
 
 }  // namespace xs

@@ -25,6 +25,9 @@ public class StreamKeepAliveService extends Service {
     private static final String ACTION_START = "io.github.batjeciftci.openxcloud.action.KEEP_ALIVE_START";
     private static final String ACTION_STOP = "io.github.batjeciftci.openxcloud.action.KEEP_ALIVE_STOP";
 
+    // Must be called while the Activity is in the foreground. Uses Context.startService() so
+    // rapid start->stop sequences on API 26-30 cannot trigger RemoteServiceException, while
+    // onStartCommand() still promotes the service via startForeground() cleanly.
     public static boolean start(Context context) {
         if (context == null) return false;
         Context appCtx = context.getApplicationContext();
@@ -33,11 +36,7 @@ public class StreamKeepAliveService extends Service {
         Intent intent = new Intent(appCtx, StreamKeepAliveService.class);
         intent.setAction(ACTION_START);
         try {
-            if (Build.VERSION.SDK_INT >= 26) {
-                Api26Helper.startForegroundService(appCtx, intent);
-            } else {
-                appCtx.startService(intent);
-            }
+            appCtx.startService(intent);
             return true;
         } catch (RuntimeException e) {
             Log.w(TAG, "Unable to start StreamKeepAliveService: " + e.getMessage());
@@ -132,7 +131,7 @@ public class StreamKeepAliveService extends Service {
         String text = getString(R.string.stream_keep_alive_text);
         if (Build.VERSION.SDK_INT >= 26) {
             return Api26Helper.buildNotification(this, CHANNEL_ID, CHANNEL_NAME, title, text,
-                    R.mipmap.ic_launcher, contentIntent);
+                    R.drawable.ic_stat_openxcloud, contentIntent);
         }
         return buildLegacyNotification(title, text, contentIntent);
     }
@@ -142,7 +141,7 @@ public class StreamKeepAliveService extends Service {
         Notification.Builder builder = new Notification.Builder(this)
                 .setContentTitle(title)
                 .setContentText(text)
-                .setSmallIcon(R.mipmap.ic_launcher)
+                .setSmallIcon(R.drawable.ic_stat_openxcloud)
                 .setOngoing(true)
                 .setPriority(Notification.PRIORITY_LOW);
         if (contentIntent != null) {
@@ -165,12 +164,8 @@ public class StreamKeepAliveService extends Service {
         }
     }
 
-    // Isolated so API 21-25 ART never loads NotificationChannel or startForegroundService.
+    // Isolated so API 21-25 ART never loads NotificationChannel or Notification.Builder(Context, String).
     private static final class Api26Helper {
-        static void startForegroundService(Context context, Intent intent) {
-            context.startForegroundService(intent);
-        }
-
         static Notification buildNotification(Context context, String channelId, String channelName,
                                               String title, String text, int smallIcon,
                                               PendingIntent contentIntent) {

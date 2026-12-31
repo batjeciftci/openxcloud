@@ -1066,6 +1066,7 @@ void App::start_controller_bind(const std::string &tv_id, const std::string &tv_
     if (disp == CompanionRpcDispatch::Busy) return;
     {
         std::lock_guard<std::mutex> lock(m_);
+        cancel_auto_reconnect_locked(true);
         cast_modal_.scanning = false;
         cast_modal_.busy = true;
         cast_modal_.error.clear();
