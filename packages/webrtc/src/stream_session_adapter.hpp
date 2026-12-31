@@ -43,7 +43,7 @@ public:
     Result<Session> poll_state(const SessionId &id) override;
     Result<void> authorize_transfer(const SessionId &id, const AuthToken &transfer_token) override;
     Result<void> keep_alive(const SessionId &id) override;
-    Result<void> stop(const SessionId &id) override;
+    Result<void> stop(const SessionId &id, bool delete_session = true) override;
     void set_rumble_callback(RumbleCallback cb) override;
 
     // SignalingPort (the Stream owns the HTTP signaling exchange internally).
@@ -63,7 +63,7 @@ public:
 
 private:
     Result<Session> start_session(bool console, const std::string &id);
-    void release_stream();
+    void release_stream(bool delete_session = true);
 
     ports::SessionAuthPort &auth_;
     MediaSink &sink_;

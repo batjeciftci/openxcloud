@@ -100,9 +100,9 @@ public:
     // Starts a Remote Play session on the console with server_id and connects.
     void start_console(const std::string &server_id);
     // Ends the session (also called by the destructor): stops threads and closes the peer, and
-    // records the session DELETE request for the owning adapter's tracked teardown worker instead
-    // of detaching an HTTP thread. Never blocks on session-delete HTTP.
-    void stop();
+    // records the session DELETE request for the owning adapter's tracked teardown worker when
+    // delete_session is true (set false on transient drops to preserve the remote cloud session).
+    void stop(bool delete_session = true);
     // Returns the pending session DELETE recorded by stop() so the adapter can dispatch it.
     std::optional<SessionDeleteRequest> take_session_delete();
 

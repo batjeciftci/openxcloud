@@ -19,6 +19,7 @@ public:
     bool copy_to_clipboard(const std::string &text) override;
     void set_companion_multicast_lock(bool active) override;
     void set_cast_discovery_multicast_lock(bool active) override;
+    void set_stream_keep_alive(bool active) override;
     bool external_display_active() const override;
     bool open_system_cast_settings() override;
     UiAction map_key(int scancode, int keycode) const override;

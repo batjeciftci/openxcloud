@@ -575,6 +575,7 @@ void App::panic() {
     release_pad();
     if (current() == Screen::Busy) {
         std::lock_guard<std::mutex> lock(m_);
+        cancel_auto_reconnect_locked();
         cancel_ = true;
         if (stream_) stream_->cancel();
         busy_title_ = "Cancelling\xE2\x80\xA6";

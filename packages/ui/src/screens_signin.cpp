@@ -420,7 +420,19 @@ void busy(Ui &ui, const std::string &title, const std::string &detail, double t,
     const std::string queue_detail = !raw_queue.empty() ? std::string(T(raw_queue.c_str())) : std::string{};
     std::string primary_status;
     std::string secondary_status;
-    if (remote) {
+    const bool reconnecting = title == "Reconnecting to your session..." ||
+                              title.rfind("Reconnecting", 0) == 0;
+    if (reconnecting) {
+        primary_status = head;
+        if (!translated_detail.empty() && translated_detail != primary_status) {
+            secondary_status = translated_detail;
+        } else if (!ctx->display_name.empty()) {
+            secondary_status = ctx->display_name;
+        } else {
+            secondary_status = std::string(T(remote ? "Establishing direct stream..."
+                                                    : "Preparing your cloud gaming session..."));
+        }
+    } else if (remote) {
         const std::string target =
             ctx->display_name.empty() ? std::string(T("Xbox console")) : ctx->display_name;
         const bool waking = title.find("Waking") != std::string::npos ||

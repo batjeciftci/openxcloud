@@ -816,7 +816,7 @@ void Stream::end(EndReason why) {
     if (first_end) notify_wake();
 }
 
-void Stream::stop() {
+void Stream::stop(bool delete_session) {
     const bool active = running_.exchange(false);
     if (active) {
         {
@@ -867,16 +867,21 @@ void Stream::stop() {
     pc_.reset();
     if (active) {
         if (!session_path_.empty()) {
-            SessionDeleteRequest request;
-            request.url = resolve_session_url(base_, session_path_, transfer_uri_, "");
-            GssvCloudHeaders gh = gssv_headers(false);
-            request.headers = std::move(gh.headers);
-            request.prefer_system_tls = gh.prefer_system_tls;
-            if (gh.prefer_system_tls) request.fallback_headers = std::move(gh.native_headers);
-            request.home = home_mode_;
+            if (delete_session) {
+                SessionDeleteRequest request;
+                request.url = resolve_session_url(base_, session_path_, transfer_uri_, "");
+                GssvCloudHeaders gh = gssv_headers(false);
+                request.headers = std::move(gh.headers);
+                request.prefer_system_tls = gh.prefer_system_tls;
+                if (gh.prefer_system_tls) request.fallback_headers = std::move(gh.native_headers);
+                request.home = home_mode_;
+                std::lock_guard<std::mutex> lock(mutex_);
+                pending_session_delete_ = std::move(request);
+            } else {
+                LOGI("stream", "Preserving remote %s session on local teardown (skipping DELETE)",
+                     home_mode_ ? "Remote Play" : "Cloud");
+            }
             session_path_.clear();
-            std::lock_guard<std::mutex> lock(mutex_);
-            pending_session_delete_ = std::move(request);
         }
     }
     if (auth_pinned_) {

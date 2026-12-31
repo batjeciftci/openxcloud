@@ -136,6 +136,8 @@ public:
     Session session;
     bool started = false;
     bool stopped = false;
+    bool last_delete_session = true;
+    int stop_calls = 0;
     Result<Session> start_cloud(const GameId &game_id) override {
         started = true;
         session = Session{"s1", "fake-host", PlaySource::Cloud, game_id, std::nullopt, SessionState::Starting, {}};
@@ -149,8 +151,10 @@ public:
     Result<Session> poll_state(const SessionId &) override { return session; }
     Result<void> authorize_transfer(const SessionId &, const AuthToken &) override { return Result<void>{}; }
     Result<void> keep_alive(const SessionId &) override { return Result<void>{}; }
-    Result<void> stop(const SessionId &) override {
+    Result<void> stop(const SessionId &, bool delete_session = true) override {
         stopped = true;
+        last_delete_session = delete_session;
+        ++stop_calls;
         return Result<void>{};
     }
 };

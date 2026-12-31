@@ -45,6 +45,11 @@ void AndroidPlatformPort::set_cast_discovery_multicast_lock(bool active) {
     jni::set_cast_discovery_multicast_lock(active);
 }
 
+void AndroidPlatformPort::set_stream_keep_alive(bool active) {
+    if (active && capabilities_.stop_stream_on_background) return;
+    jni::set_stream_keep_alive(active);
+}
+
 bool AndroidPlatformPort::external_display_active() const {
     return jni::external_display_active();
 }

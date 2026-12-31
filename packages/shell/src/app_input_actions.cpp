@@ -68,13 +68,36 @@ void App::on_key(UiAction k) {
         }
         case Screen::Busy:
             if (k == UiAction::Back || k == UiAction::Exit || k == UiAction::Confirm) {
-                std::lock_guard<std::mutex> lock(m_);
-                if (k == UiAction::Confirm && busy_meta_.empty()) break;
-                cancel_ = true;
-                if (stream_) stream_->cancel();
-                busy_title_ = "Cancelling\xE2\x80\xA6";
-                busy_detail_.clear();
-                after_cancel_ = true;
+                bool cancelled_waiting_backoff = false;
+                {
+                    std::lock_guard<std::mutex> lock(m_);
+                    if (k == UiAction::Confirm && busy_meta_.empty()) break;
+                    const bool waiting_backoff =
+                        reconnect_.phase == application::ReconnectPhase::WaitingBackoff ||
+                        reconnect_.phase == application::ReconnectPhase::DeferredUntilForeground;
+                    cancel_auto_reconnect_locked();
+                    if (waiting_backoff && worker_.finished()) {
+                        busy_meta_.clear();
+                        cancel_ = false;
+                        after_cancel_ = false;
+                        screen_ = Screen::Home;
+                        streaming_screen_.store(false, std::memory_order_release);
+                        normalize_shell_focus_locked();
+                        refresh_input_live_locked();
+                        cancelled_waiting_backoff = true;
+                    } else {
+                        cancel_ = true;
+                        if (stream_) stream_->cancel();
+                        busy_title_ = "Cancelling\xE2\x80\xA6";
+                        busy_detail_.clear();
+                        after_cancel_ = true;
+                    }
+                }
+                if (cancelled_waiting_backoff) {
+                    LOGI("main", "Auto-reconnect cancelled by user; returning to Home");
+                    refresh_background_gate();
+                    wake_ui();
+                }
             }
             break;
         case Screen::Home:
@@ -101,7 +124,13 @@ void App::on_key(UiAction k) {
         case Screen::GoogleCastController:
             google_cast_controller_key(k);
             break;
-        case Screen::Streaming: {  // only reached with the in-stream menu open
+        case Screen::Streaming: {  // in-stream menu open (guard against accidental exit if closed)
+            if (!menu_open_) {
+                if (k == UiAction::Menu || k == UiAction::Exit || k == UiAction::Back) {
+                    open_stream_menu();
+                }
+                break;
+            }
             if (stream_confirm_ != 0) {
                 if (k == UiAction::Back || k == UiAction::Exit) {
                     stream_confirm_ = 0;

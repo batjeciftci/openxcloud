@@ -64,7 +64,7 @@ public:
         return session_port_.keep_alive(session_.id);
     }
 
-    Result<void> stop() {
+    Result<void> stop(bool delete_session = true) {
         const SessionId id = session_.id;
         const bool was_active = active_;
         transport_.disconnect();
@@ -77,7 +77,7 @@ public:
         transport_.set_background(false);
         transport_.set_picture_in_picture(false);
         if (!was_active) return Result<void>{};
-        return session_port_.stop(id);
+        return session_port_.stop(id, delete_session);
     }
 
     void set_background(bool enabled) {

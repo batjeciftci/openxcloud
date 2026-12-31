@@ -75,6 +75,8 @@ public:
     virtual void set_companion_multicast_lock(bool active) { (void)active; }
     // Acquires or releases foreground multicast lock for Google Cast mDNS discovery scans.
     virtual void set_cast_discovery_multicast_lock(bool active) { (void)active; }
+    // Starts or stops a platform foreground keep-alive service during active streaming.
+    virtual void set_stream_keep_alive(bool active) { (void)active; }
     // True when an external presentation display currently owns the active video surface.
     virtual bool external_display_active() const { return false; }
     // Opens the platform's system Cast / external display settings screen when supported.

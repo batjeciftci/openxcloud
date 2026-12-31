@@ -31,6 +31,7 @@ struct FrameWaitInputs {
     int64_t stream_hint_remaining_ms = -1;
     int64_t idle_warning_remaining_ms = -1;
     int64_t overlay_anim_remaining_ms = -1;
+    int64_t reconnect_remaining_ms = -1;
 };
 
 struct StreamShellOverlayState {
@@ -108,6 +109,7 @@ inline int frame_wait_ms(const FrameWaitInputs &in) {
     clamp_deadline(in.stream_hint_remaining_ms);
     clamp_deadline(in.idle_warning_remaining_ms);
     clamp_deadline(in.overlay_anim_remaining_ms);
+    clamp_deadline(in.reconnect_remaining_ms);
     return wait;
 }
 

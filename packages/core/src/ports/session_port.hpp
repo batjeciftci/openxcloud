@@ -23,7 +23,7 @@ public:
     virtual Result<Session> poll_state(const SessionId &id) = 0;
     virtual Result<void> authorize_transfer(const SessionId &id, const AuthToken &transfer_token) = 0;
     virtual Result<void> keep_alive(const SessionId &id) = 0;
-    virtual Result<void> stop(const SessionId &id) = 0;
+    virtual Result<void> stop(const SessionId &id, bool delete_session = true) = 0;
     virtual void set_rumble_callback(RumbleCallback cb) { (void)cb; }
 };
 

@@ -149,6 +149,7 @@ public class OpenXCloudActivity extends SDLActivity {
     private AlertDialog mPreviousCrashDialog = null;
     private WifiManager.WifiLock mWifiLock = null;
     private boolean mStreamingWifiLockWanted = false;
+    private boolean mStreamKeepAliveActive = false;
     private WifiManager.MulticastLock mMulticastLock = null;
     private boolean mCompanionMulticastWanted = false;
     private boolean mCastDiscoveryMulticastWanted = false;
@@ -428,6 +429,8 @@ public class OpenXCloudActivity extends SDLActivity {
         mStreamingActive = false;
         mVideoWantedVisible = false;
         mInForeground = false;
+        mStreamKeepAliveActive = false;
+        StreamKeepAliveService.stop(getApplicationContext());
         unregisterExternalDisplayListener();
         dismissExternalPresentation();
         releaseStreamingWifiLock();
@@ -1541,6 +1544,35 @@ public class OpenXCloudActivity extends SDLActivity {
                 act.updateStreamingWifiLock();
             }
         });
+    }
+
+    public static void setStreamKeepAlive(final boolean active) {
+        final OpenXCloudActivity act = sInstance;
+        if (act == null) return;
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                act.updateStreamKeepAliveService(active);
+            }
+        });
+    }
+
+    private void updateStreamKeepAliveService(boolean active) {
+        if (active && !isAutomotiveDevice() && !isFinishing() && !isDestroyed()) {
+            if (!mStreamKeepAliveActive) {
+                if (StreamKeepAliveService.start(getApplicationContext())) {
+                    mStreamKeepAliveActive = true;
+                }
+            }
+        } else {
+            stopStreamKeepAliveService();
+        }
+    }
+
+    private void stopStreamKeepAliveService() {
+        if (!mStreamKeepAliveActive) return;
+        mStreamKeepAliveActive = false;
+        StreamKeepAliveService.stop(getApplicationContext());
     }
 
     @SuppressWarnings("deprecation")

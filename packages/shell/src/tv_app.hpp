@@ -66,6 +66,7 @@
 #include "application/navigation.hpp"
 #include "application/spatial_navigation.hpp"
 #include "application/preview_identity.hpp"
+#include "application/reconnect_policy.hpp"
 #include "application/remote_pad.hpp"
 #include "application/session_use_case.hpp"
 #include "application/shell_focus.hpp"
@@ -567,7 +568,15 @@ private:
     void set_busy(const std::string &title, const std::string &detail);
     void finish_worker();
     void reap_finished_threads();
-    void stop_stream();
+    void stop_stream(bool delete_session = true, bool preserve_reconnect = false);
+    void sync_stream_keep_alive();
+    void service_auto_reconnect();
+    void launch_auto_reconnect_attempt();
+    void cancel_auto_reconnect_locked();
+    void show_stream_ended_error(bool cloud, bool console_disconnected, const std::string &detail,
+                                 const Game &game, const Console &console);
+    std::string format_reconnect_detail(int attempt, int max_attempts,
+                                        const std::string &target_name) const;
     ports::PlatformPort &platform_;
     ports::GamepadBackendPort &gamepads_;
     ports::AuthPort &auth_;
@@ -813,6 +822,11 @@ private:
     ConsoleId stream_console_id_;
     Game stream_game_;
     Console stream_console_;
+    application::AutoReconnectState reconnect_;
+    bool reconnect_target_cloud_ = true;
+    Game reconnect_target_game_;
+    Console reconnect_target_console_;
+    bool stream_keep_alive_active_ = false;
     std::atomic<int> stream_width_{1280}, stream_height_{720};
     bool session_overlay_ = false;
     bool app_backgrounded_ = false;

@@ -39,6 +39,7 @@ void set_video_canvas_size(int w, int h);
 void set_video_aspect_mode(int mode);
 void set_streaming_orientation(bool streaming);
 void set_streaming_wifi_lock(bool active);
+void set_stream_keep_alive(bool active);
 void set_companion_multicast_lock(bool active);
 void set_cast_discovery_multicast_lock(bool active);
 bool external_display_active();

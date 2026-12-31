@@ -42,15 +42,19 @@ StreamSessionAdapter::~StreamSessionAdapter() {
 
 void StreamSessionAdapter::shutdown_teardown() { teardown_.shutdown(); }
 
-void StreamSessionAdapter::release_stream() {
+void StreamSessionAdapter::release_stream(bool delete_session) {
     if (stream_) {
         Stream *stream = stream_.get();
         try {
-            stream->stop();
+            stream->stop(delete_session);
         } catch (const std::exception &e) {
             LOGW("stream", "Session stop failed during cleanup: %s", e.what());
         }
-        if (auto request = stream->take_session_delete()) teardown_.enqueue(std::move(*request));
+        if (delete_session) {
+            if (auto request = stream->take_session_delete()) teardown_.enqueue(std::move(*request));
+        } else {
+            (void)stream->take_session_delete();
+        }
         if (observer_) observer_(nullptr);
         stream_.reset();
     }
@@ -119,8 +123,8 @@ Result<void> StreamSessionAdapter::authorize_transfer(const SessionId &, const A
 
 Result<void> StreamSessionAdapter::keep_alive(const SessionId &) { return Result<void>{}; }
 
-Result<void> StreamSessionAdapter::stop(const SessionId &) {
-    release_stream();
+Result<void> StreamSessionAdapter::stop(const SessionId &, bool delete_session) {
+    release_stream(delete_session);
     return Result<void>{};
 }
 

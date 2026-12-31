@@ -1198,6 +1198,7 @@ int main(int argc, char *argv[]) {
             app.shutdown();
             companion_service.set_controller_input_callback({});
             jni::set_streaming_wifi_lock(false);
+            jni::set_stream_keep_alive(false);
             jni::set_companion_multicast_lock(false);
             jni::set_cast_discovery_multicast_lock(false);
             app_ptr = nullptr;
