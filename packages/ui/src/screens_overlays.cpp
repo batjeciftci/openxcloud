@@ -266,7 +266,7 @@ void stream_menu(Ui &ui, int focus, bool local_coop_on, bool local_coop_pending,
         const int row_fs = ih < 52 ? kTypeMeta : kTypeBody;
         for (int i = 0; i < row_count; ++i) {
             const int iy = iy0 + i * (ih + igap);
-            const bool f = !tab_bar_focused && focus == i;
+            const bool f = ds::show_focus_ring(ui, !tab_bar_focused && focus == i);
             const bool hov = ui.hover(hit::kStreamItemBase + i, card_x, iy, card_w, ih);
             ui.rounded(card_x, iy, card_w, ih, kRadiusCard, f || hov ? kGlassButtonHover : kCard);
             const Color ico_col = rows[i].danger ? kDanger : kText;

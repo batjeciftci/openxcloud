@@ -4644,7 +4644,11 @@ static void test_mobile_touch_mode_and_scroll_momentum_policy() {
     CHECK(resolve_background_stream_action(aaos_caps, true, false, true, false) ==
           BackgroundStreamAction::Stop);  // paused PiP still tears down cleanly on AAOS
     CHECK(resolve_background_stream_action(aaos_caps, false, false, false, true) ==
-          BackgroundStreamAction::Stop);  // active launch cancels cleanly on AAOS
+          BackgroundStreamAction::CancelLaunch);  // early launch cancels cooperatively on worker
+    CHECK(resolve_background_stream_action(aaos_caps, true, false, false, true) ==
+          BackgroundStreamAction::CancelLaunch);  // mid-handshake launch (stream_ non-null) MUST NOT Stop on main thread
+    CHECK(resolve_background_stream_action(aaos_caps, true, true, false, true) ==
+          BackgroundStreamAction::CancelLaunch);  // even if stream_->running() flips before launch finishes
     CHECK(resolve_background_stream_action(aaos_caps, false, false, false, false) ==
           BackgroundStreamAction::None);
 
@@ -4655,6 +4659,8 @@ static void test_mobile_touch_mode_and_scroll_momentum_policy() {
         std_caps.stop_stream_on_background = false;
         CHECK(resolve_background_stream_action(std_caps, true, true, false, false) ==
               BackgroundStreamAction::Pause);
+        CHECK(resolve_background_stream_action(std_caps, true, true, false, true) ==
+              BackgroundStreamAction::None);
         CHECK(resolve_background_stream_action(std_caps, true, true, true, false) ==
               BackgroundStreamAction::None);
         CHECK(resolve_background_stream_action(std_caps, true, false, false, false) ==

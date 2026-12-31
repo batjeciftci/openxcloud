@@ -509,14 +509,18 @@ void App::set_app_background(bool background) {
             const bool launching_stream = screen_ == Screen::Busy && !busy_meta_.empty();
             const auto bg_action = application::resolve_background_stream_action(
                 platform_.capabilities(), have_stream, stream_running, pip_paused_, launching_stream);
-            if (bg_action == application::BackgroundStreamAction::Stop) {
+            if (bg_action == application::BackgroundStreamAction::CancelLaunch) {
+                // Worker exclusively owns session_use_case_ and stream_adapter_.stream_ during
+                // Screen::Busy launch; signal cancellation only so the worker unwinds off-thread.
+                app_paused_stream_ = false;
+                cancel_ = true;
+                after_cancel_ = true;
+                busy_title_ = "Cancelling\xE2\x80\xA6";
+                busy_detail_.clear();
+                if (stream_) stream_->cancel();
+            } else if (bg_action == application::BackgroundStreamAction::Stop) {
                 stop_session = true;
                 app_paused_stream_ = false;
-                if (launching_stream) {
-                    cancel_ = true;
-                    after_cancel_ = true;
-                    if (stream_) stream_->cancel();
-                }
                 if (screen_ == Screen::Streaming) {
                     screen_ = Screen::Home;
                     streaming_screen_.store(false, std::memory_order_release);
