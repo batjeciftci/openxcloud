@@ -8,6 +8,19 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Added
+
+- Seamless background session preservation and auto-reconnect across Android, LG webOS, and Samsung Tizen: skips remote session `DELETE` on transient disconnects to keep live cloud sessions warm, defers reconnect cleanly while backgrounded until returning to foreground, runs bounded cancelable foreground auto-reconnect with localized `"Reconnecting to your session..."` status across all 9 locales, guards against accidental single-Back/pointer stream exits, and adds a `minSdk 21`-safe Android `StreamKeepAliveService` (`mediaPlayback` foreground service, disabled on AAOS where driving-safety background teardown remains immediate) (pending physical Android, LG webOS, and Samsung Tizen TV hardware verification).
+- Configurable **UI scale** setting (`Auto`, `85%`, `100%`, `115%`, `130%`) in **Settings** across all 9 locales with live viewport and safe-insets rescaling and exact base video-canvas mapping for fullscreen and PiP playback across LG webOS, Samsung Tizen, and Android (`Refs #143`, pending physical TV and Android handheld hardware verification).
+
+### Changed
+
+- Replaced the misleading `"Unavailable"` cloud-game badge and call-to-action with `"Requires purchase"` across all 9 locales while keeping console and Bluetooth `"Unavailable"` states unchanged.
+
+### Fixed
+
+- Android handheld and API 31+ multi-motor gamepad rumble fallback: added `InputDevice.getVibratorManager()` multi-motor rumble with portable device `Vibrator` fallback for handhelds such as Odin 2 Portal, Retroid, and USB-C controllers (disabled on Android TV and AAOS, with clean rumble stop on stream exit; pending physical Android handheld hardware verification).
+
 ## [1.11.2] - 2026-12-31
 
 ### Fixed
