@@ -813,8 +813,9 @@ ports::DiagnosticState App::build_diagnostics_state() {
         }
     }
 
+    const bool modern_decoder = platform_.capabilities().modern_decoder;
     auto &sv = st.settings;
-    sv.resolution = settings_.resolution;
+    sv.resolution = settings_.effective_resolution(modern_decoder, supports_1440p_);
     sv.fps_mode = settings_.fps_mode;
     sv.bitrate = settings_.bitrate;
     sv.audio = settings_.audio;
@@ -826,9 +827,8 @@ ports::DiagnosticState App::build_diagnostics_state() {
     sv.codec_profile = settings_.codec_profile;
     sv.prefer_ipv6 = settings_.prefer_ipv6;
     sv.local_coop = settings_.local_coop;
-    sv.resolution_label = settings_.resolution_label(platform_.capabilities().modern_decoder,
-                                                     sink_.supports_video_resolution(2560, 1440));
-    sv.fps_label = settings_.fps_label(platform_.capabilities().modern_decoder);
+    sv.resolution_label = settings_.resolution_label(modern_decoder, supports_1440p_);
+    sv.fps_label = settings_.fps_label(modern_decoder);
     int bi = std::clamp(settings_.bitrate, 0, Settings::kBitrateCount - 1);
     sv.bitrate_label = Settings::kBitrates[bi] ? std::to_string(Settings::kBitrates[bi] / 1000) + " Mbit/s"
                                                : std::string(i18n::tr("Auto"));

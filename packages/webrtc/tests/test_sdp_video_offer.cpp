@@ -189,10 +189,14 @@ void test_patch_sdp_video_imageattr() {
         "a=fmtp:103 apt=102";
     CHECK_EQ(patch_sdp_video_imageattr(dup_sdp, 1280, 720), expected_720);
 
-    // Audio-only SDP, invalid bounds, or empty SDP remain byte-for-byte unchanged.
+    // Audio-only SDP, invalid/degenerate RFC 6236 xyrange bounds (min < max required), or empty SDP
+    // remain byte-for-byte unchanged.
     const std::string audio_only = "v=0\nm=audio 9 RTP/AVP 111\na=rtpmap:111 opus/48000/2\n";
     CHECK_EQ(patch_sdp_video_imageattr(audio_only, 1920, 1080), audio_only);
     CHECK_EQ(patch_sdp_video_imageattr(crlf_sdp, 0, 1080), crlf_sdp);
+    CHECK_EQ(patch_sdp_video_imageattr(crlf_sdp, 16, 1080), crlf_sdp);
+    CHECK_EQ(patch_sdp_video_imageattr(crlf_sdp, 1920, 16), crlf_sdp);
+    CHECK_EQ(patch_sdp_video_imageattr(crlf_sdp, 15, 1080), crlf_sdp);
     CHECK_EQ(patch_sdp_video_imageattr(std::string(), 1920, 1080), std::string());
 }
 

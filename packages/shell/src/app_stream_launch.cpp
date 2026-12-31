@@ -276,7 +276,7 @@ std::string App::effective_locale() const {
 
 StreamOptions App::make_stream_options(bool console) {
     const bool wants_1440 = settings_.resolution == 4 && platform_.capabilities().modern_decoder;
-    const bool supports_1440 = sink_.supports_video_resolution(2560, 1440);
+    const bool supports_1440 = supports_1440p_;
     if (wants_1440 && !supports_1440) {
         LOGW("main", "Video decoder capabilities do not support 2560x1440; falling back to 1080p profile");
     } else if (settings_.resolution == 4 && !platform_.capabilities().modern_decoder) {
@@ -443,8 +443,7 @@ void App::job_connect_cloud(const Game &t) {
     StreamOptions opts = make_stream_options(false);
     LOGI("main", "Cloud session locale %s, UTC offset %d min, %dx%d (%s), max %d fps, res %s", opts.locale.c_str(),
          opts.tz_offset_minutes, opts.width, opts.height, opts.os_name.c_str(), opts.max_fps,
-         settings_.resolution_label(platform_.capabilities().modern_decoder,
-                                    sink_.supports_video_resolution(2560, 1440))
+         settings_.resolution_label(platform_.capabilities().modern_decoder, supports_1440p_)
              .c_str());
     stream_width_.store(opts.width);
     stream_height_.store(opts.height);
@@ -528,8 +527,7 @@ void App::job_connect_console(const Console &c) {
     StreamOptions opts = make_stream_options(true);
     LOGI("main", "Remote Play locale %s, UTC offset %d min, %dx%d (%s), max %d fps, res %s", opts.locale.c_str(),
          opts.tz_offset_minutes, opts.width, opts.height, opts.os_name.c_str(), opts.max_fps,
-         settings_.resolution_label(platform_.capabilities().modern_decoder,
-                                    sink_.supports_video_resolution(2560, 1440))
+         settings_.resolution_label(platform_.capabilities().modern_decoder, supports_1440p_)
              .c_str());
     stream_width_.store(opts.width);
     stream_height_.store(opts.height);

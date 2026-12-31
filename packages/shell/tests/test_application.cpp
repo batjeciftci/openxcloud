@@ -13,6 +13,7 @@
 #include "detail_layout.hpp"
 #include "fake_ports.hpp"
 #include "settings_store.hpp"
+#include "shell_settings.hpp"
 #include "boot_intro.hpp"
 #include "i18n.hpp"
 #include "launch_guards.hpp"
@@ -1362,6 +1363,28 @@ static void test_settings_resolution_and_stream_profiles() {
     s.resolution = 0;
     CHECK_EQ(s.cycle_resolution(-1, true, false), 3);
     CHECK_EQ(s.cycle_resolution(-1, false), 3);
+
+    // Shell Settings projection must never display "1440p" on 1080p-capped modern sinks even if
+    // resolution == 4 was previously saved.
+    i18n::set_language("en-US");
+    tv::app_detail::Settings ui_settings;
+    ui_settings.resolution = 4;
+    CHECK_EQ(ui_settings.resolution_label(true, true), std::string("1440p"));
+    CHECK_EQ(ui_settings.resolution_label(true, false), std::string("1080p"));
+    const auto capped_rows = ui_settings.rows(/*modern=*/true, /*bluetooth_pairing=*/false, "", {}, "",
+                                              /*supports_fluid_motion=*/true, false, false, 0, false, false,
+                                              /*supports_1440p=*/false);
+    CHECK(!capped_rows.empty());
+    CHECK_EQ(capped_rows[0].label, std::string("Video quality"));
+    CHECK_EQ(capped_rows[0].value, std::string("1080p"));
+    CHECK_EQ(capped_rows[0].value_index, 2);
+    CHECK_EQ(capped_rows[0].value_count, SettingsState::kResolutionCount - 1);
+    const auto full_rows = ui_settings.rows(/*modern=*/true, /*bluetooth_pairing=*/false, "", {}, "",
+                                            /*supports_fluid_motion=*/true, false, false, 0, false, false,
+                                            /*supports_1440p=*/true);
+    CHECK_EQ(full_rows[0].value, std::string("1440p"));
+    CHECK_EQ(full_rows[0].value_index, 4);
+    CHECK_EQ(full_rows[0].value_count, SettingsState::kResolutionCount);
 }
 
 static void test_control_bootstrap_ordering() {

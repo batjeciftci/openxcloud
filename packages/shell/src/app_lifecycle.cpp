@@ -18,7 +18,8 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
           session_use_case_(session_use_case),
           stream_adapter_(stream_adapter), storage_(storage), account_storage_(account_storage),
           clock_(clock), window_(window), http_(http),
-          sink_(sink), update_port_(update_port), social_(social), companion_(companion),
+          sink_(sink), supports_1440p_(sink_.supports_video_resolution(2560, 1440)),
+          update_port_(update_port), social_(social), companion_(companion),
           google_cast_(google_cast), ui_(ui),
           diagnostics_(diagnostics), virtual_input_(virtual_input),
           platform_release_(std::move(platform_release)),
@@ -51,6 +52,8 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
     guide_thread_done_.store(false, std::memory_order_release);
     guide_thread_ = std::thread([this] { guide_timer_loop(); });
     settings_.load(storage_);
+    settings_.resolution =
+        settings_.effective_resolution(platform_.capabilities().modern_decoder, supports_1440p_);
     library_.sort = clamp_library_sort(settings_.library_sort);
     {
         storage::AccountRosterStore roster_store(storage_);

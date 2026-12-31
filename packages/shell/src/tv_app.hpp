@@ -582,6 +582,7 @@ private:
     ports::WindowPort &window_;
     ports::HttpPort &http_;
     ports::MediaSinkPort &sink_;
+    const bool supports_1440p_;
     ports::UpdatePort &update_port_;
     ports::SocialPort *social_ = nullptr;
     ports::CompanionPort *companion_ = nullptr;

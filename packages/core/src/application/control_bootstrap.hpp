@@ -1,7 +1,8 @@
-// Verified control-channel bootstrap ordering: on the modern 1440p profile the preferred
-// resolution update is queued once before authorization on each control-channel open. Remote
-// Play also requests its stream size (video preference, then preferred resolution) after
-// authorization because the console ignores dimension-only updates.
+// Verified control-channel bootstrap ordering: when a Cloud session requests a resolution alias
+// (the modern 1440p profile or a 1080p-capped sink), userRequestedResolutionUpdate is queued once
+// before authorization on each control-channel open. Remote Play also requests its stream size
+// (video preference, then preferred resolution) after authorization because the console ignores
+// dimension-only updates.
 #pragma once
 
 namespace xs::application {

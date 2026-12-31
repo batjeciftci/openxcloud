@@ -312,19 +312,6 @@ ConsolesScrollMetrics consoles_scroll_metrics(ui::Ui &ui, int console_count);
 void consoles(ui::Ui &ui, const ConsolesState &c, const Shell &sh, bool pip = false,
               ui::MotionState *motion = nullptr, double t = 0.0);
 
-// Settings categories: 0 Audio & video, 1 Streaming, 2 Input, 3 Account.
-enum SettingGroup : int { kGroupAudioVideo = 0, kGroupStreaming = 1, kGroupInput = 2, kGroupAccount = 3 };
-
-struct SettingRow {
-    std::string label, value, help;
-    bool action = false;  // OK triggers the action instead of cycling Left/Right
-    ui::Icon icon = ui::Icon::Settings;
-    int group = kGroupAudioVideo;
-    int value_index = -1;  // >=0 renders a slider for continuous ranges
-    int value_count = 0;
-    bool toggle = false;   // boolean On/Off switch; other rows keep slider/choice rendering
-};
-
 struct SettingsState {
     int focus = 0;           // global row index
     int category = kGroupAudioVideo;

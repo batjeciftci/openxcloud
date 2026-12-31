@@ -116,7 +116,7 @@ inline size_t find_pt_index(const std::vector<std::string> &pts, std::string_vie
 // Inserts or replaces RFC 6236 a=imageattr recv bounds for every H.264 payload type in the
 // m=video section only (skipping RTX, non-H.264 video, and audio sections), preserving CRLF/LF.
 inline std::string patch_sdp_video_imageattr(const std::string &sdp, int max_width, int max_height) {
-    if (sdp.empty() || max_width < 16 || max_height < 16) return sdp;
+    if (sdp.empty() || max_width <= 16 || max_height <= 16) return sdp;
     const std::string eol = sdp.find("\r\n") != std::string::npos ? "\r\n" : "\n";
     const bool trailing_eol =
         sdp.size() >= eol.size() && sdp.compare(sdp.size() - eol.size(), eol.size(), eol) == 0;

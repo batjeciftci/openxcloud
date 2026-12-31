@@ -15,6 +15,7 @@
 #include "bounded_lru.hpp"
 #include "layer_cache_state.hpp"
 #include "motion.hpp"
+#include "setting_row.hpp"
 #include "viewport_policy.hpp"
 
 namespace xs::ui {
@@ -26,15 +27,6 @@ struct Color {
 enum class Weight { Light, Regular, Bold };
 enum class Align { Left, Center, Right };
 enum class Glyph { Cross, Circle, Square, Triangle };
-
-enum class Icon {
-    Home, Cloud, Console, XboxSeriesX, XboxSeriesS, XboxOne, Search, Settings, Play, Controller,
-    ControllerDisconnected, Audio, Display, Signal, Gauge, Layout, Target, Reset, SignOut,
-    Warning, Info, Pause, PictureInPicture, Check, Power, ChevronRight, ChevronLeft, User, Globe,
-    Brand, Keyboard, Library, Clock, Close, Trophy, Users,
-    Bell, Wifi, Plus, Backspace, BadgeEAPlay, BadgeUbisoftPlus,
-    Star, StarOutline, Sort, Cast
-};
 
 struct DecodedImage {
     int width = 0, height = 0;

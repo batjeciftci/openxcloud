@@ -54,8 +54,8 @@ struct StreamOptions {
     // Web/xbox.com device profile: "windows" = 1080p tier, "android" = 720p tier, "tizen" =
     // 1080p HQ; the 1440p path uses the validated modern Microsoft web identity ("macOS").
     std::string os_name = "android";
-    // Non-empty for the modern 1440p profile: userRequestedResolutionUpdate alias sent on
-    // control before authorization (verified "1440" alias).
+    // Non-empty on the modern 1440p profile ("1440") and on 1080p-capped Cloud sinks ("1080",
+    // "1080HQ", "720"): userRequestedResolutionUpdate alias sent on control before authorization.
     std::string resolution_alias;
     bool modern_web_profile = false;
     unsigned max_kbps = 0;            // user video bitrate cap sent as REMB; 0 = Auto (policy ceiling)
