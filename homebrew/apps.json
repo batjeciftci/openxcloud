@@ -8,20 +8,20 @@
       "iconUri": "https://raw.githubusercontent.com/batjeciftci/openxcloud/main/platforms/webos/app/icon_large.png",
       "manifest": {
         "id": "io.github.batjeciftci.openxcloud",
-        "version": "1.12.0",
+        "version": "1.13.0",
         "type": "native",
         "title": "OpenXCloud",
         "appDescription": "Open-source native cloud gaming and Remote Play for webOS. No Chromium.",
         "iconUri": "https://raw.githubusercontent.com/batjeciftci/openxcloud/main/platforms/webos/app/icon_large.png",
         "sourceUrl": "https://github.com/batjeciftci/openxcloud",
-        "ipkUrl": "https://github.com/batjeciftci/openxcloud/releases/download/v1.12.0/io.github.batjeciftci.openxcloud_1.12.0_arm.ipk",
+        "ipkUrl": "https://github.com/batjeciftci/openxcloud/releases/download/v1.13.0/io.github.batjeciftci.openxcloud_1.13.0_arm.ipk",
         "ipkHash": {
-          "sha256": "752462c703b526854083974c12ac6ee1881d370651334eb4612c286d4b57f094"
+          "sha256": "99d4b7ba08956e534a3a0bd421539e9f38de67d6be0ebb34203561f075627bcc"
         },
-        "ipkSize": 4959386,
-        "installedSize": 11299835,
+        "ipkSize": 4968282,
+        "installedSize": 11365371,
         "rootRequired": false,
-        "releaseNotes": "- Seamless background session preservation and auto-reconnect across Android, LG webOS, and Samsung Tizen: skips remote session DELETE on transient disconnects to keep live cloud sessions warm, defers reconnect cleanl..."
+        "releaseNotes": "- Native Linux Desktop and Steam Deck port (XC_TARGET_PLATFORM=desktop, zero Electron/Chromium): ships baseline -march=x86-64 portable .tar.gz and Ubuntu 22.04 (glibc 2.35) .AppImage builds with FFmpeg H.264 hardware..."
       }
     }
   ]
