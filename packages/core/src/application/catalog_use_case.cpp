@@ -12,6 +12,14 @@ std::string lower_copy(std::string s) {
     return s;
 }
 
+std::string trim_copy(const std::string &s) {
+    size_t start = 0;
+    while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) ++start;
+    size_t end = s.size();
+    while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) --end;
+    return s.substr(start, end - start);
+}
+
 bool alpha_less(const Game *a, const Game *b) {
     const std::string la = lower_copy(a->name);
     const std::string lb = lower_copy(b->name);
@@ -41,7 +49,56 @@ bool matches_filters(const Game &game, CatalogFilterMask filters, bool is_favori
     if ((filters & catalog_filter::kFreeToPlay) && !game.entitlement.free_to_play) return false;
     if ((filters & catalog_filter::kOwned) && !game.entitlement.owned) return false;
     if ((filters & catalog_filter::kFavorites) && !is_favorite) return false;
+    if ((filters & catalog_filter::kTouchControls) && !game.capabilities.touch_controls) return false;
+    if ((filters & catalog_filter::kMouseKeyboard) && !game.capabilities.mouse_keyboard) return false;
     return true;
+}
+
+bool matches_genre(const Game &game, const std::string &genre) {
+    const std::string target = lower_copy(trim_copy(genre));
+    if (target.empty()) return true;
+    return lower_copy(trim_copy(game.genre)) == target;
+}
+
+std::vector<std::string> collect_catalog_genres(const std::vector<Game> &games) {
+    std::vector<std::string> out;
+    std::unordered_set<std::string> seen;
+    for (const auto &g : games) {
+        const std::string trimmed = trim_copy(g.genre);
+        if (trimmed.empty()) continue;
+        const std::string key = lower_copy(trimmed);
+        if (seen.insert(key).second) out.push_back(trimmed);
+    }
+    std::sort(out.begin(), out.end(), [](const std::string &a, const std::string &b) {
+        const std::string la = lower_copy(a);
+        const std::string lb = lower_copy(b);
+        if (la != lb) return la < lb;
+        return a < b;
+    });
+    return out;
+}
+
+std::string sanitize_genre_selection(const std::string &current_genre,
+                                     const std::vector<std::string> &available_genres) {
+    const std::string key = lower_copy(trim_copy(current_genre));
+    if (key.empty()) return {};
+    for (const auto &g : available_genres) {
+        if (lower_copy(trim_copy(g)) == key) return g;
+    }
+    return {};
+}
+
+std::string next_catalog_genre(const std::string &current_genre,
+                               const std::vector<std::string> &available_genres) {
+    if (available_genres.empty()) return {};
+    const std::string key = lower_copy(trim_copy(current_genre));
+    if (key.empty()) return available_genres.front();
+    for (size_t i = 0; i < available_genres.size(); ++i) {
+        if (lower_copy(trim_copy(available_genres[i])) == key) {
+            return (i + 1 < available_genres.size()) ? available_genres[i + 1] : std::string{};
+        }
+    }
+    return available_genres.front();
 }
 
 CatalogFacetCounts filter_facet_counts(const std::vector<Game> &games, const std::string &query,
@@ -56,6 +113,8 @@ CatalogFacetCounts filter_facet_counts(const std::vector<Game> &games, const std
         if (game.entitlement.free_to_play) counts.free_to_play++;
         if (game.entitlement.owned) counts.owned++;
         if (favorites.count(game.id) != 0) counts.favorites++;
+        if (game.capabilities.touch_controls) counts.touch_controls++;
+        if (game.capabilities.mouse_keyboard) counts.mouse_keyboard++;
     }
     return counts;
 }
@@ -162,7 +221,8 @@ std::vector<Game> filter_games(const std::vector<Game> &games, const CatalogQuer
     selected.reserve(games.size());
     for (const auto &g : games) {
         const bool is_fav = favorites.count(g.id) != 0;
-        if (matches_filters(g, effective_filters, is_fav) && matches_query(g, "", q.text)) {
+        if (matches_filters(g, effective_filters, is_fav) && matches_genre(g, q.genre) &&
+            matches_query(g, "", q.text)) {
             selected.push_back(&g);
         }
     }

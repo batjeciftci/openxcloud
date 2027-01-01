@@ -23,6 +23,12 @@ public:
     // gamepad-exclusive: platform property used on webOS 8.3+ only (no-op on legacy).
     virtual void set_gamepad_exclusive(bool enabled) = 0;
     virtual void pump_events() = 0;
+    // Desktop Windowed / Fullscreen display mode toggle (unsupported on TVs/mobile by default).
+    virtual bool set_fullscreen(bool fullscreen) {
+        (void)fullscreen;
+        return false;
+    }
+    virtual bool is_fullscreen() const { return true; }
 };
 
 }  // namespace xs::ports

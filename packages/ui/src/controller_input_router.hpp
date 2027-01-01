@@ -20,12 +20,13 @@ public:
     using StreamSink = std::function<void(const GamepadState pads[4], uint8_t mask)>;
     using PhysicalPads = std::array<application::ControllerInputState::PhysicalPad, 4>;
 
-    explicit ControllerInputRouter(int layout = 0, int deadzone_percent = 0);
+    explicit ControllerInputRouter(int layout = 0, int deadzone_percent = 0, int trigger_sensitivity = 0);
 
     // Installing a sink forces the current effective state to be delivered immediately.
     void set_stream_sink(StreamSink sink);
     void set_layout(int layout);
     void set_deadzone(int deadzone_percent);
+    void set_trigger_sensitivity(int mode);
     void set_stream_aggregate_pads(bool aggregate);
     void set_live(bool live);
 

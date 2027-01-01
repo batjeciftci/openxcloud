@@ -346,12 +346,20 @@ ports::DiagnosticState App::build_diagnostics_state() {
                        "search", library_.keyboard_open || search_focus, search_focus);
             if (!library_.query.empty())
                 add_action("search:clear", i18n::tr("Clear"), "action", false, false);
-            for (int i = 0; i < 7; i++) {
+            for (int i : {0, 1, 2, 3, 4, 5, 6, 8, 9}) {
                 const bool sel = library_facet_selected(library_.filters, i);
                 const bool foc = !shell_.header_focused && library_.focus == screens::kLibraryFocusFilters &&
                                  library_.filter_cursor == i;
                 add_action(std::string("filter:") + library_facet_slug(i), i18n::tr(library_facet_name(i)),
                            "filter", sel, foc);
+            }
+            {
+                const bool foc = !shell_.header_focused && library_.focus == screens::kLibraryFocusFilters &&
+                                 library_.filter_cursor == application::library_filter_nav::kGenre;
+                const std::string glabel = library_.selected_genre.empty()
+                                               ? std::string(i18n::tr("All genres"))
+                                               : (std::string(i18n::tr("Genre")) + ": " + library_.selected_genre);
+                add_action("library:genre", glabel, "filter", !library_.selected_genre.empty(), foc);
             }
             {
                 const bool foc = !shell_.header_focused && library_.focus == screens::kLibraryFocusFilters &&
@@ -415,11 +423,16 @@ ports::DiagnosticState App::build_diagnostics_state() {
                     library_.query.empty() ? std::string(i18n::tr("Search games")) : library_.query;
                 st.focus.path = "library/search/search:field";
             } else if (library_.focus == screens::kLibraryFocusFilters) {
-                const int f = std::clamp(library_.filter_cursor, 0, application::library_filter_nav::kSort);
+                const int f = std::clamp(library_.filter_cursor, 0, application::library_filter_nav::kCount - 1);
                 st.focus.kind = "filter";
                 if (f == application::library_filter_nav::kSort) {
                     st.focus.id = "library:sort";
                     st.focus.label = i18n::tr(library_sort_name(library_.sort));
+                } else if (f == application::library_filter_nav::kGenre) {
+                    st.focus.id = "library:genre";
+                    st.focus.label = library_.selected_genre.empty()
+                                         ? std::string(i18n::tr("All genres"))
+                                         : (std::string(i18n::tr("Genre")) + ": " + library_.selected_genre);
                 } else {
                     st.focus.id = std::string("filter:") + library_facet_slug(f);
                     st.focus.label = i18n::tr(library_facet_name(f));

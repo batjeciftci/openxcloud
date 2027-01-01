@@ -54,6 +54,12 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
     settings_.load(storage_);
     settings_.resolution =
         settings_.effective_resolution(platform_.capabilities().modern_decoder, supports_1440p_);
+    if (platform_.capabilities().supports_display_mode) {
+        if (settings_.display_mode == 1 && !window_.is_fullscreen()) {
+            (void)window_.set_fullscreen(true);
+        }
+        sync_display_mode_from_window_locked();
+    }
     library_.sort = clamp_library_sort(settings_.library_sort);
     {
         storage::AccountRosterStore roster_store(storage_);
@@ -395,6 +401,8 @@ void App::on_viewport_changed() {
     ui::ViewportVideoResyncMode resync_mode = ui::ViewportVideoResyncMode::None;
     {
         std::lock_guard<std::mutex> lock(m_);
+        sync_display_mode_from_window_locked();
+        if (screen_ == Screen::Settings) refresh_settings_rows();
         const bool viewport_changed = sync_ui_scale_viewport_locked();
         art_hash_valid_ = false;
         art_req_dirty_.store(true, std::memory_order_release);

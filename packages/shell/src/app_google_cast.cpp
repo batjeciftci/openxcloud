@@ -22,9 +22,11 @@ void App::init_google_cast() {
         request_shell_event(shell_event::kGoogleCast);
     });
     google_cast_->set_rumble_callback([this](const RumbleState &rumble) {
-        if (rumble_atomic_.load(std::memory_order_acquire) == 0) return;
+        const int level = rumble_atomic_.load(std::memory_order_acquire);
+        const int pct = Settings::kRumblePct[std::clamp(level, 0, Settings::kRumbleCount - 1)];
+        if (pct <= 0) return;
         if (!google_cast_controller_active_.load(std::memory_order_acquire)) return;
-        gamepads_.set_rumble(0, rumble);
+        gamepads_.set_rumble(0, scale_rumble(rumble, pct));
     });
 }
 

@@ -7,6 +7,7 @@
 #include "design_system.hpp"
 #include "screens_internal.hpp"
 #include "application/art_lookahead.hpp"
+#include "application/spatial_navigation.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -102,27 +103,28 @@ application::LibraryGridLayout library_grid_layout(const LibraryState &l, int sc
             m.header_h = kLibraryGridY - kLibrarySectionY;  // 48
             m.viewport_bottom = screen_h - kLibraryFooterSafe - safe.bottom;
         } else if (mode == LayoutMode::PhonePortrait) {
-            // Top bar -> L2 tabs (50) -> 2-row wrapped filters (42 + 8 + 42 = 92) -> section header (42)
-            m.section_y = header_bottom + 8 + 50 + 10 + 92 + 16;
+            // Top bar -> L2 tabs (46) -> 3-row wrapped filters (38+6+38+6+38 = 126) -> section header (42)
+            m.section_y = header_bottom + 6 + 46 + 8 + 126 + 12;
             m.header_h = 42;
             m.viewport_top = m.section_y;
             m.viewport_bottom = screen_h - safe.bottom - bottom_bar_h - 12;
             m.render_bottom = screen_h - safe.bottom - bottom_bar_h;
         } else if (mode == LayoutMode::PhoneLandscape) {
-            // Compact bar -> tabs (44) -> filters (40) -> section header (40)
-            m.section_y = header_bottom + 8 + 44 + 8 + 40 + 12;
-            m.header_h = 40;
+            // Compact bar -> tabs (40) -> 2 filter rows (36+6+36 = 78) -> section header (38)
+            m.section_y = header_bottom + 6 + 40 + 6 + 78 + 10;
+            m.header_h = 38;
             m.viewport_top = m.section_y;
             m.viewport_bottom = screen_h - safe.bottom - 12;
             m.render_bottom = screen_h - safe.bottom;
         } else if (mode == LayoutMode::TabletPortrait) {
-            m.section_y = header_bottom + 12 + 64 + 14 + 60 + 22;
-            m.header_h = 52;
+            // Header -> tabs (56) -> 2 filter rows (48+8+48 = 104) -> section header (48)
+            m.section_y = header_bottom + 10 + 56 + 10 + 104 + 16;
+            m.header_h = 48;
             m.viewport_top = m.section_y;
             m.viewport_bottom = screen_h - safe.bottom - 20;
             m.render_bottom = screen_h - safe.bottom;
         } else {
-            m.section_y = kLibrarySectionY;
+            m.section_y = std::max(kLibrarySectionY, header_bottom + 10 + 54 + 10 + 104 + 16);
             m.header_h = kLibraryGridY - kLibrarySectionY;
             m.viewport_top = m.section_y;
             m.viewport_bottom = screen_h - kLibraryFooterSafe - safe.bottom;
@@ -149,16 +151,19 @@ const char *recency_bucket_heading(application::RecencyBucket b) {
 }
 
 const char *library_filter_name(int f) {
-    static const char *const names[] = {"Recently played", "My games", "Game Pass", "Cloud gaming",
-                                        "Free to play", "Owned", "Favorites"};
-    return T(names[std::clamp(f, 0, 6)]);
+    static const char *const names[] = {"Recently played", "My games",    "Game Pass",
+                                        "Cloud gaming",    "Free to play", "Owned",
+                                        "Favorites",       "Sort",         "Touch",
+                                        "Mouse & keyboard", "All genres"};
+    return T(names[std::clamp(f, 0, 10)]);
 }
 
-int library_active_facet_count(CatalogFilterMask filters) {
-    static constexpr int kFacets[4] = {2, 3, 4, 6};
+int library_active_facet_count(CatalogFilterMask filters, const std::string &selected_genre) {
+    static constexpr int kFacets[6] = {2, 3, 4, 6, 8, 9};
     int count = 0;
     for (int facet : kFacets)
         if (catalog_filter_selected(filters, facet)) ++count;
+    if (!selected_genre.empty()) ++count;
     return count;
 }
 
@@ -522,10 +527,15 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
     }
 
     // ---- LIBRARY SCREEN (/en-us/library) -----------------------------------------------------
-    const int tab_y = is_tv ? kLibraryTabsY : (cm.header_bottom + (is_phone_land ? 8 : (is_phone_port ? 8 : 12)));
-    const int tab_h = is_phone_port ? 50 : (is_phone_land ? 44 : kLibraryTabsH);
-    const int fy = is_tv ? kLibraryFilterY : (tab_y + tab_h + (is_phone_land ? 8 : (is_phone_port ? 10 : 12)));
-    const int fh = is_phone_port ? 42 : (is_phone_land ? 40 : kLibraryFilterH);
+    const int tab_y = is_tv ? kLibraryTabsY
+                            : (cm.header_bottom + (is_phone_land || is_phone_port ? 6 : 10));
+    const int tab_h = is_phone_port ? 46
+                                    : (is_phone_land ? 40
+                                                     : (is_tv ? kLibraryTabsH
+                                                              : (mode == LayoutMode::TabletPortrait ? 56 : 54)));
+    const int fy = is_tv ? 218 : (tab_y + tab_h + (is_phone_land ? 6 : (is_phone_port ? 8 : 10)));
+    const int fh = is_phone_port ? 38 : (is_phone_land ? 36 : (is_tv ? 52 : 48));
+    const int fy2 = fy + fh + (is_phone_port || is_phone_land ? 6 : (is_tv ? 10 : 8));
     const int section_y = grid_layout.metrics.section_y;
     const int grid_y0 = grid_layout.metrics.section_y + grid_layout.metrics.header_h;
 
@@ -606,11 +616,13 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
                     muted_color(ui), Weight::Regular, Align::Right);
     }
 
-    // 2. Filter & Sort bar ("Filter by" + active count badge + 4 filter pills + Sort pill)
+    // 2. Filter & Sort bar ("Filter by" + active count badge + 4 filter pills + Sort pill,
+    //    plus compact Row 2: Touch, Mouse & keyboard, and Genre cycle chip).
     const bool is_recent = (l.filters & catalog_filter::kRecent) != 0;
     const char *row_lbl = is_recent ? T("Last played on") : T("Filter by");
     const int filter_facets[4] = {2, 3, 4, 6};  // Game Pass, Cloud gaming, Free to play, Favorites
-    const int active_filter_count = library_active_facet_count(l.filters);
+    const int input_facets[2] = {8, 9};         // Touch, Mouse & keyboard
+    const int active_filter_count = library_active_facet_count(l.filters, l.selected_genre);
     const std::string count_badge_lbl =
         active_filter_count > 0 ? std::to_string(active_filter_count) : std::string();
     const int badge_gap = 10;
@@ -623,9 +635,13 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
     const char *sort_lbl = library_sort_pill_label(l.sort);
     const bool sort_active = l.sort != LibrarySort::Default;
     const Weight sort_weight = sort_active ? Weight::Bold : Weight::Regular;
+    const bool genre_active = !l.selected_genre.empty();
+    const std::string genre_lbl =
+        genre_active ? (std::string(T("Genre")) + ": " + l.selected_genre) : std::string(T("All genres"));
+    const Weight genre_weight = genre_active ? Weight::Bold : Weight::Regular;
 
-    const int icon_sz = 20;
-    const int icon_gap = 8;
+    const int icon_sz = is_phone_land ? 16 : 20;
+    const int icon_gap = is_phone_land ? 6 : 8;
 
     auto draw_filter_pill = [&](int i, int px_p, int py_p, int pw_p, int ph_p, int fs, int pad_x) {
         const bool sel = catalog_filter_selected(l.filters, i);
@@ -650,9 +666,32 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
         }
         const int max_tw = std::max(24, px_p + pw_p - pad_x - tx_pill);
         const Weight wgt = sel ? Weight::Bold : Weight::Regular;
-        fit_text_raw(ui, label, tx_pill, vcenter(ui, py_p, ph_p, fs, wgt), fs, is_phone_port ? 13 : 14,
+        fit_text_raw(ui, label, tx_pill, vcenter(ui, py_p, ph_p, fs, wgt), fs, is_phone_port ? 12 : 13,
                      max_tw, kText, wgt);
         if (focused) ds::focus_ring(ui, px_p, py_p, pw_p, ph_p, kRadiusPill, 1.0f, kFocusRing);
+    };
+
+    auto draw_genre_pill = [&](int gx_p, int gy_p, int gw_p, int gh_p, int fs, int pad_x) {
+        const bool focused = ds::show_focus_ring(
+            ui, !sh.header_focused && l.focus == kLibraryFocusFilters &&
+                    l.filter_cursor == application::library_filter_nav::kGenre);
+        const bool hov = ui.hover(hit::kLibraryGenre, gx_p, gy_p, gw_p, gh_p);
+        const Color pill_fill =
+            genre_active ? ((focused || hov) ? active_fill_focus : active_fill_rest)
+                         : ((focused || hov) ? kGlassButtonHover : kGlassButton);
+        const Color pill_border = genre_active ? active_border : inactive_border;
+        ui.rounded(gx_p, gy_p, gw_p, gh_p, kRadiusPill, pill_fill);
+        ui.rounded_outline(gx_p, gy_p, gw_p, gh_p, kRadiusPill, genre_active ? active_border_w : 1,
+                           pill_border);
+        int tx_pill = gx_p + pad_x;
+        if (genre_active) {
+            ui.icon(Icon::Check, tx_pill + icon_sz / 2, gy_p + gh_p / 2, icon_sz, kBrandLime);
+            tx_pill += icon_sz + icon_gap;
+        }
+        const int max_gw = std::max(24, gx_p + gw_p - pad_x - tx_pill);
+        fit_text_raw(ui, genre_lbl, tx_pill, vcenter(ui, gy_p, gh_p, fs, genre_weight), fs,
+                     is_phone_port ? 12 : 13, max_gw, kText, genre_weight);
+        if (focused) ds::focus_ring(ui, gx_p, gy_p, gw_p, gh_p, kRadiusPill, 1.0f, kFocusRing);
     };
 
     auto draw_sort_pill = [&](int sx_p, int sy_p, int sw_p, int sh_p, int fs, int pad_x) {
@@ -670,42 +709,47 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
         const int sx_txt = sx_icon + icon_sz + icon_gap;
         const int max_sw = std::max(24, sx_p + sw_p - pad_x - sx_txt);
         fit_text_raw(ui, sort_lbl, sx_txt, vcenter(ui, sy_p, sh_p, fs, sort_weight), fs,
-                     is_phone_port ? 13 : 14, max_sw, kText, sort_weight);
+                     is_phone_port ? 12 : 13, max_sw, kText, sort_weight);
         if (focused) ds::focus_ring(ui, sx_p, sy_p, sw_p, sh_p, kRadiusPill, 1.0f, kFocusRing);
     };
 
     if (is_phone_port) {
-        // 2-row compact wrapped touch filter bar on PhonePortrait, proportionally clamped so DE/RU +
+        // 3-row compact wrapped touch filter bar on PhonePortrait, proportionally clamped so DE/RU +
         // Extra Large text scale NEVER overflow cw.
-        const int pfs = 17;
-        const int ppad = 14;
+        const int pfs = 16;
+        const int ppad = 12;
         const int pgap = 8;
+        auto fit_three_widths = [&](int ws[3]) {
+            const int avail = std::max(180, cw - 2 * pgap);
+            const int sum = ws[0] + ws[1] + ws[2];
+            if (sum > avail) {
+                int used = 0;
+                for (int idx = 0; idx < 3; ++idx) {
+                    ws[idx] = (idx < 2) ? std::max(60, ws[idx] * avail / sum) : std::max(60, avail - used);
+                    used += ws[idx];
+                }
+            }
+        };
+
         int row1_ws[3] = {0, 0, 0};
-        int row1_sum = 0;
         for (int idx = 0; idx < 3; ++idx) {
             const int facet = filter_facets[idx];
             const bool sel = catalog_filter_selected(l.filters, facet);
             const Weight wgt = sel ? Weight::Bold : Weight::Regular;
             const int extra = sel ? (icon_sz + icon_gap) : 0;
             row1_ws[idx] = ppad + extra + ui.measure_raw(library_filter_name(facet), pfs, wgt) + ppad;
-            row1_sum += row1_ws[idx];
         }
-        const int row1_avail = std::max(180, cw - 2 * pgap);
-        if (row1_sum > row1_avail) {
-            int used = 0;
-            for (int idx = 0; idx < 3; ++idx) {
-                row1_ws[idx] = (idx < 2) ? std::max(64, row1_ws[idx] * row1_avail / row1_sum)
-                                         : std::max(64, row1_avail - used);
-                used += row1_ws[idx];
-            }
-        }
+        fit_three_widths(row1_ws);
         int row1_x = M;
         const int row1_y = fy;
-        const int row2_y = fy + fh + 8;
+        const int row2_y = fy2;
+        const int row3_y = fy2 + fh + 6;
         for (int idx = 0; idx < 3; ++idx) {
             draw_filter_pill(filter_facets[idx], row1_x, row1_y, row1_ws[idx], fh, pfs, ppad);
             row1_x += row1_ws[idx] + pgap;
         }
+
+        // Row 2: Favorites + Sort + active count badge (matches D-pad row order above Touch/KBM/Genre).
         int row2_x = M;
         const int fav_raw = ppad + icon_sz + icon_gap +
                             ui.measure_raw(library_filter_name(6), pfs,
@@ -736,11 +780,30 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
             ui.text_raw(count_buf, right, vcenter(ui, row2_y, fh, kTypeCaption, Weight::Regular),
                         kTypeCaption, muted_color(ui), Weight::Regular, Align::Right);
         }
+
+        // Row 3: Touch, Mouse & keyboard, and Genre directly above the game grid.
+        int row3_ws[3] = {0, 0, 0};
+        for (int idx = 0; idx < 2; ++idx) {
+            const int facet = input_facets[idx];
+            const bool sel = catalog_filter_selected(l.filters, facet);
+            const Weight wgt = sel ? Weight::Bold : Weight::Regular;
+            const int extra = sel ? (icon_sz + icon_gap) : 0;
+            row3_ws[idx] = ppad + extra + ui.measure_raw(library_filter_name(facet), pfs, wgt) + ppad;
+        }
+        row3_ws[2] = ppad + (genre_active ? (icon_sz + icon_gap) : 0) +
+                     ui.measure_raw(genre_lbl, pfs, genre_weight) + ppad;
+        fit_three_widths(row3_ws);
+        int row3_x = M;
+        draw_filter_pill(input_facets[0], row3_x, row3_y, row3_ws[0], fh, pfs, ppad);
+        row3_x += row3_ws[0] + pgap;
+        draw_filter_pill(input_facets[1], row3_x, row3_y, row3_ws[1], fh, pfs, ppad);
+        row3_x += row3_ws[1] + pgap;
+        draw_genre_pill(row3_x, row3_y, row3_ws[2], fh, pfs, ppad);
     } else {
         // Fit all 4 filter pills + Sort pill within [M, right] without overlap in any locale/text scale.
-        int pill_fs = is_phone_land ? 20 : kTypeBody;
+        int pill_fs = is_phone_land ? 18 : 22;
         int fgap = 12;
-        int fpad = 22;
+        int fpad = 20;
         int lbl_gap = 16;
         bool show_row_lbl = true;
         int row_lbl_w = 0;
@@ -766,21 +829,21 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
             return total;
         };
 
-        static constexpr int kTryFs[4] = {kTypeBody, 22, 19, 17};
+        static constexpr int kTryFs[4] = {22, 20, 18, 16};
         bool fitted = false;
         for (int fs : kTryFs) {
-            if (is_phone_land && fs > 22) continue;
-            if (measure_bar(fs, 22, 12, true) <= cw) {
+            if (is_phone_land && fs > 18) continue;
+            if (measure_bar(fs, 20, 12, true) <= cw) {
                 pill_fs = fs;
-                fpad = 22;
+                fpad = 20;
                 fgap = 12;
                 show_row_lbl = true;
                 fitted = true;
                 break;
             }
-            if (measure_bar(fs, 16, 8, true) <= cw) {
+            if (measure_bar(fs, 14, 8, true) <= cw) {
                 pill_fs = fs;
-                fpad = 16;
+                fpad = 14;
                 fgap = 8;
                 show_row_lbl = true;
                 fitted = true;
@@ -788,8 +851,8 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
             }
         }
         if (!fitted) {
-            pill_fs = 17;
-            fpad = 14;
+            pill_fs = 16;
+            fpad = 12;
             fgap = 8;
             show_row_lbl = false;
             const int total = measure_bar(pill_fs, fpad, fgap, false);
@@ -797,13 +860,14 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
                 const int avail = std::max(300, cw - 4 * fgap);
                 const int sum_w = pill_w[0] + pill_w[1] + pill_w[2] + pill_w[3] + sort_w;
                 if (sum_w > avail) {
-                    for (int idx = 0; idx < 4; ++idx) pill_w[idx] = std::max(72, pill_w[idx] * avail / sum_w);
-                    sort_w = std::max(96, avail - (pill_w[0] + pill_w[1] + pill_w[2] + pill_w[3]));
+                    for (int idx = 0; idx < 4; ++idx) pill_w[idx] = std::max(68, pill_w[idx] * avail / sum_w);
+                    sort_w = std::max(90, avail - (pill_w[0] + pill_w[1] + pill_w[2] + pill_w[3]));
                 }
             }
         }
 
         int fx = M;
+        int row2_start_x = M;
         if (show_row_lbl) {
             ui.text_raw(row_lbl, fx, vcenter(ui, fy, fh, pill_fs, Weight::Regular), pill_fs,
                         muted_color(ui), Weight::Regular);
@@ -818,6 +882,7 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
                 fx += badge_w;
             }
             fx += lbl_gap;
+            row2_start_x = fx;
         }
         for (int idx = 0; idx < 4; ++idx) {
             draw_filter_pill(filter_facets[idx], fx, fy, pill_w[idx], fh, pill_fs, fpad);
@@ -826,6 +891,35 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
         const int sort_x = std::max(fx, right - sort_w);
         const int clamped_sort_w = std::min(sort_w, std::max(80, right - sort_x));
         draw_sort_pill(sort_x, fy, clamped_sort_w, fh, pill_fs, fpad);
+
+        // Row 2: Touch, Mouse & keyboard, and Genre cycle chip (clamped strictly inside [M, right]).
+        int r2_w[3] = {0, 0, 0};
+        for (int idx = 0; idx < 2; ++idx) {
+            const int facet = input_facets[idx];
+            const bool sel = catalog_filter_selected(l.filters, facet);
+            const Weight wgt = sel ? Weight::Bold : Weight::Regular;
+            const int extra = sel ? (icon_sz + icon_gap) : 0;
+            r2_w[idx] = fpad + extra + ui.measure_raw(library_filter_name(facet), pill_fs, wgt) + fpad;
+        }
+        r2_w[2] = fpad + (genre_active ? (icon_sz + icon_gap) : 0) +
+                  ui.measure_raw(genre_lbl, pill_fs, genre_weight) + fpad;
+        const int r2_sum = r2_w[0] + r2_w[1] + r2_w[2] + 2 * fgap;
+        int r2_x = (row2_start_x + r2_sum <= right) ? row2_start_x : M;
+        const int r2_avail = std::max(240, right - r2_x - 2 * fgap);
+        const int r2_pills_sum = r2_w[0] + r2_w[1] + r2_w[2];
+        if (r2_pills_sum > r2_avail) {
+            int used = 0;
+            for (int idx = 0; idx < 3; ++idx) {
+                r2_w[idx] = (idx < 2) ? std::max(72, r2_w[idx] * r2_avail / r2_pills_sum)
+                                      : std::max(80, r2_avail - used);
+                used += r2_w[idx];
+            }
+        }
+        draw_filter_pill(input_facets[0], r2_x, fy2, r2_w[0], fh, pill_fs, fpad);
+        r2_x += r2_w[0] + fgap;
+        draw_filter_pill(input_facets[1], r2_x, fy2, r2_w[1], fh, pill_fs, fpad);
+        r2_x += r2_w[1] + fgap;
+        draw_genre_pill(r2_x, fy2, r2_w[2], fh, pill_fs, fpad);
     }
 
     // 3. Tile Grid powered by single-source LibraryGridLayout (chronological groups never reflow to flat).
@@ -979,6 +1073,10 @@ uint64_t library_backdrop_key(Ui &ui, const LibraryState &l, const Shell &sh) {
     hash_mix(k, static_cast<uint64_t>(n));
     for (int i = 0; i < 7; i++)
         hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.facet_counts[i])));
+    hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.touch_count)));
+    hash_mix(k, static_cast<uint64_t>(static_cast<int64_t>(l.mouse_keyboard_count)));
+    hash_text(k, l.selected_genre);
+    hash_mix(k, static_cast<uint64_t>(l.available_genres.size()));
     hash_text(k, l.query);
     const LayoutMode mode = ui.layout_mode();
     const application::LibraryGridLayout layout =

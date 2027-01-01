@@ -203,8 +203,10 @@ void App::start_gamepads() {
             index == 0) {
             const GamepadState mapped =
                 present ? (is_virtual ? raw
-                                      : apply_controller_layout(
-                                            raw, layout_atomic_.load(std::memory_order_acquire)))
+                                      : apply_trigger_sensitivity(
+                                            apply_controller_layout(
+                                                raw, layout_atomic_.load(std::memory_order_acquire)),
+                                            trigger_sensitivity_atomic_.load(std::memory_order_acquire)))
                         : GamepadState{};
             google_cast_->send_input(mapped);
         }

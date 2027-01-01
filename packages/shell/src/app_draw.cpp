@@ -254,9 +254,14 @@ void App::draw(App::Screen screen, double t) {
                     stream_started_.time_since_epoch().count() != 0
                         ? std::chrono::duration<double>(now - stream_started_).count()
                         : 0.0;
+                const application::StreamHudSample hud_sample = application::make_stream_hud_sample(
+                    stats, elapsed_s, hud_sampler_.recent_bitrate_kbps);
+                (void)hud_history_.push_if_due(
+                    clock_.monotonic_ms(), hud_sample,
+                    hud_refresh_due ? 950 : application::StreamHudHistory::kSampleIntervalMs);
                 const application::StreamHudView hud_view = application::format_stream_hud(
                     stats, elapsed_s, hud_sampler_.recent_fps, hud_mode, hud_sampler_.recent_bitrate_kbps);
-                screens::stream_hud(ui_, hud_view);
+                screens::stream_hud(ui_, hud_view, hud_mode >= 2 ? &hud_history_ : nullptr);
                 last_hud_draw_ms_ = now_ms;
             } else {
                 last_hud_draw_ms_ = 0;

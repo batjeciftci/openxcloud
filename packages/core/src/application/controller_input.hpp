@@ -102,7 +102,10 @@ public:
         bool live = false;
     };
 
-    ControllerInputState(int layout = 0, int deadzone_percent = 0) : layout_(layout), deadzone_(deadzone_percent) {}
+    ControllerInputState(int layout = 0, int deadzone_percent = 0, int trigger_sensitivity = 0)
+        : layout_(layout),
+          deadzone_(deadzone_percent),
+          trigger_sensitivity_(trigger_sensitivity > 0 ? 1 : 0) {}
 
     bool set_layout(int layout) {
         if (layout_ == layout) return false;
@@ -114,6 +117,14 @@ public:
     bool set_deadzone(int deadzone_percent) {
         if (deadzone_ == deadzone_percent) return false;
         deadzone_ = deadzone_percent;
+        renormalize_all();
+        return true;
+    }
+
+    bool set_trigger_sensitivity(int mode) {
+        const int clamped = mode > 0 ? 1 : 0;
+        if (trigger_sensitivity_ == clamped) return false;
+        trigger_sensitivity_ = clamped;
         renormalize_all();
         return true;
     }
@@ -319,7 +330,8 @@ private:
 
     GamepadState normalize(const GamepadState &raw) const {
         GamepadState p = apply_controller_layout(raw, layout_);
-        return apply_deadzone(p, deadzone_);
+        p = apply_deadzone(p, deadzone_);
+        return apply_trigger_sensitivity(p, trigger_sensitivity_);
     }
 
     void renormalize_all() {
@@ -361,6 +373,7 @@ private:
     bool stream_aggregate_ = false;
     int layout_ = 0;
     int deadzone_ = 0;
+    int trigger_sensitivity_ = 0;
     bool live_ = false;
 };
 
