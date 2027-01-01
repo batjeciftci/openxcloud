@@ -20,6 +20,7 @@ void App::apply_pending_home_refresh() {
         sign_in_.cloud_available(), sign_in_.cloud_region_unavailable(), !titles.empty(), false);
     {
         std::lock_guard<std::mutex> lock(m_);
+        switch_prev_account_id_.clear();
         publish_home_locked(p, titles, consoles, false, nullptr);
         startup_refreshing_ = false;
         toasts_.dismiss("home_refresh");

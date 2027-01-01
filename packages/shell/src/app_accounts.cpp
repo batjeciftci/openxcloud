@@ -41,42 +41,25 @@ void App::reset_account_views_and_art() {
 void App::record_active_account_profile(const PlayerProfile &p) {
     const int64_t now_s = static_cast<int64_t>(clock_.unix_seconds());
     std::lock_guard<std::mutex> lock(m_);
-    std::string cur_id = account_storage_.account_id();
-    if (!application::is_valid_account_id(cur_id)) cur_id = storage::kLegacyDefaultAccountId;
-
-    if (roster_.accounts.empty()) {
-        const std::string target_id = application::make_account_id_for_gamertag(p.gamertag, roster_);
-        if (target_id != cur_id &&
-            storage::AccountRosterStore::commit_account_tokens(storage_, cur_id, target_id, false)) {
-            account_storage_.set_account_id(target_id);
-            cur_id = target_id;
-        }
-        application::upsert_account(roster_, SavedAccount{cur_id, p.gamertag, p.display_name, now_s});
-    } else {
-        // Copy tokens BEFORE committing any gamertag-dedup merge to roster_ so a failed write
-        // never leaves accounts.json pointing at a slot whose tokens were not updated.
-        if (const auto *existing = application::find_account_by_gamertag(roster_, p.gamertag);
-            existing != nullptr && existing->id != cur_id) {
-            const std::string canonical = existing->id;
-            if (!storage::AccountRosterStore::commit_account_tokens(storage_, cur_id, canonical, false)) {
-                LOGW("main", "Failed to migrate tokens from %s to %s; keeping current slot",
-                     cur_id.c_str(), canonical.c_str());
-                return;
-            }
-            account_storage_.set_account_id(canonical);
-            cur_id = canonical;
-        }
-        application::upsert_account(roster_, SavedAccount{cur_id, p.gamertag, p.display_name, now_s});
+    const std::string cur_id = account_storage_.account_id();
+    const auto res = storage::AccountRosterStore::commit_active_account_profile(
+        storage_, roster_, cur_id, p.gamertag, p.display_name, now_s);
+    if (!res.committed) return;
+    if (res.slot_changed) {
+        account_storage_.set_account_id(res.final_id);
+        load_favorites_locked();
     }
-    storage::AccountRosterStore roster_store(storage_);
-    roster_store.save(roster_);
     sync_shell_accounts_locked();
 #if !defined(XC_PREVIEW_BUILD) || !XC_PREVIEW_BUILD
     if (diagnostics_) diagnostics_->add_private_terms({p.gamertag, p.display_name, p.real_name});
 #endif
 }
 
-void App::switch_account(std::string target_id) {
+std::string App::recoverable_switch_account_id_locked() const {
+    return application::recoverable_switch_account_id(roster_, switch_prev_account_id_, roster_.active_id);
+}
+
+void App::switch_account(std::string target_id, bool record_recovery) {
     {
         std::lock_guard<std::mutex> lock(m_);
         if (application::session_is_active(session_activity_locked())) {
@@ -92,22 +75,36 @@ void App::switch_account(std::string target_id) {
         cancel_auto_reconnect_locked(true);
     }
     LOGI("main", "Switching active household account to %s", target_id.c_str());
-    if (defer_ui_worker_transition([this, target_id = std::move(target_id)]() mutable {
-            switch_account(std::move(target_id));
-        }))
+    if (defer_ui_worker_transition(
+            [this, target_id = std::move(target_id), record_recovery]() mutable {
+                switch_account(std::move(target_id), record_recovery);
+            },
+            true))
         return;
     application::cancel_background_and_join(
         [this] { begin_background_join(); },
         [this] {
             finish_worker();
             stop_startup_background();
+            quiesce_social_worker();
         },
         [this] { end_background_join(); });
+    rejected_.store(false, std::memory_order_release);
+    after_cancel_.store(false, std::memory_order_release);
+    switch_cancel_pending_.store(false, std::memory_order_release);
     wipe_companion_state(false);
     stop_google_cast_session(false);
 
+    const bool prev_had_session = sign_in_.has_session();
     {
         std::lock_guard<std::mutex> lock(m_);
+        const std::string prev_id = roster_.active_id;
+        if (record_recovery && prev_had_session && application::is_valid_account_id(prev_id) &&
+            prev_id != target_id && application::find_account_by_id(roster_, prev_id) != nullptr) {
+            switch_prev_account_id_ = prev_id;
+        } else {
+            switch_prev_account_id_.clear();
+        }
         const int64_t now_s = static_cast<int64_t>(clock_.unix_seconds());
         for (auto &acct : roster_.accounts) {
             if (acct.id == target_id) {
@@ -121,8 +118,7 @@ void App::switch_account(std::string target_id) {
     }
 
     reset_account_views_and_art();
-    account_storage_.set_account_id(target_id);
-    sign_in_.reload_session();
+    sign_in_.switch_storage_scope([this, &target_id] { account_storage_.set_account_id(target_id); });
     auth_.set_preferred_region(settings_.region);
     auth_.set_region_bypass(settings_.region_bypass);
     {
@@ -131,6 +127,37 @@ void App::switch_account(std::string target_id) {
         sync_shell_accounts_locked();
     }
     load_home();
+}
+
+void App::cancel_signin_return() {
+    if (add_account_active_.load(std::memory_order_acquire)) {
+        cancel_add_account();
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        if (recoverable_switch_account_id_locked().empty()) return;
+        cancel_ = true;
+        after_cancel_ = true;
+        switch_cancel_pending_.store(true, std::memory_order_release);
+    }
+    wake_ui();
+}
+
+void App::finish_account_switch_cancel() {
+    std::string prev_id;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        prev_id = recoverable_switch_account_id_locked();
+        switch_prev_account_id_.clear();
+        switch_cancel_pending_.store(false, std::memory_order_release);
+    }
+    if (prev_id.empty()) {
+        quit_ = true;
+        return;
+    }
+    LOGI("main", "Cancelled account switch; restoring previous account %s", prev_id.c_str());
+    switch_account(std::move(prev_id), false);
 }
 
 void App::start_add_account() {
@@ -151,20 +178,25 @@ void App::start_add_account() {
         cancel_auto_reconnect_locked(true);
     }
     LOGI("main", "Starting Add account flow");
-    if (defer_ui_worker_transition([this] { start_add_account(); })) return;
+    if (defer_ui_worker_transition([this] { start_add_account(); }, true)) return;
     application::cancel_background_and_join(
         [this] { begin_background_join(); },
         [this] {
             finish_worker();
             stop_startup_background();
+            quiesce_social_worker();
         },
         [this] { end_background_join(); });
+    rejected_.store(false, std::memory_order_release);
+    after_cancel_.store(false, std::memory_order_release);
+    switch_cancel_pending_.store(false, std::memory_order_release);
     cancel_tv_approval_prompt();
 
     std::string prior_staging_id;
     std::string staging_id;
     {
         std::lock_guard<std::mutex> lock(m_);
+        switch_prev_account_id_.clear();
         prior_staging_id = add_account_staging_id_;
         // Preserve add_account_prev_id_ across retries so it never points at a staging slot.
         if (!add_account_active_.load(std::memory_order_acquire) ||
@@ -192,8 +224,7 @@ void App::start_add_account() {
     if (staging_id != prior_staging_id) {
         storage::AccountRosterStore::purge_account_files(storage_, staging_id);
     }
-    account_storage_.set_account_id(staging_id);
-    sign_in_.reload_session();
+    sign_in_.switch_storage_scope([this, &staging_id] { account_storage_.set_account_id(staging_id); });
     auth_.set_region_bypass(settings_.region_bypass);
     run([this] { job_add_account(); }, "", false);
 }
@@ -209,17 +240,25 @@ void App::cancel_add_account() {
 }
 
 void App::finish_add_account_cancel() {
-    if (defer_ui_worker_transition([this] { finish_add_account_cancel(); })) return;
+    if (defer_ui_worker_transition([this] { finish_add_account_cancel(); }, true)) return;
     application::cancel_background_and_join(
         [this] { begin_background_join(); },
-        [this] { finish_worker(); },
+        [this] {
+            finish_worker();
+            stop_startup_background();
+            quiesce_social_worker();
+        },
         [this] { end_background_join(); });
+    rejected_.store(false, std::memory_order_release);
+    after_cancel_.store(false, std::memory_order_release);
+    switch_cancel_pending_.store(false, std::memory_order_release);
 
     std::string staging_id;
     std::string prev_id;
     {
         std::lock_guard<std::mutex> lock(m_);
         add_account_active_.store(false, std::memory_order_release);
+        switch_prev_account_id_.clear();
         staging_id = std::move(add_account_staging_id_);
         prev_id = std::move(add_account_prev_id_);
         signin_ = {};
@@ -228,8 +267,7 @@ void App::finish_add_account_cancel() {
     }
     if (!staging_id.empty()) storage::AccountRosterStore::purge_account_files(storage_, staging_id);
     if (!application::is_valid_account_id(prev_id)) prev_id = storage::kLegacyDefaultAccountId;
-    account_storage_.set_account_id(prev_id);
-    sign_in_.reload_session();
+    sign_in_.switch_storage_scope([this, &prev_id] { account_storage_.set_account_id(prev_id); });
     auth_.set_preferred_region(settings_.region);
     auth_.set_region_bypass(settings_.region_bypass);
     {
@@ -323,6 +361,8 @@ void App::job_add_account() {
         throw std::runtime_error("Couldn\xE2\x80\x99t save the new account.");
     }
 
+    std::string pref_region;
+    std::string region_bypass;
     {
         std::lock_guard<std::mutex> lock(m_);
         if (job_cancelled() || after_cancel_.load(std::memory_order_acquire)) {
@@ -331,15 +371,28 @@ void App::job_add_account() {
             }
             throw Stream::Cancelled();
         }
-        account_storage_.set_account_id(final_id);
-        auth_.set_preferred_region(settings_.region);
-        auth_.set_region_bypass(settings_.region_bypass);
+        pref_region = settings_.region;
+        region_bypass = settings_.region_bypass;
+    }
+    sign_in_.switch_storage_scope([this, &final_id] { account_storage_.set_account_id(final_id); });
+    auth_.set_preferred_region(pref_region);
+    auth_.set_region_bypass(region_bypass);
+
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        if (job_cancelled() || after_cancel_.load(std::memory_order_acquire)) {
+            if (!existed_in_roster && final_id != staging_id) {
+                storage::AccountRosterStore::purge_account_files(storage_, final_id);
+            }
+            throw Stream::Cancelled();
+        }
         const int64_t now_s = static_cast<int64_t>(clock_.unix_seconds());
         application::upsert_account(roster_, SavedAccount{final_id, p.gamertag, p.display_name, now_s});
         storage::AccountRosterStore(storage_).save(roster_);
         add_account_active_.store(false, std::memory_order_release);
         add_account_prev_id_.clear();
         add_account_staging_id_.clear();
+        switch_prev_account_id_.clear();
         clear_account_state_locked();
         clear_art_textures_pending_.store(true, std::memory_order_release);
         load_favorites_locked();
@@ -371,6 +424,18 @@ void App::job_add_account() {
         art_decode_out_.clear();
     }
     load_fresh_home_for_profile(std::move(p), false, startup_started, 0, job_epoch);
+    if (existed_in_roster && !job_cancelled() && !rejected_.load(std::memory_order_acquire)) {
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            if (screen_ == Screen::Home) {
+                toasts_.push(
+                    "account_add_existing",
+                    i18n::tr("This account is already signed in. Use a private browser tab to add another account."),
+                    clock_.monotonic_ms(), 9000);
+            }
+        }
+        wake_ui();
+    }
 }
 
 void App::sign_out() {
@@ -385,14 +450,18 @@ void App::sign_out() {
         cancel_auto_reconnect_locked(true);
     }
     LOGI("main", "Signing out");
-    if (defer_ui_worker_transition([this] { sign_out(); })) return;
+    if (defer_ui_worker_transition([this] { sign_out(); }, true)) return;
     application::cancel_background_and_join(
         [this] { begin_background_join(); },
         [this] {
             finish_worker();
             stop_startup_background();
+            quiesce_social_worker();
         },
         [this] { end_background_join(); });
+    rejected_.store(false, std::memory_order_release);
+    after_cancel_.store(false, std::memory_order_release);
+    switch_cancel_pending_.store(false, std::memory_order_release);
     stop_stream();
     wipe_companion_state(false);
     stop_google_cast_session(false);
@@ -402,14 +471,15 @@ void App::sign_out() {
     std::string next_id;
     {
         std::lock_guard<std::mutex> lock(m_);
+        switch_prev_account_id_.clear();
         application::remove_account(roster_, removed_id);
         storage::AccountRosterStore(storage_).save(roster_);
         next_id = roster_.active_id;
     }
     reset_account_views_and_art();
-    account_storage_.set_account_id(
-        application::is_valid_account_id(next_id) ? next_id : storage::kLegacyDefaultAccountId);
-    sign_in_.reload_session();
+    const std::string next_scope =
+        application::is_valid_account_id(next_id) ? next_id : storage::kLegacyDefaultAccountId;
+    sign_in_.switch_storage_scope([this, &next_scope] { account_storage_.set_account_id(next_scope); });
     auth_.set_preferred_region(settings_.region);
     auth_.set_region_bypass(settings_.region_bypass);
     {

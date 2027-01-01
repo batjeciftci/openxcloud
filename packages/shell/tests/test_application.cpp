@@ -3479,13 +3479,25 @@ static void test_form_factor_signin_and_preflight_policy() {
     CHECK(ports::is_portable_form_factor(ports::FormFactor::Tablet));
     CHECK(ports::is_portable_form_factor(ports::FormFactor::Desktop));
 
-    // One-tap SignIn browser launch gate.
+    // One-tap SignIn browser launch gate: strictly requires portable form factor + browser open + code.
     ports::PlatformCapabilities caps;
+    caps.form_factor = ports::FormFactor::Tv;
     caps.supports_browser_open = false;
     CHECK(!ports::can_open_signin_in_browser(caps, "ABCD-EFGH"));
     caps.supports_browser_open = true;
+    // Defense-in-depth: TV form factor never offers browser sign-in even if supports_browser_open is true.
+    CHECK(!ports::can_open_signin_in_browser(caps, "ABCD-EFGH"));
     CHECK(!ports::can_open_signin_in_browser(caps, ""));
-    CHECK(ports::can_open_signin_in_browser(caps, "ABCD-EFGH"));
+
+    for (const ports::FormFactor ff :
+         {ports::FormFactor::Phone, ports::FormFactor::Tablet, ports::FormFactor::Desktop}) {
+        caps.form_factor = ff;
+        caps.supports_browser_open = false;
+        CHECK(!ports::can_open_signin_in_browser(caps, "ABCD-EFGH"));
+        caps.supports_browser_open = true;
+        CHECK(!ports::can_open_signin_in_browser(caps, ""));
+        CHECK(ports::can_open_signin_in_browser(caps, "ABCD-EFGH"));
+    }
 
     // Controller preflight bypass: only non-TV touch devices skip the TV modal.
     caps.form_factor = ports::FormFactor::Tv;
@@ -5100,7 +5112,88 @@ static void test_ui_scale_settings_and_purchase_badge() {
     }
 }
 
+static void test_account_switch_recovery_and_i18n() {
+    // 1. Recoverable account-switch Back path policy.
+    AccountRoster roster;
+    roster.active_id = "bob";
+    roster.accounts = {
+        SavedAccount{"alice", "AliceTag", "Alice", 100},
+        SavedAccount{"bob", "BobTag", "Bob", 200},
+    };
+    CHECK_EQ(application::recoverable_switch_account_id(roster, "alice", "bob"), std::string("alice"));
+    CHECK(application::can_cancel_signin_screen(false, roster, "alice", "bob"));
+
+    // Same account, missing account, invalid ID, or single-account roster never offers recovery.
+    CHECK(application::recoverable_switch_account_id(roster, "bob", "bob").empty());
+    CHECK(!application::can_cancel_signin_screen(false, roster, "bob", "bob"));
+    CHECK(application::recoverable_switch_account_id(roster, "charlie", "bob").empty());
+    CHECK(!application::can_cancel_signin_screen(false, roster, "charlie", "bob"));
+    CHECK(application::recoverable_switch_account_id(roster, "../evil", "bob").empty());
+    CHECK(!application::can_cancel_signin_screen(false, roster, "../evil", "bob"));
+    CHECK(application::recoverable_switch_account_id(roster, "", "bob").empty());
+    CHECK(!application::can_cancel_signin_screen(false, roster, "", "bob"));
+
+    // Add-account flow remains cancellable even when no switch recovery account is tracked.
+    CHECK(application::can_cancel_signin_screen(true, roster, "", "pending"));
+
+    // Removing the previous account invalidates recovery immediately.
+    CHECK(application::remove_account(roster, "alice"));
+    CHECK(application::recoverable_switch_account_id(roster, "alice", "bob").empty());
+    CHECK(!application::can_cancel_signin_screen(false, roster, "alice", "bob"));
+
+    // 2. SignInUseCase::switch_storage_scope retargets storage and clears cached use-case state.
+    {
+        struct ScopeRecordingAuthPort : fake::AuthPort {
+            std::vector<std::string> events;
+            void reload_session() override { events.push_back("reload"); }
+            void switch_storage_scope(const std::function<void()> &retarget) override {
+                events.push_back("switch_begin");
+                if (retarget) retarget();
+                events.push_back("switch_end");
+            }
+        };
+        ScopeRecordingAuthPort auth;
+        auth.signed_in = true;
+        auth.user = {"AliceTag", "Alice", "Alice Real", "pic"};
+        application::SignInUseCase sign_in(auth);
+        CHECK(sign_in.restore().ok());
+        CHECK(sign_in.signed_in());
+        CHECK_EQ(sign_in.profile().gamertag, std::string("AliceTag"));
+
+        sign_in.switch_storage_scope([&] { auth.events.push_back("retarget"); });
+        CHECK(!sign_in.signed_in());
+        CHECK(sign_in.profile().gamertag.empty());
+        CHECK_EQ(auth.events.size(), 3u);
+        CHECK_EQ(auth.events[0], std::string("switch_begin"));
+        CHECK_EQ(auth.events[1], std::string("retarget"));
+        CHECK_EQ(auth.events[2], std::string("switch_end"));
+    }
+
+    // 3. All 9 non-English locales translate the account-switch expiry, SSO dedup, and
+    //    incomplete sign-in messages cleanly without U+2014 em dashes.
+    {
+        const std::string saved_lang = i18n::language();
+        static const char *const kLocales[] = {"nl", "tr", "fr", "de", "es", "it", "pt", "pl", "ru"};
+        static const char *const kKeys[] = {
+            "Session expired. Sign in again or press Back to return.",
+            "This account is already signed in. Use a private browser tab to add another account.",
+            "Sign-in response was incomplete. Please try again.",
+        };
+        for (const char *loc : kLocales) {
+            i18n::set_language(loc);
+            for (const char *key : kKeys) {
+                const std::string translated = i18n::tr(key);
+                CHECK(!translated.empty());
+                CHECK(translated != key);
+                CHECK(translated.find("\xE2\x80\x94") == std::string::npos);
+            }
+        }
+        i18n::set_language(saved_lang);
+    }
+}
+
 int main() {
+    test_account_switch_recovery_and_i18n();
     test_ui_scale_settings_and_purchase_badge();
     test_auto_reconnect_policy_and_session_preservation();
     test_mobile_touch_mode_and_scroll_momentum_policy();

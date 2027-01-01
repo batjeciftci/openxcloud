@@ -641,6 +641,93 @@ static void test_commit_account_tokens_staging_purge_and_rollback() {
     }
 }
 
+static void test_commit_active_account_profile_dedup_no_zombie_slot() {
+    // 1. Bug 2 regression guard: signing in on slot `alice` with Bob's gamertag migrates tokens
+    //    into `bob`, purges `accounts/alice/*`, and removes `alice` from roster and accounts.json
+    //    so zero zombie `alice` slot remains under Switch account.
+    {
+        fake::StoragePort root;
+        AccountRoster roster;
+        roster.active_id = "alice";
+        roster.accounts = {
+            SavedAccount{"alice", "AliceTag", "Alice", 100},
+            SavedAccount{"bob", "BobTag", "Bob", 200},
+        };
+        CHECK(storage::AccountRosterStore(root).save(roster));
+        CHECK(root.save("accounts/alice/tokens.json", R"({"msa":{"refresh_token":"bob-fresh-tok"}})").ok());
+        CHECK(root.save("accounts/bob/tokens.json", R"({"msa":{"refresh_token":"bob-old-tok"}})").ok());
+        CHECK(root.save("accounts/bob/favorites.json", R"({"version":1,"favorites":["HALO"]})").ok());
+
+        const auto res = storage::AccountRosterStore::commit_active_account_profile(
+            root, roster, "alice", "bobtag", "Bob Updated", 500);
+        CHECK(res.committed);
+        CHECK(res.slot_changed);
+        CHECK_EQ(res.final_id, std::string("bob"));
+        CHECK_EQ(roster.active_id, std::string("bob"));
+        CHECK_EQ(roster.accounts.size(), 1u);
+        CHECK(application::find_account_by_id(roster, "alice") == nullptr);
+        CHECK(application::find_account_by_id(roster, "bob") != nullptr);
+
+        // Reload accounts.json from storage to verify persisted roster has zero zombie slot.
+        bool valid = false;
+        const AccountRoster reloaded = storage::AccountRosterStore(root).load(&valid);
+        CHECK(valid);
+        CHECK_EQ(reloaded.accounts.size(), 1u);
+        CHECK_EQ(reloaded.active_id, std::string("bob"));
+        CHECK(application::find_account_by_id(reloaded, "alice") == nullptr);
+
+        // Old slot files purged; Bob's migrated tokens and favorites preserved cleanly.
+        auto alice_tok = root.load("accounts/alice/tokens.json");
+        CHECK(alice_tok && !alice_tok->has_value());
+        auto bob_tok = root.load("accounts/bob/tokens.json");
+        CHECK(bob_tok && bob_tok->has_value() && (*bob_tok)->find("bob-fresh-tok") != std::string::npos);
+        auto bob_favs = root.load("accounts/bob/favorites.json");
+        CHECK(bob_favs && bob_favs->has_value() && (*bob_favs)->find("HALO") != std::string::npos);
+    }
+
+    // 2. Rollback guard: if migrating tokens from `alice` to `bob` fails, keep `alice` intact.
+    {
+        fake::StoragePort root;
+        AccountRoster roster;
+        roster.active_id = "alice";
+        roster.accounts = {
+            SavedAccount{"alice", "AliceTag", "Alice", 100},
+            SavedAccount{"bob", "BobTag", "Bob", 200},
+        };
+        CHECK(root.save("accounts/alice/tokens.json", R"({"msa":{"refresh_token":"bob-fresh-tok"}})").ok());
+        CHECK(root.save("accounts/bob/tokens.json", R"({"msa":{"refresh_token":"bob-old-tok"}})").ok());
+        FailKeyStorage failing(root, "accounts/bob/tokens.json");
+
+        const auto res = storage::AccountRosterStore::commit_active_account_profile(
+            failing, roster, "alice", "BobTag", "Bob", 500);
+        CHECK(!res.committed);
+        CHECK(!res.slot_changed);
+        CHECK_EQ(roster.accounts.size(), 2u);
+        CHECK_EQ(roster.active_id, std::string("alice"));
+        auto alice_tok = root.load("accounts/alice/tokens.json");
+        CHECK(alice_tok && alice_tok->has_value());
+    }
+
+    // 3. Initial sign-in on empty roster migrates legacy `default` slot to gamertag slug.
+    {
+        fake::StoragePort root;
+        AccountRoster roster;
+        CHECK(root.save("accounts/default/tokens.json", R"({"msa":{"refresh_token":"first-tok"}})").ok());
+
+        const auto res = storage::AccountRosterStore::commit_active_account_profile(
+            root, roster, "default", "AliceTag", "Alice", 300);
+        CHECK(res.committed);
+        CHECK(res.slot_changed);
+        CHECK_EQ(res.final_id, std::string("alicetag"));
+        CHECK_EQ(roster.accounts.size(), 1u);
+        CHECK_EQ(roster.active_id, std::string("alicetag"));
+        auto old_tok = root.load("accounts/default/tokens.json");
+        CHECK(old_tok && !old_tok->has_value());
+        auto new_tok = root.load("accounts/alicetag/tokens.json");
+        CHECK(new_tok && new_tok->has_value() && (*new_tok)->find("first-tok") != std::string::npos);
+    }
+}
+
 int main() {
     test_account_id_validation_and_storage_keys();
     test_slug_generation_and_roster_policy();
@@ -651,6 +738,7 @@ int main() {
     test_file_storage_fail_closed_reads();
     test_profile_overlay_navigation_and_pointer_parity();
     test_commit_account_tokens_staging_purge_and_rollback();
+    test_commit_active_account_profile_dedup_no_zombie_slot();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

@@ -240,8 +240,8 @@ private:
     void start_worker_run(std::function<void()> job, std::string busy_title, bool stop_session, bool show_log,
                           std::optional<ui::BusyLaunchMeta> launch_meta, bool error_show_log,
                           std::string busy_detail = {});
-    bool defer_ui_worker_transition(std::function<void()> continuation);
-    bool queue_ui_worker_transition(std::function<void()> &continuation);
+    bool defer_ui_worker_transition(std::function<void()> continuation, bool wait_social = false);
+    bool queue_ui_worker_transition(std::function<void()> &continuation, bool wait_social = false);
     bool drain_before_exit();
     void on_key(UiAction k);
     void stream_key(const SDL_KeyboardEvent &k, bool down);
@@ -273,6 +273,8 @@ private:
     void open_stream_menu();
     void open_stream_menu_end_confirm();
     void start_social_worker_locked();
+    void cancel_social_jobs();
+    void quiesce_social_worker();
     bool stop_social_worker();
     void maybe_fetch_achievements_locked();
     void maybe_fetch_friends_locked();
@@ -321,7 +323,10 @@ private:
     void activate_profile_item_locked(const application::ProfileRowItem &item, std::unique_lock<std::mutex> &lock);
     void sync_shell_accounts_locked();
     void record_active_account_profile(const PlayerProfile &p);
-    void switch_account(std::string target_id);
+    std::string recoverable_switch_account_id_locked() const;
+    void switch_account(std::string target_id, bool record_recovery = true);
+    void cancel_signin_return();
+    void finish_account_switch_cancel();
     void start_add_account();
     void cancel_add_account();
     void finish_add_account_cancel();
@@ -695,6 +700,9 @@ private:
     std::atomic<bool> add_account_active_{false};
     std::string add_account_prev_id_;
     std::string add_account_staging_id_;
+    std::string switch_prev_account_id_;
+    std::atomic<bool> switch_cancel_pending_{false};
+    bool deferred_wait_social_ = false;
     std::atomic<bool> clear_art_textures_pending_{false};
     std::vector<Console> consoles_;
     screens::PairState pair_state_;
@@ -936,8 +944,11 @@ private:
     std::atomic<bool> social_thread_done_{true};
     std::mutex social_mutex_;
     std::condition_variable social_cv_;
+    std::condition_variable social_idle_cv_;
     std::deque<SocialJob> social_jobs_;
     bool social_stop_ = false;
+    bool social_job_active_ = false;
+    std::atomic<bool> social_job_running_{false};
     std::atomic<bool> social_cancel_{false};
     std::atomic<uint32_t> social_epoch_{0};
     int64_t achievements_fetched_ms_ = 0;

@@ -110,6 +110,8 @@ struct FakeHttp {
     std::string samsung_cse_probe_error = "Failed to fetch";
     bool cloud_login_samsung_transport_failure = false;
     bool refresh_msa_fail_once = false;
+    long refresh_msa_override_status = 0;
+    std::string refresh_msa_override_body;
     std::string samsung_login_extra_region;
     // Replaces the cloud login offeringSettings.regions array when non-empty.
     std::string cloud_regions_override;
@@ -154,12 +156,31 @@ Response FakeHttp::handle(const std::string &method, const std::string &url, con
                 device_poll_calls++;
             }
             if (body.find("grant_type=refresh_token") != std::string::npos) {
-                if (refresh_msa_fail_once) {
-                    refresh_msa_fail_once = false;
+                long override_status = 0;
+                std::string override_body;
+                {
+                    std::lock_guard<std::mutex> lock(g_http_mutex);
+                    if (refresh_msa_fail_once) {
+                        refresh_msa_fail_once = false;
+                        Response r;
+                        r.status = 0;
+                        r.error = "Network unreachable";
+                        return r;
+                    }
+                    override_status = refresh_msa_override_status;
+                    override_body = refresh_msa_override_body;
+                }
+                if (override_status != 0) {
                     Response r;
-                    r.status = 0;
-                    r.error = "Network unreachable";
+                    r.status = override_status;
+                    r.body = override_body;
                     return r;
+                }
+                if (body.find("refresh_token=ref-alice") != std::string::npos) {
+                    return ok(R"({"access_token":"msa-alice-2","refresh_token":"ref-alice-rotated","expires_in":3600})");
+                }
+                if (body.find("refresh_token=ref-bob") != std::string::npos) {
+                    return ok(R"({"access_token":"msa-bob-2","refresh_token":"ref-bob-rotated","expires_in":3600})");
                 }
                 return ok(R"({"access_token":"msa2","refresh_token":"ref2","expires_in":3600})");
             }
@@ -2127,7 +2148,17 @@ static void test_device_code_poll_fails_cleanly_after_six_consecutive_transient_
 }
 
 static void test_device_code_poll_non_transient_errors_fail_immediately() {
-    for (const char *wire : {"expired_token", "authorization_declined"}) {
+    // OAuth expired_token transparently triggers Auth::Expired so the UI requests a fresh QR code
+    // immediately instead of crashing to Screen::Error.
+    {
+        use_poll_script({poll_reply(400, R"({"error":"expired_token"})"), poll_reply(400, kPending)}, 30);
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
+        std::string code, message;
+        CHECK_EQ(poll_login(auth, code, message), std::string("expired"));
+        CHECK_EQ(g_http.device_poll_calls, size_t{1});
+    }
+    for (const char *wire : {"authorization_declined", "bad_verification_code"}) {
         use_poll_script({poll_reply(400, std::string("{\"error\":\"") + wire + "\"}"), poll_reply(400, kPending)}, 30);
         fake::StoragePort storage;
         Auth auth(storage, "tokens.json", {}, fast_sleeper());
@@ -2135,6 +2166,188 @@ static void test_device_code_poll_non_transient_errors_fail_immediately() {
         CHECK_EQ(poll_login(auth, code, message), std::string("runtime_error"));
         CHECK_EQ(g_http.device_poll_calls, size_t{1});
         CHECK(message.find("400") != std::string::npos);
+    }
+}
+
+static void test_device_code_missing_refresh_token_fails_fast() {
+    const char *bad_payloads[] = {
+        R"({"access_token":"msa-only","expires_in":3600})",
+        R"({"access_token":"msa-only","refresh_token":"","expires_in":3600})",
+        R"({"access_token":"msa-only","refresh_token":null,"expires_in":3600})",
+    };
+    for (const char *payload : bad_payloads) {
+        use_poll_script({poll_reply(200, payload)}, 30);
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
+        std::string code, message;
+        CHECK_EQ(poll_login(auth, code, message), std::string("auth_error"));
+        CHECK_EQ(code, std::string("missing_refresh_token"));
+        CHECK_EQ(message, std::string("Sign-in response was incomplete. Please try again."));
+        CHECK(!auth.has_refresh_token());
+        CHECK(storage.files.count("tokens.json") == 0);
+    }
+}
+
+static void test_switch_storage_scope_serializes_concurrent_refresh() {
+    // Subcase 1: Concurrent xbl_credential() -> refresh_msa() (HTTP 200 rotating Alice's refresh
+    // token) racing with Auth::switch_storage_scope() to Bob MUST save Alice's rotated token into
+    // Alice's tokens.json, NEVER overwrite Bob's tokens.json, and cleanly load Bob's session.
+    {
+        g_http = FakeHttp{};
+        fake::StoragePort root;
+        root.files["accounts/alice/tokens.json"] =
+            R"({"msa":{"refresh_token":"ref-alice-orig"},"cloud":{"tokens":[]},"regions":[]})";
+        root.files["accounts/bob/tokens.json"] =
+            R"({"msa":{"refresh_token":"ref-bob-orig"},"cloud":{"tokens":[]},"regions":[]})";
+
+        storage::ScopedStoragePort scoped(root, "alice");
+        Auth auth(scoped, "tokens.json", {}, fast_sleeper());
+        CHECK(auth.has_refresh_token());
+
+        std::mutex gate_mutex;
+        std::condition_variable gate_cv;
+        bool in_refresh_http = false;
+        bool release_refresh_http = false;
+        std::atomic<bool> switch_done{false};
+
+        g_http.on_request = [&](const std::string &url) {
+            if (url.find("login.microsoftonline.com/consumers/oauth2/v2.0/token") == std::string::npos) return;
+            std::unique_lock<std::mutex> lock(gate_mutex);
+            if (release_refresh_http) return;
+            in_refresh_http = true;
+            gate_cv.notify_all();
+            gate_cv.wait_for(lock, std::chrono::seconds(5), [&] { return release_refresh_http; });
+        };
+
+        std::thread social_worker([&] { (void)auth.xbl_credential(); });
+
+        {
+            std::unique_lock<std::mutex> lock(gate_mutex);
+            CHECK(gate_cv.wait_for(lock, std::chrono::seconds(2), [&] { return in_refresh_http; }));
+        }
+
+        std::thread switcher([&] {
+            auth.switch_storage_scope([&] { scoped.set_account_id("bob"); });
+            switch_done.store(true, std::memory_order_release);
+        });
+
+        // Give switcher time to block on refresh_mutex_; it must NOT retarget mid-refresh.
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        CHECK(!switch_done.load(std::memory_order_acquire));
+        CHECK_EQ(scoped.account_id(), std::string("alice"));
+
+        {
+            std::lock_guard<std::mutex> lock(gate_mutex);
+            release_refresh_http = true;
+        }
+        gate_cv.notify_all();
+        social_worker.join();
+        switcher.join();
+        g_http.on_request = nullptr;
+
+        CHECK(switch_done.load(std::memory_order_acquire));
+        CHECK_EQ(scoped.account_id(), std::string("bob"));
+        CHECK(auth.has_refresh_token());
+        // Alice kept her rotated refresh token; Bob's tokens.json was never clobbered!
+        CHECK(root.files["accounts/alice/tokens.json"].find("ref-alice-rotated") != std::string::npos);
+        CHECK(root.files["accounts/bob/tokens.json"].find("ref-bob-orig") != std::string::npos);
+        CHECK(root.files["accounts/bob/tokens.json"].find("ref-alice") == std::string::npos);
+    }
+
+    // Subcase 2: Concurrent refresh_msa() returning HTTP 400 invalid_grant on Alice while
+    // switch_storage_scope() switches to Bob MUST delete ONLY Alice's tokens.json and NEVER
+    // delete Bob's tokens.json.
+    {
+        g_http = FakeHttp{};
+        g_http.refresh_msa_override_status = 400;
+        g_http.refresh_msa_override_body = R"({"error":"invalid_grant"})";
+        fake::StoragePort root;
+        root.files["accounts/alice/tokens.json"] =
+            R"({"msa":{"refresh_token":"ref-alice-revoked"},"cloud":{"tokens":[]},"regions":[]})";
+        root.files["accounts/bob/tokens.json"] =
+            R"({"msa":{"refresh_token":"ref-bob-valid"},"cloud":{"tokens":[]},"regions":[]})";
+
+        storage::ScopedStoragePort scoped(root, "alice");
+        Auth auth(scoped, "tokens.json", {}, fast_sleeper());
+
+        std::mutex gate_mutex;
+        std::condition_variable gate_cv;
+        bool in_refresh_http = false;
+        bool release_refresh_http = false;
+
+        g_http.on_request = [&](const std::string &url) {
+            if (url.find("login.microsoftonline.com/consumers/oauth2/v2.0/token") == std::string::npos) return;
+            std::unique_lock<std::mutex> lock(gate_mutex);
+            if (release_refresh_http) return;
+            in_refresh_http = true;
+            gate_cv.notify_all();
+            gate_cv.wait_for(lock, std::chrono::seconds(5), [&] { return release_refresh_http; });
+        };
+
+        std::thread social_worker([&] {
+            auto cred = auth.xbl_credential();
+            CHECK(!cred.ok());
+        });
+
+        {
+            std::unique_lock<std::mutex> lock(gate_mutex);
+            CHECK(gate_cv.wait_for(lock, std::chrono::seconds(2), [&] { return in_refresh_http; }));
+        }
+
+        std::thread switcher([&] {
+            auth.switch_storage_scope([&] { scoped.set_account_id("bob"); });
+        });
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        {
+            std::lock_guard<std::mutex> lock(gate_mutex);
+            release_refresh_http = true;
+        }
+        gate_cv.notify_all();
+        social_worker.join();
+        switcher.join();
+        g_http.on_request = nullptr;
+
+        CHECK_EQ(scoped.account_id(), std::string("bob"));
+        CHECK(auth.has_refresh_token());
+        CHECK(root.files.count("accounts/alice/tokens.json") == 0);
+        CHECK(root.files.count("accounts/bob/tokens.json") == 1);
+        CHECK(root.files["accounts/bob/tokens.json"].find("ref-bob-valid") != std::string::npos);
+    }
+
+    // Subcase 3: Multi-threaded TSan stress loop racing xbl_credential() against rapid
+    // switch_storage_scope() flips between Alice and Bob.
+    {
+        g_http = FakeHttp{};
+        fake::StoragePort root;
+        root.files["accounts/alice/tokens.json"] =
+            R"({"msa":{"refresh_token":"ref-alice-0"},"cloud":{"tokens":[]},"regions":[]})";
+        root.files["accounts/bob/tokens.json"] =
+            R"({"msa":{"refresh_token":"ref-bob-0"},"cloud":{"tokens":[]},"regions":[]})";
+
+        storage::ScopedStoragePort scoped(root, "alice");
+        Auth auth(scoped, "tokens.json", {}, fast_sleeper());
+        std::atomic<bool> stop{false};
+
+        std::thread social_worker([&] {
+            while (!stop.load(std::memory_order_acquire)) {
+                (void)auth.xbl_credential();
+                std::this_thread::yield();
+            }
+        });
+
+        for (int i = 0; i < 20; ++i) {
+            const std::string target = (i % 2 == 0) ? "bob" : "alice";
+            auth.switch_storage_scope([&] { scoped.set_account_id(target); });
+            CHECK(auth.has_refresh_token());
+        }
+        stop.store(true, std::memory_order_release);
+        social_worker.join();
+
+        CHECK(root.files["accounts/alice/tokens.json"].find("ref-alice") != std::string::npos);
+        CHECK(root.files["accounts/alice/tokens.json"].find("ref-bob") == std::string::npos);
+        CHECK(root.files["accounts/bob/tokens.json"].find("ref-bob") != std::string::npos);
+        CHECK(root.files["accounts/bob/tokens.json"].find("ref-alice") == std::string::npos);
     }
 }
 
@@ -2367,6 +2580,8 @@ int main() {
     test_device_code_poll_tolerates_transient_errors_and_resets_on_pending();
     test_device_code_poll_fails_cleanly_after_six_consecutive_transient_errors();
     test_device_code_poll_non_transient_errors_fail_immediately();
+    test_device_code_missing_refresh_token_fails_fast();
+    test_switch_storage_scope_serializes_concurrent_refresh();
     test_device_code_poll_transient_errors_still_honor_expiry();
     printf("auth: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

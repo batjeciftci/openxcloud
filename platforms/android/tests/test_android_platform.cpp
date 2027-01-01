@@ -68,7 +68,8 @@ static void test_platform_info() {
     CHECK(c21.modern_decoder);
     CHECK(c21.supports_fluid_motion);
     CHECK(c21.supports_rumble);
-    CHECK(c21.supports_browser_open);
+    CHECK(!c21.supports_browser_open);
+    CHECK(!ports::can_open_signin_in_browser(c21, "ABCD-EFGH"));
     CHECK(c21.supports_remote_exit_menu);
     CHECK(!c21.in_app_bluetooth_pairing);
     CHECK(!c21.list_paired_bluetooth);
@@ -96,6 +97,8 @@ static void test_platform_info() {
     const AndroidDeviceInfo tv_touch_box{34, true, true, 960};
     const auto c_tv_touch = android_capabilities(tv_touch_box);
     CHECK(c_tv_touch.form_factor == ports::FormFactor::Tv);
+    CHECK(!c_tv_touch.supports_browser_open);
+    CHECK(!ports::can_open_signin_in_browser(c_tv_touch, "ABCD-EFGH"));
     CHECK(!c_tv_touch.supports_external_display_settings);
     CHECK(c_tv_touch.has_touchscreen);
     CHECK(!ports::should_bypass_controller_preflight(c_tv_touch));
@@ -107,6 +110,7 @@ static void test_platform_info() {
     CHECK(c36.modern_decoder);
     CHECK(c36.supports_rumble);
     CHECK(c36.supports_browser_open);
+    CHECK(ports::can_open_signin_in_browser(c36, "ABCD-EFGH"));
     CHECK(c36.form_factor == ports::FormFactor::Phone);
     CHECK(!c36.supports_companion_receiver);
     CHECK(c36.supports_companion_sender);
@@ -119,6 +123,8 @@ static void test_platform_info() {
     const AndroidDeviceInfo tablet34{34, false, true, 800};
     const auto c_tab = android_capabilities(tablet34);
     CHECK(c_tab.form_factor == ports::FormFactor::Tablet);
+    CHECK(c_tab.supports_browser_open);
+    CHECK(ports::can_open_signin_in_browser(c_tab, "ABCD-EFGH"));
     CHECK(!c_tab.supports_companion_receiver);
     CHECK(c_tab.supports_companion_sender);
     CHECK(c_tab.supports_external_display_settings);
@@ -151,6 +157,8 @@ static void test_platform_info() {
     CHECK(android_display_is_tablet_sized(g_cloud));
     const auto c_gcloud = android_capabilities(g_cloud);
     CHECK(c_gcloud.form_factor == ports::FormFactor::Tablet);
+    CHECK(c_gcloud.supports_browser_open);
+    CHECK(ports::can_open_signin_in_browser(c_gcloud, "ABCD-EFGH"));
     CHECK(c_gcloud.has_touchscreen);
     CHECK(c_gcloud.supports_companion_sender);
     CHECK(c_gcloud.supports_external_display_settings);
@@ -249,6 +257,8 @@ static void test_platform_info() {
     CHECK(android_form_factor(aaos_ultrawide) == ports::FormFactor::Tablet);
     const auto c_aaos_uw = android_capabilities(aaos_ultrawide);
     CHECK(c_aaos_uw.form_factor == ports::FormFactor::Tablet);
+    CHECK(!c_aaos_uw.supports_browser_open);
+    CHECK(!ports::can_open_signin_in_browser(c_aaos_uw, "ABCD-EFGH"));
     CHECK(c_aaos_uw.has_touchscreen);
     CHECK(c_aaos_uw.supports_rumble);
     CHECK(ports::should_bypass_controller_preflight(c_aaos_uw));
@@ -264,6 +274,8 @@ static void test_platform_info() {
     CHECK(android_form_factor(aaos_1408) == ports::FormFactor::Tablet);
     const auto c_aaos_1408 = android_capabilities(aaos_1408);
     CHECK(c_aaos_1408.form_factor == ports::FormFactor::Tablet);
+    CHECK(!c_aaos_1408.supports_browser_open);
+    CHECK(!ports::can_open_signin_in_browser(c_aaos_1408, "ABCD-EFGH"));
     CHECK(c_aaos_1408.stop_stream_on_background);
     CHECK(!c_aaos_1408.supports_google_cast);
     CHECK(!c_aaos_1408.supports_companion_sender);
@@ -275,6 +287,8 @@ static void test_platform_info() {
     CHECK(android_form_factor(aaos_portrait) == ports::FormFactor::Tablet);
     const auto c_aaos_port = android_capabilities(aaos_portrait);
     CHECK(c_aaos_port.form_factor == ports::FormFactor::Tablet);
+    CHECK(!c_aaos_port.supports_browser_open);
+    CHECK(!ports::can_open_signin_in_browser(c_aaos_port, "ABCD-EFGH"));
     CHECK(c_aaos_port.has_touchscreen);
     CHECK(!c_aaos_port.supports_google_cast);
     CHECK(!c_aaos_port.supports_companion_sender);
