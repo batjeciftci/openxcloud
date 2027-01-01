@@ -66,8 +66,12 @@ void App::cycle_setting(int dir) {
     } else if (label == "Display mode") {
         settings_.display_mode =
             (settings_.display_mode + dir + Settings::kDisplayModeCount) % Settings::kDisplayModeCount;
-    } else if (label == "Audio buffer") settings_.audio = (settings_.audio + dir + 5) % 5;
-    else if (label == "Stream language")
+    } else if (label == "Audio buffer") {
+        settings_.audio = (settings_.audio + dir + Settings::kAudioCount) % Settings::kAudioCount;
+        const int target_ms = settings_.effective_audio_target_ms();
+        if (stream_) stream_->set_audio_target_ms(target_ms);
+        else sink_.set_audio_target_ms(target_ms);
+    } else if (label == "Stream language")
         settings_.locale = (settings_.locale + dir + Settings::kLocaleCount) % Settings::kLocaleCount;
     else if (label == "Language")
         settings_.ui_locale = (settings_.ui_locale + dir + Settings::kUiLocaleCount) % Settings::kUiLocaleCount;
@@ -227,6 +231,9 @@ void App::restore_defaults() {
     request_refresh();
     settings_.save(storage_);
     sink_.set_aspect_ratio(settings_.aspect_ratio);
+    const int default_audio_ms = settings_.effective_audio_target_ms();
+    if (stream_) stream_->set_audio_target_ms(default_audio_ms);
+    else sink_.set_audio_target_ms(default_audio_ms);
     sync_controller_settings();
     sync_motion_tier_locked();
     sync_accessibility_locked();

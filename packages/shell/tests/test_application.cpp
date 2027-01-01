@@ -5623,6 +5623,20 @@ static void test_broad_ux_display_mode_controls_and_i18n() {
             }
         }
     }
+
+    // 6. SettingsState::effective_audio_target_ms() maps all 5 kAudio buckets cleanly for StreamOptions.
+    {
+        SettingsState s;
+        CHECK_EQ(s.effective_audio_target_ms(), 40);
+        for (int i = 0; i < SettingsState::kAudioCount; ++i) {
+            s.audio = i;
+            CHECK_EQ(s.effective_audio_target_ms(), SettingsState::kAudio[i]);
+        }
+        s.audio = -1;
+        CHECK_EQ(s.effective_audio_target_ms(), 40);
+        s.audio = 99;
+        CHECK_EQ(s.effective_audio_target_ms(), 40);
+    }
 }
 
 int main() {

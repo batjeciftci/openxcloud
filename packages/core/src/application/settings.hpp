@@ -122,6 +122,11 @@ struct SettingsState {
         return kUiScalePct[idx];
     }
 
+    int effective_audio_target_ms() const {
+        const int idx = (audio < 0 || audio >= kAudioCount) ? 1 : audio;
+        return kAudio[idx];
+    }
+
     int effective_rumble_level() const {
         if (rumble == 0) return 0;
         return (rumble_intensity < 0 || rumble_intensity >= kRumbleCount) ? (kRumbleCount - 1)

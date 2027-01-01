@@ -341,6 +341,7 @@ StreamOptions App::make_stream_options(bool console) {
     };
     opts.max_fps = settings_.effective_fps(platform_.capabilities().modern_decoder);
     opts.max_kbps = Settings::kBitrates[settings_.bitrate];
+    opts.audio_target_ms = settings_.effective_audio_target_ms();
     opts.adaptive_bitrate_mode = adaptive_bitrate_mode_from_int(settings_.adaptive_bitrate);
     opts.locale = effective_locale();
     opts.tz_offset_minutes = platform_.tz_offset_minutes();
@@ -507,7 +508,7 @@ void App::job_connect_cloud(const Game &t) {
              .c_str());
     stream_width_.store(opts.width);
     stream_height_.store(opts.height);
-    sink_.set_audio_target_ms(Settings::kAudio[settings_.audio]);
+    sink_.set_audio_target_ms(settings_.effective_audio_target_ms());
     sink_.set_video_info(opts.width, opts.height, opts.max_fps);
     sink_.set_aspect_ratio(aspect_ratio);
     {
@@ -595,7 +596,7 @@ void App::job_connect_console(const Console &c) {
              .c_str());
     stream_width_.store(opts.width);
     stream_height_.store(opts.height);
-    sink_.set_audio_target_ms(Settings::kAudio[settings_.audio]);
+    sink_.set_audio_target_ms(settings_.effective_audio_target_ms());
     sink_.set_video_info(opts.width, opts.height, opts.max_fps);
     sink_.set_aspect_ratio(aspect_ratio);
     {
