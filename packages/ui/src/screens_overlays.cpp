@@ -597,12 +597,15 @@ void stream_hud(Ui &ui, const application::StreamHudView &hud,
             const int32_t scale_max =
                 application::hud_graph_scale_max(*history, spec.series, spec.min_scale);
             const std::string peak_str = format_peak(spec.series, peak_valid);
-            const int peak_w = ui.measure_raw(peak_str, graph_hdr_fs, Weight::Bold);
-            const int title_avail = std::max(20, gw - peak_w - 6);
-            fit_text_raw(ui, spec.title, gx, vcenter(ui, cur_y, graph_hdr_h, graph_hdr_fs, Weight::Bold),
-                         graph_hdr_fs, 10, title_avail, label_col, Weight::Bold);
-            ui.text_raw(peak_str, gx + gw, vcenter(ui, cur_y, graph_hdr_h, graph_hdr_fs, Weight::Bold),
-                        graph_hdr_fs, kTextSoft, Weight::Bold, Align::Right);
+            const int peak_w = fit_text_raw(
+                ui, peak_str, gx + gw, vcenter(ui, cur_y, graph_hdr_h, graph_hdr_fs, Weight::Bold),
+                graph_hdr_fs, 10, gw, kTextSoft, Weight::Bold, Align::Right);
+            const int title_avail = gw - peak_w - 4;
+            if (title_avail >= 16) {
+                fit_text_raw(ui, spec.title, gx,
+                             vcenter(ui, cur_y, graph_hdr_h, graph_hdr_fs, Weight::Bold), graph_hdr_fs,
+                             10, title_avail, label_col, Weight::Bold);
+            }
 
             if (!ren) continue;
             const SDL_Rect box{gx, plot_y, gw, graph_plot_h};

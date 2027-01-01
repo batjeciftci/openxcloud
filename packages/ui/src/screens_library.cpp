@@ -749,54 +749,56 @@ void library_contents(Ui &ui, const LibraryState &l, const Shell &sh, bool draw_
             row1_x += row1_ws[idx] + pgap;
         }
 
-        int row2_ws[3] = {0, 0, 0};
-        for (int idx = 0; idx < 2; ++idx) {
-            const int facet = input_facets[idx];
-            const bool sel = catalog_filter_selected(l.filters, facet);
-            const Weight wgt = sel ? Weight::Bold : Weight::Regular;
-            const int extra = sel ? (icon_sz + icon_gap) : 0;
-            row2_ws[idx] = ppad + extra + ui.measure_raw(library_filter_name(facet), pfs, wgt) + ppad;
-        }
-        row2_ws[2] = ppad + (genre_active ? (icon_sz + icon_gap) : 0) +
-                     ui.measure_raw(genre_lbl, pfs, genre_weight) + ppad;
-        fit_three_widths(row2_ws);
+        // Row 2: Favorites + Sort + active count badge (matches D-pad row order above Touch/KBM/Genre).
         int row2_x = M;
-        draw_filter_pill(input_facets[0], row2_x, row2_y, row2_ws[0], fh, pfs, ppad);
-        row2_x += row2_ws[0] + pgap;
-        draw_filter_pill(input_facets[1], row2_x, row2_y, row2_ws[1], fh, pfs, ppad);
-        row2_x += row2_ws[1] + pgap;
-        draw_genre_pill(row2_x, row2_y, row2_ws[2], fh, pfs, ppad);
-
-        int row3_x = M;
         const int fav_raw = ppad + icon_sz + icon_gap +
                             ui.measure_raw(library_filter_name(6), pfs,
                                            catalog_filter_selected(l.filters, 6) ? Weight::Bold : Weight::Regular) +
                             ppad;
         const int sort_raw = ppad + icon_sz + icon_gap + ui.measure_raw(sort_lbl, pfs, sort_weight) + ppad;
         const int badge_reserve = active_filter_count > 0 ? (badge_w + pgap) : 0;
-        const int row3_avail = std::max(180, cw - pgap - badge_reserve);
+        const int row2_avail = std::max(180, cw - pgap - badge_reserve);
         int fav_w = fav_raw;
         int sort_w_p = sort_raw;
-        if (fav_w + sort_w_p > row3_avail) {
-            fav_w = std::max(80, fav_raw * row3_avail / (fav_raw + sort_raw));
-            sort_w_p = std::max(96, row3_avail - fav_w);
+        if (fav_w + sort_w_p > row2_avail) {
+            fav_w = std::max(80, fav_raw * row2_avail / (fav_raw + sort_raw));
+            sort_w_p = std::max(96, row2_avail - fav_w);
         }
-        draw_filter_pill(6, row3_x, row3_y, fav_w, fh, pfs, ppad);
-        row3_x += fav_w + pgap;
-        draw_sort_pill(row3_x, row3_y, sort_w_p, fh, pfs, ppad);
+        draw_filter_pill(6, row2_x, row2_y, fav_w, fh, pfs, ppad);
+        row2_x += fav_w + pgap;
+        draw_sort_pill(row2_x, row2_y, sort_w_p, fh, pfs, ppad);
         if (active_filter_count > 0) {
             const int bx = right - badge_w;
-            const int by = row3_y + (fh - badge_h) / 2;
-            if (bx > row3_x + sort_w_p + 4) {
+            const int by = row2_y + (fh - badge_h) / 2;
+            if (bx > row2_x + sort_w_p + 4) {
                 ui.rounded(bx, by, badge_w, badge_h, badge_h / 2, active_fill_rest);
                 ui.rounded_outline(bx, by, badge_w, badge_h, badge_h / 2, active_border_w, active_border);
                 ui.text_raw(count_badge_lbl, bx + badge_w / 2, vcenter(ui, by, badge_h, badge_fs, Weight::Bold),
                             badge_fs, kBrandLime, Weight::Bold, Align::Center);
             }
-        } else if (right - (row3_x + sort_w_p) > ui.measure_raw(count_buf, kTypeCaption, Weight::Regular) + 12) {
-            ui.text_raw(count_buf, right, vcenter(ui, row3_y, fh, kTypeCaption, Weight::Regular),
+        } else if (right - (row2_x + sort_w_p) > ui.measure_raw(count_buf, kTypeCaption, Weight::Regular) + 12) {
+            ui.text_raw(count_buf, right, vcenter(ui, row2_y, fh, kTypeCaption, Weight::Regular),
                         kTypeCaption, muted_color(ui), Weight::Regular, Align::Right);
         }
+
+        // Row 3: Touch, Mouse & keyboard, and Genre directly above the game grid.
+        int row3_ws[3] = {0, 0, 0};
+        for (int idx = 0; idx < 2; ++idx) {
+            const int facet = input_facets[idx];
+            const bool sel = catalog_filter_selected(l.filters, facet);
+            const Weight wgt = sel ? Weight::Bold : Weight::Regular;
+            const int extra = sel ? (icon_sz + icon_gap) : 0;
+            row3_ws[idx] = ppad + extra + ui.measure_raw(library_filter_name(facet), pfs, wgt) + ppad;
+        }
+        row3_ws[2] = ppad + (genre_active ? (icon_sz + icon_gap) : 0) +
+                     ui.measure_raw(genre_lbl, pfs, genre_weight) + ppad;
+        fit_three_widths(row3_ws);
+        int row3_x = M;
+        draw_filter_pill(input_facets[0], row3_x, row3_y, row3_ws[0], fh, pfs, ppad);
+        row3_x += row3_ws[0] + pgap;
+        draw_filter_pill(input_facets[1], row3_x, row3_y, row3_ws[1], fh, pfs, ppad);
+        row3_x += row3_ws[1] + pgap;
+        draw_genre_pill(row3_x, row3_y, row3_ws[2], fh, pfs, ppad);
     } else {
         // Fit all 4 filter pills + Sort pill within [M, right] without overlap in any locale/text scale.
         int pill_fs = is_phone_land ? 18 : 22;

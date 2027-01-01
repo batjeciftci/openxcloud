@@ -5528,6 +5528,101 @@ static void test_broad_ux_display_mode_controls_and_i18n() {
         }
         i18n::set_language("en-US");
     }
+
+    // 4. [P2-3] Recently played entry shortcut clears stale selected_genre alongside filters.
+    {
+        Game g_recent_shooter = game("R_SHOOT", "Halo", true, false);
+        g_recent_shooter.recent = true;
+        g_recent_shooter.recent_rank = 0;
+        g_recent_shooter.genre = "Shooter";
+
+        Game g_recent_strategy = game("R_STRAT", "Age of Empires", true, false);
+        g_recent_strategy.recent = true;
+        g_recent_strategy.recent_rank = 1;
+        g_recent_strategy.genre = "Strategy";
+
+        Game g_non_recent = game("NR_STRAT", "Civilization", true, false);
+        g_non_recent.recent = false;
+        g_non_recent.genre = "Strategy";
+
+        const std::vector<Game> catalog = {g_recent_shooter, g_recent_strategy, g_non_recent};
+        CatalogQuery q;
+        q.filters = catalog_filter::kTouchControls | catalog_filter::kGamePass;
+        q.genre = "Strategy";
+        // Before shortcut, genre narrows results strictly to Strategy.
+        CHECK_EQ(application::filter_games(catalog, CatalogQuery{"", catalog_filter::kRecent, false,
+                                                                 LibrarySort::Default, q.genre})
+                     .size(),
+                 size_t(1));
+
+        // Triggering "Recently played" shortcut clears genre and resets filters to kRecent.
+        apply_recent_library_shortcut(q.filters, q.genre);
+        CHECK_EQ(q.filters, catalog_filter::kRecent);
+        CHECK(q.genre.empty());
+        const auto recent_all = application::filter_games(catalog, q);
+        CHECK_EQ(recent_all.size(), size_t(2));
+        CHECK_EQ(recent_all[0].id, std::string("R_SHOOT"));
+        CHECK_EQ(recent_all[1].id, std::string("R_STRAT"));
+    }
+
+    // 5. [P3-3] D-pad vertical navigation strictly matches visual row order on both TV/landscape
+    // and PhonePortrait (Row 0 tabs -> Row 1 GamePass/Cloud/FreeToPlay -> Row 2 Favorites/Sort ->
+    // Row 3 Touch/MouseKeyboard/Genre -> Grid).
+    {
+        using namespace application::library_filter_nav;
+        auto portrait_visual_row = [](int cursor) -> int {
+            switch (cursor) {
+                case kRecent:
+                case kAll:
+                case kOwned: return 0;
+                case kGamePass:
+                case kCloud:
+                case kFreeToPlay: return 1;
+                case kFavorites:
+                case kSort: return 2;
+                case kTouch:
+                case kMouseKeyboard:
+                case kGenre: return 3;
+                default: return -1;
+            }
+        };
+        auto tv_visual_row = [](int cursor) -> int {
+            switch (cursor) {
+                case kRecent:
+                case kAll:
+                case kOwned: return 0;
+                case kGamePass:
+                case kCloud:
+                case kFreeToPlay:
+                case kFavorites:
+                case kSort: return 1;
+                case kTouch:
+                case kMouseKeyboard:
+                case kGenre: return 2;
+                default: return -1;
+            }
+        };
+        const int all_cursors[11] = {kRecent, kAll,   kOwned,    kGamePass,      kCloud, kFreeToPlay,
+                                     kFavorites, kSort, kTouch, kMouseKeyboard, kGenre};
+        for (int c : all_cursors) {
+            const auto down = application::step_library_filter_navigation(c, UiAction::Down, false, true);
+            if (down.outcome == application::LibraryFilterNavOutcome::FocusGrid) {
+                CHECK_EQ(portrait_visual_row(c), 3);
+                CHECK_EQ(tv_visual_row(c), 2);
+            } else {
+                CHECK(portrait_visual_row(down.cursor) > portrait_visual_row(c));
+                CHECK(tv_visual_row(down.cursor) > tv_visual_row(c));
+            }
+            const auto up = application::step_library_filter_navigation(c, UiAction::Up, false, true);
+            if (up.outcome == application::LibraryFilterNavOutcome::FocusHeader) {
+                CHECK_EQ(portrait_visual_row(c), 0);
+                CHECK_EQ(tv_visual_row(c), 0);
+            } else {
+                CHECK(portrait_visual_row(up.cursor) < portrait_visual_row(c));
+                CHECK(tv_visual_row(up.cursor) < tv_visual_row(c));
+            }
+        }
+    }
 }
 
 int main() {

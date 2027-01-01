@@ -24,8 +24,8 @@ public:
     void pump_events() override;
 
     bool toggle_fullscreen();
-    bool set_fullscreen(bool fullscreen);
-    bool is_fullscreen() const;
+    bool set_fullscreen(bool fullscreen) override;
+    bool is_fullscreen() const override;
     void set_icon_from_rgba(const uint8_t *rgba, int width, int height);
 
     SDL_Window *window() const { return window_; }

@@ -71,7 +71,7 @@ void App::activate_guide_locked(int f, std::unique_lock<std::mutex> &lock) {
             break;
         case screens::guide_focus::kRecent:
             shell_.overlay = screens::Overlay::None;
-            library_.filters = catalog_filter::kRecent;
+            apply_recent_library_shortcut(library_.filters, library_.selected_genre);
             library_.saved_focus = 1;
             apply_filter_locked();
             open_library_locked();
@@ -432,7 +432,7 @@ void App::home_key(UiAction k) {
         case UiAction::Confirm:
             if (has_recent_tile && h.focus == hl.max_jump_slots) {
                 library_.search_mode = false;
-                library_.filters = catalog_filter::kRecent;
+                apply_recent_library_shortcut(library_.filters, library_.selected_genre);
                 library_.saved_focus = 1;
                 apply_filter_locked();
                 open_library_locked();

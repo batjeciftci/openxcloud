@@ -533,7 +533,7 @@ void App::dispatch_pointer(int hit_id) {
         if (cur == Screen::Home) {
             if (hit_id == kHomeRecentlyPlayed) {
                 library_.search_mode = false;
-                library_.filters = catalog_filter::kRecent;
+                apply_recent_library_shortcut(library_.filters, library_.selected_genre);
                 library_.saved_focus = 1;
                 apply_filter_locked();
                 open_library_locked();

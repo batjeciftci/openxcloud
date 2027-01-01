@@ -64,6 +64,12 @@ inline constexpr bool catalog_filter_selected(CatalogFilterMask filters, int fac
     return (filters & catalog_filter_bit(facet)) != 0;
 }
 
+// Resets Library filter facets and genre selection to the clean "Recently played" entry shortcut.
+inline void apply_recent_library_shortcut(CatalogFilterMask &filters, std::string &selected_genre) {
+    filters = catalog_filter::kRecent;
+    selected_genre.clear();
+}
+
 struct CatalogQuery {
     std::string text;
     CatalogFilterMask filters = catalog_filter::kAll;
