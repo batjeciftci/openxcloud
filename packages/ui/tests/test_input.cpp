@@ -13,6 +13,7 @@
 #include <thread>
 #include <vector>
 
+#include "application/settings.hpp"
 #include "composite_gamepad_port.hpp"
 #include "controller_input_router.hpp"
 #include "adapters/evdev/evdev_frame_policy.hpp"
@@ -4562,6 +4563,57 @@ static void test_composite_gamepad_port() {
     }
 }
 
+static void test_trigger_sensitivity_and_rumble_scaling_router() {
+    // 1. ControllerInputRouter applies trigger sensitivity immediately and renormalizes active pads.
+    ControllerInputRouter router(0, 0, 0);
+    GamepadState delivered{};
+    int deliveries = 0;
+    router.set_stream_sink([&](const GamepadState pads[4], uint8_t mask) {
+        if (mask & 1u) delivered = pads[0];
+        ++deliveries;
+    });
+    router.set_live(true);
+
+    GamepadState raw{};
+    raw.lt = 2000;   // below hair-trigger noise floor
+    raw.rt = 16384;  // hair-trigger saturation threshold
+    router.update_pad(0, raw, true, "Xbox Wireless Controller", false, false);
+    CHECK_EQ(delivered.lt, uint16_t(2000));
+    CHECK_EQ(delivered.rt, uint16_t(16384));
+
+    // Switching to Hair trigger renormalizes the held pad immediately without waiting for next event.
+    const int before = deliveries;
+    router.set_trigger_sensitivity(1);
+    CHECK(deliveries > before);
+    CHECK_EQ(delivered.lt, uint16_t(0));
+    CHECK_EQ(delivered.rt, PadAxis::kTriggerMax);
+
+    // Switching back to Standard restores raw analog travel.
+    router.set_trigger_sensitivity(0);
+    CHECK_EQ(delivered.lt, uint16_t(2000));
+    CHECK_EQ(delivered.rt, uint16_t(16384));
+
+    // 2. Rumble scaling helper produces expected intensities for all 4 Settings levels.
+    RumbleState rumble{};
+    rumble.left_motor = 80;
+    rumble.right_motor = 60;
+    rumble.left_trigger = 40;
+    rumble.right_trigger = 20;
+    rumble.duration_ms = 500;
+    const RumbleState low = scale_rumble(rumble, SettingsState::kRumblePct[1]);
+    CHECK_EQ(low.left_motor, uint8_t(32));
+    CHECK_EQ(low.right_motor, uint8_t(24));
+    CHECK_EQ(low.left_trigger, uint8_t(16));
+    CHECK_EQ(low.right_trigger, uint8_t(8));
+    CHECK_EQ(low.duration_ms, uint16_t(500));
+
+    const RumbleState med = scale_rumble(rumble, SettingsState::kRumblePct[2]);
+    CHECK_EQ(med.left_motor, uint8_t(56));
+    CHECK_EQ(med.right_motor, uint8_t(42));
+    CHECK_EQ(med.left_trigger, uint8_t(28));
+    CHECK_EQ(med.right_trigger, uint8_t(14));
+}
+
 int main() {
     test_evdev_axis_mapping();
     test_controller_input_state_and_router();
@@ -4599,6 +4651,7 @@ int main() {
     test_evdev_scan_cache_and_input_port_sink();
     test_evdev_hotplug_revalidation_and_backstop();
     test_composite_gamepad_port();
+    test_trigger_sensitivity_and_rumble_scaling_router();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

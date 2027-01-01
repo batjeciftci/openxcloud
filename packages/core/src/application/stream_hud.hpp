@@ -3,6 +3,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdint>
@@ -22,13 +23,140 @@ struct HudMetric {
     HudSeverity severity = HudSeverity::Neutral;
 };
 
+struct StreamHudRecovery {
+    bool valid = false;
+    uint64_t recovered = 0;
+    uint64_t lost = 0;
+    uint64_t nacks = 0;
+    uint64_t plis = 0;
+};
+
 struct StreamHudView {
     int mode = 0;  // 0 = Off, 1 = Compact, 2 = Detailed
     std::vector<HudMetric> primary;
     std::vector<HudMetric> secondary;
+    std::vector<HudMetric> recovery;
+    StreamHudRecovery recovery_counts;
 
     bool visible() const { return mode > 0 && !primary.empty(); }
 };
+
+struct StreamHudSample {
+    int32_t rtt_ms = -1;               // network RTT in ms; <0 if invalid
+    int32_t decode_tenths_ms = -1;     // decode/feed time in tenths of ms; <0 if invalid
+    int32_t bitrate_tenths_mbps = -1;  // bitrate in tenths of Mbps; <0 if invalid
+};
+
+// Fixed-capacity 60-second ring buffer for Detailed HUD graphs (zero heap allocations).
+class StreamHudHistory {
+public:
+    static constexpr size_t kCapacity = 60;
+    static constexpr int64_t kSampleIntervalMs = 1000;
+
+    void reset() {
+        samples_.fill(StreamHudSample{});
+        head_ = 0;
+        count_ = 0;
+        has_last_ms_ = false;
+        last_sample_ms_ = 0;
+    }
+
+    void push(const StreamHudSample &sample) {
+        samples_[head_] = sample;
+        head_ = (head_ + 1) % kCapacity;
+        if (count_ < kCapacity) ++count_;
+    }
+
+    // Pushes at most once per min_interval_ms (default 1 Hz) using explicit monotonic timestamps.
+    bool push_if_due(int64_t now_ms, const StreamHudSample &sample,
+                     int64_t min_interval_ms = kSampleIntervalMs) {
+        if (has_last_ms_) {
+            if (now_ms < last_sample_ms_) return false;
+            if (now_ms - last_sample_ms_ < min_interval_ms) return false;
+        }
+        has_last_ms_ = true;
+        last_sample_ms_ = now_ms;
+        push(sample);
+        return true;
+    }
+
+    size_t size() const { return count_; }
+    bool empty() const { return count_ == 0; }
+    bool has_last_sample() const { return has_last_ms_; }
+    int64_t last_sample_ms() const { return last_sample_ms_; }
+
+    // Chronological access: 0 = oldest retained sample, size() - 1 = newest sample.
+    StreamHudSample at(size_t chrono_index) const {
+        if (chrono_index >= count_) return StreamHudSample{};
+        const size_t oldest = (count_ < kCapacity) ? 0 : head_;
+        return samples_[(oldest + chrono_index) % kCapacity];
+    }
+
+private:
+    std::array<StreamHudSample, kCapacity> samples_{};
+    size_t head_ = 0;
+    size_t count_ = 0;
+    bool has_last_ms_ = false;
+    int64_t last_sample_ms_ = 0;
+};
+
+inline StreamHudSample make_stream_hud_sample(const StreamStats &stats, double elapsed_s,
+                                              double recent_bitrate_kbps = -1.0) {
+    StreamHudSample s;
+    if (stats.rtt_valid) {
+        s.rtt_ms = static_cast<int32_t>(std::min<uint32_t>(stats.rtt_ms, 9999u));
+    }
+    if (stats.video_feed.last_us >= 0) {
+        const uint64_t tenths_u64 = static_cast<uint64_t>((stats.video_feed.last_us + 50) / 100);
+        s.decode_tenths_ms = static_cast<int32_t>(std::min<uint64_t>(tenths_u64, 99999u));
+    }
+    double kbps = -1.0;
+    const bool has_recent_bitrate = std::isfinite(recent_bitrate_kbps) && recent_bitrate_kbps >= 0.0;
+    if (has_recent_bitrate) {
+        kbps = recent_bitrate_kbps;
+    } else if (std::isfinite(elapsed_s) && elapsed_s > 0.0 && stats.video_bytes > 0) {
+        kbps = (static_cast<double>(stats.video_bytes) * 8.0) / (elapsed_s * 1000.0);
+    } else if (stats.effective_cap_kbps > 0) {
+        kbps = static_cast<double>(stats.effective_cap_kbps);
+    }
+    if (std::isfinite(kbps) && kbps >= 0.0 && (has_recent_bitrate || kbps > 0.0)) {
+        if (kbps == 0.0) {
+            s.bitrate_tenths_mbps = 0;
+        } else {
+            const double tenths_d = std::round(kbps / 100.0);
+            s.bitrate_tenths_mbps = static_cast<int32_t>(std::clamp(tenths_d, 1.0, 9999.0));
+        }
+    }
+    return s;
+}
+
+enum class HudGraphSeries : uint8_t { Rtt = 0, Decode = 1, Bitrate = 2 };
+
+inline int32_t hud_sample_value(const StreamHudSample &s, HudGraphSeries series) {
+    switch (series) {
+        case HudGraphSeries::Rtt: return s.rtt_ms;
+        case HudGraphSeries::Decode: return s.decode_tenths_ms;
+        case HudGraphSeries::Bitrate: return s.bitrate_tenths_mbps;
+    }
+    return -1;
+}
+
+inline int32_t hud_graph_scale_max(const StreamHudHistory &history, HudGraphSeries series,
+                                   int32_t min_scale) {
+    int32_t peak = std::max<int32_t>(1, min_scale);
+    for (size_t i = 0; i < history.size(); ++i) {
+        const int32_t v = hud_sample_value(history.at(i), series);
+        if (v > peak) peak = v;
+    }
+    return peak;
+}
+
+inline int hud_graph_bar_height(int32_t value, int32_t scale_max, int plot_h) {
+    if (value < 0 || scale_max <= 0 || plot_h <= 0) return 0;
+    if (value == 0) return 1;
+    const int64_t scaled = (static_cast<int64_t>(value) * plot_h + scale_max / 2) / scale_max;
+    return static_cast<int>(std::clamp<int64_t>(scaled, 2, plot_h));
+}
 
 // Rolling 1-second FPS and bitrate estimator from cumulative transport counters.
 struct StreamHudSampler {
@@ -89,6 +217,12 @@ inline std::string format_kbps_as_mbps(double kbps, bool allow_zero = false) {
     const double tenths_d = std::round(kbps / 100.0);
     const uint32_t tenths = tenths_d < 1.0 ? 1u : static_cast<uint32_t>(std::min(tenths_d, 9999.0));
     return fixed1(tenths) + " Mbps";
+}
+
+inline std::string format_compact_count(uint64_t count) {
+    if (count < 10000u) return std::to_string(count);
+    if (count < 1000000u) return std::to_string(count / 1000u) + "k";
+    return std::to_string(count / 1000000u) + "M";
 }
 
 }  // namespace hud_detail
@@ -201,6 +335,32 @@ inline StreamHudView format_stream_hud(const StreamStats &stats, double elapsed_
     if (!backend.empty()) view.secondary.push_back({"BACKEND", backend, HudSeverity::Neutral});
     if (region.empty() && backend.empty() && stats.path_type == StreamPathType::Unknown) {
         view.secondary.push_back({"REGION", "--", HudSeverity::Neutral});
+    }
+
+    // Detailed recovery summary row: REC / LOST / NACK / PLI.
+    const RecoveryCounters &rc = stats.recovery;
+    const bool has_cum_recovery =
+        (rc.packets | rc.missing | rc.recovered | rc.rtx | rc.lost | rc.nacks | rc.plis) != 0;
+    if (has_cum_recovery || has_rtp) {
+        const uint64_t recovered = has_cum_recovery ? rc.recovered : static_cast<uint64_t>(w.recovered);
+        const uint64_t lost = has_cum_recovery ? rc.lost : static_cast<uint64_t>(w.lost);
+        const uint64_t nacks = has_cum_recovery ? rc.nacks : static_cast<uint64_t>(w.nacks);
+        const uint64_t plis = has_cum_recovery ? rc.plis : static_cast<uint64_t>(w.plis);
+        view.recovery_counts = {true, recovered, lost, nacks, plis};
+        view.recovery.push_back({"REC", hud_detail::format_compact_count(recovered),
+                                 recovered > 0 ? HudSeverity::Healthy : HudSeverity::Neutral});
+        view.recovery.push_back({"LOST", hud_detail::format_compact_count(lost),
+                                 lost == 0 ? HudSeverity::Healthy
+                                           : (lost < 10 ? HudSeverity::Warning : HudSeverity::Critical)});
+        view.recovery.push_back({"NACK", hud_detail::format_compact_count(nacks),
+                                 nacks > 0 ? HudSeverity::Warning : HudSeverity::Neutral});
+        view.recovery.push_back({"PLI", hud_detail::format_compact_count(plis),
+                                 plis > 0 ? HudSeverity::Warning : HudSeverity::Neutral});
+    } else {
+        view.recovery.push_back({"REC", "--", HudSeverity::Neutral});
+        view.recovery.push_back({"LOST", "--", HudSeverity::Neutral});
+        view.recovery.push_back({"NACK", "--", HudSeverity::Neutral});
+        view.recovery.push_back({"PLI", "--", HudSeverity::Neutral});
     }
 
     return view;

@@ -203,11 +203,125 @@ static void test_settings_ui_scale_roundtrip() {
     }
 }
 
+static void test_settings_display_mode_roundtrip() {
+    CHECK_EQ(SettingsState::kDisplayModeCount, 2);
+    for (int idx = 0; idx < SettingsState::kDisplayModeCount; ++idx) {
+        SettingsState s;
+        s.display_mode = idx;
+        const std::string saved = storage::save_settings_text(s);
+        const std::string expected_kv =
+            std::string("\"display_mode\": \"") + SettingsState::kDisplayModeCodes[idx] + "\"";
+        CHECK(saved.find(expected_kv) != std::string::npos);
+        SettingsState loaded;
+        loaded.display_mode = idx ^ 1;
+        storage::load_settings_text(saved, loaded);
+        CHECK_EQ(loaded.display_mode, idx);
+    }
+
+    // Missing field defaults cleanly to Windowed (0).
+    SettingsState missing;
+    missing.display_mode = 1;
+    storage::load_settings_text("{\"max_kbps\": 15000}", missing);
+    CHECK_EQ(missing.display_mode, 0);
+
+    // Boolean, numeric, and invalid variants handled cleanly.
+    SettingsState b;
+    storage::load_settings_text("{\"display_mode\": true}", b);
+    CHECK_EQ(b.display_mode, 1);
+    storage::load_settings_text("{\"display_mode\": false}", b);
+    CHECK_EQ(b.display_mode, 0);
+    storage::load_settings_text("{\"display_mode\": 1}", b);
+    CHECK_EQ(b.display_mode, 1);
+    storage::load_settings_text("{\"display_mode\": \"bogus\"}", b);
+    CHECK_EQ(b.display_mode, 0);
+}
+
+static void test_settings_rumble_and_trigger_migration() {
+    // Rumble 4-level round-trip ("off", "low", "medium", "full") + legacy boolean controller_rumble mirror.
+    CHECK_EQ(SettingsState::kRumbleCount, 4);
+    for (int idx = 0; idx < SettingsState::kRumbleCount; ++idx) {
+        SettingsState s;
+        s.set_rumble_level(idx);
+        const std::string saved = storage::save_settings_text(s);
+        const std::string expected_kv =
+            std::string("\"rumble_intensity\": \"") + SettingsState::kRumbleCodes[idx] + "\"";
+        CHECK(saved.find(expected_kv) != std::string::npos);
+        const std::string expected_bool =
+            idx == 0 ? "\"controller_rumble\": false" : "\"controller_rumble\": true";
+        CHECK(saved.find(expected_bool) != std::string::npos);
+        SettingsState loaded;
+        loaded.set_rumble_level((idx + 1) % SettingsState::kRumbleCount);
+        storage::load_settings_text(saved, loaded);
+        CHECK_EQ(loaded.effective_rumble_level(), idx);
+        CHECK_EQ(loaded.rumble, idx > 0 ? 1 : 0);
+        CHECK_EQ(loaded.effective_rumble_pct(), SettingsState::kRumblePct[idx]);
+    }
+
+    // 100% backwards compatibility with legacy boolean controller_rumble & rumble alias.
+    SettingsState legacy;
+    storage::load_settings_text("{\"controller_rumble\": false}", legacy);
+    CHECK_EQ(legacy.effective_rumble_level(), 0);
+    CHECK_EQ(legacy.rumble, 0);
+    storage::load_settings_text("{\"controller_rumble\": true}", legacy);
+    CHECK_EQ(legacy.effective_rumble_level(), 3);
+    CHECK_EQ(legacy.rumble, 1);
+    storage::load_settings_text("{\"rumble\": false}", legacy);
+    CHECK_EQ(legacy.effective_rumble_level(), 0);
+    storage::load_settings_text("{\"rumble\": true}", legacy);
+    CHECK_EQ(legacy.effective_rumble_level(), 3);
+    storage::load_settings_text("{\"rumble\": \"low\"}", legacy);
+    CHECK_EQ(legacy.effective_rumble_level(), 1);
+    storage::load_settings_text("{\"rumble\": \"medium\"}", legacy);
+    CHECK_EQ(legacy.effective_rumble_level(), 2);
+    storage::load_settings_text("{\"rumble\": \"full\"}", legacy);
+    CHECK_EQ(legacy.effective_rumble_level(), 3);
+    storage::load_settings_text("{\"controller_rumble\": 1}", legacy);
+    CHECK_EQ(legacy.effective_rumble_level(), 1);
+    storage::load_settings_text("{\"controller_rumble\": 2}", legacy);
+    CHECK_EQ(legacy.effective_rumble_level(), 2);
+    storage::load_settings_text("{\"controller_rumble\": 99}", legacy);
+    CHECK_EQ(legacy.effective_rumble_level(), 3);
+    storage::load_settings_text("{\"rumble\": \"70%\"}", legacy);
+    CHECK_EQ(legacy.effective_rumble_level(), 2);
+    // Missing field defaults to Full (3) and rumble=1.
+    legacy.set_rumble_level(0);
+    storage::load_settings_text("{\"max_kbps\": 10000}", legacy);
+    CHECK_EQ(legacy.effective_rumble_level(), 3);
+    CHECK_EQ(legacy.rumble, 1);
+
+    // Trigger sensitivity round-trip ("standard", "hair") and variants.
+    CHECK_EQ(SettingsState::kTriggerSensitivityCount, 2);
+    for (int idx = 0; idx < SettingsState::kTriggerSensitivityCount; ++idx) {
+        SettingsState s;
+        s.trigger_sensitivity = idx;
+        const std::string saved = storage::save_settings_text(s);
+        const std::string expected_kv =
+            std::string("\"trigger_sensitivity\": \"") +
+            SettingsState::kTriggerSensitivityCodes[idx] + "\"";
+        CHECK(saved.find(expected_kv) != std::string::npos);
+        SettingsState loaded;
+        loaded.trigger_sensitivity = idx ^ 1;
+        storage::load_settings_text(saved, loaded);
+        CHECK_EQ(loaded.trigger_sensitivity, idx);
+    }
+    SettingsState trig;
+    storage::load_settings_text("{\"trigger_sensitivity\": \"hair_trigger\"}", trig);
+    CHECK_EQ(trig.trigger_sensitivity, 1);
+    storage::load_settings_text("{\"trigger_sensitivity\": \"standard\"}", trig);
+    CHECK_EQ(trig.trigger_sensitivity, 0);
+    storage::load_settings_text("{\"trigger_sensitivity\": true}", trig);
+    CHECK_EQ(trig.trigger_sensitivity, 1);
+    storage::load_settings_text("{\"max_kbps\": 10000}", trig);
+    CHECK_EQ(trig.trigger_sensitivity, 0);
+}
+
 int main() {
     test_favorites_store_roundtrip_and_bounds();
     test_favorites_store_corrupt_and_unsupported_recovery();
     test_settings_library_sort_roundtrip();
     test_settings_ui_scale_roundtrip();
+    test_settings_display_mode_roundtrip();
+    test_settings_rumble_and_trigger_migration();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

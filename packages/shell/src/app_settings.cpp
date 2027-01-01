@@ -13,19 +13,29 @@ void App::refresh_settings_rows() {
                                     auth_.selected_cloud_region(), auth_.cloud_regions(), current_version_,
                                     caps.supports_fluid_motion, rx, tx, paired_count,
                                     caps.supports_external_display_settings, google_cast_supported(),
-                                    supports_1440p_);
+                                    supports_1440p_, caps.supports_display_mode);
     sync_settings_selection_locked();
+}
+
+void App::sync_display_mode_from_window_locked() {
+    if (!platform_.capabilities().supports_display_mode) return;
+    settings_.display_mode = window_.is_fullscreen() ? 1 : 0;
 }
 
 void App::sync_controller_settings() {
     layout_atomic_ = settings_.layout;
-    rumble_atomic_.store(settings_.rumble, std::memory_order_release);
+    rumble_atomic_.store(settings_.effective_rumble_level(), std::memory_order_release);
+    const int trigger_sens =
+        std::clamp(settings_.trigger_sensitivity, 0, Settings::kTriggerSensitivityCount - 1);
+    trigger_sensitivity_atomic_.store(trigger_sens, std::memory_order_release);
     game_input_.set_layout(settings_.layout);
     shell_input_.set_layout(settings_.layout);
     const int deadzone = Settings::kDeadzonePct[std::clamp(settings_.deadzone, 0, 3)];
     game_input_.set_deadzone(deadzone);
     shell_input_.set_deadzone(deadzone);
     gamepads_.set_deadzone(deadzone);
+    game_input_.set_trigger_sensitivity(trigger_sens);
+    shell_input_.set_trigger_sensitivity(trigger_sens);
 }
 
 void App::apply_language() {
@@ -53,6 +63,9 @@ void App::cycle_setting(int dir) {
         settings_.aspect_ratio =
             (settings_.aspect_ratio + dir + Settings::kAspectRatioCount) % Settings::kAspectRatioCount;
         sink_.set_aspect_ratio(settings_.aspect_ratio);
+    } else if (label == "Display mode") {
+        settings_.display_mode =
+            (settings_.display_mode + dir + Settings::kDisplayModeCount) % Settings::kDisplayModeCount;
     } else if (label == "Audio buffer") settings_.audio = (settings_.audio + dir + 5) % 5;
     else if (label == "Stream language")
         settings_.locale = (settings_.locale + dir + Settings::kLocaleCount) % Settings::kLocaleCount;
@@ -118,7 +131,13 @@ void App::cycle_controller_setting(int dir) {
     const std::string &label = settings_rows_[settings_focus_].label;
     if (label == "Controller layout") settings_.layout = (settings_.layout + dir + 4) % 4;
     else if (label == "Controller deadzone") settings_.deadzone = (settings_.deadzone + dir + 4) % 4;
-    else if (label == "Controller rumble") settings_.rumble = (settings_.rumble + dir + 2) % 2;
+    else if (label == "Controller rumble")
+        settings_.set_rumble_level(
+            (settings_.effective_rumble_level() + dir + Settings::kRumbleCount) % Settings::kRumbleCount);
+    else if (label == "Trigger sensitivity")
+        settings_.trigger_sensitivity =
+            (settings_.trigger_sensitivity + dir + Settings::kTriggerSensitivityCount) %
+            Settings::kTriggerSensitivityCount;
     sync_controller_settings();
 }
 
@@ -200,6 +219,7 @@ void App::restore_defaults() {
     const bool coop_before = settings_.local_coop != 0;
     settings_.defaults();
     library_.sort = LibrarySort::Default;
+    library_.selected_genre.clear();
     apply_filter_locked();
     auth_.set_preferred_region("");
     region_refresh_pending_ = true;
@@ -254,11 +274,22 @@ void App::apply_cycle_settings_locked(int dir, std::unique_lock<std::mutex> &loc
     const bool rx_before = companion_receiver_active_setting();
     const int ui_locale_before = settings_.ui_locale;
     const int ui_scale_before = settings_.ui_scale;
+    const int display_mode_before = settings_.display_mode;
     cycle_setting(dir);
     cycle_controller_setting(dir);
     const bool coop_changed = coop_before != (settings_.local_coop != 0);
     const bool rx_changed = rx_before != companion_receiver_active_setting();
     const bool ui_scale_changed = settings_.ui_scale != ui_scale_before;
+    const bool display_mode_changed =
+        platform_.capabilities().supports_display_mode && settings_.display_mode != display_mode_before;
+    if (display_mode_changed) {
+        const bool want_fullscreen = settings_.display_mode == 1;
+        lock.unlock();
+        const bool applied = window_.set_fullscreen(want_fullscreen);
+        if (applied) on_viewport_changed();
+        lock.lock();
+        sync_display_mode_from_window_locked();
+    }
     if (settings_.ui_locale != ui_locale_before) {
         apply_language();
         ui_.clear_text_caches();
@@ -511,11 +542,19 @@ void App::settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
                     sign_out();
                 } else if (action == 2) {
                     const int ui_scale_before = settings_.ui_scale;
+                    const int display_mode_before = settings_.display_mode;
                     restore_defaults();
+                    const bool display_mode_changed =
+                        platform_.capabilities().supports_display_mode &&
+                        settings_.display_mode != display_mode_before;
+                    const bool want_fullscreen = settings_.display_mode == 1;
                     const auto resync_mode = ui::resolve_viewport_video_resync(
                         ui_.form_factor(), stream_ != nullptr, session_overlay_, pip_live_, pip_paused_,
                         settings_.ui_scale != ui_scale_before);
                     lock.unlock();
+                    if (display_mode_changed) {
+                        if (window_.set_fullscreen(want_fullscreen)) on_viewport_changed();
+                    }
                     if (resync_mode == ui::ViewportVideoResyncMode::PipRect) {
                         const screens::PipRect r = screens::pip_rect(ui_);
                         set_ndl_display_rect(r);
@@ -525,6 +564,7 @@ void App::settings_key_locked(UiAction k, std::unique_lock<std::mutex> &lock) {
                     wipe_companion_state(false);
                     sync_companion_receiver_state();
                     lock.lock();
+                    sync_display_mode_from_window_locked();
                     refresh_settings_rows();
                 }
             }

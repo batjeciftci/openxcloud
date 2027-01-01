@@ -59,4 +59,8 @@ if (XC_BUILD_HOST_TESTS)
         SOURCES tests/test_media_queue.cpp
         INCLUDES ${CMAKE_SOURCE_DIR}/packages/webrtc/src
         LIBS xc_core Threads::Threads)
+
+    xc_add_host_test(test_ux_controls_hud
+        SOURCES tests/test_ux_controls_hud.cpp
+        LIBS xc_core)
 endif ()

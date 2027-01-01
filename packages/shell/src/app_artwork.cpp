@@ -472,7 +472,7 @@ void App::update_art() {
         meta_by_id[mu.product_id] = mu.meta;
     }
     bool meta_changed = false;
-    bool names_changed = false;
+    bool filter_fields_changed = false;
     for (auto &t : all_titles_) {
         if (!loaded_ids.count(t.product_id)) continue;
         if (!t.meta_loaded) {
@@ -481,9 +481,13 @@ void App::update_art() {
         }
         auto it = meta_by_id.find(t.product_id);
         if (it != meta_by_id.end()) {
-            const bool name_changed = !it->second.name.empty() && t.name != it->second.name;
+            const bool field_changed =
+                (!it->second.name.empty() && t.name != it->second.name) ||
+                (!it->second.genre.empty() && t.genre != it->second.genre) ||
+                (it->second.capabilities.touch_controls && !t.capabilities.touch_controls) ||
+                (it->second.capabilities.mouse_keyboard && !t.capabilities.mouse_keyboard);
             if (apply_meta_to_game(t, it->second)) meta_changed = true;
-            if (name_changed) names_changed = true;
+            if (field_changed) filter_fields_changed = true;
         }
     }
     if (meta_changed) {
@@ -515,9 +519,9 @@ void App::update_art() {
                 detail_game_.meta_loaded = true;
             }
         }
-        if (names_changed) {
-            // Names can add/remove Library matches and facet counts; refilter now only when
-            // Library is visible, otherwise defer until Library is entered.
+        if (filter_fields_changed) {
+            // Names, genres, and input capability flags can change Library matches and facet counts;
+            // refilter now when Library is visible, otherwise defer until Library is entered.
             if (screen_ == Screen::Library) {
                 apply_filter_locked();
             } else {

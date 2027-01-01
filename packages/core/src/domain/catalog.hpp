@@ -39,6 +39,8 @@ inline constexpr CatalogFilterMask kCloudPlayable = 1u << 2;
 inline constexpr CatalogFilterMask kFreeToPlay = 1u << 3;
 inline constexpr CatalogFilterMask kOwned = 1u << 4;
 inline constexpr CatalogFilterMask kFavorites = 1u << 5;
+inline constexpr CatalogFilterMask kTouchControls = 1u << 6;
+inline constexpr CatalogFilterMask kMouseKeyboard = 1u << 7;
 inline constexpr CatalogFilterMask kAll = 0u;
 }  // namespace catalog_filter
 
@@ -50,6 +52,8 @@ inline constexpr CatalogFilterMask catalog_filter_bit(int facet) {
         case 4: return catalog_filter::kFreeToPlay;
         case 5: return catalog_filter::kOwned;
         case 6: return catalog_filter::kFavorites;
+        case 8: return catalog_filter::kTouchControls;
+        case 9: return catalog_filter::kMouseKeyboard;
         default: return catalog_filter::kAll;
     }
 }
@@ -65,6 +69,7 @@ struct CatalogQuery {
     CatalogFilterMask filters = catalog_filter::kAll;
     bool favorites_only = false;
     LibrarySort sort = LibrarySort::Default;
+    std::string genre;  // empty = all genres; case-insensitive trimmed match against Game::genre
 };
 
 struct GameCatalog {

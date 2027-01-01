@@ -52,7 +52,8 @@ struct Settings : SettingsState {
                                           int companion_paired_count = 0,
                                           bool supports_external_display_settings = false,
                                           bool supports_google_cast = false,
-                                          bool supports_1440p = true) const {
+                                          bool supports_1440p = true,
+                                          bool supports_display_mode = false) const {
         std::string b = kBitrates[bitrate] ? std::to_string(kBitrates[bitrate] / 1000) + " Mbit/s"
                                            : std::string(i18n::tr("Auto"));
         std::string region_value = i18n::tr("Auto");
@@ -96,6 +97,14 @@ struct Settings : SettingsState {
              "Auto uses Full XDS spring curves on modern TVs and Reduced motion on legacy TVs.", false, ui::Icon::Display, screens::kGroupStreaming, std::clamp(ui_animations, 0, kUiAnimationCount - 1), kUiAnimationCount},
             {"Startup sound", startup_sound ? "On" : "Off",
              "Plays a short startup sound during the opening animation.", false, ui::Icon::Audio, screens::kGroupStreaming, -1, 0, true}};
+        if (supports_display_mode) {
+            const int clamped_dm = std::clamp(display_mode, 0, kDisplayModeCount - 1);
+            // Insert right after Aspect ratio (index 6) inside Audio & video.
+            out.insert(out.begin() + 6,
+                       {"Display mode", kDisplayModes[clamped_dm],
+                        "Switch between Windowed and Fullscreen display modes on desktop.",
+                        false, ui::Icon::Display, screens::kGroupAudioVideo, clamped_dm, kDisplayModeCount});
+        }
         if (supports_external_display_settings) {
             out.push_back({"External display / Cast screen", "Open",
                            "Open Android system cast or display settings to mirror or extend to an external TV or monitor.",
@@ -135,15 +144,20 @@ struct Settings : SettingsState {
                            "Use this device as a wireless controller for OpenXCloud on your TV.",
                            true, ui::Icon::Controller, screens::kGroupInput, -1, 0});
         }
-        out.push_back({"Controller rumble", rumble ? "On" : "Off",
-                       "Enable haptic vibration feedback on supported controllers while streaming.",
-                       false, ui::Icon::Controller, screens::kGroupInput, -1, 0, true});
+        const int clamped_rumble = effective_rumble_level();
+        out.push_back({"Controller rumble", kRumbleLabels[clamped_rumble],
+                       "Adjust controller haptic vibration intensity while streaming (Off, Low, Medium, Full).",
+                       false, ui::Icon::Controller, screens::kGroupInput, clamped_rumble, kRumbleCount});
         out.push_back({"Local co-op", local_coop ? "On" : "Off",
                        "Off shares Player 1 across controllers over low-latency V2 input. On gives each controller its own slot on ordered legacy input. Applies on the next session.",
                        false, ui::Icon::Controller, screens::kGroupInput, -1, 0, true});
         out.push_back({"Controller layout", kLayouts[layout],
                        "Remap A/B or X/Y for streaming; PS4/PS5 controllers show PlayStation prompts automatically.", false, ui::Icon::Layout, screens::kGroupInput, layout, 4});
         out.push_back({"Controller deadzone", kDeadzones[deadzone], "Off sends the official client's raw axes; higher values ignore small stick movement near the center.", false, ui::Icon::Target, screens::kGroupInput, deadzone, 4});
+        const int clamped_trigger = std::clamp(trigger_sensitivity, 0, kTriggerSensitivityCount - 1);
+        out.push_back({"Trigger sensitivity", kTriggerSensitivities[clamped_trigger],
+                       "Standard uses the full trigger travel. Hair trigger reaches full output after a short pull.",
+                       false, ui::Icon::Target, screens::kGroupInput, clamped_trigger, kTriggerSensitivityCount});
         out.push_back({"Check for updates", current_version.empty() ? std::string("dev") : current_version,
                        "Checks the latest Homebrew release. OpenXCloud only notifies you and never downloads or installs updates.",
                        true, ui::Icon::Info, screens::kGroupAccount, -1, 0});

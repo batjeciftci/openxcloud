@@ -72,6 +72,27 @@ inline GamepadState apply_deadzone(GamepadState p, int percent) {
     return p;
 }
 
+// Trigger sensitivity modes: 0 = Standard (identity), 1 = Hair trigger (brisk full-range ramp
+// above a small resting noise floor so light pulls reach full output quickly).
+inline constexpr uint16_t kHairTriggerNoise = 2500;
+inline constexpr uint16_t kHairTriggerFull = 16384;
+
+inline uint16_t apply_trigger_curve(uint16_t raw, int sensitivity_mode) {
+    if (sensitivity_mode <= 0) return raw;
+    if (raw <= kHairTriggerNoise) return 0;
+    if (raw >= kHairTriggerFull) return PadAxis::kTriggerMax;
+    const uint32_t span = static_cast<uint32_t>(kHairTriggerFull - kHairTriggerNoise);
+    const uint32_t num = static_cast<uint32_t>(raw - kHairTriggerNoise) * PadAxis::kTriggerMax;
+    return static_cast<uint16_t>((num + span / 2u) / span);
+}
+
+inline GamepadState apply_trigger_sensitivity(GamepadState p, int sensitivity_mode) {
+    if (sensitivity_mode <= 0) return p;
+    p.lt = apply_trigger_curve(p.lt, sensitivity_mode);
+    p.rt = apply_trigger_curve(p.rt, sensitivity_mode);
+    return p;
+}
+
 // UI navigation view: D-pad buttons and the left stick behave identically.
 inline uint16_t ui_direction_bits(const GamepadState &p) {
     uint16_t b = p.buttons & (GamepadButton::kUp | GamepadButton::kDown | GamepadButton::kLeft | GamepadButton::kRight);
@@ -99,6 +120,29 @@ struct RumbleState {
     uint16_t delay_ms = 0;
     uint8_t repeat = 0;
 };
+
+inline uint8_t scale_rumble_channel(uint8_t value, int percent) {
+    if (value == 0 || percent <= 0) return 0;
+    const int p = std::clamp(percent, 0, 100);
+    const int clamped_val = std::min<int>(value, 100);
+    const int scaled = (clamped_val * p + 50) / 100;
+    return static_cast<uint8_t>(std::clamp(scaled == 0 ? 1 : scaled, 0, 100));
+}
+
+inline RumbleState scale_rumble(RumbleState rumble, int percent) {
+    if (percent <= 0) {
+        rumble.left_motor = 0;
+        rumble.right_motor = 0;
+        rumble.left_trigger = 0;
+        rumble.right_trigger = 0;
+        return rumble;
+    }
+    rumble.left_motor = scale_rumble_channel(rumble.left_motor, percent);
+    rumble.right_motor = scale_rumble_channel(rumble.right_motor, percent);
+    rumble.left_trigger = scale_rumble_channel(rumble.left_trigger, percent);
+    rumble.right_trigger = scale_rumble_channel(rumble.right_trigger, percent);
+    return rumble;
+}
 
 enum class UiAction { None, Confirm, Back, Exit, Up, Down, Left, Right, PageUp, PageDown, Menu };
 

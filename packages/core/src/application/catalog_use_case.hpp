@@ -22,10 +22,21 @@ struct CatalogFacetCounts {
     int free_to_play = 0;
     int owned = 0;
     int favorites = 0;
+    int touch_controls = 0;
+    int mouse_keyboard = 0;
 };
 
 std::string normalize_search(const std::string &s);
 bool matches_filters(const Game &game, CatalogFilterMask filters, bool is_favorite = false);
+bool matches_genre(const Game &game, const std::string &genre);
+// Sorted distinct non-empty trimmed Game::genre values present in games (case-insensitive dedup).
+std::vector<std::string> collect_catalog_genres(const std::vector<Game> &games);
+// Keeps current_genre (normalized to canonical casing) if present in available_genres, else "".
+std::string sanitize_genre_selection(const std::string &current_genre,
+                                     const std::vector<std::string> &available_genres);
+// Cycles "" (All genres) -> available_genres[0] -> ... -> available_genres.back() -> "".
+std::string next_catalog_genre(const std::string &current_genre,
+                               const std::vector<std::string> &available_genres);
 // Counts each facet independently among titles matching the optional query.
 CatalogFacetCounts filter_facet_counts(const std::vector<Game> &games, const std::string &query = {},
                                        const std::unordered_set<GameId> &favorites = {});

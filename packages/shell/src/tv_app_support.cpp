@@ -12,15 +12,18 @@ namespace xs::tv::app_detail {
 unsigned library_facet_bit(int facet) { return catalog_filter_bit(facet); }
 
 const char *library_facet_slug(int facet) {
-    static const char *const slugs[] = {"recent", "all", "game_pass", "cloud",
-                                        "free_to_play", "owned", "favorites"};
-    return slugs[std::clamp(facet, 0, 6)];
+    static const char *const slugs[] = {"recent",       "all",          "game_pass",     "cloud",
+                                        "free_to_play", "owned",        "favorites",     "sort",
+                                        "touch",        "mouse_keyboard", "genre"};
+    return slugs[std::clamp(facet, 0, 10)];
 }
 
 const char *library_facet_name(int facet) {
-    static const char *const names[] = {"Recently played", "My games", "Game Pass", "Cloud gaming",
-                                        "Free to play", "Owned", "Favorites"};
-    return names[std::clamp(facet, 0, 6)];
+    static const char *const names[] = {"Recently played", "My games",     "Game Pass",
+                                        "Cloud gaming",    "Free to play", "Owned",
+                                        "Favorites",       "Sort",         "Touch",
+                                        "Mouse & keyboard", "All genres"};
+    return names[std::clamp(facet, 0, 10)];
 }
 
 bool library_facet_selected(CatalogFilterMask filters, int facet) {
@@ -45,6 +48,7 @@ std::string setting_slug(const std::string &label) {
     if (label == "Maximum bitrate") return "maximum_bitrate";
     if (label == "Video codec") return "video_codec";
     if (label == "Aspect ratio") return "aspect_ratio";
+    if (label == "Display mode") return "display_mode";
     if (label == "Audio buffer") return "audio_buffer";
     if (label == "Stream language") return "stream_language";
     if (label == "Performance overlay") return "performance_overlay";
@@ -59,6 +63,7 @@ std::string setting_slug(const std::string &label) {
     if (label == "Local co-op") return "local_coop";
     if (label == "Controller layout") return "controller_layout";
     if (label == "Controller deadzone") return "controller_deadzone";
+    if (label == "Trigger sensitivity") return "trigger_sensitivity";
     if (label == "Check for updates") return "check_for_updates";
     if (label == "Previous versions") return "previous_versions";
     if (label == "High contrast") return "high_contrast";

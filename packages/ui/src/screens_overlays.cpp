@@ -405,7 +405,8 @@ void stream_hint(Ui &ui, const std::string &text) {
     fit_text(ui, label, x + 56, vcenter(ui, y, h, fs, Weight::Bold), fs, 15, w - 76, kText, Weight::Bold);
 }
 
-void stream_hud(Ui &ui, const application::StreamHudView &hud) {
+void stream_hud(Ui &ui, const application::StreamHudView &hud,
+                const application::StreamHudHistory *history) {
     if (!hud.visible()) return;
 
     auto severity_color = [](application::HudSeverity s) -> Color {
@@ -418,10 +419,16 @@ void stream_hud(Ui &ui, const application::StreamHudView &hud) {
         return kTextSoft;
     };
 
+    const SafeInsets safe = ui.safe_insets();
+    const int margin_x = (ui.width() < 760) ? 16 : 32;
+    const int margin_y = (ui.height() < 640) ? 16 : 28;
+    const int max_pill_w = std::max(240, ui.width() - safe.left - safe.right - 2 * margin_x);
+    const int max_pill_h = std::max(100, ui.height() - safe.top - safe.bottom - 2 * margin_y);
+
     const Color label_col{255, 255, 255, 152};
     const Color sep_col{255, 255, 255, 30};
-    const int pad_x = 18;
-    const int cell_gap = 18;
+    const int pad_x = (max_pill_w < 460) ? 12 : 18;
+    const int cell_gap = (max_pill_w < 460) ? 12 : 18;
     const int lv_gap = 7;
 
     auto measure_row = [&](const std::vector<application::HudMetric> &row, int label_fs, int value_fs) -> int {
@@ -441,17 +448,46 @@ void stream_hud(Ui &ui, const application::StreamHudView &hud) {
     const int row2_label_fs = 13;
     const int row2_val_fs = 15;
     const bool detailed = hud.mode >= 2 && !hud.secondary.empty();
+    const bool show_recovery = detailed && !hud.recovery.empty();
+    const bool want_graphs = detailed && history != nullptr;
 
-    const SafeInsets safe = ui.safe_insets();
     const int w1 = measure_row(hud.primary, row1_label_fs, row1_val_fs);
     const int w2 = detailed ? measure_row(hud.secondary, row2_label_fs, row2_val_fs) : 0;
-    const int max_pill_w = std::max(320, ui.width() - safe.left - safe.right - 64);
-    const int pill_w = std::min(max_pill_w, std::max(w1, w2) + 2 * pad_x);
-    const int row1_h = 40;
-    const int row2_h = 34;
-    const int pill_h = detailed ? (row1_h + row2_h + 1) : row1_h;
-    const int px = ui.width() - 32 - safe.right - pill_w;
-    const int py = 28 + safe.top;
+    const int w3 = show_recovery ? measure_row(hud.recovery, row2_label_fs, row2_val_fs) : 0;
+    const int min_graph_w = want_graphs ? std::min(max_pill_w - 2 * pad_x, 480) : 0;
+    const int content_w = std::max(std::max(w1, w2), std::max(w3, min_graph_w));
+    const int pill_w = std::min(max_pill_w, content_w + 2 * pad_x);
+
+    const int row1_h = std::max(36, ui.line_height(row1_val_fs, Weight::Bold) + 14);
+    const int row2_h = std::max(30, ui.line_height(row2_val_fs, Weight::Bold) + 10);
+    const int row3_h = std::max(28, ui.line_height(row2_val_fs, Weight::Bold) + 10);
+
+    int pill_h = row1_h;
+    if (detailed) pill_h += 1 + row2_h;
+    if (show_recovery && pill_h + 1 + row3_h <= max_pill_h) pill_h += 1 + row3_h;
+    const bool draw_recovery = show_recovery && (pill_h >= row1_h + 1 + row2_h + 1 + row3_h);
+
+    const int graph_hdr_fs = 12;
+    const int graph_hdr_h = std::max(16, ui.line_height(graph_hdr_fs, Weight::Bold) + 4);
+    int graph_plot_h = 34;
+    const int graph_pad_top = 8;
+    const int graph_pad_bot = 10;
+    bool draw_graphs = false;
+    int graph_section_h = 0;
+    if (want_graphs) {
+        const int rem_h = max_pill_h - pill_h - 1;
+        const int min_section = graph_pad_top + graph_hdr_h + 2 + 18 + graph_pad_bot;
+        if (rem_h >= min_section) {
+            graph_plot_h = std::min(34, rem_h - graph_pad_top - graph_hdr_h - 2 - graph_pad_bot);
+            graph_section_h = graph_pad_top + graph_hdr_h + 2 + graph_plot_h + graph_pad_bot;
+            pill_h += 1 + graph_section_h;
+            draw_graphs = true;
+        }
+    }
+
+    pill_h = std::min(pill_h, max_pill_h);
+    const int px = std::max(safe.left + margin_x, ui.width() - margin_x - safe.right - pill_w);
+    const int py = margin_y + safe.top;
 
     ui.rounded(px, py, pill_w, pill_h, kRadiusMd, Color{10, 12, 16, 200});
     ui.rounded_outline(px, py, pill_w, pill_h, kRadiusMd, 1, Color{255, 255, 255, 36});
@@ -461,16 +497,16 @@ void stream_hud(Ui &ui, const application::StreamHudView &hud) {
         int cx = px + pad_x;
         const int max_x = px + pill_w - pad_x;
         for (size_t i = 0; i < row.size(); ++i) {
+            const auto &m = row[i];
+            const int lw = m.label.empty() ? 0 : ui.measure_raw(m.label, label_fs, Weight::Bold);
+            const int need_x = (i > 0 ? cell_gap : 0) + (m.label.empty() ? 0 : (lw + lv_gap)) + 16;
+            if (cx + need_x > max_x) break;
             if (i > 0) {
                 const int sx = cx + cell_gap / 2;
-                if (sx < max_x) ui.fill(sx, ry + 10, 1, rh - 20, sep_col);
+                ui.fill(sx, ry + 8, 1, std::max(4, rh - 16), sep_col);
                 cx += cell_gap;
             }
-            if (cx >= max_x) break;
-            const auto &m = row[i];
             if (!m.label.empty()) {
-                const int lw = ui.measure_raw(m.label, label_fs, Weight::Bold);
-                if (cx + lw > max_x) break;
                 ui.text_raw(m.label, cx, vcenter(ui, ry, rh, label_fs, Weight::Bold), label_fs, label_col,
                             Weight::Bold);
                 cx += lw + lv_gap;
@@ -478,15 +514,133 @@ void stream_hud(Ui &ui, const application::StreamHudView &hud) {
             const int avail = max_x - cx;
             if (avail <= 0) break;
             const int vw = fit_text_raw(ui, m.value, cx, vcenter(ui, ry, rh, value_fs, Weight::Bold),
-                                        value_fs, 12, avail, severity_color(m.severity), Weight::Bold);
+                                        value_fs, 11, avail, severity_color(m.severity), Weight::Bold);
             cx += vw;
         }
     };
 
-    draw_row(hud.primary, py, row1_h, row1_label_fs, row1_val_fs);
+    int cur_y = py;
+    draw_row(hud.primary, cur_y, row1_h, row1_label_fs, row1_val_fs);
+    cur_y += row1_h;
     if (detailed) {
-        ui.fill(px + 12, py + row1_h, pill_w - 24, 1, sep_col);
-        draw_row(hud.secondary, py + row1_h + 1, row2_h, row2_label_fs, row2_val_fs);
+        ui.fill(px + 12, cur_y, pill_w - 24, 1, sep_col);
+        cur_y += 1;
+        draw_row(hud.secondary, cur_y, row2_h, row2_label_fs, row2_val_fs);
+        cur_y += row2_h;
+    }
+    if (draw_recovery) {
+        ui.fill(px + 12, cur_y, pill_w - 24, 1, sep_col);
+        cur_y += 1;
+        draw_row(hud.recovery, cur_y, row3_h, row2_label_fs, row2_val_fs);
+        cur_y += row3_h;
+    }
+    if (draw_graphs && history != nullptr) {
+        ui.fill(px + 12, cur_y, pill_w - 24, 1, sep_col);
+        cur_y += 1 + graph_pad_top;
+
+        // 3 compact 60-second sparkline/bar plots rendered purely with SDL_RenderFillRect /
+        // SDL_RenderDrawRect (zero extra SDL_Texture allocations to preserve webOS 22-texture cap).
+        const int inner_total_w = std::max(60, pill_w - 2 * pad_x);
+        const int col_gap = (inner_total_w < 360) ? 6 : 12;
+        const int col_w = std::max(24, (inner_total_w - 2 * col_gap) / 3);
+        const int plot_y = cur_y + graph_hdr_h + 2;
+
+        struct SeriesSpec {
+            const char *title;
+            application::HudGraphSeries series;
+            int32_t min_scale;
+        };
+        const SeriesSpec specs[3] = {
+            {"RTT 60s", application::HudGraphSeries::Rtt, 100},
+            {"DT 60s", application::HudGraphSeries::Decode, 250},
+            {"BR 60s", application::HudGraphSeries::Bitrate, 200},
+        };
+
+        auto format_peak = [](application::HudGraphSeries series, int32_t peak_val) -> std::string {
+            if (peak_val < 0) return "--";
+            if (series == application::HudGraphSeries::Rtt) return std::to_string(peak_val) + "ms";
+            if (series == application::HudGraphSeries::Decode) {
+                return application::fixed1(static_cast<uint32_t>(peak_val)) + "ms";
+            }
+            return application::fixed1(static_cast<uint32_t>(peak_val)) + "M";
+        };
+
+        auto bar_color = [&](application::HudGraphSeries series, int32_t val) -> Color {
+            if (series == application::HudGraphSeries::Rtt) {
+                if (val <= 60) return kBrandLime;
+                if (val <= 120) return kWarning;
+                return Color{255, 107, 107, 255};
+            }
+            if (series == application::HudGraphSeries::Decode) {
+                if (val < 160) return kBrandLime;
+                if (val < 330) return kWarning;
+                return Color{255, 107, 107, 255};
+            }
+            return val > 0 ? Color{90, 214, 255, 255} : kWarning;
+        };
+
+        SDL_Renderer *ren = ui.renderer();
+        if (ren) SDL_SetRenderDrawBlendMode(ren, SDL_BLENDMODE_BLEND);
+
+        const size_t count = history->size();
+        const size_t cap = application::StreamHudHistory::kCapacity;
+        for (int s = 0; s < 3; ++s) {
+            const int gx = px + pad_x + s * (col_w + col_gap);
+            const int gw = (s == 2) ? std::max(24, (px + pill_w - pad_x) - gx) : col_w;
+            const auto &spec = specs[s];
+
+            int32_t peak_valid = -1;
+            for (size_t i = 0; i < count; ++i) {
+                const int32_t v = application::hud_sample_value(history->at(i), spec.series);
+                if (v > peak_valid) peak_valid = v;
+            }
+            const int32_t scale_max =
+                application::hud_graph_scale_max(*history, spec.series, spec.min_scale);
+            const std::string peak_str = format_peak(spec.series, peak_valid);
+            const int peak_w = ui.measure_raw(peak_str, graph_hdr_fs, Weight::Bold);
+            const int title_avail = std::max(20, gw - peak_w - 6);
+            fit_text_raw(ui, spec.title, gx, vcenter(ui, cur_y, graph_hdr_h, graph_hdr_fs, Weight::Bold),
+                         graph_hdr_fs, 10, title_avail, label_col, Weight::Bold);
+            ui.text_raw(peak_str, gx + gw, vcenter(ui, cur_y, graph_hdr_h, graph_hdr_fs, Weight::Bold),
+                        graph_hdr_fs, kTextSoft, Weight::Bold, Align::Right);
+
+            if (!ren) continue;
+            const SDL_Rect box{gx, plot_y, gw, graph_plot_h};
+            SDL_SetRenderDrawColor(ren, 6, 8, 12, 165);
+            SDL_RenderFillRect(ren, &box);
+
+            // Subtle 50% horizontal reference line inside plot.
+            const SDL_Rect mid{gx + 1, plot_y + graph_plot_h / 2, std::max(0, gw - 2), 1};
+            SDL_SetRenderDrawColor(ren, 255, 255, 255, 20);
+            SDL_RenderFillRect(ren, &mid);
+
+            // Bars right-aligned over the 60-second window.
+            const int inner_x = gx + 2;
+            const int inner_y = plot_y + 2;
+            const int inner_w = std::max(1, gw - 4);
+            const int inner_h = std::max(1, graph_plot_h - 4);
+            const size_t start_slot = (count < cap) ? (cap - count) : 0;
+            for (size_t i = 0; i < count; ++i) {
+                const int32_t v = application::hud_sample_value(history->at(i), spec.series);
+                if (v < 0) continue;
+                const int bh = application::hud_graph_bar_height(v, scale_max, inner_h);
+                if (bh <= 0) continue;
+                const size_t slot = start_slot + i;
+                const int bx0 = inner_x + static_cast<int>((slot * static_cast<size_t>(inner_w)) / cap);
+                const int bx1 = inner_x + static_cast<int>(((slot + 1) * static_cast<size_t>(inner_w)) / cap);
+                int bw = std::max(1, bx1 - bx0 - ((bx1 - bx0 >= 3) ? 1 : 0));
+                if (bx0 >= inner_x + inner_w) continue;
+                bw = std::min(bw, inner_x + inner_w - bx0);
+                const int by = inner_y + inner_h - bh;
+                const Color bc = bar_color(spec.series, v);
+                SDL_SetRenderDrawColor(ren, bc.r, bc.g, bc.b, bc.a);
+                const SDL_Rect bar{bx0, by, bw, bh};
+                SDL_RenderFillRect(ren, &bar);
+            }
+
+            SDL_SetRenderDrawColor(ren, 255, 255, 255, 36);
+            SDL_RenderDrawRect(ren, &box);
+        }
     }
 }
 

@@ -122,13 +122,24 @@ class WindowPort : public xs::ports::WindowPort {
 public:
     bool opened = false;
     bool exclusive = false;
-    Result<void> open(const WindowConfig &) override {
+    bool fullscreen = false;
+    bool fullscreen_supported = true;
+    int set_fullscreen_calls = 0;
+    Result<void> open(const WindowConfig &cfg) override {
         opened = true;
+        fullscreen = cfg.fullscreen;
         return Result<void>{};
     }
     void close() override { opened = false; }
     void set_gamepad_exclusive(bool enabled) override { exclusive = enabled; }
     void pump_events() override {}
+    bool set_fullscreen(bool fs) override {
+        ++set_fullscreen_calls;
+        if (!fullscreen_supported) return false;
+        fullscreen = fs;
+        return true;
+    }
+    bool is_fullscreen() const override { return fullscreen; }
 };
 
 class SessionPort : public xs::ports::SessionPort {
