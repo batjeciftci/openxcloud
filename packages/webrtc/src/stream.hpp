@@ -26,6 +26,7 @@
 #include "atomic64.hpp"
 #include "http.hpp"
 #include "xbox_protocol.hpp"
+#include "audio_jitter_policy.hpp"
 #include "audio_rtp_handoff.hpp"
 #include "input_handoff.hpp"
 #include "session_teardown.hpp"
@@ -59,6 +60,7 @@ struct StreamOptions {
     std::string resolution_alias;
     bool modern_web_profile = false;
     unsigned max_kbps = 0;            // user video bitrate cap sent as REMB; 0 = Auto (policy ceiling)
+    int audio_target_ms = 0;          // user audio playout floor in ms (0 = default 40, else [20, 100])
     AdaptiveBitrateMode adaptive_bitrate_mode = AdaptiveBitrateMode::Balanced;
     int width = 1280, height = 720;   // display size reported to the cloud service
     int max_fps = 30;                 // SDP max-fr hint (webOS 4 NDL API1 policy <= 30 fps); 0 = omit
@@ -152,6 +154,12 @@ public:
     const RecoveryStats *recovery_stats() const;
     // Current effective video bitrate cap in kbit/s (Auto ceiling/user cap after feedback).
     unsigned bitrate_cap_kbps() const { return bitrate_cap_kbps_.load(); }
+    // Updates the adaptive audio jitter floor in ms (clamped to [20, 100]).
+    void set_audio_target_ms(int ms);
+    // Current effective adaptive audio playout target in ms.
+    int effective_audio_target_ms() const {
+        return effective_audio_target_ms_.load(std::memory_order_acquire);
+    }
     // Negotiated H.264 profile/level parsed from the SDP answer (e.g. "H.264 Main L4.2").
     std::string video_codec_info() const;
 
@@ -188,6 +196,11 @@ private:
     void process_video_job(VideoJob job);
     void process_audio_job(AudioJob job);
     void process_video_frame(const VideoJob &job);
+    void reset_audio_jitter(bool force_apply, const char *reason);
+    void observe_audio_jitter(int64_t arrival_us, uint32_t rtp_ts, uint16_t seq,
+                              uint32_t packet_pause_gen);
+    void apply_audio_target_ms_locked(int target_ms, const char *reason, double jitter_ms,
+                                      int lost_packets);
     application::MediaJobDisposition media_disposition(application::MediaKind kind, uint64_t item_epoch);
     void service_pending_resync_keyframe();
     void drain_sink_keyframe_request(bool immediate_request_pending);
@@ -302,6 +315,15 @@ private:
     std::shared_ptr<RtpReceivePipeline> video_pipeline_;
     std::shared_ptr<AudioRtpHandoff> audio_handoff_;
     std::shared_ptr<rtc::OpusRtpDepacketizer> audio_depacketizer_;
+    // Leaf mutex serializing adaptive Opus jitter state and MediaSinkPort::set_audio_target_ms
+    // updates (never acquires another Stream mutex; set_background locks pause_mutex_ first).
+    std::mutex audio_jitter_mutex_;
+    AudioJitterPolicy audio_jitter_policy_;
+    bool audio_jitter_floor_configured_ = false;
+    uint32_t audio_jitter_pause_gen_ = 0;
+    int audio_jitter_applied_ms_ = AudioJitterPolicy::kDefaultFloorMs;
+    int64_t audio_jitter_last_log_us_ = 0;
+    std::atomic<int> effective_audio_target_ms_{AudioJitterPolicy::kDefaultFloorMs};
     std::atomic<bool> running_{false}, ended_{false}, cancelled_{false};
     std::atomic<int> keepalive_s_{20};
     std::atomic<unsigned> bitrate_cap_kbps_{0};
@@ -369,6 +391,7 @@ private:
     std::function<void(int gamepad_index, const RumbleState &)> rumble_cb_;
     bool auth_pinned_ = false;
     friend struct StreamStopTestAccess;
+    friend struct StreamAudioJitterTestAccess;
 };
 
 }  // namespace xs

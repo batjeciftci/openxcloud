@@ -31,7 +31,15 @@ constexpr int64_t kKeyframeMinIntervalMs = 250;
 }  // namespace
 
 Stream::Stream(ports::SessionAuthPort &auth, MediaSink &sink, StreamOptions options)
-    : auth_(auth), sink_(sink), options_(std::move(options)), rumble_cb_(options_.on_rumble) {
+    : auth_(auth),
+      sink_(sink),
+      options_(std::move(options)),
+      audio_jitter_policy_(options_.audio_target_ms > 0 ? options_.audio_target_ms
+                                                        : AudioJitterPolicy::kDefaultFloorMs),
+      audio_jitter_floor_configured_(options_.audio_target_ms > 0),
+      audio_jitter_applied_ms_(audio_jitter_policy_.effective_target_ms()),
+      effective_audio_target_ms_(audio_jitter_policy_.effective_target_ms()),
+      rumble_cb_(options_.on_rumble) {
     auth_.begin_session();
     auth_pinned_ = true;
     const bool high_resolution_1440p = options_.width >= 2560 && options_.height >= 1440;
@@ -397,6 +405,7 @@ void Stream::set_background(bool enabled) {
             }
         }
         if (changed) {
+            reset_audio_jitter(false, enabled ? "pause" : "resume");
             std::lock_guard<std::mutex> stats_lock(stats_mutex_);
             video_segment_first_ms_ = 0;
             video_segment_last_ms_ = 0;
@@ -417,6 +426,18 @@ void Stream::set_background(bool enabled) {
 }
 
 void Stream::set_picture_in_picture(bool enabled) { picture_in_picture_.store(enabled); }
+
+void Stream::set_audio_target_ms(int ms) {
+    if (ms <= 0) return;
+    std::lock_guard<std::mutex> lock(audio_jitter_mutex_);
+    const bool newly_configured = !audio_jitter_floor_configured_;
+    audio_jitter_floor_configured_ = true;
+    audio_jitter_policy_.set_floor_ms(ms);
+    const int target_ms = audio_jitter_policy_.effective_target_ms();
+    if (newly_configured || audio_jitter_applied_ms_ != target_ms) {
+        apply_audio_target_ms_locked(target_ms, "floor", audio_jitter_policy_.jitter_ms(), 0);
+    }
+}
 
 // Event-driven keyframe servicing, 1 s active-window adaptive REMB updates, cap retries and RTP
 // diagnostics window rotation. Blocking keepalive runs on its own thread so slow HTTP never
