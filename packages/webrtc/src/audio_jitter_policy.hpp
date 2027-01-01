@@ -34,6 +34,7 @@ public:
     static constexpr int kQuantStepMs = 5;
 
     static constexpr double kCleanJitterThresholdMs = 4.0;
+    static constexpr double kFloorDecayJitterThresholdMs = kCleanJitterThresholdMs - 1.0;
     static constexpr double kJitterHeadroomGain = 2.0;
     static constexpr double kFastAttackAlpha = 0.5;
     static constexpr double kRfc3550Alpha = 1.0 / 16.0;
@@ -186,7 +187,8 @@ public:
             const bool clean_for_step_down =
                 lost_packets == 0 &&
                 (step_down_target == floor_ms_
-                     ? (effective_jitter_ms < kCleanJitterThresholdMs && loss_headroom_ms_ <= 0.0)
+                     ? (effective_jitter_ms <= kFloorDecayJitterThresholdMs &&
+                        loss_headroom_ms_ <= 0.0)
                      : (raw_target_ms <=
                         static_cast<double>(step_down_target) - kDecayHysteresisMs));
             if (clean_for_step_down) {

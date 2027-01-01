@@ -319,6 +319,7 @@ private:
     // updates (never acquires another Stream mutex; set_background locks pause_mutex_ first).
     std::mutex audio_jitter_mutex_;
     AudioJitterPolicy audio_jitter_policy_;
+    bool audio_jitter_floor_configured_ = false;
     uint32_t audio_jitter_pause_gen_ = 0;
     int audio_jitter_applied_ms_ = AudioJitterPolicy::kDefaultFloorMs;
     int64_t audio_jitter_last_log_us_ = 0;

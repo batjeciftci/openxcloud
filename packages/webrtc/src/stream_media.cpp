@@ -88,6 +88,11 @@ void Stream::reset_audio_jitter(bool force_apply, const char *reason) {
     audio_jitter_policy_.reset();
     audio_jitter_pause_gen_ = pause_control_.pause_generation();
     const int floor_ms = audio_jitter_policy_.effective_target_ms();
+    if (!audio_jitter_floor_configured_) {
+        audio_jitter_applied_ms_ = floor_ms;
+        effective_audio_target_ms_.store(floor_ms, std::memory_order_release);
+        return;
+    }
     if (force_apply || audio_jitter_applied_ms_ != floor_ms) {
         apply_audio_target_ms_locked(floor_ms, reason, 0.0, 0);
     } else {
@@ -98,6 +103,7 @@ void Stream::reset_audio_jitter(bool force_apply, const char *reason) {
 void Stream::observe_audio_jitter(int64_t arrival_us, uint32_t rtp_ts, uint16_t seq,
                                   uint32_t packet_pause_gen) {
     std::lock_guard<std::mutex> lock(audio_jitter_mutex_);
+    if (!audio_jitter_floor_configured_) return;
     const uint32_t current_gen = pause_control_.pause_generation();
     if (audio_jitter_pause_gen_ != current_gen) {
         audio_jitter_policy_.reset();

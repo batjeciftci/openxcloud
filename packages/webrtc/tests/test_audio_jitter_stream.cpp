@@ -274,10 +274,158 @@ static void test_stream_audio_jitter_worker_pause_resume_and_stop() {
     CHECK_EQ(sink.last_target_ms(), 60);
 }
 
+static void test_unset_floor_preserves_preconfigured_sink_and_explicit_floor_adapts_and_decays() {
+    // Part A: options.audio_target_ms == 0 with sink pre-configured to 80 ms must NEVER mutate
+    // the sink on Wi-Fi jitter spikes, packet loss, pause/resume, invalid floor <= 0, or stop.
+    {
+        StubSessionAuth auth;
+        RecordingMediaSinkPort sink;
+        sink.set_audio_target_ms(80);
+        CHECK_EQ(sink.target_history().size(), size_t(1));
+        CHECK_EQ(sink.last_target_ms(), 80);
+
+        StreamOptions opts;  // audio_target_ms == 0 (unset)
+        Stream stream(auth, sink, opts);
+        AtomicI64 fake_us{1000000};
+        auto handoff = StreamAudioJitterTestAccess::attach_audio_pipeline(
+            stream, [&] { return fake_us.load(std::memory_order_acquire); });
+
+        auto send_rtp = [&](uint16_t seq, uint32_t ts, int64_t arrival_us) {
+            fake_us.store(arrival_us, std::memory_order_release);
+            rtc::message_vector msgs = {make_opus_rtp(seq, ts)};
+            handoff->incoming(msgs, rtc::message_callback{});
+            CHECK(msgs.empty());
+        };
+
+        uint16_t seq = 1;
+        uint32_t ts = 48000;
+        int64_t t_us = 1000000;
+        send_rtp(seq++, ts, t_us);
+        // Severe Wi-Fi jitter spike + 2 lost packets.
+        seq = static_cast<uint16_t>(seq + 2u);
+        ts += 3u * 960u;
+        t_us += 3 * 20000 + 35000;
+        send_rtp(seq++, ts, t_us);
+        // Another clean packet.
+        ts += 960u;
+        t_us += 20000;
+        send_rtp(seq++, ts, t_us);
+        CHECK(sink.wait_audio_packets(3));
+
+        // Non-positive runtime floor calls must remain no-ops.
+        stream.set_audio_target_ms(0);
+        stream.set_audio_target_ms(-10);
+        stream.set_background(true);
+        stream.set_background(false);
+        stream.stop();
+
+        CHECK_EQ(sink.target_history().size(), size_t(1));
+        CHECK_EQ(sink.last_target_ms(), 80);
+    }
+
+    // Part B: explicit options.audio_target_ms == 60 adapts upward on jitter/loss and decays
+    // cleanly back down to 60 ms on sustained clean traffic.
+    {
+        StubSessionAuth auth;
+        RecordingMediaSinkPort sink;
+        StreamOptions opts;
+        opts.audio_target_ms = 60;
+        Stream stream(auth, sink, opts);
+        AtomicI64 fake_us{2000000};
+        auto handoff = StreamAudioJitterTestAccess::attach_audio_pipeline(
+            stream, [&] { return fake_us.load(std::memory_order_acquire); });
+
+        CHECK_EQ(sink.last_target_ms(), 60);
+        CHECK_EQ(stream.effective_audio_target_ms(), 60);
+
+        auto send_rtp = [&](uint16_t seq, uint32_t ts, int64_t arrival_us) {
+            fake_us.store(arrival_us, std::memory_order_release);
+            rtc::message_vector msgs = {make_opus_rtp(seq, ts)};
+            handoff->incoming(msgs, rtc::message_callback{});
+            CHECK(msgs.empty());
+        };
+
+        uint64_t sent_pkts = 0;
+        uint16_t seq = 10;
+        uint32_t ts = 96000;
+        int64_t t_us = 2000000;
+        send_rtp(seq++, ts, t_us);
+        ++sent_pkts;
+        CHECK(sink.wait_audio_packets(sent_pkts));
+
+        // 1-packet loss bump: 60 -> 70 ms.
+        seq = static_cast<uint16_t>(seq + 1u);
+        ts += 2u * 960u;
+        t_us += 2 * 20000;
+        send_rtp(seq++, ts, t_us);
+        ++sent_pkts;
+        CHECK(sink.wait_audio_packets(sent_pkts));
+        CHECK_EQ(stream.effective_audio_target_ms(), 70);
+        CHECK_EQ(sink.last_target_ms(), 70);
+
+        // Sustained 10 s of clean 20 ms packets (sent in small batches so the bounded audio queue
+        // never overflows) decays 70 -> 65 -> 60 ms cleanly.
+        for (int batch = 0; batch < 25; ++batch) {
+            for (int i = 0; i < 20; ++i) {
+                ts += 960u;
+                t_us += 20000;
+                send_rtp(seq++, ts, t_us);
+                ++sent_pkts;
+            }
+            CHECK(sink.wait_audio_packets(sent_pkts));
+        }
+        CHECK_EQ(stream.effective_audio_target_ms(), 60);
+        CHECK_EQ(sink.last_target_ms(), 60);
+        stream.stop();
+    }
+
+    // Part C: starting unset (audio_target_ms == 0) then enabling via runtime set_audio_target_ms(60)
+    // immediately applies 60 ms and enables adaptation upward from 60 ms.
+    {
+        StubSessionAuth auth;
+        RecordingMediaSinkPort sink;
+        sink.set_audio_target_ms(80);
+        StreamOptions opts;  // unset (0)
+        Stream stream(auth, sink, opts);
+        AtomicI64 fake_us{3000000};
+        auto handoff = StreamAudioJitterTestAccess::attach_audio_pipeline(
+            stream, [&] { return fake_us.load(std::memory_order_acquire); });
+
+        CHECK_EQ(sink.last_target_ms(), 80);
+        stream.set_audio_target_ms(60);
+        CHECK_EQ(sink.last_target_ms(), 60);
+        CHECK_EQ(stream.effective_audio_target_ms(), 60);
+
+        auto send_rtp = [&](uint16_t seq, uint32_t ts, int64_t arrival_us) {
+            fake_us.store(arrival_us, std::memory_order_release);
+            rtc::message_vector msgs = {make_opus_rtp(seq, ts)};
+            handoff->incoming(msgs, rtc::message_callback{});
+            CHECK(msgs.empty());
+        };
+
+        uint16_t seq = 200;
+        uint32_t ts = 144000;
+        int64_t t_us = 3000000;
+        send_rtp(seq++, ts, t_us);
+        seq = static_cast<uint16_t>(seq + 2u);
+        ts += 3u * 960u;
+        t_us += 3 * 20000;
+        send_rtp(seq++, ts, t_us);
+        CHECK(sink.wait_audio_packets(2));
+        CHECK_EQ(stream.effective_audio_target_ms(), 80);
+        CHECK_EQ(sink.last_target_ms(), 80);
+
+        stream.stop();
+        CHECK_EQ(stream.effective_audio_target_ms(), 60);
+        CHECK_EQ(sink.last_target_ms(), 60);
+    }
+}
+
 }  // namespace xs
 
 int main() {
     xs::test_stream_audio_jitter_worker_pause_resume_and_stop();
+    xs::test_unset_floor_preserves_preconfigured_sink_and_explicit_floor_adapts_and_decays();
     std::printf("%d checks, %d failures\n", xs::g_checks, xs::g_fail);
     return xs::g_fail == 0 ? 0 : 1;
 }

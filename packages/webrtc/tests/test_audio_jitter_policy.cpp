@@ -372,6 +372,61 @@ void test_reset_and_runtime_set_floor_ms() {
     CHECK(p.jitter_ms() == 0.0);
 }
 
+void test_floor_boundary_hysteresis_around_4ms() {
+    AudioJitterPolicy p(40);
+    int64_t base_t = 1000000;
+    uint32_t ts = 48000;
+    uint16_t seq = 1;
+
+    // Push jitter just over the 4.0 ms clean threshold so target steps up to floor + 5 (45 ms).
+    for (int i = 0; i < 60; ++i) {
+        const int64_t offset = (i % 2 == 0) ? 0 : 4150;
+        (void)p.on_packet(base_t + offset, ts, seq);
+        base_t += kFrameUs;
+        ts += kFrameTicks;
+        ++seq;
+    }
+    CHECK_EQ(p.effective_target_ms(), 45);
+
+    // Hover around 3.9-4.1 ms jitter across multiple 4-second windows (> kDecayHoldUs = 3.5 s):
+    // without downward hysteresis below 4.0 ms, this would oscillate 45 -> 40 -> 45 every 3.5 s.
+    int boundary_transitions = 0;
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        // 4 seconds (200 packets) at 3.9 ms jitter.
+        for (int i = 0; i < 200; ++i) {
+            const int64_t offset = (i % 2 == 0) ? 0 : 3900;
+            const auto u = p.on_packet(base_t + offset, ts, seq);
+            if (u.target_changed) ++boundary_transitions;
+            CHECK_EQ(u.effective_target_ms, 45);
+            base_t += kFrameUs;
+            ts += kFrameTicks;
+            ++seq;
+        }
+        // Brief 4.1 ms wobble.
+        for (int i = 0; i < 20; ++i) {
+            const int64_t offset = (i % 2 == 0) ? 0 : 4100;
+            const auto u = p.on_packet(base_t + offset, ts, seq);
+            if (u.target_changed) ++boundary_transitions;
+            CHECK_EQ(u.effective_target_ms, 45);
+            base_t += kFrameUs;
+            ts += kFrameTicks;
+            ++seq;
+        }
+    }
+    CHECK_EQ(boundary_transitions, 0);
+
+    // Once jitter genuinely drops below the 3.0 ms floor-decay threshold (e.g. 2.5 ms) for > 3.5 s,
+    // target must step cleanly back down to floor_ms (40 ms).
+    for (int i = 0; i < 250; ++i) {
+        const int64_t offset = (i % 2 == 0) ? 0 : 2500;
+        (void)p.on_packet(base_t + offset, ts, seq);
+        base_t += kFrameUs;
+        ts += kFrameTicks;
+        ++seq;
+    }
+    CHECK_EQ(p.effective_target_ms(), 40);
+}
+
 }  // namespace
 
 int main() {
@@ -381,6 +436,7 @@ int main() {
     test_loss_burst_bump_and_slow_hysteresis_decay_without_thrashing();
     test_wraparound_duplicates_reordering_and_discontinuity();
     test_reset_and_runtime_set_floor_ms();
+    test_floor_boundary_hysteresis_around_4ms();
     std::printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }
