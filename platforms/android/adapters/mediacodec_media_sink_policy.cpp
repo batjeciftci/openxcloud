@@ -140,10 +140,40 @@ VideoDisplayRect clamp_display_rect(int logical_x, int logical_y, int logical_w,
     return out;
 }
 
-std::vector<MediaCodecConfigureAttempt> mediacodec_configure_attempts(int api_level) {
+const char *low_latency_status_name(LowLatencyDecodeStatus status) {
+    switch (status) {
+        case LowLatencyDecodeStatus::Active:
+            return "active";
+        case LowLatencyDecodeStatus::FallbackAfterError:
+            return "fallback_after_error";
+        case LowLatencyDecodeStatus::SkippedUnsupported:
+            return "skipped_unsupported";
+        case LowLatencyDecodeStatus::SkippedApiTooLow:
+            return "skipped_api_lt_30";
+    }
+    return "unknown";
+}
+
+bool mediacodec_should_request_low_latency(int api_level, bool low_latency_unsupported) {
+    return api_level >= kMediaCodecLowLatencyMinApi && !low_latency_unsupported;
+}
+
+LowLatencyDecodeStatus classify_low_latency_outcome(int api_level, bool used_low_latency,
+                                                    bool low_latency_failed_in_call,
+                                                    bool low_latency_unsupported) {
+    if (used_low_latency) return LowLatencyDecodeStatus::Active;
+    if (api_level < kMediaCodecLowLatencyMinApi) return LowLatencyDecodeStatus::SkippedApiTooLow;
+    if (low_latency_failed_in_call) return LowLatencyDecodeStatus::FallbackAfterError;
+    if (low_latency_unsupported) return LowLatencyDecodeStatus::SkippedUnsupported;
+    return LowLatencyDecodeStatus::SkippedUnsupported;
+}
+
+std::vector<MediaCodecConfigureAttempt> mediacodec_configure_attempts(int api_level,
+                                                                      bool low_latency_unsupported) {
+    const bool request_ll = mediacodec_should_request_low_latency(api_level, low_latency_unsupported);
     std::vector<MediaCodecConfigureAttempt> attempts;
-    attempts.reserve(api_level >= 30 ? 3u : 2u);
-    if (api_level >= 30) {
+    attempts.reserve(request_ll ? 3u : 2u);
+    if (request_ll) {
         attempts.push_back({"full+low-latency", true, true});
     }
     attempts.push_back({"full", true, false});
@@ -330,6 +360,8 @@ void MediaCodecSinkPolicy::reset() {
     need_keyframe_ = false;
     audio_reset_pending_ = false;
     fatal_ = false;
+    low_latency_unsupported_ = false;
+    low_latency_status_ = LowLatencyDecodeStatus::SkippedApiTooLow;
     consecutive_errors_ = 0;
     reset_audio_drop_streak();
     active_csd_ = {};
@@ -406,6 +438,30 @@ void MediaCodecSinkPolicy::note_decoder_configured(const H264Csd &csd) {
 void MediaCodecSinkPolicy::note_decoder_unconfigured() {
     decoder_configured_ = false;
     await_keyframe_ = true;
+}
+
+bool MediaCodecSinkPolicy::should_request_low_latency(int api_level) const {
+    return mediacodec_should_request_low_latency(api_level, low_latency_unsupported_);
+}
+
+std::vector<MediaCodecConfigureAttempt> MediaCodecSinkPolicy::configure_attempts(int api_level) const {
+    return mediacodec_configure_attempts(api_level, low_latency_unsupported_);
+}
+
+void MediaCodecSinkPolicy::note_low_latency_configure_failed() {
+    low_latency_unsupported_ = true;
+    low_latency_status_ = LowLatencyDecodeStatus::SkippedUnsupported;
+}
+
+LowLatencyDecodeStatus MediaCodecSinkPolicy::note_low_latency_configure_outcome(
+    int api_level, bool used_low_latency, bool low_latency_failed_in_call) {
+    if (low_latency_failed_in_call && !used_low_latency) {
+        low_latency_unsupported_ = true;
+    }
+    low_latency_status_ = classify_low_latency_outcome(api_level, used_low_latency,
+                                                       low_latency_failed_in_call,
+                                                       low_latency_unsupported_);
+    return low_latency_status_;
 }
 
 void MediaCodecSinkPolicy::note_video_fed(bool keyframe) {

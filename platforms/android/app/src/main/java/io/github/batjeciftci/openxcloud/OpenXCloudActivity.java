@@ -162,9 +162,11 @@ public class OpenXCloudActivity extends SDLActivity {
     private volatile boolean mInForeground = false;
     private volatile boolean mIsTv = false;
     private volatile boolean mIsAutomotive = false;
+    private static final int MAX_RUMBLE_SLOTS = 4;
     private final Object mRumbleLock = new Object();
     private Vibrator mDeviceVibrator = null;
-    private boolean mGamepadRumbleActive = false;
+    private final boolean[] mSlotGamepadRumbleActive = new boolean[MAX_RUMBLE_SLOTS];
+    private final int[] mSlotInputDeviceIds = new int[] {-1, -1, -1, -1};
     private boolean mDeviceVibratorActive = false;
     private boolean mLoggedRumbleError = false;
     private DisplayManager mDisplayManager = null;
@@ -1712,20 +1714,32 @@ public class OpenXCloudActivity extends SDLActivity {
         }
     }
 
-    public static void setGamepadRumbleFallback(int lowPct, int highPct, int durationMs,
+    public static void setGamepadRumbleFallback(int slot, String deviceName, int vendorId,
+                                                int productId, int descriptorCrc16,
+                                                int lowPct, int highPct, int durationMs,
                                                 boolean allowDeviceVibrator) {
         OpenXCloudActivity act = sInstance;
         if (act == null) return;
-        act.applyGamepadRumbleFallback(lowPct, highPct, durationMs, allowDeviceVibrator);
+        act.applyGamepadRumbleFallback(slot, deviceName, vendorId, productId, descriptorCrc16,
+                lowPct, highPct, durationMs, allowDeviceVibrator);
     }
 
-    private void applyGamepadRumbleFallback(int lowPct, int highPct, int durationMs,
+    private void applyGamepadRumbleFallback(int slot, String deviceName, int vendorId,
+                                            int productId, int descriptorCrc16,
+                                            int lowPct, int highPct, int durationMs,
                                             boolean allowDeviceVibrator) {
         synchronized (mRumbleLock) {
+            if (!mInForeground || isFinishing() || isDestroyed() || slot < 0) {
+                cancelAllRumbleLocked();
+                return;
+            }
+            if (slot >= MAX_RUMBLE_SLOTS) {
+                return;
+            }
             int clampedLow = clamp(lowPct, 0, 100);
             int clampedHigh = clamp(highPct, 0, 100);
-            if ((clampedLow == 0 && clampedHigh == 0) || !mInForeground || isFinishing() || isDestroyed()) {
-                cancelRumbleLocked();
+            if (clampedLow == 0 && clampedHigh == 0) {
+                cancelSlotRumbleLocked(slot);
                 return;
             }
             int lowAmp = rumblePercentToAmplitude(clampedLow);
@@ -1733,30 +1747,46 @@ public class OpenXCloudActivity extends SDLActivity {
             int combinedAmp = Math.max(lowAmp, highAmp);
             int clampedDuration = clamp(durationMs > 0 ? durationMs : 250, 1, 5000);
             if (combinedAmp <= 0) {
-                cancelRumbleLocked();
+                cancelSlotRumbleLocked(slot);
                 return;
             }
 
             boolean handledByGamepad = false;
             try {
-                if (Build.VERSION.SDK_INT >= 31) {
-                    handledByGamepad = Api31RumbleHelper.vibrateGamepad(
-                            lowAmp, highAmp, combinedAmp, clampedDuration);
-                } else {
-                    handledByGamepad = vibrateLegacyGamepad(combinedAmp, clampedDuration);
+                InputDevice target = findTargetGamepadDeviceLocked(
+                        slot, deviceName, vendorId, productId, descriptorCrc16);
+                if (target != null) {
+                    int targetId = target.getId();
+                    int prevId = mSlotInputDeviceIds[slot];
+                    if (mSlotGamepadRumbleActive[slot] && prevId >= 0 && prevId != targetId
+                            && !isDeviceClaimedByOtherSlotLocked(slot, prevId)) {
+                        cancelGamepadDeviceById(prevId);
+                    }
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        handledByGamepad = Api31RumbleHelper.vibrateDevice(
+                                target, lowAmp, highAmp, combinedAmp, clampedDuration);
+                    } else {
+                        handledByGamepad = vibrateLegacyGamepadDevice(target, combinedAmp, clampedDuration);
+                    }
+                    if (handledByGamepad) {
+                        mSlotInputDeviceIds[slot] = targetId;
+                        mSlotGamepadRumbleActive[slot] = true;
+                        if (slot == 0) {
+                            cancelDeviceVibratorLocked();
+                        }
+                        return;
+                    }
                 }
             } catch (SecurityException e) {
                 logRumbleErrorOnce("Gamepad rumble denied", e);
             } catch (RuntimeException e) {
                 logRumbleErrorOnce("Gamepad rumble failed", e);
             }
-            if (handledByGamepad) {
-                cancelDeviceVibratorLocked();
-                mGamepadRumbleActive = true;
+
+            cancelSlotGamepadOnlyLocked(slot);
+            if (slot != 0) {
                 return;
             }
-
-            cancelGamepadVibratorsLocked();
             try {
                 if (!allowDeviceVibrator || mIsTv || mIsAutomotive) {
                     return;
@@ -1779,29 +1809,203 @@ public class OpenXCloudActivity extends SDLActivity {
 
     private void cancelGamepadRumbleFallback() {
         synchronized (mRumbleLock) {
-            cancelRumbleLocked();
+            cancelAllRumbleLocked();
         }
     }
 
-    private void cancelRumbleLocked() {
-        cancelGamepadVibratorsLocked();
+    private void cancelAllRumbleLocked() {
+        boolean anySlotActive = false;
+        for (int s = 0; s < MAX_RUMBLE_SLOTS; s++) {
+            int devId = mSlotInputDeviceIds[s];
+            boolean wasActive = mSlotGamepadRumbleActive[s];
+            mSlotGamepadRumbleActive[s] = false;
+            mSlotInputDeviceIds[s] = -1;
+            if (wasActive) {
+                anySlotActive = true;
+                if (devId >= 0) {
+                    cancelGamepadDeviceById(devId);
+                }
+            }
+        }
+        if (anySlotActive) {
+            try {
+                if (Build.VERSION.SDK_INT >= 31) {
+                    Api31RumbleHelper.cancelAllGamepads();
+                } else {
+                    cancelAllLegacyGamepads();
+                }
+            } catch (SecurityException e) {
+                logRumbleErrorOnce("Cancel gamepad rumble denied", e);
+            } catch (RuntimeException e) {
+                logRumbleErrorOnce("Cancel gamepad rumble failed", e);
+            }
+        }
         cancelDeviceVibratorLocked();
     }
 
-    private void cancelGamepadVibratorsLocked() {
-        if (!mGamepadRumbleActive) return;
-        mGamepadRumbleActive = false;
+    private void cancelSlotRumbleLocked(int slot) {
+        if (slot < 0 || slot >= MAX_RUMBLE_SLOTS) return;
+        cancelSlotGamepadOnlyLocked(slot);
+        if (slot == 0) {
+            cancelDeviceVibratorLocked();
+        }
+    }
+
+    private void cancelSlotGamepadOnlyLocked(int slot) {
+        if (slot < 0 || slot >= MAX_RUMBLE_SLOTS) return;
+        int devId = mSlotInputDeviceIds[slot];
+        boolean wasActive = mSlotGamepadRumbleActive[slot];
+        mSlotGamepadRumbleActive[slot] = false;
+        mSlotInputDeviceIds[slot] = -1;
+        if (!wasActive || devId < 0) return;
+        if (isDeviceClaimedByOtherSlotLocked(slot, devId)) return;
+        cancelGamepadDeviceById(devId);
+    }
+
+    private boolean isDeviceClaimedByOtherSlotLocked(int slot, int deviceId) {
+        if (deviceId < 0) return false;
+        for (int s = 0; s < MAX_RUMBLE_SLOTS; s++) {
+            if (s != slot && mSlotInputDeviceIds[s] == deviceId) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private void cancelGamepadDeviceById(int deviceId) {
+        if (deviceId < 0) return;
         try {
             if (Build.VERSION.SDK_INT >= 31) {
-                Api31RumbleHelper.cancelGamepads();
+                Api31RumbleHelper.cancelDevice(deviceId);
             } else {
-                cancelLegacyGamepads();
+                cancelLegacyGamepadDevice(deviceId);
             }
         } catch (SecurityException e) {
             logRumbleErrorOnce("Cancel gamepad rumble denied", e);
         } catch (RuntimeException e) {
             logRumbleErrorOnce("Cancel gamepad rumble failed", e);
         }
+    }
+
+    private InputDevice findTargetGamepadDeviceLocked(int slot, String deviceName, int vendorId,
+                                                      int productId, int descriptorCrc16) {
+        int[] deviceIds = InputDevice.getDeviceIds();
+        if (deviceIds == null || deviceIds.length == 0) {
+            for (int s = 0; s < MAX_RUMBLE_SLOTS; s++) {
+                mSlotInputDeviceIds[s] = -1;
+                mSlotGamepadRumbleActive[s] = false;
+            }
+            return null;
+        }
+        // Prune stale slot bindings for disconnected InputDevices before matching.
+        for (int s = 0; s < MAX_RUMBLE_SLOTS; s++) {
+            int boundId = mSlotInputDeviceIds[s];
+            if (boundId < 0) continue;
+            boolean stillPresent = false;
+            for (int id : deviceIds) {
+                if (id == boundId) {
+                    stillPresent = true;
+                    break;
+                }
+            }
+            if (!stillPresent) {
+                mSlotInputDeviceIds[s] = -1;
+                mSlotGamepadRumbleActive[s] = false;
+            }
+        }
+
+        int targetVid = vendorId & 0xFFFF;
+        int targetPid = productId & 0xFFFF;
+        int targetCrc = descriptorCrc16 & 0xFFFF;
+        boolean hasName = deviceName != null && !deviceName.isEmpty();
+        boolean hasIdentity = (targetCrc != 0) || (targetVid != 0 && targetPid != 0) || hasName;
+
+        InputDevice bestDevice = null;
+        int bestScore = 0;
+        for (int id : deviceIds) {
+            if (id < 0) continue;
+            InputDevice dev = InputDevice.getDevice(id);
+            if (!isGamepadInputDevice(dev) || !hasGamepadVibrator(dev)) continue;
+
+            boolean claimedByOther = isDeviceClaimedByOtherSlotLocked(slot, id);
+            boolean boundToSelf = (mSlotInputDeviceIds[slot] == id);
+            int devCrc = sdlCrc16(getInputDeviceDescriptor(dev));
+            int devVid = dev.getVendorId() & 0xFFFF;
+            int devPid = dev.getProductId() & 0xFFFF;
+            String devName = dev.getName();
+
+            boolean crcMatch = (targetCrc != 0) && (devCrc == targetCrc);
+            boolean vidPidMatch = (targetVid != 0 && targetPid != 0)
+                    && (devVid == targetVid) && (devPid == targetPid);
+            boolean nameMatch = hasName && devName != null && devName.equalsIgnoreCase(deviceName);
+
+            int score = 0;
+            if (crcMatch && (vidPidMatch || targetVid == 0 || targetPid == 0)) {
+                score = claimedByOther ? 450 : 500;
+            } else if (!claimedByOther && vidPidMatch && nameMatch) {
+                score = 400;
+            } else if (!claimedByOther && nameMatch) {
+                score = 300;
+            } else if (!claimedByOther && vidPidMatch) {
+                score = 200;
+            } else if (!claimedByOther && !hasIdentity) {
+                score = 100;
+            }
+            if (score > 0 && boundToSelf) {
+                score += 10;
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                bestDevice = dev;
+            }
+        }
+        if (bestDevice != null) {
+            int chosenId = bestDevice.getId();
+            for (int s = 0; s < MAX_RUMBLE_SLOTS; s++) {
+                if (s != slot && mSlotInputDeviceIds[s] == chosenId) {
+                    mSlotInputDeviceIds[s] = -1;
+                    mSlotGamepadRumbleActive[s] = false;
+                }
+            }
+        }
+        return bestDevice;
+    }
+
+    private static boolean hasGamepadVibrator(InputDevice dev) {
+        if (dev == null) return false;
+        if (Build.VERSION.SDK_INT >= 31) {
+            return Api31RumbleHelper.hasVibrator(dev);
+        }
+        return hasLegacyGamepadVibrator(dev);
+    }
+
+    @SuppressWarnings("deprecation")
+    private static boolean hasLegacyGamepadVibrator(InputDevice dev) {
+        Vibrator vib = dev.getVibrator();
+        return vib != null && vib.hasVibrator();
+    }
+
+    private static String getInputDeviceDescriptor(InputDevice dev) {
+        String desc = dev.getDescriptor();
+        if (desc != null && !desc.isEmpty()) return desc;
+        String name = dev.getName();
+        return name != null ? name : "";
+    }
+
+    private static int sdlCrc16(String text) {
+        if (text == null || text.isEmpty()) return 0;
+        byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
+        int crc = 0;
+        for (byte b : bytes) {
+            int r = (crc ^ (b & 0xFF)) & 0xFF;
+            int entry = 0;
+            for (int bit = 0; bit < 8; bit++) {
+                entry = (((entry ^ r) & 1) != 0 ? 0xA001 : 0) ^ (entry >>> 1);
+                r >>>= 1;
+            }
+            crc = entry ^ (crc >>> 8);
+        }
+        return crc & 0xFFFF;
     }
 
     private void cancelDeviceVibratorLocked() {
@@ -1840,27 +2044,29 @@ public class OpenXCloudActivity extends SDLActivity {
     }
 
     @SuppressWarnings("deprecation")
-    private static boolean vibrateLegacyGamepad(int combinedAmp, int durationMs) {
-        int[] deviceIds = InputDevice.getDeviceIds();
-        if (deviceIds == null) return false;
-        for (int id : deviceIds) {
-            if (id < 0) continue;
-            InputDevice dev = InputDevice.getDevice(id);
-            if (!isGamepadInputDevice(dev)) continue;
-            Vibrator vib = dev.getVibrator();
-            if (vib == null || !vib.hasVibrator()) continue;
-            if (Build.VERSION.SDK_INT >= 26) {
-                Api26VibratorHelper.vibrate(vib, durationMs, combinedAmp);
-            } else {
-                vibrateLegacy(vib, durationMs);
-            }
-            return true;
+    private static boolean vibrateLegacyGamepadDevice(InputDevice dev, int combinedAmp, int durationMs) {
+        if (dev == null) return false;
+        Vibrator vib = dev.getVibrator();
+        if (vib == null || !vib.hasVibrator()) return false;
+        if (Build.VERSION.SDK_INT >= 26) {
+            Api26VibratorHelper.vibrate(vib, durationMs, combinedAmp);
+        } else {
+            vibrateLegacy(vib, durationMs);
         }
-        return false;
+        return true;
     }
 
     @SuppressWarnings("deprecation")
-    private static void cancelLegacyGamepads() {
+    private static void cancelLegacyGamepadDevice(int deviceId) {
+        InputDevice dev = InputDevice.getDevice(deviceId);
+        if (dev == null) return;
+        Vibrator vib = dev.getVibrator();
+        if (vib == null || !vib.hasVibrator()) return;
+        vib.cancel();
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void cancelAllLegacyGamepads() {
         int[] deviceIds = InputDevice.getDeviceIds();
         if (deviceIds == null) return;
         for (int id : deviceIds) {
@@ -2040,43 +2246,55 @@ public class OpenXCloudActivity extends SDLActivity {
             return vm != null ? vm.getDefaultVibrator() : null;
         }
 
-        static boolean vibrateGamepad(int lowAmp, int highAmp, int combinedAmp, int durationMs) {
-            int[] deviceIds = InputDevice.getDeviceIds();
-            if (deviceIds == null) return false;
-            for (int id : deviceIds) {
-                if (id < 0) continue;
-                InputDevice dev = InputDevice.getDevice(id);
-                if (!isGamepadInputDevice(dev)) continue;
-                VibratorManager vm = dev.getVibratorManager();
-                if (vm == null) continue;
-                int[] vibIds = vm.getVibratorIds();
-                if (vibIds == null || vibIds.length == 0) continue;
-                if (vibIds.length >= 2) {
-                    CombinedVibration.ParallelCombination combo = CombinedVibration.startParallel();
-                    boolean added = false;
-                    if (lowAmp > 0) {
-                        combo.addVibrator(vibIds[0], VibrationEffect.createOneShot(durationMs, lowAmp));
-                        added = true;
-                    }
-                    if (highAmp > 0) {
-                        combo.addVibrator(vibIds[1], VibrationEffect.createOneShot(durationMs, highAmp));
-                        added = true;
-                    }
-                    if (added) {
-                        vm.vibrate(combo.combine());
-                    } else {
-                        vm.cancel();
-                    }
-                } else {
-                    vm.vibrate(CombinedVibration.createParallel(
-                            VibrationEffect.createOneShot(durationMs, combinedAmp)));
-                }
-                return true;
-            }
-            return false;
+        static boolean hasVibrator(InputDevice dev) {
+            if (dev == null) return false;
+            VibratorManager vm = dev.getVibratorManager();
+            if (vm == null) return false;
+            int[] vibIds = vm.getVibratorIds();
+            return vibIds != null && vibIds.length > 0;
         }
 
-        static void cancelGamepads() {
+        static boolean vibrateDevice(InputDevice dev, int lowAmp, int highAmp, int combinedAmp,
+                                     int durationMs) {
+            if (dev == null) return false;
+            VibratorManager vm = dev.getVibratorManager();
+            if (vm == null) return false;
+            int[] vibIds = vm.getVibratorIds();
+            if (vibIds == null || vibIds.length == 0) return false;
+            if (vibIds.length >= 2) {
+                CombinedVibration.ParallelCombination combo = CombinedVibration.startParallel();
+                boolean added = false;
+                if (lowAmp > 0) {
+                    combo.addVibrator(vibIds[0], VibrationEffect.createOneShot(durationMs, lowAmp));
+                    added = true;
+                }
+                if (highAmp > 0) {
+                    combo.addVibrator(vibIds[1], VibrationEffect.createOneShot(durationMs, highAmp));
+                    added = true;
+                }
+                if (added) {
+                    vm.vibrate(combo.combine());
+                } else {
+                    vm.cancel();
+                }
+            } else {
+                vm.vibrate(CombinedVibration.createParallel(
+                        VibrationEffect.createOneShot(durationMs, combinedAmp)));
+            }
+            return true;
+        }
+
+        static void cancelDevice(int deviceId) {
+            InputDevice dev = InputDevice.getDevice(deviceId);
+            if (dev == null) return;
+            VibratorManager vm = dev.getVibratorManager();
+            if (vm == null) return;
+            int[] vibIds = vm.getVibratorIds();
+            if (vibIds == null || vibIds.length == 0) return;
+            vm.cancel();
+        }
+
+        static void cancelAllGamepads() {
             int[] deviceIds = InputDevice.getDeviceIds();
             if (deviceIds == null) return;
             for (int id : deviceIds) {

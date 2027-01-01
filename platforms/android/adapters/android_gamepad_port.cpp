@@ -62,7 +62,8 @@ void AndroidGamepadPort::start(EventCallback cb) {
             }
         }
         started_.store(true, std::memory_order_release);
-        sync_devices_locked(pending);
+        uint8_t disconnected_mask = 0;
+        sync_devices_locked(pending, disconnected_mask);
     }
     if (!cb_copy) return;
     for (const auto &ev : pending) {
@@ -74,7 +75,9 @@ void AndroidGamepadPort::stop() {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         started_.store(false, std::memory_order_release);
-        for (auto &slot : slots_) {
+        for (int i = 0; i < kMaxPads; ++i) {
+            auto &slot = slots_[static_cast<size_t>(i)];
+            slot_generations_[static_cast<size_t>(i)].fetch_add(1, std::memory_order_acq_rel);
             if (slot.controller) {
                 SDL_GameControllerClose(slot.controller);
                 slot.controller = nullptr;
@@ -82,6 +85,7 @@ void AndroidGamepadPort::stop() {
             slot.instance_id = -1;
             slot.present = false;
             slot.name.clear();
+            slot.rumble_identity = {};
             slot.playstation = false;
             slot.last_state = {};
         }
@@ -97,8 +101,9 @@ void AndroidGamepadPort::stop() {
         }
     }
     std::lock_guard<std::mutex> rlock(rumble_jni_mutex_);
-    if (fallback_rumble_active_.exchange(false, std::memory_order_acq_rel)) {
-        jni::set_gamepad_rumble_fallback(0, 0, 0, false);
+    if (fallback_tracker_.take_all_active() != 0) {
+        fallback_active_mask_.store(0, std::memory_order_release);
+        jni::cancel_all_gamepad_rumble_fallback();
     }
 }
 
@@ -125,50 +130,60 @@ bool AndroidGamepadPort::is_virtual_pad(int index) const {
 void AndroidGamepadPort::set_rumble(int index, const RumbleState &rumble) {
     if (index < 0 || index >= kMaxPads) return;
     const AndroidRumbleCommand cmd = normalize_android_rumble(rumble);
-    bool call_fallback = false;
-    bool fallback_cancel_only = false;
-    bool allow_dev = false;
+    const uint8_t slot_bit = AndroidRumbleFallbackTracker::slot_bit(index);
+    bool sdl_succeeded = false;
+    bool need_jni_pass = false;
+    AndroidRumbleDeviceIdentity identity;
+    uint64_t slot_gen = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!started_.load(std::memory_order_acquire)) return;
-        SDL_GameController *ctrl = slots_[static_cast<size_t>(index)].controller;
+        const auto &slot = slots_[static_cast<size_t>(index)];
+        SDL_GameController *ctrl = slot.controller;
         if (!ctrl) return;
         const Uint16 low = motor_from_percent(static_cast<uint8_t>(cmd.low_pct));
         const Uint16 high = motor_from_percent(static_cast<uint8_t>(cmd.high_pct));
         const int sdl_rc = SDL_GameControllerRumble(ctrl, low, high, cmd.cancel ? 0u : cmd.duration_ms);
         if (sdl_rc == 0) {
+            sdl_succeeded = true;
             const Uint16 lt = motor_from_percent(rumble.left_trigger);
             const Uint16 rt = motor_from_percent(rumble.right_trigger);
             if (lt > 0 || rt > 0) {
                 SDL_GameControllerRumbleTriggers(ctrl, lt, rt, clamp_rumble_duration_ms(rumble.duration_ms));
             }
-            if (fallback_rumble_active_.load(std::memory_order_acquire)) {
-                call_fallback = true;
-                fallback_cancel_only = true;
-            }
+            need_jni_pass = (fallback_active_mask_.load(std::memory_order_acquire) & slot_bit) != 0;
         } else {
-            allow_dev = allow_device_vibrator_ && index == 0;
+            sdl_succeeded = false;
             if (cmd.cancel) {
-                if (fallback_rumble_active_.load(std::memory_order_acquire)) {
-                    call_fallback = true;
-                    fallback_cancel_only = true;
-                }
+                need_jni_pass = (fallback_active_mask_.load(std::memory_order_acquire) & slot_bit) != 0;
             } else {
-                call_fallback = true;
+                need_jni_pass = true;
+                identity = slot.rumble_identity;
+                slot_gen = slot_generations_[static_cast<size_t>(index)].load(std::memory_order_acquire);
             }
         }
     }
-    if (!call_fallback) return;
+    if (!need_jni_pass) return;
+
     std::lock_guard<std::mutex> rlock(rumble_jni_mutex_);
-    if (fallback_cancel_only) {
-        if (fallback_rumble_active_.exchange(false, std::memory_order_acq_rel)) {
-            jni::set_gamepad_rumble_fallback(0, 0, 0, false);
+    const AndroidRumbleFallbackDecision decision =
+        fallback_tracker_.plan_sdl_rumble(index, sdl_succeeded, cmd, allow_device_vibrator_);
+    if (decision.action == AndroidRumbleFallbackAction::CancelSlot) {
+        if (fallback_tracker_.clear_active(index)) {
+            fallback_active_mask_.store(fallback_tracker_.active_mask(), std::memory_order_release);
+            jni::cancel_gamepad_rumble_fallback(index);
         }
         return;
     }
+    if (decision.action != AndroidRumbleFallbackAction::VibrateSlot) return;
     if (!started_.load(std::memory_order_acquire)) return;
-    fallback_rumble_active_.store(true, std::memory_order_release);
-    jni::set_gamepad_rumble_fallback(cmd.low_pct, cmd.high_pct, static_cast<int>(cmd.duration_ms), allow_dev);
+    if (slot_generations_[static_cast<size_t>(index)].load(std::memory_order_acquire) != slot_gen) return;
+
+    fallback_tracker_.mark_active(index);
+    fallback_active_mask_.store(fallback_tracker_.active_mask(), std::memory_order_release);
+    jni::set_gamepad_rumble_fallback(index, identity.name, identity.vendor_id, identity.product_id,
+                                     identity.descriptor_crc16, cmd.low_pct, cmd.high_pct,
+                                     static_cast<int>(cmd.duration_ms), decision.allow_device_vibrator);
 }
 
 void AndroidGamepadPort::poll() {
@@ -182,7 +197,7 @@ void AndroidGamepadPort::poll() {
     GamepadState slot0_phys_state{};
     std::string slot0_phys_name;
     bool slot0_phys_ps = false;
-    bool cancel_fallback_after_disconnect = false;
+    uint8_t cancel_fallback_slots_mask = 0;
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!started_.load(std::memory_order_acquire)) return;
@@ -191,14 +206,13 @@ void AndroidGamepadPort::poll() {
         physical_cb_copy = physical_input_cb_;
         if (subsystem_init_) {
             SDL_GameControllerUpdate();
-            sync_devices_locked(updates);
+            uint8_t disconnected_mask = 0;
+            sync_devices_locked(updates, disconnected_mask);
 
             const int dz = deadzone_.load(std::memory_order_acquire);
-            bool any_physical_present = false;
             for (int i = 0; i < kMaxPads; ++i) {
                 auto &slot = slots_[static_cast<size_t>(i)];
                 if (!slot.controller || !slot.present) continue;
-                any_physical_present = true;
                 const GamepadState next = read_controller(slot.controller, dz);
                 if (is_physical_gamepad_active(next) && !physical_active) {
                     physical_active = true;
@@ -211,9 +225,8 @@ void AndroidGamepadPort::poll() {
                     }
                 }
             }
-            if (!any_physical_present && fallback_rumble_active_.load(std::memory_order_acquire)) {
-                cancel_fallback_after_disconnect = true;
-            }
+            cancel_fallback_slots_mask =
+                disconnected_mask & fallback_active_mask_.load(std::memory_order_acquire);
         }
         const auto &slot0 = slots_[0];
         if (slot0.controller && slot0.present) {
@@ -224,10 +237,14 @@ void AndroidGamepadPort::poll() {
         }
     }
 
-    if (cancel_fallback_after_disconnect) {
+    if (cancel_fallback_slots_mask != 0) {
         std::lock_guard<std::mutex> rlock(rumble_jni_mutex_);
-        if (fallback_rumble_active_.exchange(false, std::memory_order_acq_rel)) {
-            jni::set_gamepad_rumble_fallback(0, 0, 0, false);
+        const uint8_t to_cancel = fallback_tracker_.take_cancel_mask(cancel_fallback_slots_mask);
+        fallback_active_mask_.store(fallback_tracker_.active_mask(), std::memory_order_release);
+        for (int i = 0; i < kMaxPads; ++i) {
+            if ((to_cancel & AndroidRumbleFallbackTracker::slot_bit(i)) != 0) {
+                jni::cancel_gamepad_rumble_fallback(i);
+            }
         }
     }
 
@@ -271,12 +288,15 @@ void AndroidGamepadPort::poll() {
     }
 }
 
-void AndroidGamepadPort::sync_devices_locked(std::vector<PendingEvent> &events) {
+void AndroidGamepadPort::sync_devices_locked(std::vector<PendingEvent> &events,
+                                             uint8_t &disconnected_slots_mask) {
     // Drop detached controllers first.
     for (int i = 0; i < kMaxPads; ++i) {
         auto &slot = slots_[static_cast<size_t>(i)];
         if (slot.controller && !SDL_GameControllerGetAttached(slot.controller)) {
             LOGI("input", "Android gamepad %d disconnected: %s", i, slot.name.c_str());
+            slot_generations_[static_cast<size_t>(i)].fetch_add(1, std::memory_order_acq_rel);
+            disconnected_slots_mask |= AndroidRumbleFallbackTracker::slot_bit(i);
             SDL_GameControllerClose(slot.controller);
             slot.controller = nullptr;
             slot.instance_id = -1;
@@ -285,6 +305,7 @@ void AndroidGamepadPort::sync_devices_locked(std::vector<PendingEvent> &events) 
             std::string old_name = std::move(slot.name);
             const bool old_ps = slot.playstation;
             slot.name.clear();
+            slot.rumble_identity = {};
             slot.playstation = false;
             if (i == 0) {
                 last_merged_slot0_ = {};
@@ -320,10 +341,28 @@ void AndroidGamepadPort::sync_devices_locked(std::vector<PendingEvent> &events) 
         SDL_GameController *ctrl = SDL_GameControllerOpen(j);
         if (!ctrl) continue;
         auto &slot = slots_[static_cast<size_t>(free_slot)];
+        slot_generations_[static_cast<size_t>(free_slot)].fetch_add(1, std::memory_order_acq_rel);
         slot.controller = ctrl;
         slot.instance_id = jid;
         const char *raw_name = SDL_GameControllerName(ctrl);
         slot.name = raw_name && raw_name[0] ? std::string(raw_name) : ("Controller " + std::to_string(free_slot + 1));
+        SDL_Joystick *joy = SDL_GameControllerGetJoystick(ctrl);
+        const char *joy_name = joy ? SDL_JoystickName(joy) : nullptr;
+        slot.rumble_identity = {};
+        slot.rumble_identity.name = (joy_name && joy_name[0]) ? std::string(joy_name) : slot.name;
+        if (joy) {
+            const SDL_JoystickGUID guid = SDL_JoystickGetGUID(joy);
+            Uint16 vid = 0;
+            Uint16 pid = 0;
+            Uint16 version = 0;
+            Uint16 crc16 = 0;
+            SDL_GetJoystickGUIDInfo(guid, &vid, &pid, &version, &crc16);
+            if (vid == 0) vid = SDL_JoystickGetVendor(joy);
+            if (pid == 0) pid = SDL_JoystickGetProduct(joy);
+            slot.rumble_identity.vendor_id = static_cast<uint16_t>(vid);
+            slot.rumble_identity.product_id = static_cast<uint16_t>(pid);
+            slot.rumble_identity.descriptor_crc16 = static_cast<uint16_t>(crc16);
+        }
         slot.playstation = is_playstation_controller(ctrl, slot.name);
         slot.present = true;
         slot.last_state = read_controller(ctrl, deadzone_.load(std::memory_order_acquire));

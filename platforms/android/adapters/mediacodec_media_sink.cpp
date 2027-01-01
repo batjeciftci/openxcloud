@@ -317,9 +317,15 @@ bool MediaCodecMediaSink::configure_decoder_locked(const H264Csd &csd) {
         return false;
     }
 
-    const auto attempts = mediacodec_configure_attempts(api_level_);
+    std::vector<MediaCodecConfigureAttempt> attempts;
+    {
+        std::lock_guard<std::mutex> policy_lock(policy_mutex_);
+        attempts = policy_.configure_attempts(api_level_);
+    }
     AMediaCodec *started_codec = nullptr;
     const char *started_tier = nullptr;
+    bool started_low_latency = false;
+    bool low_latency_failed_this_call = false;
 
     for (const auto &attempt : attempts) {
         // Recreate a fresh AMediaCodec per tier: a failed configure can leave a codec in Error state.
@@ -347,28 +353,51 @@ bool MediaCodecMediaSink::configure_decoder_locked(const H264Csd &csd) {
             AMediaFormat_setBuffer(fmt, "csd-1", csd.pps.data(), csd.pps.size());
         }
         if (attempt.set_low_latency) {
-            AMediaFormat_setInt32(fmt, "low-latency", 1);
+            AMediaFormat_setInt32(fmt, kMediaCodecKeyLowLatency, 1);
         }
 
         const media_status_t cfg_status = AMediaCodec_configure(codec, fmt, window, nullptr, 0);
         AMediaFormat_delete(fmt);
         if (cfg_status != AMEDIA_OK) {
-            LOGW("video", "AMediaCodec_configure tier=%s failed (%d) for %dx%d", attempt.label,
-                 static_cast<int>(cfg_status), video_width_, video_height_);
+            if (attempt.set_low_latency) {
+                low_latency_failed_this_call = true;
+                {
+                    std::lock_guard<std::mutex> policy_lock(policy_mutex_);
+                    policy_.note_low_latency_configure_failed();
+                }
+                LOGW("video",
+                     "AMediaCodec_configure tier=%s failed (%d) for %dx%d; disabling low-latency for this session and retrying without low-latency",
+                     attempt.label, static_cast<int>(cfg_status), video_width_, video_height_);
+            } else {
+                LOGW("video", "AMediaCodec_configure tier=%s failed (%d) for %dx%d", attempt.label,
+                     static_cast<int>(cfg_status), video_width_, video_height_);
+            }
             AMediaCodec_delete(codec);
             continue;
         }
 
         const media_status_t start_status = AMediaCodec_start(codec);
         if (start_status != AMEDIA_OK) {
-            LOGW("video", "AMediaCodec_start tier=%s failed (%d)", attempt.label,
-                 static_cast<int>(start_status));
+            if (attempt.set_low_latency) {
+                low_latency_failed_this_call = true;
+                {
+                    std::lock_guard<std::mutex> policy_lock(policy_mutex_);
+                    policy_.note_low_latency_configure_failed();
+                }
+                LOGW("video",
+                     "AMediaCodec_start tier=%s failed (%d); disabling low-latency for this session and retrying without low-latency",
+                     attempt.label, static_cast<int>(start_status));
+            } else {
+                LOGW("video", "AMediaCodec_start tier=%s failed (%d)", attempt.label,
+                     static_cast<int>(start_status));
+            }
             AMediaCodec_delete(codec);
             continue;
         }
 
         started_codec = codec;
         started_tier = attempt.label;
+        started_low_latency = attempt.set_low_latency;
         break;
     }
 
@@ -378,13 +407,21 @@ bool MediaCodecMediaSink::configure_decoder_locked(const H264Csd &csd) {
         return false;
     }
 
+    LowLatencyDecodeStatus ll_status = LowLatencyDecodeStatus::SkippedApiTooLow;
+    {
+        std::lock_guard<std::mutex> policy_lock(policy_mutex_);
+        ll_status = policy_.note_low_latency_configure_outcome(api_level_, started_low_latency,
+                                                              low_latency_failed_this_call);
+    }
+
     codec_ = started_codec;
     configured_surface_gen_ = surface_gen;
     output_error_.store(false, std::memory_order_release);
     stop_output_.store(false, std::memory_order_release);
     output_thread_ = std::thread([this, started_codec] { output_loop(started_codec); });
-    LOGI("video", "AMediaCodec H.264 decoder started (%dx%d@%d, tier=%s)", video_width_, video_height_,
-         video_fps_, started_tier ? started_tier : "unknown");
+    LOGI("video", "AMediaCodec H.264 decoder started (%dx%d@%d, api=%d, tier=%s, low_latency=%s)",
+         video_width_, video_height_, video_fps_, api_level_,
+         started_tier ? started_tier : "unknown", low_latency_status_name(ll_status));
     return true;
 }
 

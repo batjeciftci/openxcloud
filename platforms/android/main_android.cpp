@@ -540,7 +540,7 @@ int main(int argc, char *argv[]) {
                         for (int i = 0; i < AndroidGamepadPort::kMaxPads; ++i) {
                             gamepads.set_rumble(i, {});
                         }
-                        jni::set_gamepad_rumble_fallback(0, 0, 0, false);
+                        jni::cancel_all_gamepad_rumble_fallback();
                         sync_external_display_touch_mode(touch_gamepad, false, ext_now, false,
                                                          ctrl_active || gcast_active);
                         if (!hold_locks) {
