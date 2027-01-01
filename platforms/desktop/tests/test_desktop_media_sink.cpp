@@ -89,6 +89,38 @@ void test_video_dest_rect() {
     CHECK_EQ(pip.h, 270);
 }
 
+void test_yuv_color_mode_selection() {
+    // Explicit BT.709 and BT.601 (limited or unspecified range).
+    CHECK_EQ(select_yuv_color_mode(DesktopColorSpace::Bt709, DesktopColorRange::Limited, 640, 480),
+             DesktopYuvColorMode::Bt709);
+    CHECK_EQ(select_yuv_color_mode(DesktopColorSpace::Bt709, DesktopColorRange::Unspecified, 1920, 1080),
+             DesktopYuvColorMode::Bt709);
+    CHECK_EQ(select_yuv_color_mode(DesktopColorSpace::Bt601, DesktopColorRange::Limited, 1920, 1080),
+             DesktopYuvColorMode::Bt601);
+    CHECK_EQ(select_yuv_color_mode(DesktopColorSpace::Bt601, DesktopColorRange::Unspecified, 1280, 720),
+             DesktopYuvColorMode::Bt601);
+
+    // Full range always selects SDL JPEG full-range conversion regardless of dimensions/space.
+    CHECK_EQ(select_yuv_color_mode(DesktopColorSpace::Unspecified, DesktopColorRange::Full, 1920, 1080),
+             DesktopYuvColorMode::Jpeg);
+    CHECK_EQ(select_yuv_color_mode(DesktopColorSpace::Bt709, DesktopColorRange::Full, 2560, 1440),
+             DesktopYuvColorMode::Jpeg);
+    CHECK_EQ(select_yuv_color_mode(DesktopColorSpace::Bt601, DesktopColorRange::Full, 640, 480),
+             DesktopYuvColorMode::Jpeg);
+
+    // Unspecified colorspace with limited/unspecified range: HD (>= 1280 or >= 720) -> BT.709, SD -> BT.601.
+    CHECK_EQ(select_yuv_color_mode(DesktopColorSpace::Unspecified, DesktopColorRange::Limited, 1280, 720),
+             DesktopYuvColorMode::Bt709);
+    CHECK_EQ(select_yuv_color_mode(DesktopColorSpace::Unspecified, DesktopColorRange::Unspecified, 1920, 1080),
+             DesktopYuvColorMode::Bt709);
+    CHECK_EQ(select_yuv_color_mode(DesktopColorSpace::Unspecified, DesktopColorRange::Unspecified, 2560, 1440),
+             DesktopYuvColorMode::Bt709);
+    CHECK_EQ(select_yuv_color_mode(DesktopColorSpace::Unspecified, DesktopColorRange::Limited, 640, 480),
+             DesktopYuvColorMode::Bt601);
+    CHECK_EQ(select_yuv_color_mode(DesktopColorSpace::Unspecified, DesktopColorRange::Unspecified, 854, 480),
+             DesktopYuvColorMode::Bt601);
+}
+
 void test_decoder_probe_and_hw_fallback() {
     const auto auto_order = desktop_decoder_probe_order(false);
     CHECK_EQ(auto_order.size(), size_t(4));
@@ -438,6 +470,7 @@ void test_audio_ring_thresholds_and_ramps() {
 int main() {
     test_h264_inspection();
     test_video_dest_rect();
+    test_yuv_color_mode_selection();
     test_decoder_probe_and_hw_fallback();
     test_policy_lifecycle_two_phase_and_fatal();
     test_audio_ring_thresholds_and_ramps();

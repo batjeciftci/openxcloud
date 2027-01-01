@@ -33,6 +33,7 @@ public:
         int width = 0;
         int height = 0;
         PixelLayout layout = PixelLayout::None;
+        DesktopYuvColorMode color_mode = DesktopYuvColorMode::Bt709;
         std::vector<uint8_t> data;
     };
 
@@ -111,6 +112,7 @@ private:
     int tex_w_ = 0;
     int tex_h_ = 0;
     PixelLayout tex_layout_ = PixelLayout::None;
+    DesktopYuvColorMode tex_color_mode_ = DesktopYuvColorMode::Bt709;
 };
 
 }  // namespace xs::desktop

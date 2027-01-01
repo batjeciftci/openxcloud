@@ -50,6 +50,48 @@ std::string av_err_string(int errnum) {
     return std::string(buf);
 }
 
+DesktopColorSpace map_av_colorspace(AVColorSpace cs) {
+    switch (cs) {
+        case AVCOL_SPC_BT709: return DesktopColorSpace::Bt709;
+        case AVCOL_SPC_BT470BG:
+        case AVCOL_SPC_SMPTE170M: return DesktopColorSpace::Bt601;
+        default: return DesktopColorSpace::Unspecified;
+    }
+}
+
+DesktopColorRange map_av_color_range(AVColorRange cr, int pix_fmt) {
+    if (pix_fmt == AV_PIX_FMT_YUVJ420P) return DesktopColorRange::Full;
+    switch (cr) {
+        case AVCOL_RANGE_JPEG: return DesktopColorRange::Full;
+        case AVCOL_RANGE_MPEG: return DesktopColorRange::Limited;
+        default: return DesktopColorRange::Unspecified;
+    }
+}
+
+SDL_YUV_CONVERSION_MODE to_sdl_yuv_mode(DesktopYuvColorMode mode) {
+    switch (mode) {
+        case DesktopYuvColorMode::Bt601: return SDL_YUV_CONVERSION_BT601;
+        case DesktopYuvColorMode::Bt709: return SDL_YUV_CONVERSION_BT709;
+        case DesktopYuvColorMode::Jpeg: return SDL_YUV_CONVERSION_JPEG;
+    }
+    return SDL_YUV_CONVERSION_BT709;
+}
+
+class ScopedSdlYuvMode {
+public:
+    explicit ScopedSdlYuvMode(SDL_YUV_CONVERSION_MODE mode)
+        : prev_(SDL_GetYUVConversionMode()) {
+        SDL_SetYUVConversionMode(mode);
+    }
+    ~ScopedSdlYuvMode() { SDL_SetYUVConversionMode(prev_); }
+
+    ScopedSdlYuvMode(const ScopedSdlYuvMode &) = delete;
+    ScopedSdlYuvMode &operator=(const ScopedSdlYuvMode &) = delete;
+
+private:
+    SDL_YUV_CONVERSION_MODE prev_;
+};
+
 }  // namespace
 
 FfmpegVideoDecoder::~FfmpegVideoDecoder() {
@@ -356,12 +398,25 @@ FfmpegVideoDecoder::DecodeResult FfmpegVideoDecoder::decode(const uint8_t *data,
             }
 
             if (transfer_ok && extract_frame_locked(cpu_frame, staging_frame_)) {
+                // Read color metadata from the decoded AVFrame first because
+                // av_hwframe_transfer_data() copies pixel planes without copying color props.
+                DesktopColorSpace space = map_av_colorspace(frame_->colorspace);
+                if (space == DesktopColorSpace::Unspecified && cpu_frame != frame_) {
+                    space = map_av_colorspace(cpu_frame->colorspace);
+                }
+                DesktopColorRange range = map_av_color_range(frame_->color_range, cpu_frame->format);
+                if (range == DesktopColorRange::Unspecified && cpu_frame != frame_) {
+                    range = map_av_color_range(cpu_frame->color_range, cpu_frame->format);
+                }
+                staging_frame_.color_mode =
+                    select_yuv_color_mode(space, range, staging_frame_.width, staging_frame_.height);
                 if (is_hw) hw_failure_tracker_.note_hw_frame_decoded();
                 {
                     std::lock_guard<std::mutex> flock(frame_mutex_);
                     latest_frame_.width = staging_frame_.width;
                     latest_frame_.height = staging_frame_.height;
                     latest_frame_.layout = staging_frame_.layout;
+                    latest_frame_.color_mode = staging_frame_.color_mode;
                     latest_frame_.data.swap(staging_frame_.data);
                     const uint32_t next_seq = frame_seq_.load(std::memory_order_relaxed) + 1u;
                     frame_seq_.store(next_seq == 0u ? 1u : next_seq, std::memory_order_release);
@@ -416,6 +471,7 @@ bool FfmpegVideoDecoder::render(SDL_Renderer *renderer, const SDL_Rect *dst, int
         upload_frame_.width = latest_frame_.width;
         upload_frame_.height = latest_frame_.height;
         upload_frame_.layout = latest_frame_.layout;
+        upload_frame_.color_mode = latest_frame_.color_mode;
         upload_frame_.data = latest_frame_.data;
         uploaded_seq_ = frame_seq_.load(std::memory_order_relaxed);
         need_upload = true;
@@ -424,9 +480,15 @@ bool FfmpegVideoDecoder::render(SDL_Renderer *renderer, const SDL_Rect *dst, int
     const int w = upload_frame_.width;
     const int h = upload_frame_.height;
     const PixelLayout layout = upload_frame_.layout;
+    const DesktopYuvColorMode color_mode = upload_frame_.color_mode;
     if (w <= 0 || h <= 0 || layout == PixelLayout::None) return false;
 
-    if (!tex_ || tex_w_ != w || tex_h_ != h || tex_layout_ != layout) {
+    // Set SDL2's YUV conversion matrix before texture creation, upload, and draw, and restore
+    // the previous mode on exit so non-video rendering is never affected.
+    ScopedSdlYuvMode yuv_mode_guard(to_sdl_yuv_mode(color_mode));
+
+    if (!tex_ || tex_w_ != w || tex_h_ != h || tex_layout_ != layout ||
+        tex_color_mode_ != color_mode) {
         if (tex_) {
             SDL_DestroyTexture(tex_);
             tex_ = nullptr;
@@ -438,6 +500,7 @@ bool FfmpegVideoDecoder::render(SDL_Renderer *renderer, const SDL_Rect *dst, int
             LOGW("video", "SDL_CreateTexture(%dx%d) failed: %s", w, h, SDL_GetError());
             tex_w_ = tex_h_ = 0;
             tex_layout_ = PixelLayout::None;
+            tex_color_mode_ = DesktopYuvColorMode::Bt709;
             return false;
         }
         SDL_SetTextureBlendMode(tex_, SDL_BLENDMODE_NONE);
@@ -445,6 +508,7 @@ bool FfmpegVideoDecoder::render(SDL_Renderer *renderer, const SDL_Rect *dst, int
         tex_w_ = w;
         tex_h_ = h;
         tex_layout_ = layout;
+        tex_color_mode_ = color_mode;
         need_upload = true;
     }
 
@@ -504,6 +568,7 @@ void FfmpegVideoDecoder::reset_render_resources() {
     tex_w_ = 0;
     tex_h_ = 0;
     tex_layout_ = PixelLayout::None;
+    tex_color_mode_ = DesktopYuvColorMode::Bt709;
     uploaded_seq_ = 0;
 }
 

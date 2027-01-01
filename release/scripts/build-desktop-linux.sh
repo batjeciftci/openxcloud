@@ -273,8 +273,15 @@ fi
 
 desktop_file="$here/platforms/desktop/app/io.github.batjeciftci.openxcloud.desktop"
 icon_file="$here/brand/openxcloud-app-icon-512.png"
-cp "$desktop_file" "$appdir/usr/share/applications/io.github.batjeciftci.openxcloud.desktop"
-cp "$desktop_file" "$appdir/io.github.batjeciftci.openxcloud.desktop"
+# Rewrite Exec=openxcloud-desktop -> Exec=AppRun inside AppDir so AppImage desktop
+# integration launches through AppRun (with bundled libraries) instead of a missing host PATH binary.
+sed 's/^Exec=openxcloud-desktop$/Exec=AppRun/' "$desktop_file" > "$appdir/io.github.batjeciftci.openxcloud.desktop"
+if ! grep -qx 'Exec=AppRun' "$appdir/io.github.batjeciftci.openxcloud.desktop"; then
+    echo "ERROR: failed to rewrite Exec=AppRun in staged AppDir desktop entry" >&2
+    exit 1
+fi
+cp "$appdir/io.github.batjeciftci.openxcloud.desktop" \
+   "$appdir/usr/share/applications/io.github.batjeciftci.openxcloud.desktop"
 cp "$icon_file" "$appdir/usr/share/icons/hicolor/512x512/apps/io.github.batjeciftci.openxcloud.png"
 cp "$icon_file" "$appdir/io.github.batjeciftci.openxcloud.png"
 

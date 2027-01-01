@@ -66,6 +66,36 @@ enum class DesktopAspectMode : int {
     Stretch = 1,
 };
 
+enum class DesktopColorSpace : uint8_t {
+    Unspecified = 0,
+    Bt601,
+    Bt709,
+};
+
+enum class DesktopColorRange : uint8_t {
+    Unspecified = 0,
+    Limited,
+    Full,
+};
+
+enum class DesktopYuvColorMode : uint8_t {
+    Bt601 = 0,
+    Bt709,
+    Jpeg,
+};
+
+// Selects SDL2 YUV-to-RGB conversion mode from decoded frame color metadata.
+// Full range maps to JPEG; explicit BT.709 / BT.601 are honored; unspecified metadata falls
+// back to BT.709 for HD (>= 1280x720) streams and BT.601 for SD streams.
+inline DesktopYuvColorMode select_yuv_color_mode(DesktopColorSpace space, DesktopColorRange range,
+                                                 int width, int height) {
+    if (range == DesktopColorRange::Full) return DesktopYuvColorMode::Jpeg;
+    if (space == DesktopColorSpace::Bt709) return DesktopYuvColorMode::Bt709;
+    if (space == DesktopColorSpace::Bt601) return DesktopYuvColorMode::Bt601;
+    return (width >= 1280 || height >= 720) ? DesktopYuvColorMode::Bt709
+                                            : DesktopYuvColorMode::Bt601;
+}
+
 struct VideoRect {
     int x = 0;
     int y = 0;

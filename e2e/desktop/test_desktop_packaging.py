@@ -69,8 +69,8 @@ REQUIRED_NOT_EXCLUDED_LIB_SAMPLES = (
 )
 
 
-def parse_desktop_entry(path: Path):
-    lines = path.read_text(encoding="utf-8").splitlines()
+def parse_desktop_entry_text(text: str):
+    lines = text.splitlines()
     assert lines and lines[0].strip() == "[Desktop Entry]", "must start with [Desktop Entry]"
     fields = {}
     for line in lines[1:]:
@@ -81,6 +81,10 @@ def parse_desktop_entry(path: Path):
         key, val = stripped.split("=", 1)
         fields[key.strip()] = val.strip()
     return fields
+
+
+def parse_desktop_entry(path: Path):
+    return parse_desktop_entry_text(path.read_text(encoding="utf-8"))
 
 
 def parse_excludelist_patterns(script_text: str):
@@ -127,6 +131,7 @@ def check_build_script_contract():
         "usr/share/openxcloud/ca-certificates.crt",
         "usr/share/openxcloud/fonts/DejaVuSans.ttf",
         "io.github.batjeciftci.openxcloud.desktop",
+        "Exec=AppRun",
         "io.github.batjeciftci.openxcloud.png",
         "AppRun",
         "OpenXCloud_${version}_linux_x86_64",
@@ -157,6 +162,18 @@ def check_built_tarball(require: bool):
     prefix = f"OpenXCloud_{VERSION}_linux_x86_64/"
     with tarfile.open(tarball, "r:gz") as tf:
         names = set(tf.getnames())
+        for rel_desktop in (
+            prefix + "io.github.batjeciftci.openxcloud.desktop",
+            prefix + "usr/share/applications/io.github.batjeciftci.openxcloud.desktop",
+        ):
+            assert rel_desktop in names, f"tarball {tarball} missing desktop entry {rel_desktop!r}"
+            fh = tf.extractfile(rel_desktop)
+            assert fh is not None, f"unable to read {rel_desktop!r} from {tarball}"
+            staged_fields = parse_desktop_entry_text(fh.read().decode("utf-8"))
+            assert staged_fields.get("Exec") == "AppRun", (
+                f"staged AppDir desktop entry {rel_desktop!r} must use Exec=AppRun "
+                f"(got {staged_fields.get('Exec')!r})"
+            )
     required_members = (
         prefix + "AppRun",
         prefix + "io.github.batjeciftci.openxcloud.desktop",
