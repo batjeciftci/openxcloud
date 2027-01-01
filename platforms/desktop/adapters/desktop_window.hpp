@@ -1,0 +1,39 @@
+// Linux Desktop WindowPort: resizable 1280x720 HiDPI window with borderless fullscreen toggle
+// (auto-fullscreen on Steam Gaming Mode / --fullscreen, F11 and Alt+Enter at any time).
+#pragma once
+
+#include <SDL2/SDL.h>
+
+#include <cstdint>
+
+#include "ports/window_port.hpp"
+
+namespace xs::desktop {
+
+class DesktopWindow : public ports::WindowPort {
+public:
+    DesktopWindow() = default;
+    ~DesktopWindow() override { close(); }
+
+    DesktopWindow(const DesktopWindow &) = delete;
+    DesktopWindow &operator=(const DesktopWindow &) = delete;
+
+    Result<void> open(const ports::WindowConfig &config) override;
+    void close() override;
+    void set_gamepad_exclusive(bool enabled) override;
+    void pump_events() override;
+
+    bool toggle_fullscreen();
+    bool set_fullscreen(bool fullscreen);
+    bool is_fullscreen() const;
+    void set_icon_from_rgba(const uint8_t *rgba, int width, int height);
+
+    SDL_Window *window() const { return window_; }
+    SDL_Renderer *renderer() const { return renderer_; }
+
+private:
+    SDL_Window *window_ = nullptr;
+    SDL_Renderer *renderer_ = nullptr;
+};
+
+}  // namespace xs::desktop

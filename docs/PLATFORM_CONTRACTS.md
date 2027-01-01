@@ -6,6 +6,7 @@ Target matrix:
 - **LG webOS** 3.5 to 11 (native C++17 ARMv7, NDL v1 on 3.5-4.x, `ndl-webos5` / NDL v2 on 5+, no Chromium)
 - **Samsung Tizen** 5.5 to 9.0 (WASM `.wgt` via Samsung Emscripten 1.39.4.7 fastcomp, Chromium 69 baseline on 5.5, EMSS low-latency sink)
 - **Android / Android TV** API 21 to 36 (Android 5.0 to 16, universal signed `.apk` for `armeabi-v7a`, `arm64-v8a`, `x86_64`, NDK `AMediaCodec` + SDL2 GLES2/audio)
+- **Linux Desktop & Steam Deck** x86_64 (native C++17 binary packaged as portable `.tar.gz` and `.AppImage`, FFmpeg HW/SW H.264 decode + single-surface SDL2 underlay + lock-free SPSC audio callback)
 
 For module boundaries and port wiring, see [ARCHITECTURE.md](ARCHITECTURE.md) and [HEXAGONAL.md](HEXAGONAL.md).
 
@@ -121,6 +122,14 @@ stateDiagram-v2
 | Android manifest (`minSdk 21`, `targetSdk 36`, `extractNativeLibs=false`, `LEANBACK_LAUNCHER`), no static `-laaudio`/`DT_NEEDED: libaaudio.so`, zero direct undefined `AMediaCodec_setOutputSurface`, `nativeSetExternalDisplayState` export, `sdl2-android-java.patch` (`RECEIVER_EXPORTED`/`NOT_EXPORTED`, NPE/AudioTrack guards), OpenSSL >= 3.5.1, APK `ZIP_STORED` `.so` & v1 signing, `zipalign -c -P 16 4`, `apksigner verify` | `e2e/android/test_android_packaging.py`, `release/scripts/build-android.sh`, `e2e/android/e2e_android.py --validate` | `Host tests` + `Android & Android TV APK build` | Yes for physical Android TV / Bravia / OLED handheld EGL transparency, `FLAG_KEEP_SCREEN_ON`, USB-C / HDMI / Miracast `Presentation` hot-plug, `AMediaCodec` low-latency / `setOutputSurface` quirks, `AAudio` MMAP/routing/XRun tuning, and DualSense Bluetooth |
 | webOS IPK packaging, preview identity, Homebrew manifest | `e2e/preview/test_preview_packaging.py`, `release/scripts/test_release_tools.py`, `release/scripts/build-webos.sh` | `Host tests` + `webOS ARMv7 cross-build` | Yes for real LG webOS 4.10/5+ NDL v1/v2 video/audio, PiP `SetArea`, `cloudgame_active`, evdev/Bluetooth2, memory pressure |
 
+### Linux Desktop & Steam Deck (`platforms/desktop/`, `XC_TARGET_PLATFORM=desktop`)
+
+- **Video compositing**: Single-surface SDL2 renderer (`Ui::set_video_underlay_hook()`). When set, `Ui::clear({0, 0, 0, 0})` and `Ui::clear_rect_transparent()` clear to opaque black and invoke `DesktopMediaSink::render_video()` (`SDL_PIXELFORMAT_NV12` / `SDL_PIXELFORMAT_IYUV` streaming texture). Leaves webOS, Tizen, and Android transparent hole-punching byte-for-byte untouched when unset.
+- **Frame-driven wake**: Decoded frames overwrite the latest CPU slot under leaf lock `frame_mutex_` (no VSync stall on the decoder thread) and invoke `App::mark_video_frame_ready()` (`video_frame_dirty_` + coalesced `SDL_USEREVENT` via `ui_wake_pending_`). Dormant gameplay sleep on webOS, Tizen, and Android stays identical (`video_frame_dirty_` never set).
+- **FFmpeg HW/SW decode**: `FfmpegVideoDecoder` probes `VAAPI -> VDPAU -> CUDA -> Software` (`XC_DESKTOP_SW_DECODE=1` forces CPU decode), supports FFmpeg 6/7/8 without deprecated APIs, and falls back once per session to software on runtime HW errors (`DesktopMediaSinkPolicy::request_software_fallback()`).
+- **Audio & hot-unplug**: Lock-free 32-bit `DesktopAudioRing` (`16384` stereo frames) + `DesktopAudioEngine` driven by a 48 kHz `AUDIO_S16SYS` 480-sample (10 ms) SDL2 audio callback with 3 ms linear fade-out/fade-in on underrun/trim. `SDL_AUDIODEVICEREMOVED` closes and reopens the default output device.
+- **Window, input & packaging**: 1280x720 resizable HiDPI window on desktop; auto borderless fullscreen in Steam Gaming Mode (`SteamDeck=1`, `SteamGamepadUI=1`, or non-empty `GAMESCOPE_WAYLAND_DISPLAY`) or `--fullscreen`; `F11` and `Alt+Enter` toggle borderless fullscreen cleanly without leaking `Confirm`/`kA`; cursor auto-hides after 2.0 s idle during pure gameplay. `open_url()` validates `https://` and launches `xdg-open` via double-`fork()` + `execvp()`. Config lives in `$XDG_CONFIG_HOME/openxcloud` (`0700`). Packaged via `release/scripts/build-desktop-linux.sh` into `.tar.gz` and `.AppImage` with glibc/libstdc++/GPU/display/audio host excludelist. Enforced by `test_desktop_media_sink`, `test_desktop_platform`, and `e2e/desktop/test_desktop_packaging.py`.
+
 ### Known unautomated gaps (track as follow-ups)
 
-- **Real-device verification pending:** Samsung Tizen physical TVs (5.5-9.0), physical Android TV / Bravia hardware (API 21-36), and legacy LG webOS TVs require manual device verification per release.
+- **Real-device verification pending:** Samsung Tizen physical TVs (5.5-9.0), physical Android TV / Bravia hardware (API 21-36), legacy LG webOS TVs, and physical Steam Deck hardware / live Xbox streaming on Linux Desktop require manual device verification per release.

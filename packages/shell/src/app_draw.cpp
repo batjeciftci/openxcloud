@@ -2,6 +2,28 @@
 
 namespace xs::tv::app_detail {
 
+bool App::pip_visible_locked(App::Screen screen) const {
+    if (screen != Screen::Home && screen != Screen::Library && screen != Screen::Consoles &&
+        screen != Screen::GameDetail && screen != Screen::Settings && screen != Screen::Pair) {
+        return false;
+    }
+    if (!session_overlay_ || stream_ == nullptr) return false;
+    const bool companion_modal =
+        tv_pair_modal_.open || tv_approval_modal_.open || cast_modal_.open || google_cast_modal_.open;
+    if (companion_modal || preflight_state_.open) return false;
+    if (screen == Screen::Settings &&
+        (settings_confirm_action_ != 0 || update_dialog_ != screens::update_dialog::kNone ||
+         rollback_dialog_ || diagnostics_dialog_)) {
+        return false;
+    }
+    if (screen == Screen::Pair && pair_state_.confirm_unpair) return false;
+    if ((screen == Screen::Home || screen == Screen::Library || screen == Screen::Consoles) &&
+        (shell_.overlay != screens::Overlay::None || shell_.confirm != screens::kConfirmNone)) {
+        return false;
+    }
+    return true;
+}
+
 void App::draw(App::Screen screen, double t) {
     screens::set_controller_hints(last_input_pad_.load() && last_input_ps_.load(), layout_atomic_.load());
     // Worker finished a cancelled job, or the saved sign-in was rejected: decide where to go.
@@ -80,6 +102,7 @@ void App::draw(App::Screen screen, double t) {
                 has_running_ach = true;
             }
         }
+        const bool video_dirty = video_frame_dirty_.exchange(false, std::memory_order_acq_rel);
         const bool changed = !drew_stream_menu_ || drawn_menu_focus_ != menu_focus_ ||
                              drawn_menu_coop_ != coop ||
                              drawn_menu_coop_pending_ != coop_pending ||
@@ -97,7 +120,8 @@ void App::draw(App::Screen screen, double t) {
                              drawn_menu_friends_loading_ != social_copy.friends_loading ||
                              drawn_menu_friends_unavail_ != social_copy.friends_unavailable ||
                              drawn_menu_tab_bar_focused_ != social_copy.tab_bar_focused ||
-                             drawn_menu_pointer_revision_ != pointer_revision_ || pending_ui_screenshot_;
+                             drawn_menu_pointer_revision_ != pointer_revision_ || video_dirty ||
+                             pending_ui_screenshot_;
         if (changed) {
             ui_.begin_frame();
             screens::stream_menu(ui_, menu_focus_, coop, coop_pending, stream_desc_, stream_kind_cloud_,
@@ -142,7 +166,8 @@ void App::draw(App::Screen screen, double t) {
         const bool toast_changed = toast_messages != drawn_toast_lines_;
         int idle = stream_idle_kick_;
         if (idle) {
-            if (idle != drew_idle_ || pending_ui_screenshot_ || toast_changed) {
+            const bool video_dirty = video_frame_dirty_.exchange(false, std::memory_order_acq_rel);
+            if (idle != drew_idle_ || pending_ui_screenshot_ || toast_changed || video_dirty) {
                 ui_.begin_frame();
                 screens::idle_warning(ui_, idle);
                 if (have_toasts) screens::toast_overlay(ui_, toast_messages, false);
@@ -164,7 +189,8 @@ void App::draw(App::Screen screen, double t) {
             pad_lost, drawn_pad_lost_, drew_stream_hint_, pending_ui_screenshot_ != nullptr,
             toast_changed, pad_pointer_changed);
         if (pad_lost) {
-            if (pad_draw.draw_overlay) {
+            const bool video_dirty = video_frame_dirty_.exchange(false, std::memory_order_acq_rel);
+            if (pad_draw.draw_overlay || video_dirty) {
                 ui_.begin_frame();
                 screens::controller_disconnected_overlay(ui_, last_input_pad_.load() && last_input_ps_.load());
                 if (have_toasts) screens::toast_overlay(ui_, toast_messages, false);
@@ -199,11 +225,12 @@ void App::draw(App::Screen screen, double t) {
         const bool hud_refresh_due =
             hud_mode > 0 && application::hud_next_deadline_ms(true, now_ms, last_hud_draw_ms_) == 0;
         const bool overlay_dirty = stream_overlay_dirty_.exchange(false, std::memory_order_acq_rel);
+        const bool video_dirty = video_frame_dirty_.exchange(false, std::memory_order_acq_rel);
         const bool ext_pointer_changed = ext_display && (drawn_ext_pointer_revision_ != pointer_revision_);
         const bool need_draw = !drew_transparent_ || clearing_pad_lost || toast_changed ||
                                (ext_display != drew_external_display_) || ext_pointer_changed ||
                                (active_hint != drew_stream_hint_) || (hud_mode != drawn_hud_mode_) ||
-                               hud_refresh_due || overlay_dirty || pending_ui_screenshot_;
+                               hud_refresh_due || overlay_dirty || video_dirty || pending_ui_screenshot_;
         if (need_draw) {
             ui_.begin_frame();
             if (ext_display) {

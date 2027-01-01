@@ -570,17 +570,28 @@ Font &Ui::font(Weight w) {
 }
 
 void Ui::clear(Color c) {
-    int saved_lw = 0, saved_lh = 0;
     const bool clear_full_physical = (c.a == 0 && SDL_GetRenderTarget(ren_) == nullptr);
+    const bool use_underlay = (clear_full_physical && static_cast<bool>(video_underlay_hook_));
+    int saved_lw = 0, saved_lh = 0;
     if (clear_full_physical) {
         SDL_RenderGetLogicalSize(ren_, &saved_lw, &saved_lh);
         if (saved_lw != 0 || saved_lh != 0) SDL_RenderSetLogicalSize(ren_, 0, 0);
     }
-    SDL_SetRenderDrawColor(ren_, c.r, c.g, c.b, c.a);
+    if (use_underlay) {
+        SDL_SetRenderDrawColor(ren_, 0, 0, 0, 255);
+    } else {
+        SDL_SetRenderDrawColor(ren_, c.r, c.g, c.b, c.a);
+    }
     SDL_RenderClear(ren_);
     ++draw_calls_;
     if (clear_full_physical && (saved_lw != 0 || saved_lh != 0)) {
         SDL_RenderSetLogicalSize(ren_, saved_lw, saved_lh);
+    }
+    if (use_underlay) {
+        SDL_BlendMode prev_blend = SDL_BLENDMODE_BLEND;
+        SDL_GetRenderDrawBlendMode(ren_, &prev_blend);
+        video_underlay_hook_(ren_, nullptr);
+        SDL_SetRenderDrawBlendMode(ren_, prev_blend);
     }
 }
 
@@ -958,6 +969,24 @@ void Ui::mask_corners(int x, int y, int w, int h, int r, Color bg) {
 void Ui::clear_rect_transparent(int x, int y, int w, int h) {
     SDL_FRect dst = snap(x, y, w, h);
     SDL_SetRenderDrawBlendMode(ren_, SDL_BLENDMODE_NONE);
+    if (video_underlay_hook_) {
+        SDL_SetRenderDrawColor(ren_, 0, 0, 0, 255);
+        SDL_RenderFillRectF(ren_, &dst);
+        ++draw_calls_;
+        const bool was_clipped = SDL_RenderIsClipEnabled(ren_) == SDL_TRUE;
+        SDL_Rect prev_clip{};
+        if (was_clipped) SDL_RenderGetClipRect(ren_, &prev_clip);
+        SDL_SetRenderDrawBlendMode(ren_, SDL_BLENDMODE_BLEND);
+        const SDL_Rect logical_dst{x, y, w, h};
+        video_underlay_hook_(ren_, &logical_dst);
+        if (was_clipped) {
+            SDL_RenderSetClipRect(ren_, &prev_clip);
+        } else {
+            SDL_RenderSetClipRect(ren_, nullptr);
+        }
+        SDL_SetRenderDrawBlendMode(ren_, SDL_BLENDMODE_BLEND);
+        return;
+    }
     SDL_SetRenderDrawColor(ren_, 0, 0, 0, 0);
     SDL_RenderFillRectF(ren_, &dst);
     ++draw_calls_;

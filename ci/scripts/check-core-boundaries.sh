@@ -2,8 +2,8 @@
 # Enforce hexagonal boundaries across the flat monorepo layout:
 #  - packages/core/src/ is pure C++17: no platform/adapter/OS headers, no OS/time/thread facilities, no wire terms
 #  - packages/shell/src/ is platform-agnostic: no webOS/Tizen/Android headers, globals, or macros
-#  - packages/*/src/ stay platform-neutral (never include platforms/{webos,tizen,android})
-#  - platforms/{webos,tizen,android}/ never include each other
+#  - packages/*/src/ stay platform-neutral (never include platforms/{webos,tizen,android,desktop})
+#  - platforms/{webos,tizen,android,desktop}/ never include each other
 set -euo pipefail
 root=$(cd "${1:-$(dirname "$0")/../..}" && pwd)
 core="$root/packages/core/src"
@@ -30,7 +30,7 @@ if grep -rnE '"[^"]*(titleId|serverId|sessionPath|xgpuweb|transferUri|MRU|cloudg
     fail=1
 fi
 
-bad_tv_include='(webos|tizen|android/|jni\.h|media/Ndk|ss4s|evdev|remote_input|input_evdev|gamepad_discovery|webos_luna|webos_network|webos_platform|webos_release|webos_screenshot|sdl_window|platforms/)'
+bad_tv_include='(webos|tizen|android/|desktop/|jni\.h|media/Ndk|ss4s|evdev|remote_input|input_evdev|gamepad_discovery|webos_luna|webos_network|webos_platform|webos_release|webos_screenshot|sdl_window|platforms/)'
 if [ -d "$shell_src" ]; then
     if grep -rnE "#include[[:space:]]*[<\"].*($bad_tv_include)" "$shell_src" --include='*.hpp' --include='*.cpp'; then
         echo "ERROR: packages/shell/src/ includes a platform-specific header (keep the TV shell platform-agnostic)" >&2
@@ -45,18 +45,18 @@ fi
 # Shared packages must never include platform-specific headers.
 for pkg_src in "$packages_dir"/*/src; do
     [ -d "$pkg_src" ] || continue
-    if grep -rnE '#include[[:space:]]*[<"](platforms/|webos/|tizen/|android/)' "$pkg_src" --include='*.hpp' --include='*.cpp'; then
+    if grep -rnE '#include[[:space:]]*[<"](platforms/|webos/|tizen/|android/|desktop/)' "$pkg_src" --include='*.hpp' --include='*.cpp'; then
         echo "ERROR: $pkg_src includes a platform-specific header (packages must stay platform-neutral)" >&2
         fail=1
     fi
 done
 
 # Composition roots and every file under a platform group must stay inside that platform:
-# platforms/webos, platforms/tizen and platforms/android can never include each other.
-for platform in webos tizen android; do
+# platforms/webos, platforms/tizen, platforms/android and platforms/desktop can never include each other.
+for platform in webos tizen android desktop; do
     platform_dir="$platforms_dir/$platform"
     [ -d "$platform_dir" ] || continue
-    for other in webos tizen android; do
+    for other in webos tizen android desktop; do
         [ "$other" = "$platform" ] && continue
         while IFS= read -r -d '' file; do
             rel=${file#"$root"/}

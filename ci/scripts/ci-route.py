@@ -2,7 +2,7 @@
 """Fail-closed changed-path router for OpenXCloud GitHub Actions CI.
 
 Reads changed repository paths from stdin or --files-from and emits boolean
-outputs (host, webos, tizen, android, preview, app) for $GITHUB_OUTPUT or JSON.
+outputs (host, webos, tizen, android, desktop, preview, app) for $GITHUB_OUTPUT or JSON.
 Empty inputs, workflow/shared build edits, workflow_dispatch, and unknown paths
 fail closed to all build/test jobs enabled.
 """
@@ -95,6 +95,15 @@ ANDROID_GLOBS = (
     "ci/containers/android-*",
 )
 
+DESKTOP_EXACT = frozenset((
+    "release/scripts/build-desktop-linux.sh",
+))
+
+DESKTOP_PREFIXES = (
+    "platforms/desktop/",
+    "e2e/desktop/",
+)
+
 HOST_EXACT = frozenset((
     "ci/scripts/check-core-boundaries.sh",
     "ci/scripts/check-hygiene.sh",
@@ -136,9 +145,9 @@ def _matches_any_glob(path, patterns):
 def classify_path(path):
     """Classify a single normalized path into a set of active targets or None if fail-closed."""
     if path in FORCE_ALL_EXACT:
-        return {"host", "webos", "tizen", "android"}
+        return {"host", "webos", "tizen", "android", "desktop"}
     if path in SHARED_EXACT:
-        return {"host", "webos", "tizen", "android"}
+        return {"host", "webos", "tizen", "android", "desktop"}
     if path in DOCS_EXACT or path.startswith(DOCS_PREFIXES):
         return set()
     if path.endswith(".md"):
@@ -146,13 +155,15 @@ def classify_path(path):
     if path.startswith("packages/") and "/tests/" in path:
         return {"host"}
     if path.startswith(SHARED_PREFIXES):
-        return {"host", "webos", "tizen", "android"}
+        return {"host", "webos", "tizen", "android", "desktop"}
     if path in WEBOS_EXACT or path.startswith(WEBOS_PREFIXES):
         return {"host", "webos"}
     if path in TIZEN_EXACT or path.startswith(TIZEN_PREFIXES) or _matches_any_glob(path, TIZEN_GLOBS):
         return {"host", "tizen"}
     if path in ANDROID_EXACT or path.startswith(ANDROID_PREFIXES) or _matches_any_glob(path, ANDROID_GLOBS):
         return {"host", "android"}
+    if path in DESKTOP_EXACT or path.startswith(DESKTOP_PREFIXES):
+        return {"host", "desktop"}
     if path in HOST_EXACT or path.startswith(HOST_PREFIXES):
         return {"host"}
     return None
@@ -173,7 +184,7 @@ def _is_release_metadata_only(paths):
 
 def route_changes(paths, event="pull_request", ref="", draft=False, publish_preview=False, fail_closed=False):
     """Compute CI job routing outputs from changed paths and GitHub event metadata."""
-    all_targets = {"host", "webos", "tizen", "android"}
+    all_targets = {"host", "webos", "tizen", "android", "desktop"}
     normalized = [_normalize_path(p) for p in paths if _normalize_path(p)]
 
     if event == "pull_request" and draft:
@@ -193,7 +204,8 @@ def route_changes(paths, event="pull_request", ref="", draft=False, publish_prev
     webos = "webos" in active
     tizen = "tizen" in active
     android = "android" in active
-    app = host or webos or tizen or android
+    desktop = "desktop" in active
+    app = host or webos or tizen or android or desktop
 
     is_main = ref == "refs/heads/main"
     skip_preview_for_metadata = (
@@ -212,6 +224,7 @@ def route_changes(paths, event="pull_request", ref="", draft=False, publish_prev
         "webos": webos,
         "tizen": tizen,
         "android": android,
+        "desktop": desktop,
         "preview": preview,
     }
 
@@ -257,7 +270,7 @@ def main(argv=None):
     if args.format == "json":
         print(json.dumps(result, sort_keys=True))
     else:
-        for key in ("app", "host", "webos", "tizen", "android", "preview"):
+        for key in ("app", "host", "webos", "tizen", "android", "desktop", "preview"):
             print(f"{key}={_bool_str(result[key])}")
     return 0
 

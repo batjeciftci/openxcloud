@@ -382,10 +382,16 @@ void App::shutdown() {
     stream_adapter_.shutdown_teardown();
     stream_adapter_.set_stream_observer({});
     sink_.set_wake_callback({});
+    if (cloudgame_on_) {
+        window_.set_gamepad_exclusive(false);
+        cloudgame_on_ = false;
+        if (streaming_change_cb_) streaming_change_cb_(false);
+    }
     if (diagnostics_) diagnostics_->set_wake_callback({});
 }
 
 bool App::handle_sdl_event(const SDL_Event &e) {
+    if (event_filter_hook_ && event_filter_hook_(e)) return true;
     if (e.type == SDL_QUIT) {
         quit_ = true;
         return true;

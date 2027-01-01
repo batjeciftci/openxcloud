@@ -22,6 +22,7 @@ struct FrameWaitInputs {
     bool session_overlay = false;   // PiP browsing over a background stream
     bool animating = false;         // spinner or countdown on the active screen
     bool pending_input = false;     // queued controller/virtual input ready now
+    bool video_frame_dirty = false; // single-surface decoded video frame ready to present
     bool controller_present = false;
     int64_t toast_remaining_ms = -1;
     int64_t release_remaining_ms = -1;  // pending synthetic remote release, <0 when none
@@ -45,15 +46,18 @@ struct StreamShellOverlayState {
     bool toasts = false;
     bool pending_screenshot = false;
     bool dirty = false;
+    bool video_frame_dirty = false;
     bool drew_transparent = true;
 };
 
 // True only when the shell has real visible work over an active stream (explicit event, menu,
-// HUD/log/idle warning, hint/toast, screenshot or an initial/cleared transparent frame).
+// HUD/log/idle warning, hint/toast, screenshot, a new single-surface video frame or an
+// initial/cleared transparent frame).
 inline bool stream_shell_active(const StreamShellOverlayState &state) {
     return state.shell_events_pending || state.menu_open || state.stream_confirm || state.hud ||
            state.logs || state.idle_warning || state.hint_active || state.toasts ||
-           state.pending_screenshot || state.dirty || !state.drew_transparent;
+           state.pending_screenshot || state.dirty || state.video_frame_dirty ||
+           !state.drew_transparent;
 }
 
 // Opaque stream overlays (menu, idle warning) leave drew_transparent false on purpose; only
@@ -85,7 +89,7 @@ inline int64_t hud_next_deadline_ms(bool hud_visible, int64_t now_ms, int64_t la
 
 inline int frame_wait_ms(const FrameWaitInputs &in) {
     if (in.backgrounded) return kFrameWaitIdleMs;
-    if (in.dirty || in.pending_input) return 0;
+    if (in.dirty || in.pending_input || in.video_frame_dirty) return 0;
     int wait;
     if (in.streaming) {
         // Gameplay and stream overlays are event/deadline driven: no periodic stream tick or

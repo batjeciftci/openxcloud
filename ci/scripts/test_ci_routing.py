@@ -44,13 +44,13 @@ class TestCiRouting(unittest.TestCase):
         ]
         self.assert_route(
             docs,
-            {"app": False, "host": False, "webos": False, "tizen": False, "android": False, "preview": False},
+            {"app": False, "host": False, "webos": False, "tizen": False, "android": False, "desktop": False, "preview": False},
             event="pull_request",
             ref="refs/pull/1/merge",
         )
         self.assert_route(
             docs,
-            {"app": False, "host": False, "webos": False, "tizen": False, "android": False, "preview": False},
+            {"app": False, "host": False, "webos": False, "tizen": False, "android": False, "desktop": False, "preview": False},
             event="push",
             ref="refs/heads/main",
         )
@@ -66,7 +66,7 @@ class TestCiRouting(unittest.TestCase):
         ):
             self.assert_route(
                 [p],
-                {"app": True, "host": True, "webos": True, "tizen": False, "android": False, "preview": False},
+                {"app": True, "host": True, "webos": True, "tizen": False, "android": False, "desktop": False, "preview": False},
                 event="pull_request",
             )
 
@@ -85,12 +85,12 @@ class TestCiRouting(unittest.TestCase):
         ):
             self.assert_route(
                 [p],
-                {"app": True, "host": True, "webos": False, "tizen": True, "android": False, "preview": False},
+                {"app": True, "host": True, "webos": False, "tizen": True, "android": False, "desktop": False, "preview": False},
                 event="pull_request",
             )
             self.assert_route(
                 [p],
-                {"app": True, "host": True, "webos": False, "tizen": True, "android": False, "preview": False},
+                {"app": True, "host": True, "webos": False, "tizen": True, "android": False, "desktop": False, "preview": False},
                 event="push",
                 ref="refs/heads/main",
             )
@@ -109,12 +109,32 @@ class TestCiRouting(unittest.TestCase):
         ):
             self.assert_route(
                 [p],
-                {"app": True, "host": True, "webos": False, "tizen": False, "android": True, "preview": False},
+                {"app": True, "host": True, "webos": False, "tizen": False, "android": True, "desktop": False, "preview": False},
                 event="pull_request",
             )
             self.assert_route(
                 [p],
-                {"app": True, "host": True, "webos": False, "tizen": False, "android": True, "preview": False},
+                {"app": True, "host": True, "webos": False, "tizen": False, "android": True, "desktop": False, "preview": False},
+                event="push",
+                ref="refs/heads/main",
+            )
+
+    def test_desktop_only(self):
+        for p in (
+            "platforms/desktop/main_desktop.cpp",
+            "platforms/desktop/adapters/ffmpeg_video_decoder.cpp",
+            "platforms/desktop/tests/test_desktop_platform.cpp",
+            "e2e/desktop/test_desktop_packaging.py",
+            "release/scripts/build-desktop-linux.sh",
+        ):
+            self.assert_route(
+                [p],
+                {"app": True, "host": True, "webos": False, "tizen": False, "android": False, "desktop": True, "preview": False},
+                event="pull_request",
+            )
+            self.assert_route(
+                [p],
+                {"app": True, "host": True, "webos": False, "tizen": False, "android": False, "desktop": True, "preview": False},
                 event="push",
                 ref="refs/heads/main",
             )
@@ -132,7 +152,7 @@ class TestCiRouting(unittest.TestCase):
         ):
             self.assert_route(
                 [p],
-                {"app": True, "host": True, "webos": True, "tizen": True, "android": True, "preview": False},
+                {"app": True, "host": True, "webos": True, "tizen": True, "android": True, "desktop": True, "preview": False},
                 event="pull_request",
             )
 
@@ -148,13 +168,13 @@ class TestCiRouting(unittest.TestCase):
         ):
             self.assert_route(
                 [p],
-                {"app": True, "host": True, "webos": False, "tizen": False, "android": False, "preview": False},
+                {"app": True, "host": True, "webos": False, "tizen": False, "android": False, "desktop": False, "preview": False},
                 event="pull_request",
             )
             # Host-only push to main must not republish the webOS preview IPK.
             self.assert_route(
                 [p],
-                {"app": True, "host": True, "webos": False, "tizen": False, "android": False, "preview": False},
+                {"app": True, "host": True, "webos": False, "tizen": False, "android": False, "desktop": False, "preview": False},
                 event="push",
                 ref="refs/heads/main",
             )
@@ -162,18 +182,18 @@ class TestCiRouting(unittest.TestCase):
     def test_mixed_platform_paths_union(self):
         self.assert_route(
             ["platforms/tizen/app/platform.js", "platforms/android/main_android.cpp", "README.md"],
-            {"app": True, "host": True, "webos": False, "tizen": True, "android": True, "preview": False},
+            {"app": True, "host": True, "webos": False, "tizen": True, "android": True, "desktop": False, "preview": False},
             event="pull_request",
         )
         self.assert_route(
             ["platforms/webos/main_webos.cpp", "platforms/tizen/app/platform.js"],
-            {"app": True, "host": True, "webos": True, "tizen": True, "android": False, "preview": True},
+            {"app": True, "host": True, "webos": True, "tizen": True, "android": False, "desktop": False, "preview": True},
             event="push",
             ref="refs/heads/main",
         )
 
     def test_fail_closed_cases(self):
-        all_on = {"app": True, "host": True, "webos": True, "tizen": True, "android": True, "preview": False}
+        all_on = {"app": True, "host": True, "webos": True, "tizen": True, "android": True, "desktop": True, "preview": False}
         self.assert_route([], all_on, event="pull_request")
         self.assert_route(["", "   "], all_on, event="pull_request")
         self.assert_route(["README.md"], all_on, event="pull_request", fail_closed=True)
@@ -200,8 +220,8 @@ class TestCiRouting(unittest.TestCase):
             self.assert_route(["README.md", p], {**all_on, "preview": True}, event="push", ref="refs/heads/main")
 
     def test_release_metadata_push_skips_preview(self):
-        all_on = {"app": True, "host": True, "webos": True, "tizen": True, "android": True, "preview": False}
-        webos_no_preview = {"app": True, "host": True, "webos": True, "tizen": False, "android": False, "preview": False}
+        all_on = {"app": True, "host": True, "webos": True, "tizen": True, "android": True, "desktop": True, "preview": False}
+        webos_no_preview = {"app": True, "host": True, "webos": True, "tizen": False, "android": False, "desktop": False, "preview": False}
         # VERSION still runs all platform builds on PR and main push, but skips rolling preview publish.
         self.assert_route(["VERSION"], all_on, event="pull_request")
         self.assert_route(["VERSION"], all_on, event="push", ref="refs/heads/main")
@@ -224,7 +244,7 @@ class TestCiRouting(unittest.TestCase):
         )
         self.assert_route(
             ["platforms/webos/app/appinfo.json"],
-            {"app": True, "host": True, "webos": True, "tizen": False, "android": False, "preview": True},
+            {"app": True, "host": True, "webos": True, "tizen": False, "android": False, "desktop": False, "preview": True},
             event="push",
             ref="refs/heads/main",
         )
@@ -232,20 +252,20 @@ class TestCiRouting(unittest.TestCase):
     def test_deleted_code_moved_to_docs_runs_platform(self):
         self.assert_route(
             ["platforms/tizen/old.cpp", "docs/old.md"],
-            {"app": True, "host": True, "webos": False, "tizen": True, "android": False, "preview": False},
+            {"app": True, "host": True, "webos": False, "tizen": True, "android": False, "desktop": False, "preview": False},
             event="pull_request",
         )
 
     def test_draft_pr_skips_builds(self):
         self.assert_route(
             ["packages/core/src/domain/title.hpp", ".github/workflows/ci.yml"],
-            {"app": False, "host": False, "webos": False, "tizen": False, "android": False, "preview": False},
+            {"app": False, "host": False, "webos": False, "tizen": False, "android": False, "desktop": False, "preview": False},
             event="pull_request",
             draft=True,
         )
         self.assert_route(
             ["platforms/webos/main_webos.cpp"],
-            {"app": True, "host": True, "webos": True, "tizen": False, "android": False, "preview": True},
+            {"app": True, "host": True, "webos": True, "tizen": False, "android": False, "desktop": False, "preview": True},
             event="push",
             ref="refs/heads/main",
             draft=True,
@@ -254,19 +274,19 @@ class TestCiRouting(unittest.TestCase):
     def test_preview_gating_on_main_only(self):
         self.assert_route(
             ["platforms/webos/main_webos.cpp"],
-            {"app": True, "host": True, "webos": True, "tizen": False, "android": False, "preview": True},
+            {"app": True, "host": True, "webos": True, "tizen": False, "android": False, "desktop": False, "preview": True},
             event="push",
             ref="refs/heads/main",
         )
         self.assert_route(
             ["platforms/webos/main_webos.cpp"],
-            {"app": True, "host": True, "webos": True, "tizen": False, "android": False, "preview": False},
+            {"app": True, "host": True, "webos": True, "tizen": False, "android": False, "desktop": False, "preview": False},
             event="push",
             ref="refs/heads/feature",
         )
         self.assert_route(
             ["platforms/webos/main_webos.cpp"],
-            {"app": True, "host": True, "webos": True, "tizen": False, "android": False, "preview": False},
+            {"app": True, "host": True, "webos": True, "tizen": False, "android": False, "desktop": False, "preview": False},
             event="pull_request",
             ref="refs/heads/main",
         )
@@ -495,7 +515,7 @@ class TestTizenJsEs2018(unittest.TestCase):
         self.assertGreaterEqual(checked_skip_steps, 2, "expected at least 2 skip steps in ci.yml")
 
     def test_workflow_cache_keys_include_common_patches(self):
-        expected_prefixes = ("host-deps-", "webos-deps-", "tizen-deps-", "android-deps-")
+        expected_prefixes = ("host-deps-", "webos-deps-", "tizen-deps-", "android-deps-", "desktop-deps-")
         action_for_prefix = {
             "host-deps-": "./.github/actions/setup-host-deps",
             "webos-deps-": "./.github/actions/setup-webos-sdk",
@@ -525,6 +545,7 @@ class TestTizenJsEs2018(unittest.TestCase):
         for wf_name in ("ci.yml", "release.yml"):
             text = (REPO_ROOT / ".github" / "workflows" / wf_name).read_text(encoding="utf-8")
             self.assertIn("tizen-deps-", text, f"{wf_name} missing tizen-deps- cache key")
+            self.assertIn("desktop-deps-", text, f"{wf_name} missing desktop-deps- cache key")
             for prefix, action_ref in action_for_prefix.items():
                 self.assertIn(
                     action_ref,

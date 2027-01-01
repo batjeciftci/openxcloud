@@ -15,6 +15,9 @@ env:
   # webos-d7ed7ee ships OpenSSL 1.1, curl 7.x and the NDL_directmedia sysroot stub required by SS4S.
   TOOLCHAIN_URL: https://github.com/openlgtv/buildroot-nc4/releases/download/webos-d7ed7ee/arm-webos-linux-gnueabi_sdk-buildroot.tar.gz
   TOOLCHAIN_SHA256: 32816626e99fb34922a49d0c639f7c8a30356fffb222372d4823027f1382f640
+  APPIMAGETOOL_VERSION: "1.9.1"
+  APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+  APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
 
 jobs:
   host-tests:
@@ -300,9 +303,114 @@ jobs:
           name: android-apk
           path: dist/OpenXCloud_*_android.apk
 
+  desktop-linux:
+    name: Linux Desktop & Steam Deck (.AppImage + .tar.gz)
+    # Build on Ubuntu 22.04 (glibc 2.35) so the released AppImage runs across Ubuntu 22.04+,
+    # Linux Mint 21+, Debian 12+, SteamOS 3.5+, Arch, Bazzite, Fedora, and openSUSE.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        id: version
+        run: |
+          set -euo pipefail
+          file_version=$(cat VERSION)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            v="${GITHUB_REF#refs/tags/v}"
+            if [[ "$file_version" != "$v" ]]; then
+              echo "::error::VERSION ($file_version) does not match tag (v$v)"
+              exit 1
+            fi
+          else
+            v="$file_version"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Install Linux Desktop toolchain, media & UI dev libraries
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq clang cmake ninja-build pkg-config libcurl4-openssl-dev libopus-dev libssl-dev zlib1g-dev ccache libsdl2-dev libavcodec-dev libavutil-dev libswscale-dev fonts-dejavu-core file
+      - name: Cache desktop ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-desktop-ubuntu2204-${{ github.sha }}
+          restore-keys: |
+            ccache-desktop-ubuntu2204-
+      - name: Configure ccache
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/ccache"
+          {
+            echo "CCACHE_DIR=$HOME/.cache/ccache"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_COMPRESS=1"
+            echo "CCACHE_COMPRESSLEVEL=6"
+            echo "CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime"
+            echo "XC_USE_CCACHE=1"
+          } >> "$GITHUB_ENV"
+          CCACHE_DIR="$HOME/.cache/ccache" ccache -M 200M
+          CCACHE_DIR="$HOME/.cache/ccache" ccache -z
+      - name: Cache desktop RTP dependencies
+        id: cache-desktop-deps
+        uses: actions/cache@v4
+        with:
+          path: third_party
+          key: desktop-deps-ubuntu2204-v1-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
+      - name: Fetch and build desktop RTP dependencies
+        run: |
+          set -euo pipefail
+          if [[ "${{ steps.cache-desktop-deps.outputs.cache-hit }}" != "true" ||
+                ! -f third_party/install-host/lib/libdatachannel.a ||
+                ! -f third_party/install-host/lib/libusrsctp.a ||
+                ! -f third_party/install-host/lib/libsrtp2.a ||
+                ! -f third_party/install-host/lib/libjuice.a ||
+                ! -f third_party/libdatachannel/deps/json/include/nlohmann/json.hpp ||
+                ! -f third_party/ss4s/include/ss4s.h ||
+                ! -f third_party/stb/stb_truetype.h ||
+                ! -f third_party/qrcodegen/c/qrcodegen.c ]]; then
+            rm -rf third_party
+            ci/scripts/fetch-deps.sh
+            ci/scripts/build-deps.sh host
+            rm -rf third_party/libdatachannel/build-host
+          else
+            echo "Using cached Ubuntu 22.04 desktop RTP dependencies"
+          fi
+      - name: Cache pinned appimagetool
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/appimagetool
+          key: appimagetool-x86_64-${{ env.APPIMAGETOOL_VERSION }}-${{ env.APPIMAGETOOL_SHA256 }}
+      - name: Ensure verified appimagetool is available
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/appimagetool"
+          tool="$HOME/.cache/appimagetool/appimagetool-x86_64.AppImage"
+          if [[ ! -x "$tool" ]] || ! printf '%s  %s\n' "$APPIMAGETOOL_SHA256" "$tool" | sha256sum -c - >/dev/null 2>&1; then
+            tmp=$(mktemp "$HOME/.cache/appimagetool/appimagetool.XXXXXX")
+            trap 'rm -f "$tmp"' EXIT
+            curl -fsSL -o "$tmp" "$APPIMAGETOOL_URL"
+            printf '%s  %s\n' "$APPIMAGETOOL_SHA256" "$tmp" | sha256sum -c -
+            chmod 755 "$tmp"
+            mv -f "$tmp" "$tool"
+          fi
+          echo "XC_APPIMAGETOOL=$tool" >> "$GITHUB_ENV"
+      - name: Build & verify Linux Desktop packages
+        run: |
+          set -euo pipefail
+          v="${{ steps.version.outputs.version }}"
+          CXX=clang++ XC_REQUIRE_APPIMAGE=1 release/scripts/build-desktop-linux.sh "$v"
+          ccache -s
+          python3 e2e/desktop/test_desktop_packaging.py --require-artifacts
+          sha256sum "dist/OpenXCloud_${v}_linux_x86_64.AppImage" "dist/OpenXCloud_${v}_linux_x86_64.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux
+          path: |
+            dist/OpenXCloud_*_linux_x86_64.AppImage
+            dist/OpenXCloud_*_linux_x86_64.tar.gz
+
   draft-release:
     name: Draft release
-    needs: [host-tests, ipk, tizen-wgt, android-apk]
+    needs: [host-tests, ipk, tizen-wgt, android-apk, desktop-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -332,6 +440,10 @@ jobs:
         with:
           name: android-apk
           path: release-assets/android
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-linux
+          path: release-assets/desktop
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -349,7 +461,9 @@ jobs:
           manifest="release-assets/ipk/io.github.batjeciftci.openxcloud.manifest.json"
           description="release-assets/ipk/full_description.html"
           wgt="release-assets/tizen/OpenXCloud_${v}_tizen.wgt"
-          assets=("$ipk" "$apps" "$manifest" "$description" "$wgt")
+          desktop_appimage="release-assets/desktop/OpenXCloud_${v}_linux_x86_64.AppImage"
+          desktop_tarball="release-assets/desktop/OpenXCloud_${v}_linux_x86_64.tar.gz"
+          assets=("$ipk" "$apps" "$manifest" "$description" "$wgt" "$desktop_appimage" "$desktop_tarball")
           if [[ $ANDROID_BUILT == true ]]; then
             assets+=("release-assets/android/OpenXCloud_${v}_android.apk")
           fi

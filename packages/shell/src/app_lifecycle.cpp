@@ -131,6 +131,15 @@ void App::wake_ui() {
     if (SDL_PushEvent(&wake) <= 0) ui_wake_pending_.store(false, std::memory_order_release);
 }
 
+void App::mark_video_frame_ready() {
+    video_frame_dirty_.store(true, std::memory_order_release);
+    bool expected = false;
+    if (!ui_wake_pending_.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) return;
+    SDL_Event wake{};
+    wake.type = SDL_USEREVENT;
+    if (SDL_PushEvent(&wake) <= 0) ui_wake_pending_.store(false, std::memory_order_release);
+}
+
 void App::wake_ui_controller() { wake_ui(); }
 
 void App::request_shell_event(uint32_t bits) {
@@ -285,6 +294,14 @@ void App::set_companion_controller_change_callback(std::function<void(bool)> cb)
 
 void App::set_google_cast_controller_change_callback(std::function<void(bool)> cb) {
     google_cast_controller_change_cb_ = std::move(cb);
+}
+
+void App::set_streaming_change_callback(std::function<void(bool)> cb) {
+    streaming_change_cb_ = std::move(cb);
+}
+
+void App::set_event_filter_hook(std::function<bool(const SDL_Event &)> hook) {
+    event_filter_hook_ = std::move(hook);
 }
 
 void App::request_stream_overlay_redraw() {
