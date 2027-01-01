@@ -206,11 +206,12 @@ public:
     void note_decoder_configured(const H264Csd &csd);
     void note_decoder_unconfigured();
     // Low-latency decode session policy: remembers when a quirky API 30+ vendor decoder rejects
-    // "low-latency"=1 so subsequent reconfigures skip it cleanly without repeating failures.
+    // "low-latency"=1 and a non-low-latency fallback succeeds, without latching on transient
+    // all-tier failures (e.g. surface abandonment during orientation lock or backgrounding).
     bool should_request_low_latency(int api_level) const;
     std::vector<MediaCodecConfigureAttempt> configure_attempts(int api_level) const;
-    void note_low_latency_configure_failed();
-    LowLatencyDecodeStatus note_low_latency_configure_outcome(int api_level, bool used_low_latency,
+    LowLatencyDecodeStatus note_low_latency_configure_outcome(int api_level, bool configure_succeeded,
+                                                              bool used_low_latency,
                                                               bool low_latency_failed_in_call);
     bool low_latency_unsupported() const { return low_latency_unsupported_; }
     LowLatencyDecodeStatus low_latency_status() const { return low_latency_status_; }

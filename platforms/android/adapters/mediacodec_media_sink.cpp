@@ -361,12 +361,8 @@ bool MediaCodecMediaSink::configure_decoder_locked(const H264Csd &csd) {
         if (cfg_status != AMEDIA_OK) {
             if (attempt.set_low_latency) {
                 low_latency_failed_this_call = true;
-                {
-                    std::lock_guard<std::mutex> policy_lock(policy_mutex_);
-                    policy_.note_low_latency_configure_failed();
-                }
                 LOGW("video",
-                     "AMediaCodec_configure tier=%s failed (%d) for %dx%d; disabling low-latency for this session and retrying without low-latency",
+                     "AMediaCodec_configure tier=%s failed (%d) for %dx%d; retrying without low-latency",
                      attempt.label, static_cast<int>(cfg_status), video_width_, video_height_);
             } else {
                 LOGW("video", "AMediaCodec_configure tier=%s failed (%d) for %dx%d", attempt.label,
@@ -380,12 +376,8 @@ bool MediaCodecMediaSink::configure_decoder_locked(const H264Csd &csd) {
         if (start_status != AMEDIA_OK) {
             if (attempt.set_low_latency) {
                 low_latency_failed_this_call = true;
-                {
-                    std::lock_guard<std::mutex> policy_lock(policy_mutex_);
-                    policy_.note_low_latency_configure_failed();
-                }
                 LOGW("video",
-                     "AMediaCodec_start tier=%s failed (%d); disabling low-latency for this session and retrying without low-latency",
+                     "AMediaCodec_start tier=%s failed (%d); retrying without low-latency",
                      attempt.label, static_cast<int>(start_status));
             } else {
                 LOGW("video", "AMediaCodec_start tier=%s failed (%d)", attempt.label,
@@ -403,6 +395,11 @@ bool MediaCodecMediaSink::configure_decoder_locked(const H264Csd &csd) {
 
     ANativeWindow_release(window);
     if (!started_codec) {
+        {
+            std::lock_guard<std::mutex> policy_lock(policy_mutex_);
+            policy_.note_low_latency_configure_outcome(api_level_, false, false,
+                                                       low_latency_failed_this_call);
+        }
         LOGE("video", "All AMediaCodec configure tiers failed for %dx%d", video_width_, video_height_);
         return false;
     }
@@ -410,7 +407,7 @@ bool MediaCodecMediaSink::configure_decoder_locked(const H264Csd &csd) {
     LowLatencyDecodeStatus ll_status = LowLatencyDecodeStatus::SkippedApiTooLow;
     {
         std::lock_guard<std::mutex> policy_lock(policy_mutex_);
-        ll_status = policy_.note_low_latency_configure_outcome(api_level_, started_low_latency,
+        ll_status = policy_.note_low_latency_configure_outcome(api_level_, true, started_low_latency,
                                                               low_latency_failed_this_call);
     }
 

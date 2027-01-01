@@ -34,6 +34,8 @@ public:
     void stop() override;
     void set_deadzone(int percent) override;
     void set_rumble(int index, const RumbleState &rumble) override;
+    // Synchronizes full JNI fallback rumble cancellation under rumble_jni_mutex_ (e.g. on stream exit).
+    void cancel_all_rumble_fallback();
     void poll() override;
     bool is_virtual_pad(int index) const override;
 

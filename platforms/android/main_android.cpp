@@ -497,7 +497,7 @@ int main(int argc, char *argv[]) {
 
             window.set_streaming_change_callback(
                 [&in_streaming, &in_companion_controller, &in_google_cast_controller,
-                 &gamepads, &touch_gamepad, &shell_gesture, &touch_barrier, &prev_menu_open,
+                 &android_gamepads, &gamepads, &touch_gamepad, &shell_gesture, &touch_barrier, &prev_menu_open,
                  &ext_bar_finger_active, &ext_bar_button, &last_ext_display_gen,
                  &last_ext_display_active, &last_drawn_overlay, &force_overlay_redraw,
                  &last_drawn_rev, &platform_port, &has_physical_controller,
@@ -540,7 +540,7 @@ int main(int argc, char *argv[]) {
                         for (int i = 0; i < AndroidGamepadPort::kMaxPads; ++i) {
                             gamepads.set_rumble(i, {});
                         }
-                        jni::cancel_all_gamepad_rumble_fallback();
+                        android_gamepads.cancel_all_rumble_fallback();
                         sync_external_display_touch_mode(touch_gamepad, false, ext_now, false,
                                                          ctrl_active || gcast_active);
                         if (!hold_locks) {

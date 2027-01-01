@@ -448,13 +448,13 @@ std::vector<MediaCodecConfigureAttempt> MediaCodecSinkPolicy::configure_attempts
     return mediacodec_configure_attempts(api_level, low_latency_unsupported_);
 }
 
-void MediaCodecSinkPolicy::note_low_latency_configure_failed() {
-    low_latency_unsupported_ = true;
-    low_latency_status_ = LowLatencyDecodeStatus::SkippedUnsupported;
-}
-
 LowLatencyDecodeStatus MediaCodecSinkPolicy::note_low_latency_configure_outcome(
-    int api_level, bool used_low_latency, bool low_latency_failed_in_call) {
+    int api_level, bool configure_succeeded, bool used_low_latency,
+    bool low_latency_failed_in_call) {
+    if (!configure_succeeded) {
+        // Transient all-tier failure (e.g. abandoned surface): do not latch low_latency_unsupported_.
+        return low_latency_status_;
+    }
     if (low_latency_failed_in_call && !used_low_latency) {
         low_latency_unsupported_ = true;
     }

@@ -107,6 +107,16 @@ void AndroidGamepadPort::stop() {
     }
 }
 
+void AndroidGamepadPort::cancel_all_rumble_fallback() {
+    for (int i = 0; i < kMaxPads; ++i) {
+        slot_generations_[static_cast<size_t>(i)].fetch_add(1, std::memory_order_acq_rel);
+    }
+    std::lock_guard<std::mutex> rlock(rumble_jni_mutex_);
+    fallback_tracker_.take_all_active();
+    fallback_active_mask_.store(0, std::memory_order_release);
+    jni::cancel_all_gamepad_rumble_fallback();
+}
+
 void AndroidGamepadPort::set_touch_state_provider(TouchStateProvider provider) {
     std::lock_guard<std::mutex> lock(mutex_);
     touch_provider_ = std::move(provider);
@@ -348,21 +358,19 @@ void AndroidGamepadPort::sync_devices_locked(std::vector<PendingEvent> &events,
         slot.name = raw_name && raw_name[0] ? std::string(raw_name) : ("Controller " + std::to_string(free_slot + 1));
         SDL_Joystick *joy = SDL_GameControllerGetJoystick(ctrl);
         const char *joy_name = joy ? SDL_JoystickName(joy) : nullptr;
-        slot.rumble_identity = {};
-        slot.rumble_identity.name = (joy_name && joy_name[0]) ? std::string(joy_name) : slot.name;
+        Uint16 vid = 0;
+        Uint16 pid = 0;
+        Uint16 version = 0;
+        Uint16 crc16 = 0;
         if (joy) {
             const SDL_JoystickGUID guid = SDL_JoystickGetGUID(joy);
-            Uint16 vid = 0;
-            Uint16 pid = 0;
-            Uint16 version = 0;
-            Uint16 crc16 = 0;
             SDL_GetJoystickGUIDInfo(guid, &vid, &pid, &version, &crc16);
             if (vid == 0) vid = SDL_JoystickGetVendor(joy);
             if (pid == 0) pid = SDL_JoystickGetProduct(joy);
-            slot.rumble_identity.vendor_id = static_cast<uint16_t>(vid);
-            slot.rumble_identity.product_id = static_cast<uint16_t>(pid);
-            slot.rumble_identity.descriptor_crc16 = static_cast<uint16_t>(crc16);
         }
+        slot.rumble_identity = make_android_rumble_identity(
+            joy_name, raw_name, static_cast<uint16_t>(vid), static_cast<uint16_t>(pid),
+            static_cast<uint16_t>(crc16));
         slot.playstation = is_playstation_controller(ctrl, slot.name);
         slot.present = true;
         slot.last_state = read_controller(ctrl, deadzone_.load(std::memory_order_acquire));

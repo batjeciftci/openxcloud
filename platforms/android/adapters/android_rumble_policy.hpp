@@ -43,6 +43,26 @@ struct AndroidRumbleDeviceIdentity {
     }
 };
 
+// Populates rumble identity only from real SDL joystick/controller names (never synthetic
+// "Controller N" display labels) so unidentified devices keep name empty and can match via
+// the !has_identity() fallback.
+inline AndroidRumbleDeviceIdentity make_android_rumble_identity(const char *joystick_name,
+                                                                const char *controller_name,
+                                                                uint16_t vendor_id,
+                                                                uint16_t product_id,
+                                                                uint16_t descriptor_crc16) {
+    AndroidRumbleDeviceIdentity id;
+    if (joystick_name && joystick_name[0] != '\0') {
+        id.name = joystick_name;
+    } else if (controller_name && controller_name[0] != '\0') {
+        id.name = controller_name;
+    }
+    id.vendor_id = vendor_id;
+    id.product_id = product_id;
+    id.descriptor_crc16 = descriptor_crc16;
+    return id;
+}
+
 struct AndroidRumbleInputCandidate {
     int device_id = -1;
     std::string name;

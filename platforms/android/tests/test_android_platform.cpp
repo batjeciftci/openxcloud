@@ -1001,9 +1001,9 @@ static void test_mediacodec_policy() {
     CHECK_EQ(tiers21.size(), size_t{2});
     CHECK(!tiers21[0].set_low_latency && !tiers21[1].set_low_latency);
 
-    // Stateful low-latency session fallback: once API 30+ rejects "low-latency"=1, the session
-    // remembers low_latency_unsupported and skips the failing tier on subsequent reconfigures
-    // until policy.reset() starts a new session.
+    // Stateful low-latency session fallback: transient all-tier failures (started_codec == nullptr)
+    // must NOT disable low-latency, while a vendor rejection followed by a successful fallback tier
+    // remembers low_latency_unsupported for the session until policy.reset().
     {
         MediaCodecSinkPolicy ll;
         CHECK(!ll.low_latency_unsupported());
@@ -1011,28 +1011,35 @@ static void test_mediacodec_policy() {
         CHECK(!ll.should_request_low_latency(29));
         CHECK_EQ(ll.configure_attempts(34).size(), size_t{3});
 
-        // Happy path on API 34: low-latency active.
-        const auto active_st = ll.note_low_latency_configure_outcome(34, true, false);
+        // Transient all-tier failure (e.g. SurfaceView abandoned mid-configure during orientation lock):
+        // low-latency tier failed AND fallback tiers also failed (configure_succeeded == false).
+        // Must NOT latch low_latency_unsupported_; next configure still attempts low-latency first.
+        ll.note_low_latency_configure_outcome(34, false, false, true);
+        CHECK(!ll.low_latency_unsupported());
+        CHECK(ll.should_request_low_latency(34));
+        const auto retry_tiers = ll.configure_attempts(34);
+        CHECK_EQ(retry_tiers.size(), size_t{3});
+        CHECK(retry_tiers[0].set_low_latency);
+
+        // Happy path on API 34 after surface recovers: low-latency active.
+        const auto active_st = ll.note_low_latency_configure_outcome(34, true, true, false);
         CHECK(active_st == LowLatencyDecodeStatus::Active);
         CHECK(ll.low_latency_status() == LowLatencyDecodeStatus::Active);
         CHECK(std::string(low_latency_status_name(active_st)) == "active");
         CHECK(!ll.low_latency_unsupported());
 
-        // Quirky vendor decoder fails configure with low-latency=1 and immediately falls back.
-        ll.note_low_latency_configure_failed();
+        // Quirky vendor decoder fails configure with low-latency=1 and succeeds on non-low-latency tier.
+        const auto fb_st = ll.note_low_latency_configure_outcome(34, true, false, true);
+        CHECK(fb_st == LowLatencyDecodeStatus::FallbackAfterError);
+        CHECK(std::string(low_latency_status_name(fb_st)) == "fallback_after_error");
         CHECK(ll.low_latency_unsupported());
         CHECK(!ll.should_request_low_latency(34));
         const auto fallback_tiers = ll.configure_attempts(34);
         CHECK_EQ(fallback_tiers.size(), size_t{2});
         CHECK(!fallback_tiers[0].set_low_latency && !fallback_tiers[1].set_low_latency);
 
-        const auto fb_st = ll.note_low_latency_configure_outcome(34, false, true);
-        CHECK(fb_st == LowLatencyDecodeStatus::FallbackAfterError);
-        CHECK(std::string(low_latency_status_name(fb_st)) == "fallback_after_error");
-        CHECK(ll.low_latency_unsupported());
-
         // Subsequent reconfigure in the same session skips low-latency without retrying it.
-        const auto skip_st = ll.note_low_latency_configure_outcome(34, false, false);
+        const auto skip_st = ll.note_low_latency_configure_outcome(34, true, false, false);
         CHECK(skip_st == LowLatencyDecodeStatus::SkippedUnsupported);
         CHECK(std::string(low_latency_status_name(skip_st)) == "skipped_unsupported");
         CHECK_EQ(ll.configure_attempts(34).size(), size_t{2});
@@ -1044,7 +1051,7 @@ static void test_mediacodec_policy() {
         CHECK_EQ(ll.configure_attempts(34).size(), size_t{3});
 
         // API < 30 reports SkippedApiTooLow and never marks low_latency_unsupported.
-        const auto api29_st = ll.note_low_latency_configure_outcome(29, false, false);
+        const auto api29_st = ll.note_low_latency_configure_outcome(29, true, false, false);
         CHECK(api29_st == LowLatencyDecodeStatus::SkippedApiTooLow);
         CHECK(std::string(low_latency_status_name(api29_st)) == "skipped_api_lt_30");
         CHECK(!ll.low_latency_unsupported());
@@ -3030,11 +3037,24 @@ static void test_rumble_policy() {
         CHECK_EQ(select_android_rumble_device(0, kishi_id, only_slot1_vibrates, empty_bindings), -1);
         CHECK_EQ(select_android_rumble_device(1, slot1_id, only_slot1_vibrates, empty_bindings), 11);
 
-        // Unidentified target falls back to unclaimed vibrating device and respects existing slot claims.
-        const AndroidRumbleDeviceIdentity unknown_id{};
-        CHECK(!unknown_id.has_identity());
-        CHECK_EQ(select_android_rumble_device(0, unknown_id, twin_xbox, empty_bindings), 10);
-        CHECK_EQ(select_android_rumble_device(1, unknown_id, twin_xbox, nocrc_bindings), 11);
+        // Unidentified target built from null/empty SDL names keeps name empty (never synthetic
+        // "Controller N"), so !has_identity() matches an unclaimed vibrating device instead of failing.
+        const AndroidRumbleDeviceIdentity empty_sdl_id =
+            make_android_rumble_identity(nullptr, "", 0, 0, 0);
+        CHECK(empty_sdl_id.name.empty());
+        CHECK(!empty_sdl_id.has_identity());
+        CHECK_EQ(select_android_rumble_device(0, empty_sdl_id, twin_xbox, empty_bindings), 10);
+        CHECK_EQ(select_android_rumble_device(1, empty_sdl_id, twin_xbox, nocrc_bindings), 11);
+
+        // make_android_rumble_identity prefers non-empty joystick name and falls back to controller name.
+        const AndroidRumbleDeviceIdentity joy_pref =
+            make_android_rumble_identity("Wireless Controller", "PS4 Controller", 0x054Cu, 0x09CCu, 0x1234u);
+        CHECK(joy_pref.name == "Wireless Controller");
+        CHECK(joy_pref.has_identity());
+        const AndroidRumbleDeviceIdentity ctrl_fallback =
+            make_android_rumble_identity("", "Xbox Wireless Controller", 0, 0, 0);
+        CHECK(ctrl_fallback.name == "Xbox Wireless Controller");
+        CHECK(ctrl_fallback.has_identity());
 
         // Sticky self-binding keeps the same device across repeated packets.
         const std::array<int, kAndroidRumbleMaxSlots> sticky_bindings = {-1, 11, -1, -1};
