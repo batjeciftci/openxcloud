@@ -43,6 +43,10 @@ if (XC_BUILD_HOST_TESTS)
         SOURCES tests/test_rtcp_tracker.cpp
         LIBS xc_webrtc_core xc_core)
 
+    xc_add_host_test(test_audio_jitter_policy
+        SOURCES tests/test_audio_jitter_policy.cpp
+        LIBS xc_webrtc_core xc_core)
+
     xc_add_host_test(test_session_teardown
         SOURCES tests/test_session_teardown.cpp
         LIBS xc_core xc_webrtc_core Threads::Threads)
@@ -70,6 +74,10 @@ if (XC_BUILD_HOST_TESTS)
 
         xc_add_host_test(test_stream_stop
             SOURCES tests/test_stream_stop.cpp
+            LIBS xc_core xc_webrtc Threads::Threads)
+
+        xc_add_host_test(test_audio_jitter_stream
+            SOURCES tests/test_audio_jitter_stream.cpp
             LIBS xc_core xc_webrtc Threads::Threads)
     else ()
         message(STATUS "Skipping RTP host tests: third_party/install-host/lib/libdatachannel.a missing")
