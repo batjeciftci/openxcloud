@@ -123,6 +123,54 @@ inline std::vector<VideoDecodeBackend> desktop_decoder_probe_order(bool force_so
             VideoDecodeBackend::Cuda, VideoDecodeBackend::Software};
 }
 
+enum class DesktopHwFailureKind : uint8_t {
+    None = 0,
+    TransferError,    // av_hwframe_transfer_data failed
+    BackendExternal,  // AVERROR_EXTERNAL or hardware device failure
+    DecodeError,      // avcodec_send_packet / avcodec_receive_frame error (e.g. AVERROR_INVALIDDATA)
+};
+
+// Pure policy distinguishing real hardware backend failure from isolated mid-stream bitstream
+// corruption (e.g. a single truncated UDP packet producing AVERROR_INVALIDDATA on a working HW
+// decoder, which should recover via PLI without permanently disabling VAAPI/VDPAU/CUDA).
+class DesktopHwFailureTracker {
+public:
+    static constexpr int kConsecutiveDecodeErrorThreshold = 3;
+
+    void reset() {
+        has_decoded_hw_frame_ = false;
+        consecutive_decode_errors_ = 0;
+    }
+
+    void note_hw_frame_decoded() {
+        has_decoded_hw_frame_ = true;
+        consecutive_decode_errors_ = 0;
+    }
+
+    // Returns true when the error should trigger a one-shot fallback from HW to SW decode.
+    bool note_error(DesktopHwFailureKind kind) {
+        switch (kind) {
+            case DesktopHwFailureKind::None:
+                return false;
+            case DesktopHwFailureKind::TransferError:
+            case DesktopHwFailureKind::BackendExternal:
+                return true;
+            case DesktopHwFailureKind::DecodeError:
+                if (!has_decoded_hw_frame_) return true;
+                ++consecutive_decode_errors_;
+                return consecutive_decode_errors_ >= kConsecutiveDecodeErrorThreshold;
+        }
+        return false;
+    }
+
+    bool has_decoded_hw_frame() const { return has_decoded_hw_frame_; }
+    int consecutive_decode_errors() const { return consecutive_decode_errors_; }
+
+private:
+    bool has_decoded_hw_frame_ = false;
+    int consecutive_decode_errors_ = 0;
+};
+
 enum class DesktopVideoDecision : uint8_t {
     Accept,
     DropEpoch,

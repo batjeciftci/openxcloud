@@ -25,7 +25,7 @@ public:
 
     bool toggle_fullscreen();
     bool set_fullscreen(bool fullscreen);
-    bool is_fullscreen() const { return fullscreen_; }
+    bool is_fullscreen() const;
     void set_icon_from_rgba(const uint8_t *rgba, int width, int height);
 
     SDL_Window *window() const { return window_; }
@@ -34,7 +34,6 @@ public:
 private:
     SDL_Window *window_ = nullptr;
     SDL_Renderer *renderer_ = nullptr;
-    bool fullscreen_ = false;
 };
 
 }  // namespace xs::desktop

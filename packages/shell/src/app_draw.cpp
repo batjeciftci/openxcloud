@@ -2,6 +2,28 @@
 
 namespace xs::tv::app_detail {
 
+bool App::pip_visible_locked(App::Screen screen) const {
+    if (screen != Screen::Home && screen != Screen::Library && screen != Screen::Consoles &&
+        screen != Screen::GameDetail && screen != Screen::Settings && screen != Screen::Pair) {
+        return false;
+    }
+    if (!session_overlay_ || stream_ == nullptr) return false;
+    const bool companion_modal =
+        tv_pair_modal_.open || tv_approval_modal_.open || cast_modal_.open || google_cast_modal_.open;
+    if (companion_modal || preflight_state_.open) return false;
+    if (screen == Screen::Settings &&
+        (settings_confirm_action_ != 0 || update_dialog_ != screens::update_dialog::kNone ||
+         rollback_dialog_ || diagnostics_dialog_)) {
+        return false;
+    }
+    if (screen == Screen::Pair && pair_state_.confirm_unpair) return false;
+    if ((screen == Screen::Home || screen == Screen::Library || screen == Screen::Consoles) &&
+        (shell_.overlay != screens::Overlay::None || shell_.confirm != screens::kConfirmNone)) {
+        return false;
+    }
+    return true;
+}
+
 void App::draw(App::Screen screen, double t) {
     screens::set_controller_hints(last_input_pad_.load() && last_input_ps_.load(), layout_atomic_.load());
     // Worker finished a cancelled job, or the saved sign-in was rejected: decide where to go.

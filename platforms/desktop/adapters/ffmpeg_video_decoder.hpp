@@ -72,7 +72,7 @@ public:
     // Strictly main-thread only: destroys SDL_Texture (on SDL_RENDER_DEVICE_RESET or shutdown).
     void reset_render_resources();
 
-    bool has_frame() const { return frame_seq_.load(std::memory_order_acquire) != 0; }
+    bool has_frame() const { return has_frame_.load(std::memory_order_acquire); }
 
 private:
     bool open_backend_locked(VideoDecodeBackend target);
@@ -90,15 +90,19 @@ private:
     int sws_src_h_ = 0;
     int sws_src_fmt_ = -1;
     int hw_pix_fmt_ = -1;
+    DesktopHwFailureTracker hw_failure_tracker_;
     DecodedFrame staging_frame_;
 
     std::atomic<bool> opened_{false};
     std::atomic<VideoDecodeBackend> backend_{VideoDecodeBackend::Software};
 
     // Leaf lock shared between decoder thread (publish) and main thread (upload swap).
+    // frame_seq_ is strictly monotonic across sessions so Session 2 frame 1 can never collide
+    // with Session 1 uploaded_seq_; has_frame_ gates presence across clear_frames().
     std::mutex frame_mutex_;
     DecodedFrame latest_frame_;
     std::atomic<uint32_t> frame_seq_{0};
+    std::atomic<bool> has_frame_{false};
 
     // Strictly main-thread-only SDL rendering state.
     DecodedFrame upload_frame_;

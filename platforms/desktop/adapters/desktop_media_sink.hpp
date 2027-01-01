@@ -81,7 +81,9 @@ private:
     ports::AudioDecoderPort &audio_;
     FfmpegVideoDecoder decoder_;
 
-    // Lock ordering: video_mutex_ -> policy_mutex_; audio_mutex_ -> policy_mutex_ / buffer_range_mutex_.
+    // Lock ordering: video_mutex_ -> policy_mutex_;
+    // audio_mutex_ -> SDL audio device lock / policy_mutex_ / buffer_range_mutex_
+    // (sdl_audio_callback never locks any mutex).
     // wake_mutex_ and frame_ready_mutex_ are leaf locks; callbacks always fire outside all locks.
     mutable std::mutex policy_mutex_;
     DesktopMediaSinkPolicy policy_;

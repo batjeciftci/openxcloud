@@ -515,7 +515,7 @@ class TestTizenJsEs2018(unittest.TestCase):
         self.assertGreaterEqual(checked_skip_steps, 2, "expected at least 2 skip steps in ci.yml")
 
     def test_workflow_cache_keys_include_common_patches(self):
-        expected_prefixes = ("host-deps-", "webos-deps-", "tizen-deps-", "android-deps-")
+        expected_prefixes = ("host-deps-", "webos-deps-", "tizen-deps-", "android-deps-", "desktop-deps-")
         action_for_prefix = {
             "host-deps-": "./.github/actions/setup-host-deps",
             "webos-deps-": "./.github/actions/setup-webos-sdk",
@@ -545,6 +545,7 @@ class TestTizenJsEs2018(unittest.TestCase):
         for wf_name in ("ci.yml", "release.yml"):
             text = (REPO_ROOT / ".github" / "workflows" / wf_name).read_text(encoding="utf-8")
             self.assertIn("tizen-deps-", text, f"{wf_name} missing tizen-deps- cache key")
+            self.assertIn("desktop-deps-", text, f"{wf_name} missing desktop-deps- cache key")
             for prefix, action_ref in action_for_prefix.items():
                 self.assertIn(
                     action_ref,

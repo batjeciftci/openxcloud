@@ -37,7 +37,7 @@ bool App::tick(double t) {
         {
             std::lock_guard<std::mutex> lock(m_);
             wait_inputs.session_overlay = screen_ != Screen::Streaming && session_overlay_ && stream_ != nullptr;
-            const bool pip_live_active = wait_inputs.session_overlay && pip_live_ && !pip_paused_;
+            const bool pip_live_active = pip_visible_locked(screen_) && pip_live_ && !pip_paused_;
             wait_inputs.video_frame_dirty =
                 pip_live_active && video_frame_dirty_.load(std::memory_order_acquire);
             wait_inputs.animating = shell_animating_locked(screen_, t);
@@ -86,9 +86,10 @@ bool App::tick(double t) {
         if (is_gamepad_sdl_event(e.type)) saw_gamepad_sdl_event = true;
         if (!handle_sdl_event(e)) quit_ = true;
     }
-    // During Cast Controller, forward freshly-drained physical BT/USB gamepad events before
-    // process_shell_frame() can block in draw()/SDL_RenderPresent() behind VSync.
-    if (saw_gamepad_sdl_event && google_cast_controller_active_.load(std::memory_order_acquire)) {
+    // During streaming or Cast Controller, forward freshly-drained physical BT/USB gamepad
+    // events before draw()/SDL_RenderPresent() can block behind VSync.
+    if (saw_gamepad_sdl_event &&
+        (streaming_at_top || google_cast_controller_active_.load(std::memory_order_acquire))) {
         gamepads_.poll();
     }
     ui_wake_pending_.store(false, std::memory_order_release);
@@ -416,7 +417,7 @@ bool App::process_shell_frame(double t, bool toast_due) {
         }
         animating = shell_animating_locked(screen_, t);
         pip_active = session_overlay_ && stream_ != nullptr;
-        pip_live_active = pip_active && pip_live_ && !pip_paused_;
+        pip_live_active = pip_visible_locked(screen_) && pip_live_ && !pip_paused_;
     }
     if (pip_live_active && video_frame_dirty_.load(std::memory_order_acquire)) {
         dirty = true;

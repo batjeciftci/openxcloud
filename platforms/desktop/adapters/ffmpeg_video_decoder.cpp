@@ -106,7 +106,7 @@ void FfmpegVideoDecoder::clear_frames() {
     latest_frame_.height = 0;
     latest_frame_.layout = PixelLayout::None;
     latest_frame_.data.clear();
-    frame_seq_.store(0u, std::memory_order_release);
+    has_frame_.store(false, std::memory_order_release);
 }
 
 bool FfmpegVideoDecoder::open_backend_locked(VideoDecodeBackend target) {
@@ -213,6 +213,7 @@ void FfmpegVideoDecoder::close_codec_locked() {
     if (ctx_) avcodec_free_context(&ctx_);
     if (hw_device_ctx_) av_buffer_unref(&hw_device_ctx_);
     hw_pix_fmt_ = -1;
+    hw_failure_tracker_.reset();
     staging_frame_.width = 0;
     staging_frame_.height = 0;
     staging_frame_.layout = PixelLayout::None;
@@ -315,67 +316,94 @@ FfmpegVideoDecoder::DecodeResult FfmpegVideoDecoder::decode(const uint8_t *data,
     pkt_->dts = pts_us;
     if (keyframe) pkt_->flags |= AV_PKT_FLAG_KEY;
 
+    auto drain_frames = [&](DecodeResult &out) {
+        for (;;) {
+            const int recv_rc = avcodec_receive_frame(ctx_, frame_);
+            if (recv_rc == AVERROR(EAGAIN) || recv_rc == AVERROR_EOF) break;
+            if (recv_rc < 0) {
+                LOGW("video", "avcodec_receive_frame failed (%s): %s",
+                     video_decode_backend_name(backend_.load(std::memory_order_acquire)),
+                     av_err_string(recv_rc).c_str());
+                if (is_hw) {
+                    const auto kind = (recv_rc == AVERROR_EXTERNAL)
+                                          ? DesktopHwFailureKind::BackendExternal
+                                          : DesktopHwFailureKind::DecodeError;
+                    if (hw_failure_tracker_.note_error(kind)) out.hw_failed = true;
+                }
+                break;
+            }
+
+            AVFrame *cpu_frame = frame_;
+            bool transfer_ok = true;
+            if (hw_pix_fmt_ >= 0 && frame_->format == hw_pix_fmt_) {
+                av_frame_unref(sw_frame_);
+                sw_frame_->format = AV_PIX_FMT_NV12;
+                int tr_rc = av_hwframe_transfer_data(sw_frame_, frame_, 0);
+                if (tr_rc < 0) {
+                    av_frame_unref(sw_frame_);
+                    sw_frame_->format = AV_PIX_FMT_NONE;
+                    tr_rc = av_hwframe_transfer_data(sw_frame_, frame_, 0);
+                }
+                if (tr_rc < 0) {
+                    LOGW("video", "av_hwframe_transfer_data failed: %s", av_err_string(tr_rc).c_str());
+                    transfer_ok = false;
+                    if (is_hw && hw_failure_tracker_.note_error(DesktopHwFailureKind::TransferError)) {
+                        out.hw_failed = true;
+                    }
+                } else {
+                    cpu_frame = sw_frame_;
+                }
+            }
+
+            if (transfer_ok && extract_frame_locked(cpu_frame, staging_frame_)) {
+                if (is_hw) hw_failure_tracker_.note_hw_frame_decoded();
+                {
+                    std::lock_guard<std::mutex> flock(frame_mutex_);
+                    latest_frame_.width = staging_frame_.width;
+                    latest_frame_.height = staging_frame_.height;
+                    latest_frame_.layout = staging_frame_.layout;
+                    latest_frame_.data.swap(staging_frame_.data);
+                    const uint32_t next_seq = frame_seq_.load(std::memory_order_relaxed) + 1u;
+                    frame_seq_.store(next_seq == 0u ? 1u : next_seq, std::memory_order_release);
+                    has_frame_.store(true, std::memory_order_release);
+                }
+                out.frame_published = true;
+            }
+            av_frame_unref(frame_);
+            if (cpu_frame == sw_frame_) av_frame_unref(sw_frame_);
+        }
+    };
+
     int send_rc = avcodec_send_packet(ctx_, pkt_);
+    if (send_rc == AVERROR(EAGAIN)) {
+        // Output queue full: keep pkt_ alive, drain pending frames, then retry once.
+        drain_frames(res);
+        if (!res.hw_failed) {
+            send_rc = avcodec_send_packet(ctx_, pkt_);
+        }
+    }
     av_packet_unref(pkt_);
-    if (send_rc < 0 && send_rc != AVERROR(EAGAIN)) {
+    if (send_rc < 0) {
         LOGW("video", "avcodec_send_packet failed (%s): %s",
              video_decode_backend_name(backend_.load(std::memory_order_acquire)),
              av_err_string(send_rc).c_str());
-        if (is_hw) res.hw_failed = true;
+        if (is_hw && !res.hw_failed) {
+            const auto kind = (send_rc == AVERROR_EXTERNAL)
+                                  ? DesktopHwFailureKind::BackendExternal
+                                  : DesktopHwFailureKind::DecodeError;
+            if (hw_failure_tracker_.note_error(kind)) res.hw_failed = true;
+        }
         return res;
     }
-    res.packet_accepted = (send_rc == 0);
-
-    for (;;) {
-        const int recv_rc = avcodec_receive_frame(ctx_, frame_);
-        if (recv_rc == AVERROR(EAGAIN) || recv_rc == AVERROR_EOF) break;
-        if (recv_rc < 0) {
-            LOGW("video", "avcodec_receive_frame failed (%s): %s",
-                 video_decode_backend_name(backend_.load(std::memory_order_acquire)),
-                 av_err_string(recv_rc).c_str());
-            if (is_hw) res.hw_failed = true;
-            break;
-        }
-
-        AVFrame *cpu_frame = frame_;
-        bool transfer_ok = true;
-        if (hw_pix_fmt_ >= 0 && frame_->format == hw_pix_fmt_) {
-            av_frame_unref(sw_frame_);
-            sw_frame_->format = AV_PIX_FMT_NV12;
-            int tr_rc = av_hwframe_transfer_data(sw_frame_, frame_, 0);
-            if (tr_rc < 0) {
-                av_frame_unref(sw_frame_);
-                sw_frame_->format = AV_PIX_FMT_NONE;
-                tr_rc = av_hwframe_transfer_data(sw_frame_, frame_, 0);
-            }
-            if (tr_rc < 0) {
-                LOGW("video", "av_hwframe_transfer_data failed: %s", av_err_string(tr_rc).c_str());
-                transfer_ok = false;
-                if (is_hw) res.hw_failed = true;
-            } else {
-                cpu_frame = sw_frame_;
-            }
-        }
-
-        if (transfer_ok && extract_frame_locked(cpu_frame, staging_frame_)) {
-            std::lock_guard<std::mutex> flock(frame_mutex_);
-            latest_frame_.width = staging_frame_.width;
-            latest_frame_.height = staging_frame_.height;
-            latest_frame_.layout = staging_frame_.layout;
-            latest_frame_.data.swap(staging_frame_.data);
-            const uint32_t next_seq = frame_seq_.load(std::memory_order_relaxed) + 1u;
-            frame_seq_.store(next_seq == 0u ? 1u : next_seq, std::memory_order_release);
-            res.frame_published = true;
-        }
-        av_frame_unref(frame_);
-        if (cpu_frame == sw_frame_) av_frame_unref(sw_frame_);
-    }
+    res.packet_accepted = true;
+    drain_frames(res);
 
     return res;
 }
 
 bool FfmpegVideoDecoder::render(SDL_Renderer *renderer, const SDL_Rect *dst, int aspect_mode) {
     if (!renderer) return false;
+    if (!has_frame_.load(std::memory_order_acquire)) return false;
     const uint32_t seq = frame_seq_.load(std::memory_order_acquire);
     if (seq == 0u) return false;
 

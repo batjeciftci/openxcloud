@@ -150,13 +150,15 @@ void App::launch_signin_browser() {
     if (browser_running_.load(std::memory_order_acquire)) return;
     const std::string url = screens::signin_qr_url(uri, code);
     if (browser_thread_.joinable()) browser_thread_.join();
+    // Copy on the UI/main thread: SDL_SetClipboardText is main-thread only and local/non-blocking,
+    // and Android copyToClipboard fast-paths on the main looper.
+    const bool copied = platform_.copy_to_clipboard(code);
     browser_running_.store(true, std::memory_order_release);
     signin_browser_result_pending_.store(false, std::memory_order_release);
     signin_browser_code_ = code;
     browser_thread_done_.store(false, std::memory_order_release);
-    browser_thread_ = std::thread([this, url, code] {
+    browser_thread_ = std::thread([this, url, copied] {
         ThreadDoneGuard done{browser_thread_done_};
-        const bool copied = platform_.copy_to_clipboard(code);
         const bool opened = platform_.open_url(url);
         signin_browser_copied_ = copied;
         signin_browser_ok_ = opened;

@@ -5,17 +5,21 @@
 #include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
+#include <cerrno>
 #include <cstdlib>
 #include <ctime>
-#include <fstream>
-#include <sstream>
 #include <string>
+#include <vector>
 
 #include "adapters/desktop_platform_info.hpp"
 #include "ports/log_port.hpp"
+
+extern char **environ;
 
 namespace xs::desktop {
 
@@ -65,6 +69,19 @@ LinkHint probe_linux_link_hint() {
     return classify_linux_link_hint(wired_up, wireless_up);
 }
 
+std::string resolve_executable_on_path(std::string_view exe_name) {
+    const char *path_raw = std::getenv("PATH");
+    const std::string_view path_sv = path_raw ? std::string_view(path_raw) : std::string_view{};
+    for (const std::string &candidate : path_search_candidates(exe_name, path_sv)) {
+        struct stat st {};
+        if (::stat(candidate.c_str(), &st) == 0 && S_ISREG(st.st_mode) &&
+            ::access(candidate.c_str(), X_OK) == 0) {
+            return candidate;
+        }
+    }
+    return {};
+}
+
 }  // namespace
 
 DesktopPlatformPort::DesktopPlatformPort() : caps_(desktop_capabilities()) {
@@ -83,31 +100,119 @@ bool DesktopPlatformPort::open_url(const std::string &url) {
         LOGW("main", "Refused to open non-HTTPS or malformed URL");
         return false;
     }
-    // Double-fork + execvp("xdg-open", ...) without shell invocation or zombie accumulation.
+
+    // Prepare executable path, argv, sanitized envp, and O_CLOEXEC error pipe strictly
+    // BEFORE fork() so the post-fork child executes only async-signal-safe syscalls.
+    std::string xdg_path = resolve_executable_on_path("xdg-open");
+    if (xdg_path.empty()) {
+        LOGW("main", "open_url failed: xdg-open not found on PATH");
+        return false;
+    }
+
+    std::string url_copy = url;
+    char *argv[] = {xdg_path.data(), url_copy.data(), nullptr};
+
+    std::vector<std::string> parent_env;
+    if (environ) {
+        for (char **ep = environ; *ep != nullptr; ++ep) {
+            parent_env.emplace_back(*ep);
+        }
+    }
+    std::vector<std::string> child_env = build_sanitized_child_env(parent_env);
+    std::vector<char *> child_envp;
+    child_envp.reserve(child_env.size() + 1u);
+    for (std::string &entry : child_env) {
+        child_envp.push_back(entry.data());
+    }
+    child_envp.push_back(nullptr);
+
+    long open_max = ::sysconf(_SC_OPEN_MAX);
+    if (open_max < 64) open_max = 1024;
+    if (open_max > 65536) open_max = 65536;
+    const int max_fd = static_cast<int>(open_max);
+
+    int err_pipe[2] = {-1, -1};
+    if (::pipe2(err_pipe, O_CLOEXEC) != 0) {
+        LOGW("main", "open_url failed: pipe2 error (%d)", errno);
+        return false;
+    }
+
+    // Double-fork + execve(xdg_path, ...) without shell invocation, heap allocs, FD leaks,
+    // AppImage LD_LIBRARY_PATH poisoning, or zombie accumulation.
     const pid_t first = ::fork();
-    if (first < 0) return false;
+    if (first < 0) {
+        ::close(err_pipe[0]);
+        ::close(err_pipe[1]);
+        return false;
+    }
     if (first == 0) {
+        ::close(err_pipe[0]);
         const pid_t second = ::fork();
-        if (second < 0) _exit(127);
+        if (second < 0) {
+            const int fork_err = errno != 0 ? errno : EAGAIN;
+            const ssize_t ignored = ::write(err_pipe[1], &fork_err, sizeof(fork_err));
+            (void)ignored;
+            ::close(err_pipe[1]);
+            _exit(127);
+        }
         if (second > 0) _exit(0);
+
         const int devnull = ::open("/dev/null", O_RDWR);
         if (devnull >= 0) {
-            (void)::dup2(devnull, STDIN_FILENO);
-            (void)::dup2(devnull, STDOUT_FILENO);
-            (void)::dup2(devnull, STDERR_FILENO);
-            if (devnull > STDERR_FILENO) ::close(devnull);
+            if (::dup2(devnull, STDIN_FILENO) < 0) {}
+            if (::dup2(devnull, STDOUT_FILENO) < 0) {}
+            if (::dup2(devnull, STDERR_FILENO) < 0) {}
+            if (devnull > STDERR_FILENO && devnull != err_pipe[1]) ::close(devnull);
         }
-        char prog[] = "xdg-open";
-        std::string url_copy = url;
-        char *argv[] = {prog, url_copy.data(), nullptr};
-        ::execvp(prog, argv);
+
+        // Close all inherited FDs >= 3 except the O_CLOEXEC error pipe write end.
+        bool closed_via_range = false;
+#if defined(__linux__) && defined(SYS_close_range)
+        closed_via_range = true;
+        if (err_pipe[1] > 3) {
+            if (::syscall(SYS_close_range, 3u, static_cast<unsigned int>(err_pipe[1] - 1), 0u) != 0) {
+                closed_via_range = false;
+            }
+        }
+        if (closed_via_range) {
+            if (::syscall(SYS_close_range, static_cast<unsigned int>(err_pipe[1] + 1), ~0u, 0u) != 0) {
+                closed_via_range = false;
+            }
+        }
+#endif
+        if (!closed_via_range) {
+            for (int fd = 3; fd < max_fd; ++fd) {
+                if (fd != err_pipe[1]) ::close(fd);
+            }
+        }
+
+        ::execve(xdg_path.c_str(), argv, child_envp.data());
+        const int exec_err = errno != 0 ? errno : ENOENT;
+        const ssize_t ignored = ::write(err_pipe[1], &exec_err, sizeof(exec_err));
+        (void)ignored;
+        ::close(err_pipe[1]);
         _exit(127);
     }
+
+    ::close(err_pipe[1]);
     int status = 0;
-    while (::waitpid(first, &status, 0) < 0) {
-        if (errno != EINTR) break;
+    pid_t waited = -1;
+    do {
+        waited = ::waitpid(first, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+
+    int child_errno = 0;
+    ssize_t nread = -1;
+    do {
+        nread = ::read(err_pipe[0], &child_errno, sizeof(child_errno));
+    } while (nread < 0 && errno == EINTR);
+    ::close(err_pipe[0]);
+
+    if (nread > 0) {
+        LOGW("main", "open_url execve(xdg-open) failed (errno=%d)", child_errno);
+        return false;
     }
-    return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    return waited == first && WIFEXITED(status) && WEXITSTATUS(status) == 0 && nread == 0;
 }
 
 bool DesktopPlatformPort::copy_to_clipboard(const std::string &text) {
@@ -167,6 +272,19 @@ int DesktopPlatformPort::receive_buffer_kib() const {
         return effective_kib;
     }();
     return cached_kib;
+}
+
+std::string resolve_executable_on_path(std::string_view exe_name) {
+    const char *path_raw = std::getenv("PATH");
+    const std::string_view path_sv = path_raw ? std::string_view(path_raw) : std::string_view{};
+    for (const std::string &candidate : path_search_candidates(exe_name, path_sv)) {
+        struct stat st {};
+        if (::stat(candidate.c_str(), &st) == 0 && S_ISREG(st.st_mode) &&
+            ::access(candidate.c_str(), X_OK) == 0) {
+            return candidate;
+        }
+    }
+    return {};
 }
 
 }  // namespace xs::desktop

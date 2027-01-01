@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -331,7 +332,8 @@ int main(int argc, char *argv[]) {
         }
         return 1;
     }
-    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+    const bool audio_ready = (SDL_InitSubSystem(SDL_INIT_AUDIO) == 0);
+    if (!audio_ready) {
         LOGW("audio", "Initial SDL_INIT_AUDIO unavailable (continuing muted): %s", SDL_GetError());
     }
 
@@ -417,7 +419,7 @@ int main(int argc, char *argv[]) {
             const std::string logo_path = find_first_file({
                 exe_dir + "/../share/openxcloud/logo.png",
                 exe_dir + "/logo.png",
-                "platforms/webos/app/logo.png",
+                "brand/openxcloud-logo.png",
             });
             const std::string logo_bytes = logo_path.empty() ? std::string{} : read_file_bytes(logo_path);
             SDL_Texture *logo = nullptr;
@@ -431,6 +433,11 @@ int main(int argc, char *argv[]) {
             DesktopGamepadPort desktop_gamepads;
             CompositeGamepadPort gamepads(desktop_gamepads);
 
+            // Declared before App so callback captures outlive ~App() on any stack unwind.
+            std::atomic<bool> in_streaming{false};
+            DesktopCursorAutoHide cursor_auto_hide;
+            bool prev_gameplay = false;
+
             App app(platform_port, gamepads, auth_client, auth_client, sign_in_use_case,
                     catalog_use_case, session_use_case, stream_adapter, storage, account_storage,
                     clock, window, http_client, artwork_client, sink, update_client, *ui,
@@ -442,9 +449,11 @@ int main(int argc, char *argv[]) {
                 if (app_ptr) app_ptr->mark_video_frame_ready();
             });
 
-            app.set_boot_chime_hooks([&boot_chime] { boot_chime.prepare(); },
-                                     [&boot_chime] { return boot_chime.try_play(); },
-                                     [&boot_chime] { boot_chime.stop(); });
+            if (audio_ready) {
+                app.set_boot_chime_hooks([&boot_chime] { boot_chime.prepare(); },
+                                         [&boot_chime] { return boot_chime.try_play(); },
+                                         [&boot_chime] { boot_chime.stop(); });
+            }
 
             app.set_render_reset_hook([&ui, &sink, &logo, &logo_bytes] {
                 sink.reset_render_resources();
@@ -460,9 +469,6 @@ int main(int argc, char *argv[]) {
                 screens::set_logo(logo);
                 screens::set_logo_mask(logo);
             });
-
-            std::atomic<bool> in_streaming{false};
-            DesktopCursorAutoHide cursor_auto_hide;
 
             app.set_streaming_change_callback(
                 [&in_streaming, &desktop_gamepads, &cursor_auto_hide](bool active) {
@@ -497,8 +503,9 @@ int main(int argc, char *argv[]) {
                     return true;
                 }
                 if (e.type == SDL_MOUSEMOTION) {
-                    if (cursor_auto_hide.on_mouse_motion(steady_now_ms()) ==
-                        DesktopCursorAutoHide::Action::Show) {
+                    const auto act = cursor_auto_hide.on_mouse_motion(steady_now_ms());
+                    if (act == DesktopCursorAutoHide::Action::Show ||
+                        SDL_ShowCursor(SDL_QUERY) == SDL_DISABLE) {
                         SDL_ShowCursor(SDL_ENABLE);
                     }
                 }
@@ -528,6 +535,10 @@ int main(int argc, char *argv[]) {
                                       !app.stream_menu_open() &&
                                       !app.stream_pad_lost_overlay_open() &&
                                       !app.stream_idle_warning_open();
+                if (prev_gameplay && !gameplay) {
+                    desktop_gamepads.cancel_all_rumble();
+                }
+                prev_gameplay = gameplay;
                 auto cursor_act = cursor_auto_hide.on_gameplay_state(gameplay, now_ms);
                 if (cursor_act == DesktopCursorAutoHide::Action::None) {
                     cursor_act = cursor_auto_hide.tick(now_ms);
@@ -540,8 +551,13 @@ int main(int argc, char *argv[]) {
             }
 
             boot_chime.stop();
+            desktop_gamepads.cancel_all_rumble();
             sink.set_frame_ready_callback({});
             ui->set_video_underlay_hook({});
+            app.set_streaming_change_callback({});
+            app.set_event_filter_hook({});
+            app.set_render_reset_hook({});
+            app.set_boot_chime_hooks({}, {}, {});
             app.shutdown();
             app_ptr = nullptr;
             if (debug_log) {

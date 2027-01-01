@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "domain/input.hpp"
 #include "domain/stats.hpp"
@@ -76,6 +77,15 @@ DesktopCliOptions parse_cli_args(int argc, const char *const *argv);
 bool resolve_initial_fullscreen(const DesktopCliOptions &opts, bool steam_gaming_mode);
 
 bool is_valid_https_url(std::string_view url);
+
+// Builds a sanitized child environment for launching host desktop utilities (e.g. xdg-open)
+// from an AppImage/portable bundle: restores the pre-AppRun LD_LIBRARY_PATH (or removes it
+// if unset originally) and strips XC_ORIG_LD_LIBRARY_PATH* bookkeeping variables.
+std::vector<std::string> build_sanitized_child_env(const std::vector<std::string> &parent_env);
+
+// Expands executable search candidates across a colon-separated PATH string (falling back
+// to POSIX default /usr/local/bin:/usr/bin:/bin when path_env is empty).
+std::vector<std::string> path_search_candidates(std::string_view exe_name, std::string_view path_env);
 
 UiAction map_desktop_key(int scancode, int keycode);
 uint16_t map_desktop_stream_pad_key(int scancode, int keycode);

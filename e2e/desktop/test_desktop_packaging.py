@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Linux Desktop & Steam Deck packaging tests: .desktop metadata, AppImage excludelist,
-and staged tarball invariants."""
+and staged tarball + AppImage invariants."""
+import argparse
 import fnmatch
+import os
 import re
+import stat
 import subprocess
 import tarfile
 from pathlib import Path
@@ -18,6 +21,7 @@ FORBIDDEN_NAME_BRANDS = ("xbox", "microsoft", "steam", "valve")
 REQUIRED_EXCLUDED_LIB_SAMPLES = (
     "libc.so.6",
     "libm.so.6",
+    "libmvec.so.1",
     "libpthread.so.0",
     "libdl.so.2",
     "librt.so.1",
@@ -38,6 +42,25 @@ REQUIRED_EXCLUDED_LIB_SAMPLES = (
     "libasound.so.2",
     "libpulse.so.0",
     "libpipewire-0.3.so.0",
+    "libuuid.so.1",
+    "libblkid.so.1",
+    "libmount.so.1",
+    "libselinux.so.1",
+    "libcap.so.2",
+    "libffi.so.8",
+    "libpcre2-8.so.0",
+    "libglib-2.0.so.0",
+    "libgobject-2.0.so.0",
+    "libgio-2.0.so.0",
+    "libgmodule-2.0.so.0",
+    "libXau.so.6",
+    "libXdmcp.so.6",
+    "libXrender.so.1",
+    "libglapi.so.0",
+    "libOpenCL.so.1",
+    "libzstd.so.1",
+    "liblzma.so.5",
+    "libxml2.so.2",
 )
 
 
@@ -86,10 +109,14 @@ def check_build_script_contract():
 
     # Verify required staging artifacts, baseline x86-64 portability, and outputs are declared.
     assert "-march=native" not in text, "build-desktop-linux.sh must never pass -march=native"
+    assert "platforms/webos" not in text, "build-desktop-linux.sh must not couple to platforms/webos"
     for token in (
         "XC_TARGET_PLATFORM=desktop",
         "XC_WERROR=ON",
         "-march=x86-64",
+        "brand/openxcloud-logo.png",
+        "XC_ORIG_LD_LIBRARY_PATH_SET",
+        "XC_ORIG_LD_LIBRARY_PATH",
         "usr/bin/openxcloud-desktop",
         "usr/share/openxcloud/logo.png",
         "usr/share/openxcloud/ca-certificates.crt",
@@ -111,9 +138,11 @@ def check_build_script_contract():
         )
 
 
-def check_built_tarball_if_present():
+def check_built_tarball(require: bool):
     tarball = REPO / "dist" / f"OpenXCloud_{VERSION}_linux_x86_64.tar.gz"
     if not tarball.is_file():
+        if require:
+            raise AssertionError(f"missing required tarball artifact: {tarball}")
         return
     patterns = parse_excludelist_patterns(BUILD_SCRIPT.read_text(encoding="utf-8"))
     prefix = f"OpenXCloud_{VERSION}_linux_x86_64/"
@@ -143,10 +172,34 @@ def check_built_tarball_if_present():
             )
 
 
+def check_built_appimage(require: bool):
+    appimage = REPO / "dist" / f"OpenXCloud_{VERSION}_linux_x86_64.AppImage"
+    if not appimage.is_file():
+        if require:
+            raise AssertionError(f"missing required AppImage artifact: {appimage}")
+        return
+    st = os.stat(appimage)
+    assert st.st_size > 1024, f"AppImage {appimage} is unexpectedly small ({st.st_size} bytes)"
+    assert (st.st_mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)) != 0, (
+        f"AppImage {appimage} is not marked executable"
+    )
+    with appimage.open("rb") as fh:
+        magic = fh.read(4)
+    assert magic == b"\x7fELF", f"AppImage {appimage} missing ELF header (got {magic!r})"
+
+
 def main():
+    parser = argparse.ArgumentParser(description="Validate Linux Desktop packaging invariants")
+    parser.add_argument(
+        "--require-artifacts",
+        action="store_true",
+        help="Fail if built dist/ .tar.gz or .AppImage artifacts are missing (used in CI/Release)",
+    )
+    args = parser.parse_args()
     check_desktop_entry()
     check_build_script_contract()
-    check_built_tarball_if_present()
+    check_built_tarball(args.require_artifacts)
+    check_built_appimage(args.require_artifacts)
     print("desktop-packaging: all checks passed")
 
 

@@ -126,6 +126,7 @@ APPIMAGE_EXCLUDELIST=(
     "ld-linux*.so*"
     "libc.so*"
     "libm.so*"
+    "libmvec.so*"
     "libpthread.so*"
     "libdl.so*"
     "librt.so*"
@@ -181,6 +182,25 @@ APPIMAGE_EXCLUDELIST=(
     "libthai.so*"
     "libfribidi.so*"
     "libgmp.so*"
+    "libuuid.so*"
+    "libblkid.so*"
+    "libmount.so*"
+    "libselinux.so*"
+    "libcap.so*"
+    "libffi.so*"
+    "libpcre2-8.so*"
+    "libglib-2.0.so*"
+    "libgobject-2.0.so*"
+    "libgio-2.0.so*"
+    "libgmodule-2.0.so*"
+    "libXau.so*"
+    "libXdmcp.so*"
+    "libXrender.so*"
+    "libglapi.so*"
+    "libOpenCL.so*"
+    "libzstd.so*"
+    "liblzma.so*"
+    "libxml2.so*"
 )
 
 is_excluded_lib() {
@@ -245,7 +265,7 @@ if command -v strip >/dev/null 2>&1; then
     strip --strip-unneeded "$appdir/usr/bin/openxcloud-desktop" || true
 fi
 
-cp "$here/platforms/webos/app/logo.png" "$appdir/usr/share/openxcloud/logo.png"
+cp "$here/brand/openxcloud-logo.png" "$appdir/usr/share/openxcloud/logo.png"
 cp "$here/brand/openxcloud-app-icon-512.png" "$appdir/usr/share/openxcloud/icon.png"
 cp "$ca_bundle" "$appdir/usr/share/openxcloud/ca-certificates.crt"
 cp "$font_regular" "$appdir/usr/share/openxcloud/fonts/DejaVuSans.ttf"
@@ -264,6 +284,8 @@ cat > "$appdir/AppRun" <<'EOF'
 #!/bin/sh
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export XC_ORIG_LD_LIBRARY_PATH_SET="${LD_LIBRARY_PATH+1}"
+export XC_ORIG_LD_LIBRARY_PATH="${LD_LIBRARY_PATH-}"
 if [ -d "$HERE/usr/lib" ]; then
     export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
@@ -272,17 +294,18 @@ EOF
 chmod 755 "$appdir/AppRun"
 
 echo "== Bundling non-system shared libraries into AppDir/usr/lib"
-while IFS= read -r lib_path; do
-    [[ -n $lib_path && -f $lib_path ]] || continue
-    soname=$(basename "$lib_path")
-    if is_excluded_lib "$soname"; then
+while IFS=$'\t' read -r needed_name lib_path; do
+    [[ -n $needed_name && -n $lib_path && -f $lib_path ]] || continue
+    soname=$(basename "$needed_name")
+    target_base=$(basename "$lib_path")
+    if is_excluded_lib "$soname" || is_excluded_lib "$target_base"; then
         continue
     fi
     if [[ ! -f "$appdir/usr/lib/$soname" ]]; then
         cp -L "$lib_path" "$appdir/usr/lib/$soname"
         chmod 644 "$appdir/usr/lib/$soname"
     fi
-done < <(ldd "$appdir/usr/bin/openxcloud-desktop" | awk '/=> \// { print $3 }')
+done < <(ldd "$appdir/usr/bin/openxcloud-desktop" | awk '/=> \// { print $1 "\t" $3 }')
 
 mkdir -p "$here/dist"
 tar_name="OpenXCloud_${version}_linux_x86_64"

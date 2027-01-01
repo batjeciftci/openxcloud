@@ -260,6 +260,7 @@ private:
     bool process_streaming_frame(double t);
     bool process_shell_frame(double t, bool toast_due);
     bool stream_shell_active() const;
+    bool pip_visible_locked(Screen screen) const;
     void service_stream_events();
     void service_coop_notice(bool reset = false);
     void service_stream_pad_watch();

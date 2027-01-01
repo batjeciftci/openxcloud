@@ -121,6 +121,67 @@ bool is_valid_https_url(std::string_view url) {
     return true;
 }
 
+std::vector<std::string> build_sanitized_child_env(const std::vector<std::string> &parent_env) {
+    constexpr std::string_view kLdKey = "LD_LIBRARY_PATH=";
+    constexpr std::string_view kOrigSetKey = "XC_ORIG_LD_LIBRARY_PATH_SET=";
+    constexpr std::string_view kOrigValKey = "XC_ORIG_LD_LIBRARY_PATH=";
+
+    bool has_orig_marker = false;
+    bool orig_was_set = false;
+    std::string orig_ld_value;
+    for (const std::string &entry : parent_env) {
+        if (entry.rfind(kOrigSetKey, 0) == 0) {
+            has_orig_marker = true;
+            orig_was_set = entry.size() > kOrigSetKey.size();
+        } else if (entry.rfind(kOrigValKey, 0) == 0) {
+            orig_ld_value = entry.substr(kOrigValKey.size());
+        }
+    }
+
+    std::vector<std::string> out;
+    out.reserve(parent_env.size() + 1u);
+    for (const std::string &entry : parent_env) {
+        if (entry.rfind(kOrigSetKey, 0) == 0 || entry.rfind(kOrigValKey, 0) == 0) {
+            continue;
+        }
+        if (has_orig_marker && entry.rfind(kLdKey, 0) == 0) {
+            continue;
+        }
+        out.push_back(entry);
+    }
+    if (has_orig_marker && orig_was_set) {
+        out.push_back(std::string(kLdKey) + orig_ld_value);
+    }
+    return out;
+}
+
+std::vector<std::string> path_search_candidates(std::string_view exe_name, std::string_view path_env) {
+    std::vector<std::string> candidates;
+    if (exe_name.empty()) return candidates;
+    if (exe_name.find('/') != std::string_view::npos) {
+        candidates.emplace_back(exe_name);
+        return candidates;
+    }
+    const std::string_view effective_path =
+        path_env.empty() ? std::string_view("/usr/local/bin:/usr/bin:/bin") : path_env;
+    size_t pos = 0;
+    while (pos <= effective_path.size()) {
+        const size_t colon = effective_path.find(':', pos);
+        const std::string_view dir = (colon == std::string_view::npos)
+                                         ? effective_path.substr(pos)
+                                         : effective_path.substr(pos, colon - pos);
+        if (!dir.empty()) {
+            std::string full(dir);
+            if (full.back() != '/') full.push_back('/');
+            full.append(exe_name);
+            candidates.push_back(std::move(full));
+        }
+        if (colon == std::string_view::npos) break;
+        pos = colon + 1;
+    }
+    return candidates;
+}
+
 UiAction map_desktop_key(int scancode, int keycode) {
     switch (scancode) {
         case kSdlScancodeUp: return UiAction::Up;

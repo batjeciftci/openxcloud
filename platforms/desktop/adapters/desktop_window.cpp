@@ -48,7 +48,7 @@ Result<void> DesktopWindow::open(const ports::WindowConfig &config) {
         LOGW("main", "Hardware SDL renderer unavailable; falling back to software renderer");
     }
 
-    fullscreen_ = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
+    const bool live_fullscreen = is_fullscreen();
     SDL_DisableScreenSaver();
     SDL_RenderSetLogicalSize(renderer_, 1920, 1080);
     SDL_SetRenderDrawBlendMode(renderer_, SDL_BLENDMODE_BLEND);
@@ -59,7 +59,7 @@ Result<void> DesktopWindow::open(const ports::WindowConfig &config) {
     SDL_GetRendererOutputSize(renderer_, &out_w, &out_h);
     SDL_GetWindowSize(window_, &win_w, &win_h);
     LOGI("main", "Desktop renderer %s, output %dx%d, window %dx%d (fullscreen=%s)",
-         info.name ? info.name : "?", out_w, out_h, win_w, win_h, fullscreen_ ? "yes" : "no");
+         info.name ? info.name : "?", out_w, out_h, win_w, win_h, live_fullscreen ? "yes" : "no");
     return Result<void>{};
 }
 
@@ -68,12 +68,15 @@ void DesktopWindow::close() {
     renderer_ = nullptr;
     if (window_) SDL_DestroyWindow(window_);
     window_ = nullptr;
-    fullscreen_ = false;
 }
 
 void DesktopWindow::set_gamepad_exclusive(bool enabled) { (void)enabled; }
 
 void DesktopWindow::pump_events() { SDL_PumpEvents(); }
+
+bool DesktopWindow::is_fullscreen() const {
+    return window_ != nullptr && (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
+}
 
 bool DesktopWindow::set_fullscreen(bool fullscreen) {
     if (!window_) return false;
@@ -82,12 +85,11 @@ bool DesktopWindow::set_fullscreen(bool fullscreen) {
         LOGW("main", "SDL_SetWindowFullscreen(%d) failed: %s", fullscreen ? 1 : 0, SDL_GetError());
         return false;
     }
-    fullscreen_ = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN_DESKTOP) != 0;
-    LOGI("main", "Desktop window fullscreen=%s", fullscreen_ ? "yes" : "no");
+    LOGI("main", "Desktop window fullscreen=%s", is_fullscreen() ? "yes" : "no");
     return true;
 }
 
-bool DesktopWindow::toggle_fullscreen() { return set_fullscreen(!fullscreen_); }
+bool DesktopWindow::toggle_fullscreen() { return set_fullscreen(!is_fullscreen()); }
 
 void DesktopWindow::set_icon_from_rgba(const uint8_t *rgba, int width, int height) {
     if (!window_ || !rgba || width <= 0 || height <= 0) return;

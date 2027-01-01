@@ -80,7 +80,9 @@ void DesktopMediaSink::set_background(bool bg) {
             std::lock_guard<std::mutex> alock(audio_mutex_);
             if (audio_dev_ != 0) {
                 SDL_PauseAudioDevice(audio_dev_, 1);
+                SDL_LockAudioDevice(audio_dev_);
                 audio_engine_.reset();
+                SDL_UnlockAudioDevice(audio_dev_);
             }
         }
     }
@@ -158,6 +160,7 @@ bool DesktopMediaSink::video_frame(const std::byte *data, size_t size, bool keyf
             }
         }
 
+        frame_published = dec.frame_published;
         if (dec.packet_accepted) {
             accepted = true;
             std::lock_guard<std::mutex> plock(policy_mutex_);
@@ -168,7 +171,6 @@ bool DesktopMediaSink::video_frame(const std::byte *data, size_t size, bool keyf
                     video_flowing_.store(true, std::memory_order_release);
                 }
             }
-            frame_published = dec.frame_published;
         } else {
             std::lock_guard<std::mutex> plock(policy_mutex_);
             if (!policy_.note_decoder_error()) {
@@ -197,11 +199,10 @@ void SDLCALL DesktopMediaSink::sdl_audio_callback(void *userdata, Uint8 *stream,
 
 bool DesktopMediaSink::ensure_audio_open_locked() {
     if (audio_dev_ != 0) return true;
+    // Never call SDL_InitSubSystem(SDL_INIT_AUDIO) off the main thread; main_desktop.cpp owns
+    // SDL subsystem init/quit strictly on the main thread.
     if ((SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO) == 0) {
-        if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
-            LOGW("audio", "Desktop SDL_INIT_AUDIO failed: %s", SDL_GetError());
-            return false;
-        }
+        return false;
     }
     SDL_AudioSpec want{};
     want.freq = ports::AudioDecoderPort::kSampleRate;
@@ -260,7 +261,9 @@ bool DesktopMediaSink::audio_packet(const std::byte *data, size_t size, uint32_t
             std::lock_guard<std::mutex> alock(audio_mutex_);
             if (audio_dev_ != 0) {
                 SDL_PauseAudioDevice(audio_dev_, 1);
+                SDL_LockAudioDevice(audio_dev_);
                 audio_engine_.reset();
+                SDL_UnlockAudioDevice(audio_dev_);
                 SDL_PauseAudioDevice(audio_dev_, 0);
             }
         }

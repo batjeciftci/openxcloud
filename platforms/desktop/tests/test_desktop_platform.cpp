@@ -1,8 +1,10 @@
 // Deterministic host tests for Linux Desktop & Steam Deck platform policy:
 // XDG config path, Steam Gaming Mode detection, CLI flags, HTTPS URL guard,
 // key mapping, fullscreen shortcuts, cursor auto-hide, locale & device model.
+#include <algorithm>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include "adapters/desktop_platform_info.hpp"
 
@@ -185,6 +187,72 @@ void test_locale_device_model_and_network() {
     CHECK(!is_virtual_net_interface("enp4s0"));
 }
 
+void test_sanitized_child_env_and_path_search() {
+    auto contains = [](const std::vector<std::string> &v, const std::string &needle) {
+        return std::find(v.begin(), v.end(), needle) != v.end();
+    };
+    auto has_prefix = [](const std::vector<std::string> &v, const std::string &prefix) {
+        for (const auto &s : v) {
+            if (s.rfind(prefix, 0) == 0) return true;
+        }
+        return false;
+    };
+
+    // AppRun when original LD_LIBRARY_PATH was unset: remove LD_LIBRARY_PATH and markers.
+    {
+        const std::vector<std::string> env = {
+            "PATH=/usr/bin:/bin",
+            "LD_LIBRARY_PATH=/tmp/.mount_oxc/usr/lib",
+            "XC_ORIG_LD_LIBRARY_PATH_SET=",
+            "XC_ORIG_LD_LIBRARY_PATH=",
+            "DISPLAY=:0",
+        };
+        const auto sanitized = build_sanitized_child_env(env);
+        CHECK(contains(sanitized, "PATH=/usr/bin:/bin"));
+        CHECK(contains(sanitized, "DISPLAY=:0"));
+        CHECK(!has_prefix(sanitized, "LD_LIBRARY_PATH="));
+        CHECK(!has_prefix(sanitized, "XC_ORIG_LD_LIBRARY_PATH"));
+    }
+
+    // AppRun when original LD_LIBRARY_PATH was set: restore original value verbatim.
+    {
+        const std::vector<std::string> env = {
+            "HOME=/home/deck",
+            "LD_LIBRARY_PATH=/tmp/.mount_oxc/usr/lib:/opt/custom/lib",
+            "XC_ORIG_LD_LIBRARY_PATH_SET=1",
+            "XC_ORIG_LD_LIBRARY_PATH=/opt/custom/lib",
+        };
+        const auto sanitized = build_sanitized_child_env(env);
+        CHECK(contains(sanitized, "HOME=/home/deck"));
+        CHECK(contains(sanitized, "LD_LIBRARY_PATH=/opt/custom/lib"));
+        CHECK(!has_prefix(sanitized, "XC_ORIG_LD_LIBRARY_PATH"));
+    }
+
+    // Non-AppRun invocation (no marker): preserve LD_LIBRARY_PATH untouched.
+    {
+        const std::vector<std::string> env = {
+            "PATH=/usr/bin",
+            "LD_LIBRARY_PATH=/custom/lib",
+        };
+        const auto sanitized = build_sanitized_child_env(env);
+        CHECK(contains(sanitized, "PATH=/usr/bin"));
+        CHECK(contains(sanitized, "LD_LIBRARY_PATH=/custom/lib"));
+    }
+
+    // PATH search candidates.
+    {
+        const auto cands = path_search_candidates("xdg-open", "/usr/local/bin:/usr/bin/:/bin");
+        CHECK_EQ(cands.size(), size_t(3));
+        CHECK_EQ(cands[0], std::string("/usr/local/bin/xdg-open"));
+        CHECK_EQ(cands[1], std::string("/usr/bin/xdg-open"));
+        CHECK_EQ(cands[2], std::string("/bin/xdg-open"));
+
+        const auto fallback = path_search_candidates("xdg-open", "");
+        CHECK_EQ(fallback.size(), size_t(3));
+        CHECK_EQ(fallback[1], std::string("/usr/bin/xdg-open"));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -194,6 +262,7 @@ int main() {
     test_capabilities_and_key_mapping();
     test_cursor_auto_hide();
     test_locale_device_model_and_network();
+    test_sanitized_child_env_and_path_search();
     if (g_fail != 0) {
         std::fprintf(stderr, "desktop-platform: %d/%d checks FAILED\n", g_fail, g_checks);
         return 1;
