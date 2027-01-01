@@ -44,6 +44,27 @@ VideoDisplayRect clamp_display_rect(int logical_x, int logical_y, int logical_w,
                                     VideoAspectMode aspect_mode = VideoAspectMode::Fit,
                                     int canvas_w = 1920, int canvas_h = 1080);
 
+inline constexpr int kMediaCodecLowLatencyMinApi = 30;
+inline constexpr const char *kMediaCodecKeyLowLatency = "low-latency";
+
+enum class LowLatencyDecodeStatus : uint8_t {
+    Active,
+    FallbackAfterError,
+    SkippedUnsupported,
+    SkippedApiTooLow,
+};
+
+const char *low_latency_status_name(LowLatencyDecodeStatus status);
+
+// Pure policy helper: requests NDK "low-latency"=1 on API 30+ unless already marked unsupported
+// for the current decoder session.
+bool mediacodec_should_request_low_latency(int api_level, bool low_latency_unsupported = false);
+
+// Classifies the active low-latency decode state after a decoder configure attempt succeeds.
+LowLatencyDecodeStatus classify_low_latency_outcome(int api_level, bool used_low_latency,
+                                                    bool low_latency_failed_in_call,
+                                                    bool low_latency_unsupported);
+
 struct MediaCodecConfigureAttempt {
     const char *label = "";
     bool set_max_input_size = true;
@@ -51,9 +72,10 @@ struct MediaCodecConfigureAttempt {
 };
 
 // Ordered AMediaCodec_configure() fallback tiers for the given Android API level:
-//  - API 30+: full + low-latency -> full (no low-latency) -> minimal (no MAX_INPUT_SIZE)
-//  - API 21-29: full -> minimal
-std::vector<MediaCodecConfigureAttempt> mediacodec_configure_attempts(int api_level);
+//  - API 30+ (low-latency allowed): full + low-latency -> full (no low-latency) -> minimal
+//  - API 21-29 or low-latency marked unsupported: full -> minimal
+std::vector<MediaCodecConfigureAttempt> mediacodec_configure_attempts(
+    int api_level, bool low_latency_unsupported = false);
 
 enum class DequeueInputResult : uint8_t {
     BufferReady,
@@ -183,6 +205,16 @@ public:
 
     void note_decoder_configured(const H264Csd &csd);
     void note_decoder_unconfigured();
+    // Low-latency decode session policy: remembers when a quirky API 30+ vendor decoder rejects
+    // "low-latency"=1 and a non-low-latency fallback succeeds, without latching on transient
+    // all-tier failures (e.g. surface abandonment during orientation lock or backgrounding).
+    bool should_request_low_latency(int api_level) const;
+    std::vector<MediaCodecConfigureAttempt> configure_attempts(int api_level) const;
+    LowLatencyDecodeStatus note_low_latency_configure_outcome(int api_level, bool configure_succeeded,
+                                                              bool used_low_latency,
+                                                              bool low_latency_failed_in_call);
+    bool low_latency_unsupported() const { return low_latency_unsupported_; }
+    LowLatencyDecodeStatus low_latency_status() const { return low_latency_status_; }
     // Commit keyframe gate clearance and fed count only after queueInputBuffer succeeds.
     // Clears need_keyframe_ only when a keyframe actually commits so delta frames never wipe
     // a pending post-hot-swap PLI request before WebRTC polls take_keyframe_request().
@@ -241,6 +273,8 @@ private:
     bool need_keyframe_ = false;
     bool audio_reset_pending_ = false;
     bool fatal_ = false;
+    bool low_latency_unsupported_ = false;
+    LowLatencyDecodeStatus low_latency_status_ = LowLatencyDecodeStatus::SkippedApiTooLow;
     int consecutive_errors_ = 0;
     int consecutive_audio_drops_ = 0;
     bool audio_drop_streak_has_start_ = false;

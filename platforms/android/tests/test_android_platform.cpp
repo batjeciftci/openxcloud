@@ -967,12 +967,26 @@ static void test_mediacodec_policy() {
     CHECK(p.fatal());
     CHECK(!p.take_keyframe_request());
 
-    // Staged AMediaCodec_configure() fallback tiers by API level.
+    // Staged AMediaCodec_configure() fallback tiers and low-latency session memory by API level.
+    CHECK_EQ(kMediaCodecLowLatencyMinApi, 30);
+    CHECK(std::string(kMediaCodecKeyLowLatency) == "low-latency");
+    CHECK(!mediacodec_should_request_low_latency(21));
+    CHECK(!mediacodec_should_request_low_latency(29));
+    CHECK(mediacodec_should_request_low_latency(30));
+    CHECK(mediacodec_should_request_low_latency(36));
+    CHECK(!mediacodec_should_request_low_latency(30, true));
+    CHECK(!mediacodec_should_request_low_latency(36, true));
+
     const auto tiers36 = mediacodec_configure_attempts(36);
     CHECK_EQ(tiers36.size(), size_t{3});
     CHECK(tiers36[0].set_max_input_size && tiers36[0].set_low_latency);
     CHECK(tiers36[1].set_max_input_size && !tiers36[1].set_low_latency);
     CHECK(!tiers36[2].set_max_input_size && !tiers36[2].set_low_latency);
+
+    const auto tiers36_no_ll = mediacodec_configure_attempts(36, true);
+    CHECK_EQ(tiers36_no_ll.size(), size_t{2});
+    CHECK(tiers36_no_ll[0].set_max_input_size && !tiers36_no_ll[0].set_low_latency);
+    CHECK(!tiers36_no_ll[1].set_max_input_size && !tiers36_no_ll[1].set_low_latency);
 
     const auto tiers30 = mediacodec_configure_attempts(30);
     CHECK_EQ(tiers30.size(), size_t{3});
@@ -986,6 +1000,62 @@ static void test_mediacodec_policy() {
     const auto tiers21 = mediacodec_configure_attempts(21);
     CHECK_EQ(tiers21.size(), size_t{2});
     CHECK(!tiers21[0].set_low_latency && !tiers21[1].set_low_latency);
+
+    // Stateful low-latency session fallback: transient all-tier failures (started_codec == nullptr)
+    // must NOT disable low-latency, while a vendor rejection followed by a successful fallback tier
+    // remembers low_latency_unsupported for the session until policy.reset().
+    {
+        MediaCodecSinkPolicy ll;
+        CHECK(!ll.low_latency_unsupported());
+        CHECK(ll.should_request_low_latency(34));
+        CHECK(!ll.should_request_low_latency(29));
+        CHECK_EQ(ll.configure_attempts(34).size(), size_t{3});
+
+        // Transient all-tier failure (e.g. SurfaceView abandoned mid-configure during orientation lock):
+        // low-latency tier failed AND fallback tiers also failed (configure_succeeded == false).
+        // Must NOT latch low_latency_unsupported_; next configure still attempts low-latency first.
+        ll.note_low_latency_configure_outcome(34, false, false, true);
+        CHECK(!ll.low_latency_unsupported());
+        CHECK(ll.should_request_low_latency(34));
+        const auto retry_tiers = ll.configure_attempts(34);
+        CHECK_EQ(retry_tiers.size(), size_t{3});
+        CHECK(retry_tiers[0].set_low_latency);
+
+        // Happy path on API 34 after surface recovers: low-latency active.
+        const auto active_st = ll.note_low_latency_configure_outcome(34, true, true, false);
+        CHECK(active_st == LowLatencyDecodeStatus::Active);
+        CHECK(ll.low_latency_status() == LowLatencyDecodeStatus::Active);
+        CHECK(std::string(low_latency_status_name(active_st)) == "active");
+        CHECK(!ll.low_latency_unsupported());
+
+        // Quirky vendor decoder fails configure with low-latency=1 and succeeds on non-low-latency tier.
+        const auto fb_st = ll.note_low_latency_configure_outcome(34, true, false, true);
+        CHECK(fb_st == LowLatencyDecodeStatus::FallbackAfterError);
+        CHECK(std::string(low_latency_status_name(fb_st)) == "fallback_after_error");
+        CHECK(ll.low_latency_unsupported());
+        CHECK(!ll.should_request_low_latency(34));
+        const auto fallback_tiers = ll.configure_attempts(34);
+        CHECK_EQ(fallback_tiers.size(), size_t{2});
+        CHECK(!fallback_tiers[0].set_low_latency && !fallback_tiers[1].set_low_latency);
+
+        // Subsequent reconfigure in the same session skips low-latency without retrying it.
+        const auto skip_st = ll.note_low_latency_configure_outcome(34, true, false, false);
+        CHECK(skip_st == LowLatencyDecodeStatus::SkippedUnsupported);
+        CHECK(std::string(low_latency_status_name(skip_st)) == "skipped_unsupported");
+        CHECK_EQ(ll.configure_attempts(34).size(), size_t{2});
+
+        // New session resets low-latency unsupported memory.
+        ll.reset();
+        CHECK(!ll.low_latency_unsupported());
+        CHECK(ll.should_request_low_latency(34));
+        CHECK_EQ(ll.configure_attempts(34).size(), size_t{3});
+
+        // API < 30 reports SkippedApiTooLow and never marks low_latency_unsupported.
+        const auto api29_st = ll.note_low_latency_configure_outcome(29, true, false, false);
+        CHECK(api29_st == LowLatencyDecodeStatus::SkippedApiTooLow);
+        CHECK(std::string(low_latency_status_name(api29_st)) == "skipped_api_lt_30");
+        CHECK(!ll.low_latency_unsupported());
+    }
 
     // AMediaCodec_dequeueInputBuffer() error classification: only TRY_AGAIN_LATER is transient.
     CHECK(classify_dequeue_input_result(0) == DequeueInputResult::BufferReady);
@@ -2911,6 +2981,162 @@ static void test_rumble_policy() {
     CHECK(!android_allows_device_vibrator(android_capabilities(aaos_hu).form_factor, aaos_hu.is_automotive));
     CHECK(android_allows_device_vibrator(android_capabilities(phone_kishi).form_factor, phone_kishi.is_automotive));
     CHECK(android_allows_device_vibrator(android_capabilities(odin_handheld).form_factor, odin_handheld.is_automotive));
+
+    // Only slot 0 may fall back to the handheld device vibrator; slots 1..3 and TV/AAOS never may.
+    CHECK(android_slot_allows_device_vibrator(0, true));
+    CHECK(!android_slot_allows_device_vibrator(0, false));
+    CHECK(!android_slot_allows_device_vibrator(1, true));
+    CHECK(!android_slot_allows_device_vibrator(2, true));
+    CHECK(!android_slot_allows_device_vibrator(3, true));
+    CHECK(!android_slot_allows_device_vibrator(-1, true));
+    CHECK(!android_slot_allows_device_vibrator(4, true));
+
+    // SDL2-compatible CRC-16/ARC over InputDevice descriptors.
+    CHECK_EQ(android_rumble_descriptor_crc16(""), uint16_t{0});
+    CHECK_EQ(android_rumble_descriptor_crc16("123456789"), uint16_t{0xBB3Du});
+    const uint16_t crc_pad_a = android_rumble_descriptor_crc16("5b8e3e00112233445566778899aabbccddeeff01");
+    const uint16_t crc_pad_b = android_rumble_descriptor_crc16("5b8e3e00112233445566778899aabbccddeeff02");
+    CHECK(crc_pad_a != 0);
+    CHECK(crc_pad_b != 0);
+    CHECK(crc_pad_a != crc_pad_b);
+
+    // Multi-slot InputDevice targeting: twin identical Xbox Wireless Controllers disambiguated by CRC-16.
+    {
+        const std::vector<AndroidRumbleInputCandidate> twin_xbox = {
+            {10, "Xbox Wireless Controller", 0x045Eu, 0x02FDu, crc_pad_a},
+            {11, "Xbox Wireless Controller", 0x045Eu, 0x02FDu, crc_pad_b},
+        };
+        std::array<int, kAndroidRumbleMaxSlots> bindings = {-1, -1, -1, -1};
+        const AndroidRumbleDeviceIdentity slot0_id{"Xbox Wireless Controller", 0x045Eu, 0x02FDu, crc_pad_a};
+        const AndroidRumbleDeviceIdentity slot1_id{"Xbox Wireless Controller", 0x045Eu, 0x02FDu, crc_pad_b};
+
+        // Even if slot 1 queries first, it hits device 11 and leaves device 10 for slot 0.
+        const int picked1 = select_android_rumble_device(1, slot1_id, twin_xbox, bindings);
+        CHECK_EQ(picked1, 11);
+        bindings[1] = picked1;
+        const int picked0 = select_android_rumble_device(0, slot0_id, twin_xbox, bindings);
+        CHECK_EQ(picked0, 10);
+        bindings[0] = picked0;
+
+        // Twin controllers without descriptor CRC still bind distinct unclaimed devices.
+        std::array<int, kAndroidRumbleMaxSlots> nocrc_bindings = {-1, -1, -1, -1};
+        const AndroidRumbleDeviceIdentity nocrc_id{"Xbox Wireless Controller", 0x045Eu, 0x02FDu, 0};
+        const int p0 = select_android_rumble_device(0, nocrc_id, twin_xbox, nocrc_bindings);
+        CHECK_EQ(p0, 10);
+        nocrc_bindings[0] = p0;
+        const int p1 = select_android_rumble_device(1, nocrc_id, twin_xbox, nocrc_bindings);
+        CHECK_EQ(p1, 11);
+
+        // Non-vibrating Razer Kishi on slot 0 must NOT hijack slot 1's vibrating Xbox controller.
+        const std::vector<AndroidRumbleInputCandidate> only_slot1_vibrates = {
+            {11, "Xbox Wireless Controller", 0x045Eu, 0x02FDu, crc_pad_b},
+        };
+        const AndroidRumbleDeviceIdentity kishi_id{"Razer Kishi", 0x1532u, 0x0708u,
+                                                   android_rumble_descriptor_crc16("kishi-usb-0")};
+        const std::array<int, kAndroidRumbleMaxSlots> empty_bindings = {-1, -1, -1, -1};
+        CHECK_EQ(select_android_rumble_device(0, kishi_id, only_slot1_vibrates, empty_bindings), -1);
+        CHECK_EQ(select_android_rumble_device(1, slot1_id, only_slot1_vibrates, empty_bindings), 11);
+
+        // Unidentified target built from null/empty SDL names keeps name empty (never synthetic
+        // "Controller N"), so !has_identity() matches an unclaimed vibrating device instead of failing.
+        const AndroidRumbleDeviceIdentity empty_sdl_id =
+            make_android_rumble_identity(nullptr, "", 0, 0, 0);
+        CHECK(empty_sdl_id.name.empty());
+        CHECK(!empty_sdl_id.has_identity());
+        CHECK_EQ(select_android_rumble_device(0, empty_sdl_id, twin_xbox, empty_bindings), 10);
+        CHECK_EQ(select_android_rumble_device(1, empty_sdl_id, twin_xbox, nocrc_bindings), 11);
+
+        // make_android_rumble_identity prefers non-empty joystick name and falls back to controller name.
+        const AndroidRumbleDeviceIdentity joy_pref =
+            make_android_rumble_identity("Wireless Controller", "PS4 Controller", 0x054Cu, 0x09CCu, 0x1234u);
+        CHECK(joy_pref.name == "Wireless Controller");
+        CHECK(joy_pref.has_identity());
+        const AndroidRumbleDeviceIdentity ctrl_fallback =
+            make_android_rumble_identity("", "Xbox Wireless Controller", 0, 0, 0);
+        CHECK(ctrl_fallback.name == "Xbox Wireless Controller");
+        CHECK(ctrl_fallback.has_identity());
+
+        // Sticky self-binding keeps the same device across repeated packets.
+        const std::array<int, kAndroidRumbleMaxSlots> sticky_bindings = {-1, 11, -1, -1};
+        CHECK_EQ(select_android_rumble_device(1, nocrc_id, twin_xbox, sticky_bindings), 11);
+
+        // Out-of-range slots never match.
+        CHECK_EQ(select_android_rumble_device(-1, slot0_id, twin_xbox, empty_bindings), -1);
+        CHECK_EQ(select_android_rumble_device(4, slot0_id, twin_xbox, empty_bindings), -1);
+    }
+
+    // Per-slot fallback rumble state isolation: cancel/SDL-recovery/disconnect on one slot
+    // never silences another active player's pad, and only slot 0 allows handheld device vibrator.
+    {
+        AndroidRumbleFallbackTracker tracker;
+        CHECK(!tracker.any_active());
+        CHECK_EQ(tracker.active_mask(), uint8_t{0});
+
+        const AndroidRumbleCommand active_cmd = normalize_android_rumble(RumbleState{80, 40, 0, 0, 300});
+        const AndroidRumbleCommand cancel_cmd = normalize_android_rumble(RumbleState{});
+
+        // Slot 0 and slot 1 both fall back to JNI; only slot 0 gets allow_device_vibrator=true.
+        const auto d0 = tracker.plan_sdl_rumble(0, false, active_cmd, true);
+        CHECK(d0.action == AndroidRumbleFallbackAction::VibrateSlot);
+        CHECK_EQ(d0.slot, 0);
+        CHECK(d0.allow_device_vibrator);
+        tracker.mark_active(0);
+
+        const auto d1 = tracker.plan_sdl_rumble(1, false, active_cmd, true);
+        CHECK(d1.action == AndroidRumbleFallbackAction::VibrateSlot);
+        CHECK_EQ(d1.slot, 1);
+        CHECK(!d1.allow_device_vibrator);
+        tracker.mark_active(1);
+
+        const auto d2 = tracker.plan_sdl_rumble(2, false, active_cmd, true);
+        CHECK(d2.action == AndroidRumbleFallbackAction::VibrateSlot);
+        CHECK(!d2.allow_device_vibrator);
+        tracker.mark_active(2);
+
+        CHECK_EQ(tracker.active_mask(), uint8_t{0x07});
+
+        // Slot 3 succeeding in SDL must NOT cancel slots 0/1/2.
+        const auto d3_sdl = tracker.plan_sdl_rumble(3, true, active_cmd, true);
+        CHECK(d3_sdl.action == AndroidRumbleFallbackAction::None);
+        CHECK_EQ(tracker.active_mask(), uint8_t{0x07});
+
+        // Slot 0 recovering SDL rumble cancels ONLY slot 0; slots 1 and 2 stay active.
+        const auto d0_sdl = tracker.plan_sdl_rumble(0, true, active_cmd, true);
+        CHECK(d0_sdl.action == AndroidRumbleFallbackAction::CancelSlot);
+        CHECK_EQ(d0_sdl.slot, 0);
+        CHECK(tracker.clear_active(0));
+        CHECK(!tracker.is_active(0));
+        CHECK(tracker.is_active(1));
+        CHECK(tracker.is_active(2));
+        CHECK_EQ(tracker.active_mask(), uint8_t{0x06});
+
+        // Canceling an inactive slot is a no-op (avoids redundant Binder IPC).
+        const auto d0_cancel = tracker.plan_sdl_rumble(0, false, cancel_cmd, true);
+        CHECK(d0_cancel.action == AndroidRumbleFallbackAction::None);
+
+        // Canceling slot 1 cancels ONLY slot 1; slot 2 stays active.
+        const auto d1_cancel = tracker.plan_sdl_rumble(1, false, cancel_cmd, true);
+        CHECK(d1_cancel.action == AndroidRumbleFallbackAction::CancelSlot);
+        CHECK_EQ(d1_cancel.slot, 1);
+        CHECK(tracker.clear_active(1));
+        CHECK(!tracker.is_active(1));
+        CHECK(tracker.is_active(2));
+
+        // Disconnecting slot 1 (already inactive) returns 0; disconnecting slot 2 cancels only slot 2.
+        tracker.mark_active(0);
+        CHECK_EQ(tracker.active_mask(), uint8_t{0x05});
+        CHECK_EQ(tracker.take_cancel_mask(AndroidRumbleFallbackTracker::slot_bit(1)), uint8_t{0});
+        CHECK_EQ(tracker.active_mask(), uint8_t{0x05});
+        CHECK_EQ(tracker.take_cancel_mask(AndroidRumbleFallbackTracker::slot_bit(2)), uint8_t{0x04});
+        CHECK_EQ(tracker.active_mask(), uint8_t{0x01});
+        CHECK(tracker.is_active(0));
+
+        // Stop / stream exit cancels all remaining active fallback slots.
+        tracker.mark_active(3);
+        CHECK_EQ(tracker.take_all_active(), uint8_t{0x09});
+        CHECK(!tracker.any_active());
+        CHECK_EQ(tracker.take_all_active(), uint8_t{0});
+    }
 }
 
 int main() {

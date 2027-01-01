@@ -307,8 +307,20 @@ def check_resources_and_activity():
     assert "public static void setGamepadRumbleFallback(" in java, (
         "setGamepadRumbleFallback JNI helper required for handheld/API 31+ rumble"
     )
+    assert "mSlotGamepadRumbleActive" in java and "mSlotInputDeviceIds" in java, (
+        "per-slot rumble fallback tracking and InputDevice bindings required"
+    )
+    assert "findTargetGamepadDeviceLocked(" in java and "sdlCrc16(" in java, (
+        "per-controller InputDevice matching required for multi-slot rumble targeting"
+    )
+    assert "cancelSlotRumbleLocked(" in java and "cancelAllRumbleLocked(" in java, (
+        "isolated per-slot and full-stop rumble cancellation helpers required"
+    )
     assert "Api26VibratorHelper" in java, "API 26 VibrationEffect must be isolated in Api26VibratorHelper"
     assert "Api31RumbleHelper" in java, "API 31 VibratorManager/CombinedVibration must be isolated in Api31RumbleHelper"
+    assert "if (slot != 0)" in java, (
+        "only slot 0 may fall back to the handheld device vibrator"
+    )
     assert "if (!allowDeviceVibrator || mIsTv || mIsAutomotive)" in java, (
         "device vibrator fallback must never run on Android TV or AAOS"
     )
