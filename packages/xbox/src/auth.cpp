@@ -456,11 +456,20 @@ void Auth::sign_out() {
 }
 
 void Auth::reload() {
+    switch_storage_scope({});
+}
+
+void Auth::switch_storage_scope(const std::function<void()> &retarget) {
+    // Lock order: refresh_mutex_ -> mutex_ -> storage leaf lock. Serializing against
+    // refresh_mutex_ guarantees no in-flight refresh_msa()/ensure_session()/xbl_credential()
+    // can commit or delete tokens.json under the wrong account scope.
+    std::lock_guard<std::recursive_mutex> refresh_lock(refresh_mutex_);
     std::lock_guard<std::mutex> lock(mutex_);
     ++session_epoch_;
     ++cloud_config_epoch_;
     clear_tokens_locked(true);
     const std::string saved_preferred_region = preferred_region_;
+    if (retarget) retarget();
     load_locked();
     if (!saved_preferred_region.empty()) preferred_region_ = saved_preferred_region;
     applied_region_ = preferred_region_;

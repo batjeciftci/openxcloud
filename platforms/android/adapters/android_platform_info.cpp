@@ -83,7 +83,7 @@ ports::PlatformCapabilities android_capabilities(const AndroidDeviceInfo &info) 
     caps.in_app_bluetooth_pairing = false;
     caps.list_paired_bluetooth = false;
     caps.exclusive_gamepad_hint = false;
-    caps.supports_browser_open = supported;
+    caps.supports_browser_open = supported && !info.is_tv && !info.is_automotive;
     caps.supports_store_update = false;
     caps.supports_full_screenshot = false;
     caps.supports_audio_buffer_query = false;

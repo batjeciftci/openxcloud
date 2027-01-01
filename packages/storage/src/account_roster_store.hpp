@@ -42,6 +42,19 @@ public:
     static bool commit_account_tokens(ports::StoragePort &root_storage, std::string_view src_id,
                                       std::string_view dst_id, bool purge_src_on_failure = true);
 
+    struct ActiveProfileCommitResult {
+        bool committed = false;
+        std::string final_id;
+        bool slot_changed = false;
+    };
+
+    // Reconciles the active slot `current_slot_id` against `roster` after loading profile details:
+    // migrates tokens before mutating `roster`, removes any superseded slot on gamertag dedup so
+    // no zombie entry with purged tokens remains, and persists `accounts.json`.
+    static ActiveProfileCommitResult commit_active_account_profile(
+        ports::StoragePort &root_storage, AccountRoster &roster, std::string_view current_slot_id,
+        const std::string &gamertag, const std::string &display_name, int64_t now_s);
+
 private:
     ports::StoragePort &storage_;
 };

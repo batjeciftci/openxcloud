@@ -89,6 +89,11 @@ public:
     // Clears all in-memory tokens/claims and reloads tokens.json from the current storage scope.
     void reload();
 
+    // Atomically invalidates in-memory credentials, retargets storage via `retarget`, and reloads
+    // tokens.json from the new storage scope while blocking concurrent token refreshes.
+    // `retarget` must only retarget storage (never call back into Auth).
+    void switch_storage_scope(const std::function<void()> &retarget);
+
     // Returns a valid xCloud token (prefers xgpuweb, falls back to xgpuwebf2p). Throws on failure.
     CloudToken cloud();
 
@@ -206,6 +211,9 @@ public:
     Result<PlayerProfile> profile() override;
     void sign_out() override { auth_.sign_out(); }
     void reload_session() override { auth_.reload(); }
+    void switch_storage_scope(const std::function<void()> &retarget) override {
+        auth_.switch_storage_scope(retarget);
+    }
     std::vector<std::string> cloud_regions() const override { return auth_.cloud_regions(); }
     std::string selected_cloud_region() const override { return auth_.selected_cloud_region(); }
     std::string selected_console_region() const override { return auth_.console_region(); }

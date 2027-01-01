@@ -48,8 +48,9 @@ void App::run(std::function<void()> job, const std::string &busy_title, bool sto
     continuation();
 }
 
-bool App::queue_ui_worker_transition(std::function<void()> &continuation) {
+bool App::queue_ui_worker_transition(std::function<void()> &continuation, bool wait_social) {
     if (!nonblocking_wait_) return false;
+    if (wait_social) cancel_social_jobs();
     bool startup_busy = false;
     {
         std::unique_lock<std::mutex> lock(startup_bg_mutex_, std::try_to_lock);
@@ -63,8 +64,9 @@ bool App::queue_ui_worker_transition(std::function<void()> &continuation) {
             }
         }
     }
-    if (!worker_.defer_for_background(nonblocking_wait_, startup_busy, continuation)) {
-        worker_.clear_pending();
+    const bool social_busy = social_job_running_.load(std::memory_order_acquire);
+    if (!worker_.defer_for_transition(nonblocking_wait_, startup_busy, wait_social, social_busy,
+                                      continuation)) {
         return false;
     }
     {
@@ -81,8 +83,8 @@ bool App::queue_ui_worker_transition(std::function<void()> &continuation) {
     return true;
 }
 
-bool App::defer_ui_worker_transition(std::function<void()> continuation) {
-    return queue_ui_worker_transition(continuation);
+bool App::defer_ui_worker_transition(std::function<void()> continuation, bool wait_social) {
+    return queue_ui_worker_transition(continuation, wait_social);
 }
 
 void App::start_worker_run(std::function<void()> job, std::string busy_title, bool stop_session, bool show_log,
@@ -397,7 +399,8 @@ void App::reap_finished_threads() {
             }
         }
     }
-    run_deferred_ui_transition_if_idle(worker_, startup_reaped);
+    worker_.reap_transition_if_idle(startup_reaped,
+                                    social_job_running_.load(std::memory_order_acquire));
 }
 
 

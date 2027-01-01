@@ -594,12 +594,21 @@ void App::load_home() {
     {
         std::lock_guard<std::mutex> lock(m_);
         err_focus_ = 0;
-        if (sign_in_.has_session()) {
+        on_error_ok_ = [this] { load_home(); };
+        const auto err_mode =
+            account_switch_.resolve_load_home_error_mode(roster_, sign_in_.has_session());
+        if (err_mode == AccountSwitchErrorMode::RestorePreviousAccount) {
+            err_alt_label_ = "Back";
+            on_error_alt_ = [this] { finish_account_switch_cancel(); };
+            on_error_back_ = [this] { finish_account_switch_cancel(); };
+        } else if (err_mode == AccountSwitchErrorMode::SignOutOrQuit) {
             err_alt_label_ = "Sign out";
             on_error_alt_ = [this] { sign_out(); };
+            on_error_back_ = [this] { quit_ = true; };
         } else {
             err_alt_label_.clear();
             on_error_alt_ = nullptr;
+            on_error_back_ = [this] { quit_ = true; };
         }
         if (boot_intro_.arm(true)) {
             boot_chime_started_ = false;
@@ -613,8 +622,6 @@ void App::load_home() {
     if (prepare_chime) prepare_boot_chime();
     run([this] { job_home(); },
         sign_in_.has_session() ? "Loading your profile" : (retry_from_error ? "Connecting..." : ""));
-    on_error_ok_ = [this] { load_home(); };
-    on_error_back_ = [this] { quit_ = true; };
 }
 
 // Dev-bridge panic/stop: drop virtual input, cancel a busy job, or end a live session safely.

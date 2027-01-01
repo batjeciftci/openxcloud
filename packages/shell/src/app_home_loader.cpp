@@ -98,6 +98,13 @@ void App::job_home() {
         {
             std::lock_guard<std::mutex> lock(m_);
             signin_ = {};
+            const bool recoverable_switch = !recoverable_switch_account_id_locked().empty();
+            signin_.can_cancel = recoverable_switch;
+            if (recoverable_switch) {
+                toasts_.push("account_switch_expired",
+                             i18n::tr("Session expired. Sign in again or press Back to return."),
+                             clock_.monotonic_ms(), 8000);
+            }
             set_boot_target_screen_locked(Screen::SignIn);
         }
         wake_ui();
@@ -110,6 +117,7 @@ void App::job_home() {
                     std::lock_guard<std::mutex> lock(m_);
                     signin_.uri = request.uri;
                     signin_.code = request.code;
+                    signin_.can_cancel = !recoverable_switch_account_id_locked().empty();
                     signin_.browser_opened = false;
                     signin_.code_copied = false;
                     signin_.error.clear();
@@ -308,6 +316,7 @@ void App::load_fresh_home_for_profile(PlayerProfile p, bool needs_profile,
     {
         std::lock_guard<std::mutex> lock(m_);
         if (job_cancelled()) throw Stream::Cancelled();
+        account_switch_.clear();
         publish_home_locked(p, titles, consoles, true, nullptr);
         if (notice) {
             toasts_.push("cloud_unavailable", i18n::tr(notice), clock_.monotonic_ms(), 10000);

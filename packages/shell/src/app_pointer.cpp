@@ -680,8 +680,14 @@ void App::dispatch_pointer(int hit_id) {
                     signin_.focus = 0;
                 }
                 launch_signin_browser();
-            } else if (hit_id == kSignInCancel && add_account_active_.load(std::memory_order_acquire)) {
-                cancel_add_account();
+            } else if (hit_id == kSignInCancel) {
+                bool can_cancel = false;
+                {
+                    std::lock_guard<std::mutex> lock(m_);
+                    can_cancel = account_switch_.can_cancel_signin(
+                        add_account_active_.load(std::memory_order_acquire), roster_);
+                }
+                if (can_cancel) cancel_signin_return();
             }
             return;
         }
