@@ -8,6 +8,10 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Added
+
+- Native Linux Desktop and Steam Deck port (`XC_TARGET_PLATFORM=desktop`, zero Electron/Chromium): ships baseline `-march=x86-64` portable `.tar.gz` and Ubuntu 22.04 (glibc 2.35) `.AppImage` builds with FFmpeg H.264 hardware decoding (`VA-API -> VDPAU -> CUDA -> Software` probe chain with bounded one-shot runtime software fallback and `XC_DESKTOP_SW_DECODE=1` override), main-thread SDL2 NV12/IYUV video underlay compositing for fullscreen and rounded PiP, low-latency lock-free SPSC Opus-to-SDL2 audio with 3 ms click-free ramps, 3-tier SDL2 renderer fallback (`ACCELERATED|VSYNC -> ACCELERATED -> SOFTWARE`) for older PCs, resizable 1280x720 HiDPI startup with automatic borderless fullscreen on Steam Gaming Mode (`SteamDeck=1`, `SteamGamepadUI=1`, `GAMESCOPE_WAYLAND_DISPLAY`) or `--fullscreen` plus `F11`/`Alt+Enter` toggle, mouse cursor auto-hide during gameplay, and up to 4 hot-plug `SDL_GameController` gamepads with main/trigger rumble (pending physical Steam Deck Gaming Mode, VDPAU/CUDA hardware decode, and live Xbox streaming verification on desktop).
+
 ## [1.12.0] - 2026-12-31
 
 ### Added
