@@ -45,7 +45,7 @@ inline bool should_bypass_controller_preflight(const PlatformCapabilities &caps)
 }
 
 inline bool can_open_signin_in_browser(const PlatformCapabilities &caps, const std::string &code) {
-    return caps.supports_browser_open && !code.empty();
+    return is_portable_form_factor(caps.form_factor) && caps.supports_browser_open && !code.empty();
 }
 
 struct BluetoothDevice {

@@ -42,6 +42,12 @@ void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
         const json tok = t.json_body();
         if (t.ok()) {
             if (!tok.is_object()) fail("Sign-in", t);
+            const std::string refresh_token = json_string(tok, "refresh_token");
+            if (refresh_token.empty()) {
+                LOGW("auth", "Device-code token response missing refresh_token");
+                throw AuthError("missing_refresh_token",
+                                "Sign-in response was incomplete. Please try again.");
+            }
             std::lock_guard<std::recursive_mutex> refresh_lock(refresh_mutex_);
             uint64_t epoch = 0;
             {
@@ -50,7 +56,7 @@ void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
                 ++cloud_config_epoch_;
                 epoch = session_epoch_;
                 clear_tokens_locked(false);
-                refresh_token_ = json_string(tok, "refresh_token");
+                refresh_token_ = refresh_token;
                 msa_access_ = json_string(tok, "access_token");
                 msa_access_expires_ = msa_access_.empty() ? 0 : current_time() + json_seconds(tok, "expires_in", 3600);
                 if (const auto id_token = tok.find("id_token"); id_token != tok.end() && id_token->is_string())
@@ -78,6 +84,8 @@ void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
             interval += 5;
         } else if (err == "authorization_pending") {
             transient_errors = 0;
+        } else if (err == "expired_token") {
+            throw Expired();
         } else if (is_transient_status(t.status)) {
             // The user may be in the browser entering the code; keep polling through short network drops.
             if (++transient_errors > kMaxTransientPollErrors) throw_sign_in_transport_failure("Sign-in", t);

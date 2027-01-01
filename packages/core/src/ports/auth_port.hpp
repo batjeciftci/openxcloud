@@ -25,6 +25,12 @@ public:
     virtual void sign_out() = 0;
     // Clears in-memory credentials and reloads the persisted session for the current storage scope.
     virtual void reload_session() {}
+    // Atomically invalidates in-memory credentials, retargets storage scope via `retarget`,
+    // and reloads the persisted session for the new scope without racing concurrent refreshes.
+    virtual void switch_storage_scope(const std::function<void()> &retarget) {
+        if (retarget) retarget();
+        reload_session();
+    }
     // False when the account/region can only use Remote Play (xHome) without Cloud Gaming.
     virtual bool cloud_available() const { return true; }
     // True only when Cloud Gaming is confirmed unavailable for this account's region.

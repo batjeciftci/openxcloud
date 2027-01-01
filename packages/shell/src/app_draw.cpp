@@ -17,18 +17,30 @@ void App::draw(App::Screen screen, double t) {
             finish_add_account_cancel();
             return;
         }
+        bool switch_cancel_pending = false;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            switch_cancel_pending = account_switch_.consume_cancel_pending();
+        }
+        if (switch_cancel_pending) {
+            finish_account_switch_cancel();
+            return;
+        }
         application::cancel_background_and_join(
             [this] { begin_background_join(); },
             [this] { finish_worker(); },
             [this] { end_background_join(); });
         stop_stream();
         bool refresh_active_home = false;
+        bool restore_prev_switch = false;
         {
             std::lock_guard<std::mutex> lock(m_);
             busy_meta_.clear();
             if (shell_.gamertag.empty()) {
-                if (const auto *active = application::active_account(roster_);
-                    active != nullptr && sign_in_.has_session()) {
+                if (!recoverable_switch_account_id_locked().empty()) {
+                    restore_prev_switch = true;
+                } else if (const auto *active = application::active_account(roster_);
+                           active != nullptr && sign_in_.has_session()) {
                     shell_.gamertag = active->gamertag;
                     shell_.display_name = active->display_name;
                     refresh_active_home = true;
@@ -37,8 +49,14 @@ void App::draw(App::Screen screen, double t) {
                     return;
                 }
             }
-            screen_ = screen = Screen::Home;
-            normalize_shell_focus_locked();
+            if (!restore_prev_switch) {
+                screen_ = screen = Screen::Home;
+                normalize_shell_focus_locked();
+            }
+        }
+        if (restore_prev_switch) {
+            finish_account_switch_cancel();
+            return;
         }
         if (refresh_active_home) request_refresh();
     }
@@ -359,6 +377,8 @@ void App::draw(App::Screen screen, double t) {
             screens::SignIn s = signin_;
             const auto caps = platform_.capabilities();
             s.can_open_browser = ports::can_open_signin_in_browser(caps, s.code);
+            s.can_cancel = account_switch_.can_cancel_signin(
+                add_account_active_.load(std::memory_order_acquire), roster_);
             s.portable_form_factor = ports::is_portable_form_factor(caps.form_factor);
             s.hint_pad = shell_.hint_pad;
             if (!s.can_open_browser && s.can_cancel) s.focus = 1;

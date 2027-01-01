@@ -8,6 +8,10 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Fixed
+
+- Multi-account switching and Android TV sign-in hardening: disabled the broken "Sign in in browser" CTA on Android TV and AAOS (requiring portable form factors in `can_open_signin_in_browser`), removed superseded zombie roster slots on gamertag deduplication in `record_active_account_profile`, serialized `Auth::switch_storage_scope` under `refresh_mutex_ -> mutex_` while cancelling and quiescing `social_thread_` (nonblocking-safe on Tizen) across all account transitions, handled OAuth `expired_token` transparently with non-empty `refresh_token` validation, and added a recoverable Back path with localized 9-locale expiry and phone-browser SSO deduplication toasts (pending physical Google TV Streamer and live Microsoft multi-account verification).
+
 ## [1.12.0] - 2026-12-31
 
 ### Added

@@ -297,4 +297,40 @@ bool AccountRosterStore::commit_account_tokens(ports::StoragePort &root_storage,
     return copied;
 }
 
+AccountRosterStore::ActiveProfileCommitResult AccountRosterStore::commit_active_account_profile(
+    ports::StoragePort &root_storage, AccountRoster &roster, std::string_view current_slot_id,
+    const std::string &gamertag, const std::string &display_name, int64_t now_s) {
+    std::string cur_id = application::is_valid_account_id(current_slot_id)
+                             ? std::string(current_slot_id)
+                             : std::string(kLegacyDefaultAccountId);
+    const std::string prev_id = cur_id;
+
+    if (roster.accounts.empty()) {
+        const std::string target_id = application::make_account_id_for_gamertag(gamertag, roster);
+        if (target_id != prev_id && commit_account_tokens(root_storage, prev_id, target_id, false)) {
+            cur_id = target_id;
+        }
+        application::upsert_account(roster, SavedAccount{cur_id, gamertag, display_name, now_s});
+    } else {
+        // Copy tokens BEFORE committing any gamertag-dedup merge to roster so a failed write
+        // never leaves accounts.json pointing at a slot whose tokens were not updated.
+        if (const auto *existing = application::find_account_by_gamertag(roster, gamertag);
+            existing != nullptr && existing->id != prev_id) {
+            const std::string canonical = existing->id;
+            if (!commit_account_tokens(root_storage, prev_id, canonical, false)) {
+                LOGW("storage", "Failed to migrate tokens from %s to %s; keeping current slot",
+                     prev_id.c_str(), canonical.c_str());
+                return {false, prev_id, false};
+            }
+            cur_id = canonical;
+            application::remove_account(roster, prev_id);
+        }
+        application::upsert_account(roster, SavedAccount{cur_id, gamertag, display_name, now_s});
+    }
+
+    AccountRosterStore roster_store(root_storage);
+    roster_store.save(roster);
+    return {true, cur_id, cur_id != prev_id};
+}
+
 }  // namespace xs::storage

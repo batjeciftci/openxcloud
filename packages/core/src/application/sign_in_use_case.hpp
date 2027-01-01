@@ -111,6 +111,13 @@ public:
         profile_ = {};
     }
 
+    void switch_storage_scope(const std::function<void()> &retarget) {
+        auth_.switch_storage_scope(retarget);
+        signed_in_ = false;
+        session_ = {};
+        profile_ = {};
+    }
+
     bool signed_in() const { return signed_in_; }
     const AuthSession &session() const { return session_; }
     const PlayerProfile &profile() const { return profile_; }

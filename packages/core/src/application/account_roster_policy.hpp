@@ -235,6 +235,25 @@ inline std::vector<SavedAccount> other_accounts_sorted(const AccountRoster &rost
     return out;
 }
 
+// Returns the fallback account ID that Back/Cancel on SignIn/Error can restore after a failed or
+// rejected account switch, or empty string when no other valid saved account is available.
+inline std::string recoverable_switch_account_id(const AccountRoster &roster,
+                                                 std::string_view prev_account_id,
+                                                 std::string_view current_account_id) {
+    if (!is_valid_account_id(prev_account_id)) return {};
+    if (prev_account_id == current_account_id) return {};
+    if (find_account_by_id(roster, prev_account_id) == nullptr) return {};
+    return std::string(prev_account_id);
+}
+
+// True when Screen::SignIn should expose a Cancel / "Press Back to return" path instead of quitting.
+inline bool can_cancel_signin_screen(bool add_account_active, const AccountRoster &roster,
+                                     std::string_view switch_prev_account_id,
+                                     std::string_view current_account_id) {
+    return add_account_active ||
+           !recoverable_switch_account_id(roster, switch_prev_account_id, current_account_id).empty();
+}
+
 // ---- Profile Overlay Row & Navigation Policy (shared by UI draw, D-pad nav, pointer & tests) -
 
 enum class ProfileRowKind {

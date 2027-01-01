@@ -538,8 +538,22 @@ void App::start_social_worker_locked() {
                 if (social_stop_) return;
                 job = std::move(social_jobs_.front());
                 social_jobs_.pop_front();
+                if (job.epoch != social_epoch_.load(std::memory_order_acquire)) continue;
+                social_job_active_ = true;
+                social_job_running_.store(true, std::memory_order_release);
             }
-            if (job.epoch != social_epoch_.load(std::memory_order_acquire)) continue;
+            struct SocialJobActiveGuard {
+                App *app;
+                ~SocialJobActiveGuard() {
+                    {
+                        std::lock_guard<std::mutex> slock(app->social_mutex_);
+                        app->social_job_active_ = false;
+                        app->social_job_running_.store(false, std::memory_order_release);
+                    }
+                    app->social_idle_cv_.notify_all();
+                    app->wake_ui();
+                }
+            } active_guard{this};
             http::CancelScope cancel_scope([this, epoch = job.epoch] {
                 return social_cancel_.load(std::memory_order_acquire) ||
                        epoch != social_epoch_.load(std::memory_order_acquire);
@@ -659,6 +673,25 @@ void App::refresh_social_recency_locked() {
     mark_ui_dirty();
 }
 
+void App::cancel_social_jobs() {
+    social_cancel_.store(true, std::memory_order_release);
+    social_epoch_.fetch_add(1, std::memory_order_acq_rel);
+    {
+        std::lock_guard<std::mutex> slock(social_mutex_);
+        social_jobs_.clear();
+    }
+    social_cv_.notify_all();
+}
+
+void App::quiesce_social_worker() {
+    cancel_social_jobs();
+    // On Tizen/Emscripten nonblocking mode, defer_ui_worker_transition(..., true) already waits
+    // for social_job_running_ == false without blocking the browser event loop.
+    if (nonblocking_wait_) return;
+    std::unique_lock<std::mutex> slock(social_mutex_);
+    social_idle_cv_.wait(slock, [this] { return !social_job_active_ || social_stop_; });
+}
+
 bool App::stop_social_worker() {
     social_cancel_.store(true, std::memory_order_release);
     social_epoch_.fetch_add(1, std::memory_order_acq_rel);
@@ -668,6 +701,7 @@ bool App::stop_social_worker() {
         social_jobs_.clear();
     }
     social_cv_.notify_all();
+    social_idle_cv_.notify_all();
     return join_or_detach_thread(social_thread_, nonblocking_wait_,
                                  social_thread_done_.load(std::memory_order_acquire));
 }
