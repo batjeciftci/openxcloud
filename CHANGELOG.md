@@ -8,6 +8,8 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+## [1.13.0] - 2027-01-01
+
 ### Added
 
 - Native Linux Desktop and Steam Deck port (`XC_TARGET_PLATFORM=desktop`, zero Electron/Chromium): ships baseline `-march=x86-64` portable `.tar.gz` and Ubuntu 22.04 (glibc 2.35) `.AppImage` builds with FFmpeg H.264 hardware decoding (`VA-API -> VDPAU -> CUDA -> Software` probe chain with bounded one-shot runtime software fallback and `XC_DESKTOP_SW_DECODE=1` override), main-thread SDL2 NV12/IYUV video underlay compositing for fullscreen and rounded PiP, low-latency lock-free SPSC Opus-to-SDL2 audio with 3 ms click-free ramps, 3-tier SDL2 renderer fallback (`ACCELERATED|VSYNC -> ACCELERATED -> SOFTWARE`) for older PCs, resizable 1280x720 HiDPI startup with automatic borderless fullscreen on Steam Gaming Mode (`SteamDeck=1`, `SteamGamepadUI=1`, `GAMESCOPE_WAYLAND_DISPLAY`) or `--fullscreen` plus `F11`/`Alt+Enter` toggle, mouse cursor auto-hide during gameplay, and up to 4 hot-plug `SDL_GameController` gamepads with main/trigger rumble (pending physical Steam Deck Gaming Mode, VDPAU/CUDA hardware decode, and live Xbox streaming verification on desktop).
@@ -1290,7 +1292,8 @@ boost and post-stream feedback dialog. No fake toggles were added.
 - Private vulnerability reporting and token-storage expectations are documented in
   `SECURITY.md`; local/private notes and artifacts stay in the gitignored `.local/`.
 
-[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.12.0...HEAD
+[Unreleased]: https://github.com/batjeciftci/openxcloud/compare/v1.13.0...HEAD
+[1.13.0]: https://github.com/batjeciftci/openxcloud/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/batjeciftci/openxcloud/compare/v1.11.2...v1.12.0
 [1.11.2]: https://github.com/batjeciftci/openxcloud/compare/v1.11.1...v1.11.2
 [1.11.1]: https://github.com/batjeciftci/openxcloud/compare/v1.11.0...v1.11.1
