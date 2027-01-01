@@ -64,13 +64,11 @@ bool App::queue_ui_worker_transition(std::function<void()> &continuation, bool w
             }
         }
     }
-    const bool social_busy = wait_social && social_job_running_.load(std::memory_order_acquire);
-    if (!worker_.defer_for_background(nonblocking_wait_, startup_busy || social_busy, continuation)) {
-        worker_.clear_pending();
-        deferred_wait_social_ = false;
+    const bool social_busy = social_job_running_.load(std::memory_order_acquire);
+    if (!worker_.defer_for_transition(nonblocking_wait_, startup_busy, wait_social, social_busy,
+                                      continuation)) {
         return false;
     }
-    deferred_wait_social_ = wait_social;
     {
         std::lock_guard<std::mutex> lock(m_);
         cancel_ = true;
@@ -355,7 +353,6 @@ bool App::drain_before_exit() {
         if (stream_) stream_->cancel();
     }
     worker_.clear_pending();
-    deferred_wait_social_ = false;
     {
         std::lock_guard<std::mutex> gate_lock(background_gate_mutex_);
         background_epoch_.fetch_add(1, std::memory_order_acq_rel);
@@ -400,12 +397,8 @@ void App::reap_finished_threads() {
             }
         }
     }
-    const bool social_idle =
-        !deferred_wait_social_ || !social_job_running_.load(std::memory_order_acquire);
-    if (!worker_.has_pending() || (startup_reaped && social_idle && !worker_.joinable())) {
-        deferred_wait_social_ = false;
-    }
-    run_deferred_ui_transition_if_idle(worker_, startup_reaped && social_idle);
+    worker_.reap_transition_if_idle(startup_reaped,
+                                    social_job_running_.load(std::memory_order_acquire));
 }
 
 

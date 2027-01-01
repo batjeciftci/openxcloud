@@ -56,7 +56,7 @@ void App::record_active_account_profile(const PlayerProfile &p) {
 }
 
 std::string App::recoverable_switch_account_id_locked() const {
-    return application::recoverable_switch_account_id(roster_, switch_prev_account_id_, roster_.active_id);
+    return account_switch_.recoverable_account_id(roster_);
 }
 
 void App::switch_account(std::string target_id, bool record_recovery) {
@@ -91,7 +91,6 @@ void App::switch_account(std::string target_id, bool record_recovery) {
         [this] { end_background_join(); });
     rejected_.store(false, std::memory_order_release);
     after_cancel_.store(false, std::memory_order_release);
-    switch_cancel_pending_.store(false, std::memory_order_release);
     wipe_companion_state(false);
     stop_google_cast_session(false);
 
@@ -99,12 +98,7 @@ void App::switch_account(std::string target_id, bool record_recovery) {
     {
         std::lock_guard<std::mutex> lock(m_);
         const std::string prev_id = roster_.active_id;
-        if (record_recovery && prev_had_session && application::is_valid_account_id(prev_id) &&
-            prev_id != target_id && application::find_account_by_id(roster_, prev_id) != nullptr) {
-            switch_prev_account_id_ = prev_id;
-        } else {
-            switch_prev_account_id_.clear();
-        }
+        account_switch_.begin_switch(roster_, prev_id, target_id, prev_had_session, record_recovery);
         const int64_t now_s = static_cast<int64_t>(clock_.unix_seconds());
         for (auto &acct : roster_.accounts) {
             if (acct.id == target_id) {
@@ -130,34 +124,36 @@ void App::switch_account(std::string target_id, bool record_recovery) {
 }
 
 void App::cancel_signin_return() {
-    if (add_account_active_.load(std::memory_order_acquire)) {
-        cancel_add_account();
-        return;
-    }
+    SignInCancelAction action = SignInCancelAction::None;
     {
         std::lock_guard<std::mutex> lock(m_);
-        if (recoverable_switch_account_id_locked().empty()) return;
-        cancel_ = true;
-        after_cancel_ = true;
-        switch_cancel_pending_.store(true, std::memory_order_release);
+        action = account_switch_.request_signin_cancel(
+            add_account_active_.load(std::memory_order_acquire), roster_);
+        if (action == SignInCancelAction::CancelAccountSwitch) {
+            cancel_ = true;
+            after_cancel_ = true;
+        }
     }
-    wake_ui();
+    if (action == SignInCancelAction::CancelAddAccount) {
+        cancel_add_account();
+    } else if (action == SignInCancelAction::CancelAccountSwitch) {
+        wake_ui();
+    }
 }
 
 void App::finish_account_switch_cancel() {
-    std::string prev_id;
+    AccountSwitchCancelResult restore;
     {
         std::lock_guard<std::mutex> lock(m_);
-        prev_id = recoverable_switch_account_id_locked();
-        switch_prev_account_id_.clear();
-        switch_cancel_pending_.store(false, std::memory_order_release);
+        restore = account_switch_.take_restore_target(roster_);
     }
-    if (prev_id.empty()) {
+    if (!restore.restore_account) {
         quit_ = true;
         return;
     }
-    LOGI("main", "Cancelled account switch; restoring previous account %s", prev_id.c_str());
-    switch_account(std::move(prev_id), false);
+    LOGI("main", "Cancelled account switch; restoring previous account %s",
+         restore.target_account_id.c_str());
+    switch_account(std::move(restore.target_account_id), false);
 }
 
 void App::start_add_account() {
@@ -189,14 +185,13 @@ void App::start_add_account() {
         [this] { end_background_join(); });
     rejected_.store(false, std::memory_order_release);
     after_cancel_.store(false, std::memory_order_release);
-    switch_cancel_pending_.store(false, std::memory_order_release);
     cancel_tv_approval_prompt();
 
     std::string prior_staging_id;
     std::string staging_id;
     {
         std::lock_guard<std::mutex> lock(m_);
-        switch_prev_account_id_.clear();
+        account_switch_.clear();
         prior_staging_id = add_account_staging_id_;
         // Preserve add_account_prev_id_ across retries so it never points at a staging slot.
         if (!add_account_active_.load(std::memory_order_acquire) ||
@@ -251,14 +246,13 @@ void App::finish_add_account_cancel() {
         [this] { end_background_join(); });
     rejected_.store(false, std::memory_order_release);
     after_cancel_.store(false, std::memory_order_release);
-    switch_cancel_pending_.store(false, std::memory_order_release);
 
     std::string staging_id;
     std::string prev_id;
     {
         std::lock_guard<std::mutex> lock(m_);
         add_account_active_.store(false, std::memory_order_release);
-        switch_prev_account_id_.clear();
+        account_switch_.clear();
         staging_id = std::move(add_account_staging_id_);
         prev_id = std::move(add_account_prev_id_);
         signin_ = {};
@@ -392,7 +386,7 @@ void App::job_add_account() {
         add_account_active_.store(false, std::memory_order_release);
         add_account_prev_id_.clear();
         add_account_staging_id_.clear();
-        switch_prev_account_id_.clear();
+        account_switch_.clear();
         clear_account_state_locked();
         clear_art_textures_pending_.store(true, std::memory_order_release);
         load_favorites_locked();
@@ -461,7 +455,6 @@ void App::sign_out() {
         [this] { end_background_join(); });
     rejected_.store(false, std::memory_order_release);
     after_cancel_.store(false, std::memory_order_release);
-    switch_cancel_pending_.store(false, std::memory_order_release);
     stop_stream();
     wipe_companion_state(false);
     stop_google_cast_session(false);
@@ -471,7 +464,7 @@ void App::sign_out() {
     std::string next_id;
     {
         std::lock_guard<std::mutex> lock(m_);
-        switch_prev_account_id_.clear();
+        account_switch_.clear();
         application::remove_account(roster_, removed_id);
         storage::AccountRosterStore(storage_).save(roster_);
         next_id = roster_.active_id;

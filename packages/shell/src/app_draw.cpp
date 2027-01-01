@@ -17,7 +17,12 @@ void App::draw(App::Screen screen, double t) {
             finish_add_account_cancel();
             return;
         }
-        if (switch_cancel_pending_.exchange(false, std::memory_order_acq_rel)) {
+        bool switch_cancel_pending = false;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            switch_cancel_pending = account_switch_.consume_cancel_pending();
+        }
+        if (switch_cancel_pending) {
             finish_account_switch_cancel();
             return;
         }
@@ -372,9 +377,8 @@ void App::draw(App::Screen screen, double t) {
             screens::SignIn s = signin_;
             const auto caps = platform_.capabilities();
             s.can_open_browser = ports::can_open_signin_in_browser(caps, s.code);
-            s.can_cancel = application::can_cancel_signin_screen(
-                add_account_active_.load(std::memory_order_acquire), roster_,
-                switch_prev_account_id_, roster_.active_id);
+            s.can_cancel = account_switch_.can_cancel_signin(
+                add_account_active_.load(std::memory_order_acquire), roster_);
             s.portable_form_factor = ports::is_portable_form_factor(caps.form_factor);
             s.hint_pad = shell_.hint_pad;
             if (!s.can_open_browser && s.can_cancel) s.focus = 1;

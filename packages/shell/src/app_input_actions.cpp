@@ -44,9 +44,8 @@ void App::on_key(UiAction k) {
                 std::lock_guard<std::mutex> lock(m_);
                 const bool can_open =
                     ports::can_open_signin_in_browser(platform_.capabilities(), signin_.code);
-                const bool can_cancel = application::can_cancel_signin_screen(
-                    add_account_active_.load(std::memory_order_acquire), roster_,
-                    switch_prev_account_id_, roster_.active_id);
+                const bool can_cancel = account_switch_.can_cancel_signin(
+                    add_account_active_.load(std::memory_order_acquire), roster_);
                 if (k == UiAction::Back || k == UiAction::Exit) {
                     if (can_cancel) do_cancel = true;
                     else do_quit = true;

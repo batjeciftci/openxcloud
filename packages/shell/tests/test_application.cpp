@@ -19,6 +19,7 @@
 #include "launch_guards.hpp"
 #include "viewport_policy.hpp"
 #include "application/update_check.hpp"
+#include "account_switch_state.hpp"
 #include "app_worker.hpp"
 #include "background_write_gate.hpp"
 #include "application/art_lookahead.hpp"
@@ -5189,6 +5190,192 @@ static void test_account_switch_recovery_and_i18n() {
             }
         }
         i18n::set_language(saved_lang);
+    }
+    // 4. Production AccountSwitchTransitionState seam: falsify regressions across rejected-switch
+    //    SignIn Back/Cancel, failed-switch Screen::Error Back, successful B sign-in clearing A,
+    //    removed A making Back safe without looping, and Add-account cancel precedence.
+    {
+        using tv::app_detail::AccountSwitchErrorMode;
+        using tv::app_detail::AccountSwitchTransitionState;
+        using tv::app_detail::SignInCancelAction;
+
+        // 4a. Rejected / missing-token switch -> SignIn Back/Cancel restores Account A and clears
+        //     recovery state so a subsequent failure on A cannot loop.
+        {
+            AccountRoster r;
+            r.active_id = "alice";
+            r.accounts = {
+                SavedAccount{"alice", "AliceTag", "Alice", 100},
+                SavedAccount{"bob", "BobTag", "Bob", 200},
+            };
+            AccountSwitchTransitionState st;
+            st.begin_switch(r, "alice", "bob", /*prev_had_session=*/true, /*record_recovery=*/true);
+            r.active_id = "bob";
+            CHECK_EQ(st.prev_account_id(), std::string("alice"));
+            CHECK(st.can_cancel_signin(false, r));
+
+            CHECK(st.request_signin_cancel(false, r) == SignInCancelAction::CancelAccountSwitch);
+            CHECK(st.cancel_pending());
+            CHECK(st.consume_cancel_pending());
+            CHECK(!st.cancel_pending());
+
+            const auto restore = st.take_restore_target(r);
+            CHECK(restore.restore_account);
+            CHECK_EQ(restore.target_account_id, std::string("alice"));
+            CHECK(st.prev_account_id().empty());
+
+            // Completing restore with record_recovery=false leaves recovery empty (no ping-pong loop).
+            st.begin_switch(r, "bob", restore.target_account_id, false, false);
+            r.active_id = restore.target_account_id;
+            CHECK(st.prev_account_id().empty());
+            CHECK(!st.can_cancel_signin(false, r));
+            CHECK(st.request_signin_cancel(false, r) == SignInCancelAction::None);
+        }
+
+        // 4b. Failed-switch Screen::Error Back handler restores Account A instead of quitting.
+        {
+            AccountRoster r;
+            r.active_id = "alice";
+            r.accounts = {
+                SavedAccount{"alice", "AliceTag", "Alice", 100},
+                SavedAccount{"bob", "BobTag", "Bob", 200},
+            };
+            AccountSwitchTransitionState st;
+            st.begin_switch(r, "alice", "bob", true, true);
+            r.active_id = "bob";
+
+            // Both tokenless and signed-in load failures on Bob wire Back/alt to restore Alice.
+            CHECK(st.resolve_load_home_error_mode(r, false) ==
+                  AccountSwitchErrorMode::RestorePreviousAccount);
+            CHECK(st.resolve_load_home_error_mode(r, true) ==
+                  AccountSwitchErrorMode::RestorePreviousAccount);
+
+            const auto restore = st.take_restore_target(r);
+            CHECK(restore.restore_account);
+            CHECK_EQ(restore.target_account_id, std::string("alice"));
+            CHECK(st.prev_account_id().empty());
+            CHECK(st.resolve_load_home_error_mode(r, true) == AccountSwitchErrorMode::SignOutOrQuit);
+            CHECK(st.resolve_load_home_error_mode(r, false) == AccountSwitchErrorMode::QuitOnly);
+        }
+
+        // 4c. Successful sign-in / live Home load as Account B clears prev_account_id so later
+        //     Back does not return to A.
+        {
+            AccountRoster r;
+            r.active_id = "alice";
+            r.accounts = {
+                SavedAccount{"alice", "AliceTag", "Alice", 100},
+                SavedAccount{"bob", "BobTag", "Bob", 200},
+            };
+            AccountSwitchTransitionState st;
+            st.begin_switch(r, "alice", "bob", true, true);
+            r.active_id = "bob";
+            CHECK(st.can_cancel_signin(false, r));
+
+            // Live Home published for Bob clears recovery.
+            st.clear();
+            CHECK(st.prev_account_id().empty());
+            CHECK(!st.can_cancel_signin(false, r));
+            CHECK(st.request_signin_cancel(false, r) == SignInCancelAction::None);
+            CHECK(st.resolve_load_home_error_mode(r, true) == AccountSwitchErrorMode::SignOutOrQuit);
+            CHECK(!st.take_restore_target(r).restore_account);
+        }
+
+        // 4d. Removing Account A makes Back safe (never restores deleted slot or loops).
+        {
+            AccountRoster r;
+            r.active_id = "alice";
+            r.accounts = {
+                SavedAccount{"alice", "AliceTag", "Alice", 100},
+                SavedAccount{"bob", "BobTag", "Bob", 200},
+            };
+            AccountSwitchTransitionState st;
+            st.begin_switch(r, "alice", "bob", true, true);
+            r.active_id = "bob";
+
+            CHECK(application::remove_account(r, "alice"));
+            CHECK(!st.can_cancel_signin(false, r));
+            CHECK(st.request_signin_cancel(false, r) == SignInCancelAction::None);
+            CHECK(st.resolve_load_home_error_mode(r, false) == AccountSwitchErrorMode::QuitOnly);
+            const auto restore = st.take_restore_target(r);
+            CHECK(!restore.restore_account);
+            CHECK(restore.target_account_id.empty());
+        }
+
+        // 4e. Add-account flow takes precedence over switch recovery without arming switch cancel.
+        {
+            AccountRoster r;
+            r.active_id = "bob";
+            r.accounts = {SavedAccount{"alice", "AliceTag", "Alice", 100},
+                          SavedAccount{"bob", "BobTag", "Bob", 200}};
+            AccountSwitchTransitionState st;
+            CHECK(st.can_cancel_signin(true, r));
+            CHECK(st.request_signin_cancel(true, r) == SignInCancelAction::CancelAddAccount);
+            CHECK(!st.cancel_pending());
+        }
+    }
+
+    // 5. Tizen nonblocking_wait_ mode withholds an account transition while a social worker job
+    //    is active (wait_social == true) and dispatches it immediately once the social job exits,
+    //    without blocking the UI caller.
+    {
+        using tv::app_detail::AppWorker;
+        AppWorker worker;
+        worker.set_nonblocking(true);
+
+        std::atomic<bool> social_started{false};
+        std::atomic<bool> social_release{false};
+        std::atomic<bool> social_running{true};
+        std::atomic<bool> transition_ran{false};
+
+        std::thread social_thread([&] {
+            social_started.store(true, std::memory_order_release);
+            while (!social_release.load(std::memory_order_acquire)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            social_running.store(false, std::memory_order_release);
+        });
+        while (!social_started.load(std::memory_order_acquire)) std::this_thread::yield();
+
+        // Non-social transition (wait_social == false) does NOT defer when only social is busy.
+        {
+            std::function<void()> immediate = [&] { transition_ran.store(true, std::memory_order_release); };
+            CHECK(!worker.defer_for_transition(true, false, /*wait_social=*/false,
+                                               social_running.load(std::memory_order_acquire), immediate));
+            CHECK(!worker.has_pending());
+            CHECK(!worker.pending_waits_for_social());
+            CHECK(!transition_ran.load(std::memory_order_acquire));
+        }
+
+        // Account transition (wait_social == true) defers immediately without blocking the UI thread.
+        const auto t0 = std::chrono::steady_clock::now();
+        std::function<void()> deferred_switch = [&] {
+            transition_ran.store(true, std::memory_order_release);
+        };
+        const bool deferred = worker.defer_for_transition(
+            true, false, /*wait_social=*/true, social_running.load(std::memory_order_acquire),
+            deferred_switch);
+        const auto elapsed = std::chrono::steady_clock::now() - t0;
+        CHECK(deferred);
+        CHECK(elapsed < std::chrono::milliseconds(100));
+        CHECK(worker.has_pending());
+        CHECK(worker.pending_waits_for_social());
+        CHECK(!transition_ran.load(std::memory_order_acquire));
+
+        // While the social job is still running, reap_transition_if_idle keeps withholding it.
+        CHECK(!worker.reap_transition_if_idle(true, social_running.load(std::memory_order_acquire)));
+        CHECK(!transition_ran.load(std::memory_order_acquire));
+        CHECK(worker.has_pending());
+
+        // Release social job; once it exits, reap_transition_if_idle dispatches immediately.
+        social_release.store(true, std::memory_order_release);
+        social_thread.join();
+        CHECK(!social_running.load(std::memory_order_acquire));
+
+        CHECK(worker.reap_transition_if_idle(true, social_running.load(std::memory_order_acquire)));
+        CHECK(transition_ran.load(std::memory_order_acquire));
+        CHECK(!worker.has_pending());
+        CHECK(!worker.pending_waits_for_social());
     }
 }
 

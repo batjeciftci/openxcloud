@@ -578,11 +578,13 @@ void App::load_home() {
         std::lock_guard<std::mutex> lock(m_);
         err_focus_ = 0;
         on_error_ok_ = [this] { load_home(); };
-        if (!recoverable_switch_account_id_locked().empty()) {
+        const auto err_mode =
+            account_switch_.resolve_load_home_error_mode(roster_, sign_in_.has_session());
+        if (err_mode == AccountSwitchErrorMode::RestorePreviousAccount) {
             err_alt_label_ = "Back";
             on_error_alt_ = [this] { finish_account_switch_cancel(); };
             on_error_back_ = [this] { finish_account_switch_cancel(); };
-        } else if (sign_in_.has_session()) {
+        } else if (err_mode == AccountSwitchErrorMode::SignOutOrQuit) {
             err_alt_label_ = "Sign out";
             on_error_alt_ = [this] { sign_out(); };
             on_error_back_ = [this] { quit_ = true; };

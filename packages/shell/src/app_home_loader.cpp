@@ -316,7 +316,7 @@ void App::load_fresh_home_for_profile(PlayerProfile p, bool needs_profile,
     {
         std::lock_guard<std::mutex> lock(m_);
         if (job_cancelled()) throw Stream::Cancelled();
-        switch_prev_account_id_.clear();
+        account_switch_.clear();
         publish_home_locked(p, titles, consoles, true, nullptr);
         if (notice) {
             toasts_.push("cloud_unavailable", i18n::tr(notice), clock_.monotonic_ms(), 10000);

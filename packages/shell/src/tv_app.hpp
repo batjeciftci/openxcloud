@@ -96,6 +96,7 @@
 #include "ports/update_port.hpp"
 #include "ports/window_port.hpp"
 
+#include "account_switch_state.hpp"
 #include "app_worker.hpp"
 #include "background_write_gate.hpp"
 #include "tv_app_support.hpp"
@@ -700,9 +701,7 @@ private:
     std::atomic<bool> add_account_active_{false};
     std::string add_account_prev_id_;
     std::string add_account_staging_id_;
-    std::string switch_prev_account_id_;
-    std::atomic<bool> switch_cancel_pending_{false};
-    bool deferred_wait_social_ = false;
+    AccountSwitchTransitionState account_switch_;
     std::atomic<bool> clear_art_textures_pending_{false};
     std::vector<Console> consoles_;
     screens::PairState pair_state_;
