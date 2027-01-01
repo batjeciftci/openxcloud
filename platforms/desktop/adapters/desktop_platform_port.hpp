@@ -1,0 +1,38 @@
+// Linux Desktop & Steam Deck PlatformPort implementation.
+#pragma once
+
+#include <string>
+
+#include "ports/platform_port.hpp"
+
+namespace xs::desktop {
+
+class DesktopPlatformPort : public ports::PlatformPort {
+public:
+    DesktopPlatformPort();
+
+    const char *platform_id() const override { return "desktop"; }
+    ports::PlatformCapabilities capabilities() const override { return caps_; }
+    bool is_wifi() const override;
+    bool open_url(const std::string &url) override;
+    bool copy_to_clipboard(const std::string &text) override;
+
+    UiAction map_key(int scancode, int keycode) const override;
+    uint16_t map_stream_pad_key(int scancode, int keycode) const override;
+    bool is_stream_menu_key(int scancode, int keycode) const override;
+
+    std::string system_locale() const override;
+    int tz_offset_minutes() const override;
+    LinkHint link_hint() const override;
+    int receive_buffer_kib() const override;
+    std::string device_model() const override { return device_model_; }
+
+    const std::string &release() const { return release_; }
+
+private:
+    ports::PlatformCapabilities caps_;
+    std::string device_model_;
+    std::string release_;
+};
+
+}  // namespace xs::desktop

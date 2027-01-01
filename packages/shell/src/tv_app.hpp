@@ -140,6 +140,12 @@ public:
     void set_companion_controller_change_callback(std::function<void(bool)> cb);
     // Optional callback notified on the UI thread when entering/leaving Screen::GoogleCastController.
     void set_google_cast_controller_change_callback(std::function<void(bool)> cb);
+    // Optional callback notified on the UI thread when entering/leaving foreground Screen::Streaming.
+    void set_streaming_change_callback(std::function<void(bool)> cb);
+    // Optional main-thread SDL event pre-hook; returns true when the platform consumed the event.
+    void set_event_filter_hook(std::function<bool(const SDL_Event &)> hook);
+    // Marks a newly decoded single-surface video frame ready and pushes a coalesced UI wake.
+    void mark_video_frame_ready();
     void request_stream_overlay_redraw();
     // Re-syncs renderer state and live PiP display rect after viewport size or safe-inset changes.
     void on_viewport_changed();
@@ -958,6 +964,7 @@ private:
     std::atomic<bool> streaming_screen_{false};
     std::atomic<Stream *> stream_live_{nullptr};
     std::atomic<bool> stream_dirty_{false};
+    std::atomic<bool> video_frame_dirty_{false};
     std::mutex input_mode_mutex_;
     application::GuideHoldDetector guide_hold_;
     std::array<application::GuideChordDetector, 4> guide_chord_;
@@ -973,6 +980,8 @@ private:
     std::function<void()> boot_chime_stop_;
     std::function<void()> render_reset_hook_;
     std::function<void(SDL_Renderer *)> stream_overlay_hook_;
+    std::function<void(bool)> streaming_change_cb_;
+    std::function<bool(const SDL_Event &)> event_filter_hook_;
     ui::BootIntroGate boot_intro_;
     bool boot_chime_started_ = false;
     bool boot_chime_failed_ = false;

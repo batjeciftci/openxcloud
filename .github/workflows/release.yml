@@ -300,9 +300,64 @@ jobs:
           name: android-apk
           path: dist/OpenXCloud_*_android.apk
 
+  desktop-linux:
+    name: Linux Desktop & Steam Deck (.AppImage + .tar.gz)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        id: version
+        run: |
+          set -euo pipefail
+          file_version=$(cat VERSION)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            v="${GITHUB_REF#refs/tags/v}"
+            if [[ "$file_version" != "$v" ]]; then
+              echo "::error::VERSION ($file_version) does not match tag (v$v)"
+              exit 1
+            fi
+          else
+            v="$file_version"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Setup host dependencies
+        uses: ./.github/actions/setup-host-deps
+      - name: Install Linux Desktop media & UI dev libraries
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libsdl2-dev libavcodec-dev libavutil-dev libswscale-dev fonts-dejavu-core file
+      - name: Cache appimagetool
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/appimagetool
+          key: appimagetool-x86_64-v1
+      - name: Ensure appimagetool is available
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/appimagetool"
+          tool="$HOME/.cache/appimagetool/appimagetool-x86_64.AppImage"
+          if [[ ! -x "$tool" ]]; then
+            curl -fsSL -o "$tool" "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+            chmod +x "$tool"
+          fi
+          echo "XC_APPIMAGETOOL=$tool" >> "$GITHUB_ENV"
+      - name: Build & verify Linux Desktop packages
+        run: |
+          set -euo pipefail
+          v="${{ steps.version.outputs.version }}"
+          CXX=clang++ XC_REQUIRE_APPIMAGE=1 release/scripts/build-desktop-linux.sh "$v"
+          ccache -s
+          python3 e2e/desktop/test_desktop_packaging.py
+          sha256sum "dist/OpenXCloud_${v}_linux_x86_64.AppImage" "dist/OpenXCloud_${v}_linux_x86_64.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux
+          path: |
+            dist/OpenXCloud_*_linux_x86_64.AppImage
+            dist/OpenXCloud_*_linux_x86_64.tar.gz
+
   draft-release:
     name: Draft release
-    needs: [host-tests, ipk, tizen-wgt, android-apk]
+    needs: [host-tests, ipk, tizen-wgt, android-apk, desktop-linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -332,6 +387,10 @@ jobs:
         with:
           name: android-apk
           path: release-assets/android
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-linux
+          path: release-assets/desktop
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -349,7 +408,9 @@ jobs:
           manifest="release-assets/ipk/io.github.batjeciftci.openxcloud.manifest.json"
           description="release-assets/ipk/full_description.html"
           wgt="release-assets/tizen/OpenXCloud_${v}_tizen.wgt"
-          assets=("$ipk" "$apps" "$manifest" "$description" "$wgt")
+          desktop_appimage="release-assets/desktop/OpenXCloud_${v}_linux_x86_64.AppImage"
+          desktop_tarball="release-assets/desktop/OpenXCloud_${v}_linux_x86_64.tar.gz"
+          assets=("$ipk" "$apps" "$manifest" "$description" "$wgt" "$desktop_appimage" "$desktop_tarball")
           if [[ $ANDROID_BUILT == true ]]; then
             assets+=("release-assets/android/OpenXCloud_${v}_android.apk")
           fi

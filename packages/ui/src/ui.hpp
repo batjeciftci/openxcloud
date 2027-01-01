@@ -6,6 +6,7 @@
 #include <SDL2/SDL.h>
 
 #include <cstdint>
+#include <functional>
 #include <list>
 #include <memory>
 #include <string>
@@ -99,6 +100,12 @@ public:
     void clear_text_caches();
     // Drops all GPU-backed textures and cached layers (e.g. after SDL_RENDER_DEVICE_RESET).
     void clear_caches();
+
+    // Optional video underlay renderer for single-surface platforms (dst == nullptr for full
+    // canvas, or logical rect for PiP). Default empty preserves transparent hole-punching.
+    void set_video_underlay_hook(std::function<void(SDL_Renderer *, const SDL_Rect *dst)> hook) {
+        video_underlay_hook_ = std::move(hook);
+    }
 
     // Host measurement hooks: count of SDL draw submissions issued by Ui since reset.
     uint64_t draw_calls() const { return draw_calls_; }
@@ -303,6 +310,7 @@ private:
     int text_scale_ = 0;
     bool touch_mode_ = false;
     bool touch_mode_explicit_ = false;
+    std::function<void(SDL_Renderer *, const SDL_Rect *dst)> video_underlay_hook_;
 };
 
 }  // namespace xs::ui

@@ -8,6 +8,7 @@ CXX_TAG := $(shell basename "$(CXX)" | tr -d '\n' | tr -c 'A-Za-z0-9._+-' '_')
 JOBS := $(shell nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 4)
 
 HOST_BUILD_DIR := build/host-tests-$(CXX_TAG)
+DESKTOP_BUILD_DIR := build/desktop-$(CXX_TAG)
 ASAN_BUILD_DIR := build/host-asan-$(CXX_TAG)
 TSAN_BUILD_DIR := build/host-tsan-$(CXX_TAG)
 
@@ -18,6 +19,8 @@ SAN_BASE_TARGETS := \
 	test_companion_socket_e2e \
 	test_input \
 	test_android_audio_ring \
+	test_desktop_media_sink \
+	test_desktop_platform \
 	test_media_sink_contract \
 	test_application
 
@@ -28,10 +31,11 @@ PYTHON_TESTS := \
 	e2e/preview/test_preview_packaging.py \
 	e2e/tizen/test_tizen_packaging.py \
 	e2e/android/test_android_packaging.py \
+	e2e/desktop/test_desktop_packaging.py \
 	release/scripts/test_release_tools.py \
 	e2e/cast/test_cast_receiver_e2e.py
 
-.PHONY: help doctor boundaries test check test-san preview
+.PHONY: help doctor boundaries test check test-san desktop preview
 
 help:
 	@printf '%s\n' \
@@ -41,6 +45,7 @@ help:
 		'  make test        Incremental CMake/Ninja/CTest host C++ suites (CXX=$(CXX))' \
 		'  make check       boundaries + test + Python unit/packaging/Cast E2E checks' \
 		'  make test-san    Incremental ASan+UBSan and TSan runs of concurrency/protocol suites' \
+		'  make desktop     Incremental CMake/Ninja build of openxcloud-desktop (CXX=$(CXX))' \
 		'  make preview     Render deterministic 1080p and 720p UI previews'
 
 doctor:
@@ -163,6 +168,19 @@ test-san:
 	cmake --build "$(TSAN_BUILD_DIR)" --target $$san_targets -j"$(JOBS)"; \
 	TSAN_OPTIONS=halt_on_error=1:suppressions=$(CURDIR)/ci/scripts/tsan.supp \
 		ctest --test-dir "$(TSAN_BUILD_DIR)" --output-on-failure -R "$$san_regex" -j"$(JOBS)"
+
+desktop:
+	@if [[ ! -f "$(DESKTOP_BUILD_DIR)/build.ninja" || ! -f "$(DESKTOP_BUILD_DIR)/CMakeCache.txt" ]]; then \
+		cmake -S . -B "$(DESKTOP_BUILD_DIR)" -G Ninja \
+			-DCMAKE_BUILD_TYPE=RelWithDebInfo \
+			-DCMAKE_C_COMPILER="$(CC_FOR_CXX)" \
+			-DCMAKE_CXX_COMPILER="$(CXX)" \
+			-DXC_TARGET_PLATFORM=desktop \
+			-DXC_WERROR=ON; \
+	elif ! grep -q '^XC_WERROR:BOOL=ON$$' "$(DESKTOP_BUILD_DIR)/CMakeCache.txt" 2>/dev/null; then \
+		cmake -B "$(DESKTOP_BUILD_DIR)" -DXC_WERROR=ON; \
+	fi
+	cmake --build "$(DESKTOP_BUILD_DIR)" --target openxcloud-desktop -j"$(JOBS)"
 
 preview:
 	CXX="$(CXX)" e2e/preview/render-ui-preview.sh

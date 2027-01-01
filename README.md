@@ -95,6 +95,7 @@ OpenXCloud is an independent, non-commercial project.
 | [LG webOS (3.5 to 11.x)](#lg-webos-35-to-11x) | `.ipk` (~4.7 MB ARMv7 ELF) | webOS Homebrew Channel | No |
 | [Samsung Tizen (5.5+, 2020+ TVs)](#samsung-tizen-55-2020-tvs) | `.wgt` (~2.7 MB signed WASM) | `ci/scripts/containers.sh tizen-install` or `sdb` / Tizen Studio CLI | No |
 | [Android TV / Google TV / Android (5.0+)](#android-tv-google-tv-and-android-50) | `.apk` (~33 MB universal 3-ABI native) | `adb install` or sideload on TV / phone | No |
+| [Linux Desktop & Steam Deck (x86_64)](#linux-desktop-and-steam-deck-x86_64) | `.AppImage` / portable `.tar.gz` | Run `.AppImage` or add as Non-Steam Game | No |
 
 ### LG webOS (3.5 to 11.x)
 
@@ -266,6 +267,29 @@ a physical Samsung certificate are not hardware-verified yet.
 Official releases are signed with a persistent release certificate, so future updates install
 cleanly in place without uninstalling.
 
+### Linux Desktop and Steam Deck (x86_64)
+
+> **Note:** Native C++17 Linux client with FFmpeg hardware H.264 decode (`VAAPI` for AMD/Steam
+> Deck/Intel, `VDPAU` for older NVIDIA/AMD GPUs, `CUDA` for NVIDIA, automatic CPU fallback) and
+> baseline `x86-64` builds for broad legacy PC compatibility. Starts in a 1280x720 resizable HiDPI window on desktop, starts borderless fullscreen
+> automatically in Steam Gaming Mode (`SteamDeck=1`, `SteamGamepadUI=1`, or
+> `GAMESCOPE_WAYLAND_DISPLAY`), and toggles borderless fullscreen on any screen with `F11` or
+> `Alt+Enter` (`F1` / `Tab` opens the in-stream menu). Physical Steam Deck hardware and live Xbox
+> streaming verification remain pending.
+
+1. Download `OpenXCloud_<version>_linux_x86_64.AppImage` or
+   `OpenXCloud_<version>_linux_x86_64.tar.gz` from
+   [GitHub Releases](https://github.com/batjeciftci/openxcloud/releases) (or build locally with
+   `release/scripts/build-desktop-linux.sh "$(cat VERSION)"`).
+2. Run directly:
+   ```sh
+   chmod +x OpenXCloud_<version>_linux_x86_64.AppImage
+   ./OpenXCloud_<version>_linux_x86_64.AppImage
+   ```
+   Or extract the portable `.tar.gz` and run `./AppRun`. Pass `--fullscreen` or `--windowed` to
+   override startup mode. On Steam Deck, add the `.AppImage` as a Non-Steam Game in Desktop Mode
+   to launch directly into borderless fullscreen from Gaming Mode.
+
 ## Why OpenXCloud
 
 ### Built like a console app, not a web page
@@ -391,6 +415,10 @@ e2e/tizen/e2e-tizen.sh --all-versions --assert-only
 # Build signed Android & Android TV universal .apk (minSdk 21, 3 ABIs) and run KVM TV E2E
 release/scripts/build-android.sh "$(cat VERSION)" --all-variants
 e2e/android/e2e-android.sh --assert-only
+
+# Build native Linux Desktop & Steam Deck binary, portable .tar.gz, and .AppImage
+make desktop
+release/scripts/build-desktop-linux.sh "$(cat VERSION)"
 
 # Unified Podman workbench (host, tv, tizen-*, android-*)
 ci/scripts/containers.sh host run -- make check

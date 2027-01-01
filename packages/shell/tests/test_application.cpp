@@ -1565,6 +1565,25 @@ static void test_frame_wait_policy() {
     CHECK_EQ(frame_wait_ms(in), application::kFrameWaitDormantMs);
     in.controller_present = true;
     CHECK_EQ(frame_wait_ms(in), application::kFrameWaitDormantMs);
+    // Single-surface desktop video frame wakes immediately while foregrounded, never in background.
+    in.video_frame_dirty = true;
+    CHECK_EQ(frame_wait_ms(in), 0);
+    in.backgrounded = true;
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitIdleMs);
+    in.backgrounded = false;
+    in.video_frame_dirty = false;
+    CHECK_EQ(frame_wait_ms(in), application::kFrameWaitDormantMs);
+    // Live PiP on a shell screen wakes immediately on video_frame_dirty, stays idle otherwise.
+    {
+        FrameWaitInputs pip;
+        pip.streaming = false;
+        pip.session_overlay = true;
+        CHECK_EQ(frame_wait_ms(pip), application::kFrameWaitIdleMs);
+        pip.video_frame_dirty = true;
+        CHECK_EQ(frame_wait_ms(pip), 0);
+        pip.backgrounded = true;
+        CHECK_EQ(frame_wait_ms(pip), application::kFrameWaitIdleMs);
+    }
     // Game-critical synthetic remote release still wakes at its 150 ms deadline.
     in.release_remaining_ms = 150;
     CHECK_EQ(frame_wait_ms(in), 150);
@@ -1742,6 +1761,10 @@ static void test_runtime_events_and_shell_dormancy() {
     CHECK(has_shell_event(taken, ShellEvent::CoopEvent));
     // Idle transparent gameplay with no events/overlays leaves the shell fully dormant.
     StreamShellOverlayState state;
+    CHECK(!stream_shell_active(state));
+    state.video_frame_dirty = true;
+    CHECK(stream_shell_active(state));
+    state.video_frame_dirty = false;
     CHECK(!stream_shell_active(state));
     state.shell_events_pending = true;
     CHECK(stream_shell_active(state));

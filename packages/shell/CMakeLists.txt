@@ -1,5 +1,5 @@
 # Platform-agnostic TV shell application (packages/shell/src/).
-if (XC_TARGET_WEBOS OR XC_TARGET_TIZEN OR XC_TARGET_ANDROID)
+if (XC_TARGET_WEBOS OR XC_TARGET_TIZEN OR XC_TARGET_ANDROID OR XC_TARGET_DESKTOP)
     set(XC_SHELL_GOOGLE_CAST_SOURCES)
     if (XC_ENABLE_GOOGLE_CAST)
         set(XC_SHELL_GOOGLE_CAST_SOURCES src/app_google_cast.cpp)

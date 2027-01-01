@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=OpenXCloud
+Comment=Native Xbox Cloud Gaming and Remote Play client
+Exec=openxcloud-desktop
+Icon=io.github.batjeciftci.openxcloud
+Categories=Game;
+Terminal=false
+StartupWMClass=OpenXCloud
+Keywords=Xbox;Cloud;Gaming;Remote Play;Stream;

@@ -1,0 +1,203 @@
+// Deterministic host tests for Linux Desktop & Steam Deck platform policy:
+// XDG config path, Steam Gaming Mode detection, CLI flags, HTTPS URL guard,
+// key mapping, fullscreen shortcuts, cursor auto-hide, locale & device model.
+#include <cstdio>
+#include <string>
+
+#include "adapters/desktop_platform_info.hpp"
+
+using namespace xs;
+using namespace xs::desktop;
+
+namespace {
+
+int g_checks = 0;
+int g_fail = 0;
+
+#define CHECK(cond)                                                                     \
+    do {                                                                                \
+        ++g_checks;                                                                     \
+        if (!(cond)) {                                                                  \
+            ++g_fail;                                                                   \
+            std::fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);        \
+        }                                                                               \
+    } while (0)
+
+#define CHECK_EQ(a, b)                                                                  \
+    do {                                                                                \
+        ++g_checks;                                                                     \
+        auto _a = (a);                                                                  \
+        auto _b = (b);                                                                  \
+        if (!(_a == _b)) {                                                              \
+            ++g_fail;                                                                   \
+            std::fprintf(stderr, "FAIL %s:%d: %s == %s\n", __FILE__, __LINE__, #a, #b); \
+        }                                                                               \
+    } while (0)
+
+void test_config_dir_resolution() {
+    CHECK_EQ(resolve_config_dir("/tmp/xdg", "/home/user"), std::string("/tmp/xdg/openxcloud"));
+    CHECK_EQ(resolve_config_dir("/tmp/xdg///", "/home/user"), std::string("/tmp/xdg/openxcloud"));
+    CHECK_EQ(resolve_config_dir("", "/home/user"), std::string("/home/user/.config/openxcloud"));
+    CHECK_EQ(resolve_config_dir("", "/home/user/"), std::string("/home/user/.config/openxcloud"));
+    CHECK_EQ(resolve_config_dir("", ""), std::string("./.openxcloud"));
+}
+
+void test_steam_gaming_mode_and_cli() {
+    CHECK(!is_steam_gaming_mode("", "", ""));
+    CHECK(!is_steam_gaming_mode("0", "0", ""));
+    CHECK(is_steam_gaming_mode("1", "", ""));
+    CHECK(is_steam_gaming_mode("", "1", ""));
+    CHECK(is_steam_gaming_mode("", "", "gamescope-0"));
+
+    {
+        const char *argv[] = {"openxcloud-desktop"};
+        const auto opts = parse_cli_args(1, argv);
+        CHECK(opts.error.empty() && !opts.show_help && !opts.show_version);
+        CHECK(!resolve_initial_fullscreen(opts, false));
+        CHECK(resolve_initial_fullscreen(opts, true));
+    }
+    {
+        const char *argv[] = {"openxcloud-desktop", "--fullscreen"};
+        const auto opts = parse_cli_args(2, argv);
+        CHECK(opts.error.empty());
+        CHECK(resolve_initial_fullscreen(opts, false));
+        CHECK(resolve_initial_fullscreen(opts, true));
+    }
+    {
+        const char *argv[] = {"openxcloud-desktop", "--windowed"};
+        const auto opts = parse_cli_args(2, argv);
+        CHECK(opts.error.empty());
+        CHECK(!resolve_initial_fullscreen(opts, false));
+        CHECK(!resolve_initial_fullscreen(opts, true));
+    }
+    {
+        const char *argv[] = {"openxcloud-desktop", "--help"};
+        CHECK(parse_cli_args(2, argv).show_help);
+    }
+    {
+        const char *argv[] = {"openxcloud-desktop", "--version"};
+        CHECK(parse_cli_args(2, argv).show_version);
+    }
+    {
+        const char *argv[] = {"openxcloud-desktop", "--bogus"};
+        CHECK(!parse_cli_args(2, argv).error.empty());
+    }
+}
+
+void test_https_url_validation() {
+    CHECK(is_valid_https_url("https://microsoft.com/link"));
+    CHECK(is_valid_https_url("https://github.com/batjeciftci/openxcloud/releases"));
+    CHECK(!is_valid_https_url("http://microsoft.com/link"));
+    CHECK(!is_valid_https_url("file:///etc/passwd"));
+    CHECK(!is_valid_https_url("javascript:alert(1)"));
+    CHECK(!is_valid_https_url("https://"));
+    CHECK(!is_valid_https_url("https://example.com/bad space"));
+    CHECK(!is_valid_https_url("https://example.com/\nnewline"));
+    CHECK(!is_valid_https_url("https://.leadingdot"));
+    CHECK(!is_valid_https_url(std::string("https://example.com/") + std::string(2100, 'a')));
+}
+
+void test_capabilities_and_key_mapping() {
+    const auto caps = desktop_capabilities();
+    CHECK(caps.modern_decoder);
+    CHECK(caps.supports_rumble);
+    CHECK(caps.supports_browser_open);
+    CHECK(caps.supports_fluid_motion);
+    CHECK(caps.supports_remote_exit_menu);
+    CHECK(!caps.supports_google_cast);
+    CHECK(!caps.supports_companion_sender);
+    CHECK(!caps.supports_companion_receiver);
+    CHECK_EQ(caps.form_factor, ports::FormFactor::Desktop);
+    CHECK(ports::is_portable_form_factor(caps.form_factor));
+
+    CHECK_EQ(map_desktop_key(kSdlScancodeEscape, 0), UiAction::Back);
+    CHECK_EQ(map_desktop_key(kSdlScancodeBackspace, 0), UiAction::Back);
+    CHECK_EQ(map_desktop_key(kSdlScancodeReturn, 0), UiAction::Confirm);
+    CHECK_EQ(map_desktop_key(kSdlScancodeF1, 0), UiAction::Menu);
+    CHECK_EQ(map_desktop_key(kSdlScancodeTab, 0), UiAction::Menu);
+
+    CHECK(is_desktop_stream_menu_key(kSdlScancodeF1, 0));
+    CHECK(is_desktop_stream_menu_key(kSdlScancodeTab, 0));
+    CHECK(!is_desktop_stream_menu_key(kSdlScancodeEscape, 0));
+
+    CHECK(is_fullscreen_toggle_key(kSdlScancodeF11, 0, 0));
+    CHECK(is_fullscreen_toggle_key(0, kSdlKeyF11, 0));
+    CHECK(is_fullscreen_toggle_key(kSdlScancodeReturn, 0, kSdlKmodLAlt));
+    CHECK(is_fullscreen_toggle_key(kSdlScancodeKpEnter, 0, kSdlKmodRAlt));
+    CHECK(!is_fullscreen_toggle_key(kSdlScancodeReturn, 0, 0));
+
+    CHECK_EQ(map_desktop_stream_pad_key(kSdlScancodeReturn, 0), GamepadButton::kA);
+    CHECK_EQ(map_desktop_stream_pad_key(kSdlScancodeEscape, 0), GamepadButton::kB);
+
+    CHECK(looks_playstation_desktop("Sony Interactive Entertainment DualSense Wireless Controller"));
+    CHECK(!looks_playstation_desktop("Steam Deck Controller"));
+    CHECK(!looks_playstation_desktop("Microsoft X-Box Series X Pad"));
+}
+
+void test_cursor_auto_hide() {
+    DesktopCursorAutoHide hide;
+    CHECK_EQ(hide.tick(5000), DesktopCursorAutoHide::Action::None);
+    CHECK(!hide.hidden());
+
+    // Enter gameplay at t=1000: stays visible until t=3000.
+    CHECK_EQ(hide.on_gameplay_state(true, 1000), DesktopCursorAutoHide::Action::None);
+    CHECK_EQ(hide.tick(2999), DesktopCursorAutoHide::Action::None);
+    CHECK(!hide.hidden());
+    CHECK_EQ(hide.tick(3000), DesktopCursorAutoHide::Action::Hide);
+    CHECK(hide.hidden());
+
+    // Mouse motion shows cursor and resets 2.0s timer.
+    CHECK_EQ(hide.on_mouse_motion(3500), DesktopCursorAutoHide::Action::Show);
+    CHECK(!hide.hidden());
+    CHECK_EQ(hide.tick(5499), DesktopCursorAutoHide::Action::None);
+    CHECK_EQ(hide.tick(5500), DesktopCursorAutoHide::Action::Hide);
+    CHECK(hide.hidden());
+
+    // Leaving gameplay (menu open / return to Home) restores cursor immediately.
+    CHECK_EQ(hide.on_gameplay_state(false, 6000), DesktopCursorAutoHide::Action::Show);
+    CHECK(!hide.hidden());
+    CHECK_EQ(hide.tick(99999), DesktopCursorAutoHide::Action::None);
+}
+
+void test_locale_device_model_and_network() {
+    CHECK_EQ(parse_locale_env("nl_NL.UTF-8"), std::string("nl-NL"));
+    CHECK_EQ(parse_locale_env("tr_TR.utf8@euro"), std::string("tr-TR"));
+    CHECK_EQ(parse_locale_env("C"), std::string("en-US"));
+    CHECK_EQ(parse_locale_env("POSIX"), std::string("en-US"));
+    CHECK_EQ(parse_locale_env(""), std::string("en-US"));
+
+    const char *os_rel = "NAME=\"SteamOS\"\nPRETTY_NAME=\"SteamOS Holo\"\nID=steamos\n";
+    CHECK_EQ(parse_os_release_pretty_name(os_rel), std::string("SteamOS Holo"));
+    CHECK_EQ(format_desktop_device_model("Valve", "Jupiter", "SteamOS Holo"), std::string("Valve Jupiter"));
+    CHECK_EQ(format_desktop_device_model("System manufacturer", "To Be Filled By O.E.M.", "Arch Linux"),
+             std::string("Arch Linux"));
+    CHECK_EQ(format_desktop_device_model("", "", ""), std::string("Linux Desktop"));
+
+    CHECK_EQ(classify_linux_link_hint(true, true), LinkHint::Ethernet);
+    CHECK_EQ(classify_linux_link_hint(false, true), LinkHint::Wifi);
+    CHECK_EQ(classify_linux_link_hint(false, false), LinkHint::Unknown);
+    CHECK(is_virtual_net_interface("lo"));
+    CHECK(is_virtual_net_interface("docker0"));
+    CHECK(is_virtual_net_interface("veth1234"));
+    CHECK(is_virtual_net_interface("wg0"));
+    CHECK(!is_virtual_net_interface("eth0"));
+    CHECK(!is_virtual_net_interface("wlan0"));
+    CHECK(!is_virtual_net_interface("enp4s0"));
+}
+
+}  // namespace
+
+int main() {
+    test_config_dir_resolution();
+    test_steam_gaming_mode_and_cli();
+    test_https_url_validation();
+    test_capabilities_and_key_mapping();
+    test_cursor_auto_hide();
+    test_locale_device_model_and_network();
+    if (g_fail != 0) {
+        std::fprintf(stderr, "desktop-platform: %d/%d checks FAILED\n", g_fail, g_checks);
+        return 1;
+    }
+    std::printf("desktop-platform: %d checks passed\n", g_checks);
+    return 0;
+}

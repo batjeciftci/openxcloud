@@ -59,6 +59,7 @@ if command -v python3 >/dev/null 2>&1; then
     python3 e2e/preview/test_preview_packaging.py
     python3 e2e/tizen/test_tizen_packaging.py
     python3 e2e/android/test_android_packaging.py
+    python3 e2e/desktop/test_desktop_packaging.py
     python3 release/scripts/test_release_tools.py
     python3 e2e/cast/test_cast_receiver_e2e.py
 fi

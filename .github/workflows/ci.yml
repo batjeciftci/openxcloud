@@ -42,6 +42,7 @@ jobs:
       webos: ${{ steps.filter.outputs.webos }}
       tizen: ${{ steps.filter.outputs.tizen }}
       android: ${{ steps.filter.outputs.android }}
+      desktop: ${{ steps.filter.outputs.desktop }}
       preview: ${{ steps.filter.outputs.preview }}
     steps:
       - uses: actions/checkout@v4
@@ -281,6 +282,49 @@ jobs:
           path: |
             dist/OpenXCloud_*_android.apk
             dist/OpenXCloud_*_android-debug.apk
+
+  desktop-linux:
+    name: Linux Desktop & Steam Deck build
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup host dependencies
+        uses: ./.github/actions/setup-host-deps
+      - name: Install Linux Desktop media & UI dev libraries
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq libsdl2-dev libavcodec-dev libavutil-dev libswscale-dev fonts-dejavu-core file
+      - name: Cache appimagetool
+        id: cache-appimagetool
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/appimagetool
+          key: appimagetool-x86_64-v1
+      - name: Ensure appimagetool is available
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/appimagetool"
+          tool="$HOME/.cache/appimagetool/appimagetool-x86_64.AppImage"
+          if [[ ! -x "$tool" ]]; then
+            curl -fsSL -o "$tool" "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+            chmod +x "$tool"
+          fi
+          echo "XC_APPIMAGETOOL=$tool" >> "$GITHUB_ENV"
+      - name: Build Linux Desktop tarball & AppImage
+        run: |
+          set -euo pipefail
+          version=$(cat VERSION 2>/dev/null || echo 0.0.0-dev)
+          CXX=clang++ XC_REQUIRE_APPIMAGE=1 release/scripts/build-desktop-linux.sh "$version"
+          ccache -s
+          python3 e2e/desktop/test_desktop_packaging.py
+          ls -lh dist/OpenXCloud_*_linux_x86_64.*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux
+          path: |
+            dist/OpenXCloud_*_linux_x86_64.AppImage
+            dist/OpenXCloud_*_linux_x86_64.tar.gz
 
   preview-build:
     name: Build preview IPK + channel manifest

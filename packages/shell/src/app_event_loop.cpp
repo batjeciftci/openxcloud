@@ -19,6 +19,7 @@ bool App::tick(double t) {
     if (want_exclusive != cloudgame_on_) {
         window_.set_gamepad_exclusive(want_exclusive);
         cloudgame_on_ = want_exclusive;
+        if (streaming_change_cb_) streaming_change_cb_(want_exclusive);
     }
     const auto wait_started = std::chrono::steady_clock::now();
     application::FrameWaitInputs wait_inputs;
@@ -36,6 +37,9 @@ bool App::tick(double t) {
         {
             std::lock_guard<std::mutex> lock(m_);
             wait_inputs.session_overlay = screen_ != Screen::Streaming && session_overlay_ && stream_ != nullptr;
+            const bool pip_live_active = wait_inputs.session_overlay && pip_live_ && !pip_paused_;
+            wait_inputs.video_frame_dirty =
+                pip_live_active && video_frame_dirty_.load(std::memory_order_acquire);
             wait_inputs.animating = shell_animating_locked(screen_, t);
             wait_inputs.toast_remaining_ms = toast_remaining_ms_locked();
             wait_inputs.reconnect_remaining_ms = reconnect_.backoff_remaining_ms(clock_.monotonic_ms());
@@ -149,6 +153,7 @@ void App::refresh_stream_wait(application::FrameWaitInputs &in) {
     const bool pad_lost = stream_pad_lost_overlay_.load(std::memory_order_acquire);
     const bool needs_transparent_clear = application::stream_shell_needs_transparent_clear(
         menu_open_ || pad_lost, stream_idle_kick_ > 0, drew_transparent_);
+    in.video_frame_dirty = video_frame_dirty_.load(std::memory_order_acquire);
     in.dirty = in.shell_active && (stream_dirty_.load(std::memory_order_acquire) ||
                                    stream_overlay_dirty_.load(std::memory_order_acquire) ||
                                    pending_ui_screenshot_ != nullptr ||
@@ -208,6 +213,7 @@ bool App::stream_shell_active() const {
     state.dirty = stream_dirty_.load(std::memory_order_acquire) ||
                   stream_overlay_dirty_.load(std::memory_order_acquire) ||
                   (stream_pad_lost_overlay_.load(std::memory_order_acquire) != drawn_pad_lost_);
+    state.video_frame_dirty = video_frame_dirty_.load(std::memory_order_acquire);
     state.drew_transparent = drew_transparent_;
     return application::stream_shell_active(state);
 }
@@ -252,6 +258,7 @@ bool App::process_streaming_frame(double t) {
     if (!stream_shell_active()) return true;
     if (menu_open_) {
         const bool dirty = stream_dirty_.exchange(false, std::memory_order_acq_rel) ||
+                           video_frame_dirty_.load(std::memory_order_acquire) ||
                            pending_ui_screenshot_;
         if (dirty) {
             stream_shell_draws_++;
@@ -270,7 +277,8 @@ bool App::process_streaming_frame(double t) {
         (target_hud != drawn_hud_mode_) ||
         (target_hud > 0 && application::hud_next_deadline_ms(true, now_ms, last_hud_draw_ms_) == 0);
     bool due = stream_dirty_.exchange(false, std::memory_order_acq_rel) ||
-               stream_overlay_dirty_.load(std::memory_order_acquire) || pending_ui_screenshot_ ||
+               stream_overlay_dirty_.load(std::memory_order_acquire) ||
+               video_frame_dirty_.load(std::memory_order_acquire) || pending_ui_screenshot_ ||
                needs_transparent_clear || stream_toast_lines_ != drawn_toast_lines_ ||
                stream_idle_kick_ != drew_idle_ || (pad_lost != drawn_pad_lost_) || hud_due;
     if (!due && !pad_lost) {
@@ -395,6 +403,7 @@ bool App::process_shell_frame(double t, bool toast_due) {
     Screen screen = Screen::Busy;
     bool animating = false;
     bool pip_active = false;
+    bool pip_live_active = false;
     bool settled_edge = false;
     {
         std::lock_guard<std::mutex> lock(m_);
@@ -407,6 +416,10 @@ bool App::process_shell_frame(double t, bool toast_due) {
         }
         animating = shell_animating_locked(screen_, t);
         pip_active = session_overlay_ && stream_ != nullptr;
+        pip_live_active = pip_active && pip_live_ && !pip_paused_;
+    }
+    if (pip_live_active && video_frame_dirty_.load(std::memory_order_acquire)) {
+        dirty = true;
     }
     bool art_pending = false;
     {
@@ -461,8 +474,14 @@ bool App::process_shell_frame(double t, bool toast_due) {
         return process_streaming_frame(t);
     }
     dirty = ui_dirty_.exchange(false, std::memory_order_acq_rel);
-    const bool draw_now = dirty || animating || settled_edge || pending_ui_screenshot_ || rejected_.load() ||
-                          (after_cancel_.load() && worker_.finished());
+    bool pip_video_dirty = false;
+    if (pip_live_active) {
+        pip_video_dirty = video_frame_dirty_.exchange(false, std::memory_order_acq_rel);
+    } else {
+        video_frame_dirty_.store(false, std::memory_order_release);
+    }
+    const bool draw_now = dirty || pip_video_dirty || animating || settled_edge || pending_ui_screenshot_ ||
+                          rejected_.load() || (after_cancel_.load() && worker_.finished());
     if (draw_now) draw(screen, t);
     if (diagnostics_) {
         const std::string sid = screen_id(screen);
@@ -594,8 +613,10 @@ void App::set_app_background(bool background) {
         }
         reset_guide_detectors();
         if (stop_chime) stop_boot_chime();
+        const bool was_exclusive = cloudgame_on_;
         window_.set_gamepad_exclusive(false);
         cloudgame_on_ = false;
+        if (was_exclusive && streaming_change_cb_) streaming_change_cb_(false);
         ui_.release_cached_layer();
         if (stop_session) {
             LOGI("main", "Platform requires stream teardown on background; stopping active session");
