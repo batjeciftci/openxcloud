@@ -57,10 +57,15 @@ REQUIRED_EXCLUDED_LIB_SAMPLES = (
     "libXdmcp.so.6",
     "libXrender.so.1",
     "libglapi.so.0",
-    "libOpenCL.so.1",
     "libzstd.so.1",
     "liblzma.so.5",
+)
+
+# Libraries linked by Ubuntu 22.04 libavcodec/libavutil that MUST stay bundled:
+# modern Arch/SteamOS ship libxml2.so.16 (no libxml2.so.2) and minimal hosts omit ocl-icd.
+REQUIRED_NOT_EXCLUDED_LIB_SAMPLES = (
     "libxml2.so.2",
+    "libOpenCL.so.1",
 )
 
 
@@ -135,6 +140,10 @@ def check_build_script_contract():
     for sample in REQUIRED_EXCLUDED_LIB_SAMPLES:
         assert any(fnmatch.fnmatchcase(sample, pat) for pat in patterns), (
             f"APPIMAGE_EXCLUDELIST fails to exclude critical host library {sample!r}"
+        )
+    for sample in REQUIRED_NOT_EXCLUDED_LIB_SAMPLES:
+        assert not any(fnmatch.fnmatchcase(sample, pat) for pat in patterns), (
+            f"APPIMAGE_EXCLUDELIST must NOT exclude {sample!r} (required for Arch/SteamOS & non-OpenCL hosts)"
         )
 
 

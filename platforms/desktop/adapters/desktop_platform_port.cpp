@@ -136,6 +136,21 @@ bool DesktopPlatformPort::open_url(const std::string &url) {
         LOGW("main", "open_url failed: pipe2 error (%d)", errno);
         return false;
     }
+    // Ensure both pipe ends live above STDERR_FILENO so redirecting stdio to /dev/null
+    // and close_range(3, ...) in the grandchild can never overwrite err_pipe[1] or close stderr.
+    for (int i = 0; i < 2; ++i) {
+        if (err_pipe[i] <= STDERR_FILENO) {
+            const int relocated = ::fcntl(err_pipe[i], F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+            if (relocated < 0) {
+                LOGW("main", "open_url failed: fcntl(F_DUPFD_CLOEXEC) error (%d)", errno);
+                ::close(err_pipe[0]);
+                ::close(err_pipe[1]);
+                return false;
+            }
+            ::close(err_pipe[i]);
+            err_pipe[i] = relocated;
+        }
+    }
 
     // Double-fork + execve(xdg_path, ...) without shell invocation, heap allocs, FD leaks,
     // AppImage LD_LIBRARY_PATH poisoning, or zombie accumulation.
@@ -272,19 +287,6 @@ int DesktopPlatformPort::receive_buffer_kib() const {
         return effective_kib;
     }();
     return cached_kib;
-}
-
-std::string resolve_executable_on_path(std::string_view exe_name) {
-    const char *path_raw = std::getenv("PATH");
-    const std::string_view path_sv = path_raw ? std::string_view(path_raw) : std::string_view{};
-    for (const std::string &candidate : path_search_candidates(exe_name, path_sv)) {
-        struct stat st {};
-        if (::stat(candidate.c_str(), &st) == 0 && S_ISREG(st.st_mode) &&
-            ::access(candidate.c_str(), X_OK) == 0) {
-            return candidate;
-        }
-    }
-    return {};
 }
 
 }  // namespace xs::desktop

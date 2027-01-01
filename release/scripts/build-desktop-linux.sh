@@ -197,10 +197,8 @@ APPIMAGE_EXCLUDELIST=(
     "libXdmcp.so*"
     "libXrender.so*"
     "libglapi.so*"
-    "libOpenCL.so*"
     "libzstd.so*"
     "liblzma.so*"
-    "libxml2.so*"
 )
 
 is_excluded_lib() {
