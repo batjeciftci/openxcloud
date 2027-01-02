@@ -3,6 +3,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <string_view>
 #include <vector>
@@ -39,6 +40,9 @@ enum class TouchControlId : uint8_t {
     Menu,
     Guide,
     HideToggle,
+    QuickMenu,
+    LS,
+    RS,
     ShowHandle,
 };
 
@@ -144,7 +148,7 @@ StreamTouchRoute resolve_stream_touch_route(bool menu_open, bool pad_lost_open,
 class AndroidTouchGamepad {
 public:
     static constexpr size_t kMaxFingers = 10;
-    static constexpr size_t kControlCount = 18;  // All interactive controls in Visible mode (excludes ShowHandle).
+    static constexpr size_t kControlCount = 21;  // All interactive controls in Visible mode (excludes ShowHandle).
     static constexpr float kStickDeadzone = 0.08f;
     static constexpr int16_t kPhysicalStickThreshold = 8192;   // > 25% of 32767
     static constexpr uint16_t kPhysicalTriggerThreshold = 16384;  // > 25% of 65535
@@ -180,6 +184,13 @@ public:
     void set_collapse_enabled(bool enabled);
     bool collapse_enabled() const { return collapse_enabled_; }
 
+    // Enables or disables the top-center QuickMenu pill (disabled outside local streaming).
+    void set_quick_menu_enabled(bool enabled);
+    bool quick_menu_enabled() const { return quick_menu_enabled_; }
+
+    // Atomically consumes a pending 1-tap QuickMenu request triggered on finger-up.
+    bool take_quick_menu_requested();
+
     GamepadState current_state() const { return state_; }
     TouchSnapshot snapshot() const { return {state_, has_overlay()}; }
 
@@ -187,6 +198,7 @@ public:
 
     const std::array<TouchControlSpec, kControlCount> &controls() const { return controls_; }
     const TouchControlSpec &show_handle() const { return show_handle_; }
+    const TouchControlSpec &collapsed_quick_menu() const { return collapsed_quick_menu_; }
     std::array<TouchStickVisual, 2> stick_visuals() const;
 
 private:
@@ -214,14 +226,18 @@ private:
                                        float &knob_cx, float &knob_cy);
     ActiveFinger *find_finger(TouchFingerId id);
     const ActiveFinger *find_finger(TouchFingerId id) const;
+    const TouchControlSpec *find_control_spec(TouchControlId id) const;
     bool control_held(TouchControlId id) const;
     void bump_revision() { ++revision_; }
 
     float aspect_ = 16.0f / 9.0f;
     TouchVisibility visibility_ = TouchVisibility::Hidden;
     bool collapse_enabled_ = true;
+    bool quick_menu_enabled_ = true;
+    std::atomic<bool> quick_menu_requested_{false};
     std::array<TouchControlSpec, kControlCount> controls_{};
     TouchControlSpec show_handle_{};
+    TouchControlSpec collapsed_quick_menu_{};
     StickZone left_stick_zone_{};
     StickZone right_stick_zone_{};
     std::array<ActiveFinger, kMaxFingers> fingers_{};

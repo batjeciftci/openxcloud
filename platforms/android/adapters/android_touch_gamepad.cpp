@@ -182,6 +182,16 @@ void AndroidTouchGamepad::rebuild_layout() {
 
     // Narrow tablets (4:3): keep left/right sticks from crowding the center.
     const float stick_rx_scale = (a < 1.5f) ? 0.88f : 1.0f;
+    const float ls_r_eff = ls_r * stick_rx_scale;
+    const float rs_r_eff = rs_r * stick_rx_scale;
+
+    // Dedicated L3/R3 stick-click buttons placed cleanly inboard of each thumbstick
+    // with aspect-scaled horizontal clearance so hit targets never overlap stick neutral zones.
+    const float stick_click_r = 0.038f * stick_rx_scale;
+    const float stick_click_gap_y = 0.040f;
+    const float l3_cx = ls_cx + (ls_r_eff + stick_click_r + stick_click_gap_y) / a;
+    const float r3_cx = rs_cx - (rs_r_eff + stick_click_r + stick_click_gap_y) / a;
+    const float stick_click_cy = 0.870f;
 
     controls_ = {{
         // Top-left shoulders
@@ -192,7 +202,8 @@ void AndroidTouchGamepad::rebuild_layout() {
         pill(TouchControlId::RT, right_x, 0.088f, 0.120f, 0.076f, 0, "RT"),
         pill(TouchControlId::RB, right_x, 0.184f, 0.120f, 0.068f, GamepadButton::kRB, "RB"),
 
-        // Top-center mini bar: View, Guide (tap = Xbox Guide, hold = In-Stream menu), Menu, Hide toggle
+        // Top-center mini bar: QuickMenu, View, Guide, Menu, Hide toggle
+        pill(TouchControlId::QuickMenu, 0.292f, 0.072f, 0.062f, 0.056f, 0, "App"),
         pill(TouchControlId::View, 0.390f, 0.072f, 0.072f, 0.062f, GamepadButton::kView, "View"),
         pill(TouchControlId::Guide, 0.500f, 0.072f, 0.094f, 0.070f, GamepadButton::kGuide, "Guide"),
         pill(TouchControlId::Menu, 0.610f, 0.072f, 0.072f, 0.062f, GamepadButton::kMenu, "Menu"),
@@ -210,20 +221,26 @@ void AndroidTouchGamepad::rebuild_layout() {
         circle(TouchControlId::X, face_cx - face_offset_x, face_cy, face_r, GamepadButton::kX, "X"),
         circle(TouchControlId::Y, face_cx, face_cy - face_offset_y, face_r, GamepadButton::kY, "Y"),
 
+        // Dedicated L3 / R3 stick-click buttons
+        circle(TouchControlId::LS, l3_cx, stick_click_cy, stick_click_r, GamepadButton::kLS, "L3"),
+        circle(TouchControlId::RS, r3_cx, stick_click_cy, stick_click_r, GamepadButton::kRS, "R3"),
+
         // Virtual analog sticks
-        circle(TouchControlId::LeftStick, ls_cx, ls_cy, ls_r * stick_rx_scale, 0, "LS"),
-        circle(TouchControlId::RightStick, rs_cx, rs_cy, rs_r * stick_rx_scale, 0, "RS"),
+        circle(TouchControlId::LeftStick, ls_cx, ls_cy, ls_r_eff, 0, "LS"),
+        circle(TouchControlId::RightStick, rs_cx, rs_cy, rs_r_eff, 0, "RS"),
     }};
 
-    show_handle_ = pill(TouchControlId::ShowHandle, 0.500f, 0.052f, 0.118f, 0.052f, 0, "Show");
+    // Collapsed top-center mini bar: QuickMenu + ShowHandle centered with clean hit separation.
+    collapsed_quick_menu_ = pill(TouchControlId::QuickMenu, 0.429f, 0.052f, 0.062f, 0.052f, 0, "App");
+    show_handle_ = pill(TouchControlId::ShowHandle, 0.543f, 0.052f, 0.118f, 0.052f, 0, "Show");
 
     left_stick_zone_ = {0.01f, 0.54f, 0.36f, 0.99f};
     right_stick_zone_ = {0.62f, 0.55f, 0.99f, 0.99f};
 
-    stick_visuals_[0] = {TouchControlId::LeftStick, ls_cx, ls_cy, (ls_r * stick_rx_scale) / a,
-                         ls_r * stick_rx_scale, ls_cx, ls_cy, false};
-    stick_visuals_[1] = {TouchControlId::RightStick, rs_cx, rs_cy, (rs_r * stick_rx_scale) / a,
-                         rs_r * stick_rx_scale, rs_cx, rs_cy, false};
+    stick_visuals_[0] = {TouchControlId::LeftStick, ls_cx, ls_cy, ls_r_eff / a,
+                         ls_r_eff, ls_cx, ls_cy, false};
+    stick_visuals_[1] = {TouchControlId::RightStick, rs_cx, rs_cy, rs_r_eff / a,
+                         rs_r_eff, rs_cx, rs_cy, false};
 }
 
 bool AndroidTouchGamepad::hit_control(const TouchControlSpec &c, float nx, float ny, float pad_scale) {
@@ -241,6 +258,7 @@ TouchControlId AndroidTouchGamepad::hit_test_visible(float nx, float ny) const {
     for (const auto &c : controls_) {
         if (c.id == TouchControlId::LeftStick || c.id == TouchControlId::RightStick) continue;
         if (c.id == TouchControlId::HideToggle && !collapse_enabled_) continue;
+        if (c.id == TouchControlId::QuickMenu && !quick_menu_enabled_) continue;
         const float pad = (c.shape == TouchControlShape::Circle) ? 1.12f : 1.08f;
         if (hit_control(c, nx, ny, pad)) return c.id;
     }
@@ -274,6 +292,13 @@ AndroidTouchGamepad::ActiveFinger *AndroidTouchGamepad::find_finger(TouchFingerI
 const AndroidTouchGamepad::ActiveFinger *AndroidTouchGamepad::find_finger(TouchFingerId id) const {
     for (const auto &f : fingers_) {
         if (f.active && f.id == id) return &f;
+    }
+    return nullptr;
+}
+
+const TouchControlSpec *AndroidTouchGamepad::find_control_spec(TouchControlId id) const {
+    for (const auto &c : controls_) {
+        if (c.id == id) return &c;
     }
     return nullptr;
 }
@@ -395,7 +420,28 @@ void AndroidTouchGamepad::finger_down(TouchFingerId id, float nx, float ny) {
         bump_revision();
         return;
     } else if (visibility_ == TouchVisibility::Collapsed) {
-        if (hit_control(show_handle_, x, y, 1.25f)) {
+        if (quick_menu_enabled_ && hit_control(collapsed_quick_menu_, x, y, 1.18f)) {
+            if (control_held(TouchControlId::QuickMenu)) return;
+            ActiveFinger *slot = find_finger(id);
+            if (!slot) {
+                for (auto &f : fingers_) {
+                    if (!f.active) {
+                        slot = &f;
+                        break;
+                    }
+                }
+            }
+            if (!slot) return;
+            slot->active = true;
+            slot->id = id;
+            slot->control = TouchControlId::QuickMenu;
+            slot->x = x;
+            slot->y = y;
+            bump_revision();
+            return;
+        }
+        if (hit_control(show_handle_, x, y, 1.18f)) {
+            reset();
             visibility_ = TouchVisibility::Visible;
             bump_revision();
         }
@@ -413,8 +459,10 @@ void AndroidTouchGamepad::finger_down(TouchFingerId id, float nx, float ny) {
         return;
     }
 
-    // Prevent two fingers from fighting over the same analog stick.
-    if ((hit == TouchControlId::LeftStick || hit == TouchControlId::RightStick) && control_held(hit)) {
+    // Prevent two fingers from fighting over the same analog stick or QuickMenu pill.
+    if ((hit == TouchControlId::LeftStick || hit == TouchControlId::RightStick ||
+         hit == TouchControlId::QuickMenu) &&
+        control_held(hit)) {
         return;
     }
 
@@ -436,6 +484,9 @@ void AndroidTouchGamepad::finger_down(TouchFingerId id, float nx, float ny) {
     slot->y = y;
 
     recompute_state();
+    if (hit == TouchControlId::QuickMenu) {
+        bump_revision();
+    }
 }
 
 void AndroidTouchGamepad::finger_motion(TouchFingerId id, float nx, float ny) {
@@ -449,11 +500,31 @@ void AndroidTouchGamepad::finger_motion(TouchFingerId id, float nx, float ny) {
 }
 
 void AndroidTouchGamepad::finger_up(TouchFingerId id, float nx, float ny) {
-    (void)nx;
-    (void)ny;
+    const float x = std::clamp(nx, 0.0f, 1.0f);
+    const float y = std::clamp(ny, 0.0f, 1.0f);
     ActiveFinger *slot = find_finger(id);
     if (!slot) return;
+    const TouchControlId released_control = slot->control;
     *slot = ActiveFinger{};
+    if (released_control == TouchControlId::QuickMenu) {
+        if (quick_menu_enabled_) {
+            const TouchControlSpec *spec = nullptr;
+            float pad = 1.08f;
+            if (visibility_ == TouchVisibility::Collapsed) {
+                spec = &collapsed_quick_menu_;
+                pad = 1.18f;
+            } else if (visibility_ == TouchVisibility::Visible) {
+                spec = find_control_spec(TouchControlId::QuickMenu);
+                pad = 1.08f;
+            }
+            if (spec && hit_control(*spec, x, y, pad)) {
+                quick_menu_requested_.store(true, std::memory_order_release);
+            }
+        }
+        recompute_state();
+        bump_revision();
+        return;
+    }
     recompute_state();
 }
 
@@ -478,6 +549,7 @@ void AndroidTouchGamepad::reset() {
         if (f.active) had_active = true;
         f = ActiveFinger{};
     }
+    quick_menu_requested_.store(false, std::memory_order_release);
     if (had_active || state_.buttons != 0 || state_.lx != 0 || state_.ly != 0 ||
         state_.rx != 0 || state_.ry != 0 || state_.lt != 0 || state_.rt != 0) {
         recompute_state();
@@ -500,6 +572,24 @@ void AndroidTouchGamepad::set_collapse_enabled(bool enabled) {
         visibility_ = TouchVisibility::Visible;
     }
     bump_revision();
+}
+
+void AndroidTouchGamepad::set_quick_menu_enabled(bool enabled) {
+    if (quick_menu_enabled_ == enabled) return;
+    quick_menu_enabled_ = enabled;
+    if (!quick_menu_enabled_) {
+        quick_menu_requested_.store(false, std::memory_order_release);
+        for (auto &f : fingers_) {
+            if (f.active && f.control == TouchControlId::QuickMenu) {
+                f = ActiveFinger{};
+            }
+        }
+    }
+    bump_revision();
+}
+
+bool AndroidTouchGamepad::take_quick_menu_requested() {
+    return quick_menu_requested_.exchange(false, std::memory_order_acq_rel);
 }
 
 bool AndroidTouchGamepad::is_control_pressed(TouchControlId id) const {
@@ -691,10 +781,12 @@ void sync_google_cast_controller_touch_mode(AndroidTouchGamepad &pad, bool gcast
                                             bool companion_controller_active) {
     if (gcast_active) {
         pad.set_collapse_enabled(false);
+        pad.set_quick_menu_enabled(false);
         pad.set_visibility(physical_pad_attached ? TouchVisibility::Hidden
                                                  : TouchVisibility::Visible);
     } else if (!companion_controller_active) {
         pad.set_collapse_enabled(true);
+        pad.set_quick_menu_enabled(true);
     }
 }
 
