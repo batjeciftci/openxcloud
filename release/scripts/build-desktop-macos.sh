@@ -177,7 +177,7 @@ build_macos_deps() {
                 --enable-avcodec \
                 --enable-avutil \
                 --enable-swscale \
-                --enable-decoder=h264 \
+                --enable-decoder=h264,hevc \
                 --enable-hwaccel=h264_videotoolbox \
                 --enable-videotoolbox \
                 --extra-cflags="-arch ${arch} -mmacosx-version-min=${deploy_target}" \

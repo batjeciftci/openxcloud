@@ -387,7 +387,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-15
+          - runner: macos-26
             arch: arm64
           - runner: macos-15-intel
             arch: x86_64
@@ -516,6 +516,8 @@ jobs:
       - name: Build Windows Desktop portable zip
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
           $msysRoot = "${{ steps.msys2.outputs.msys2-location }}"
           $ucrtRoot = Join-Path $msysRoot "ucrt64"
           $env:PATH = "$(Join-Path $ucrtRoot 'bin');$(Join-Path $msysRoot 'usr\bin');$env:PATH"

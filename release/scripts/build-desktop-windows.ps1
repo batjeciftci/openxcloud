@@ -106,12 +106,24 @@ foreach ($src in $RequiredSources) {
     }
 }
 if ($NeedFetch) {
-    Write-Host "== Fetching third-party dependencies"
-    $BashExe = Get-Command bash -ErrorAction SilentlyContinue
-    if ($null -eq $BashExe) {
-        throw "bash is required to run ci/scripts/fetch-deps.sh (install MSYS2 or Git for Windows)"
+    Write-Host "== Fetching Windows third-party sources (libdatachannel, stb, qrcodegen)"
+    New-Item -ItemType Directory -Force -Path $TpDir | Out-Null
+    $LdcRepo = Join-Path $TpDir "libdatachannel"
+    if (-not (Test-Path (Join-Path $LdcRepo "deps\json\include\nlohmann\json.hpp") -PathType Leaf)) {
+        if (Test-Path $LdcRepo) { Remove-Item -Recurse -Force $LdcRepo }
+        Invoke-Checked git @("clone", "-q", "--depth", "1", "--branch", "v0.25.0", "--recurse-submodules", "--shallow-submodules", "https://github.com/paullouisageneau/libdatachannel.git", $LdcRepo)
     }
-    Invoke-Checked $BashExe.Source @("ci/scripts/fetch-deps.sh")
+    $StbRepo = Join-Path $TpDir "stb"
+    if (-not (Test-Path (Join-Path $StbRepo "stb_truetype.h") -PathType Leaf)) {
+        if (Test-Path $StbRepo) { Remove-Item -Recurse -Force $StbRepo }
+        Invoke-Checked git @("clone", "-q", "https://github.com/nothings/stb.git", $StbRepo)
+        Invoke-Checked git @("-C", $StbRepo, "checkout", "-q", "21866938dc8288aec83f31bb02e655a0d3847cd7")
+    }
+    $QrRepo = Join-Path $TpDir "qrcodegen"
+    if (-not (Test-Path (Join-Path $QrRepo "c\qrcodegen.c") -PathType Leaf)) {
+        if (Test-Path $QrRepo) { Remove-Item -Recurse -Force $QrRepo }
+        Invoke-Checked git @("clone", "-q", "--depth", "1", "--branch", "v1.8.0", "https://github.com/nayuki/QR-Code-generator.git", $QrRepo)
+    }
 }
 
 $RequiredLibs = @(

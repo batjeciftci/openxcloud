@@ -118,7 +118,8 @@ def check_desktop_entry():
 
 def check_build_script_contract():
     assert BUILD_SCRIPT.is_file(), f"missing {BUILD_SCRIPT}"
-    subprocess.run(["bash", "-n", str(BUILD_SCRIPT)], check=True)
+    if os.name != "nt":
+        subprocess.run(["bash", "-n", str(BUILD_SCRIPT)], check=True)
     text = BUILD_SCRIPT.read_text(encoding="utf-8")
 
     # Verify required staging artifacts, baseline x86-64 portability, and outputs are declared.
@@ -221,7 +222,8 @@ def check_built_appimage(require: bool):
 
 def check_macos_build_script_contract():
     assert MACOS_BUILD_SCRIPT.is_file(), f"missing {MACOS_BUILD_SCRIPT}"
-    subprocess.run(["bash", "-n", str(MACOS_BUILD_SCRIPT)], check=True)
+    if os.name != "nt":
+        subprocess.run(["bash", "-n", str(MACOS_BUILD_SCRIPT)], check=True)
     text = MACOS_BUILD_SCRIPT.read_text(encoding="utf-8")
     assert "codesign --force --deep" not in text, "build-desktop-macos.sh must use bottom-up codesign, not --deep"
     for token in (
