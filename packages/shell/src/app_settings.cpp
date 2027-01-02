@@ -13,7 +13,8 @@ void App::refresh_settings_rows() {
                                     auth_.selected_cloud_region(), auth_.cloud_regions(), current_version_,
                                     caps.supports_fluid_motion, rx, tx, paired_count,
                                     caps.supports_external_display_settings, google_cast_supported(),
-                                    supports_1440p_, caps.supports_display_mode);
+                                    supports_1440p_, caps.supports_display_mode,
+                                    caps.supports_video_upscaling);
     sync_settings_selection_locked();
 }
 
@@ -66,6 +67,20 @@ void App::cycle_setting(int dir) {
     } else if (label == "Display mode") {
         settings_.display_mode =
             (settings_.display_mode + dir + Settings::kDisplayModeCount) % Settings::kDisplayModeCount;
+    } else if (label == "Video upscaling") {
+        settings_.video_upscaling =
+            (settings_.effective_video_upscaling() + dir + Settings::kVideoUpscalingCount) %
+            Settings::kVideoUpscalingCount;
+        sink_.set_video_upscaling(settings_.effective_video_upscaling(),
+                                  settings_.effective_video_sharpness_pct());
+        mark_stream_dirty();
+    } else if (label == "Sharpness") {
+        settings_.video_sharpness =
+            (settings_.effective_video_sharpness_index() + dir + Settings::kVideoSharpnessCount) %
+            Settings::kVideoSharpnessCount;
+        sink_.set_video_upscaling(settings_.effective_video_upscaling(),
+                                  settings_.effective_video_sharpness_pct());
+        mark_stream_dirty();
     } else if (label == "Audio buffer") {
         settings_.audio = (settings_.audio + dir + Settings::kAudioCount) % Settings::kAudioCount;
         const int target_ms = settings_.effective_audio_target_ms();
@@ -231,6 +246,8 @@ void App::restore_defaults() {
     request_refresh();
     settings_.save(storage_);
     sink_.set_aspect_ratio(settings_.aspect_ratio);
+    sink_.set_video_upscaling(settings_.effective_video_upscaling(),
+                              settings_.effective_video_sharpness_pct());
     const int default_audio_ms = settings_.effective_audio_target_ms();
     if (stream_) stream_->set_audio_target_ms(default_audio_ms);
     else sink_.set_audio_target_ms(default_audio_ms);

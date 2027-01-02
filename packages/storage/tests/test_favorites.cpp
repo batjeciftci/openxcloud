@@ -315,6 +315,103 @@ static void test_settings_rumble_and_trigger_migration() {
     CHECK_EQ(trig.trigger_sensitivity, 0);
 }
 
+static void test_settings_video_upscaling_and_sharpness_roundtrip() {
+    CHECK_EQ(SettingsState::kVideoUpscalingCount, 3);
+    CHECK_EQ(SettingsState::kVideoSharpnessCount, 5);
+
+    // Defaults: Off (0) and 50% (index 2).
+    {
+        SettingsState def;
+        CHECK_EQ(def.video_upscaling, 0);
+        CHECK_EQ(def.video_sharpness, 2);
+        CHECK_EQ(def.effective_video_upscaling(), 0);
+        CHECK_EQ(def.effective_video_sharpness_pct(), 50);
+    }
+
+    // Round-trip all 3 upscaling modes and all 5 sharpness levels.
+    for (int mode = 0; mode < SettingsState::kVideoUpscalingCount; ++mode) {
+        SettingsState s;
+        s.video_upscaling = mode;
+        const std::string saved = storage::save_settings_text(s);
+        const std::string expected_kv =
+            std::string("\"video_upscaling\": \"") + SettingsState::kVideoUpscalingCodes[mode] + "\"";
+        CHECK(saved.find(expected_kv) != std::string::npos);
+        SettingsState loaded;
+        loaded.video_upscaling = (mode + 1) % SettingsState::kVideoUpscalingCount;
+        storage::load_settings_text(saved, loaded);
+        CHECK_EQ(loaded.video_upscaling, mode);
+        CHECK_EQ(loaded.effective_video_upscaling(), mode);
+    }
+
+    for (int idx = 0; idx < SettingsState::kVideoSharpnessCount; ++idx) {
+        SettingsState s;
+        s.video_sharpness = idx;
+        const std::string saved = storage::save_settings_text(s);
+        const std::string expected_kv =
+            std::string("\"video_sharpness\": \"") + SettingsState::kVideoSharpnessCodes[idx] + "\"";
+        CHECK(saved.find(expected_kv) != std::string::npos);
+        SettingsState loaded;
+        loaded.video_sharpness = (idx + 1) % SettingsState::kVideoSharpnessCount;
+        storage::load_settings_text(saved, loaded);
+        CHECK_EQ(loaded.video_sharpness, idx);
+        CHECK_EQ(loaded.effective_video_sharpness_pct(), SettingsState::kVideoSharpnessPct[idx]);
+    }
+
+    // Missing fields fall back to defaults (Off=0, Sharpness=50% index 2).
+    {
+        SettingsState missing;
+        missing.video_upscaling = 2;
+        missing.video_sharpness = 4;
+        storage::load_settings_text("{\"max_kbps\": 15000}", missing);
+        CHECK_EQ(missing.video_upscaling, 0);
+        CHECK_EQ(missing.video_sharpness, 2);
+        CHECK_EQ(missing.effective_video_sharpness_pct(), 50);
+    }
+
+    // Case-insensitive strings, % suffix, and valid integer values parse cleanly.
+    {
+        SettingsState ok;
+        storage::load_settings_text(
+            "{\"video_upscaling\": \"FSR1\", \"video_sharpness\": \"75%\"}", ok);
+        CHECK_EQ(ok.video_upscaling, 2);
+        CHECK_EQ(ok.video_sharpness, 3);
+        CHECK_EQ(ok.effective_video_sharpness_pct(), 75);
+
+        storage::load_settings_text(
+            "{\"video_upscaling\": \"RCAS\", \"video_sharpness\": 100}", ok);
+        CHECK_EQ(ok.video_upscaling, 1);
+        CHECK_EQ(ok.video_sharpness, 4);
+        CHECK_EQ(ok.effective_video_sharpness_pct(), 100);
+
+        storage::load_settings_text("{\"video_upscaling\": 2, \"video_sharpness\": 0}", ok);
+        CHECK_EQ(ok.video_upscaling, 2);
+        CHECK_EQ(ok.video_sharpness, 0);
+        CHECK_EQ(ok.effective_video_sharpness_pct(), 0);
+    }
+
+    // Invalid types, floats, booleans, null, and out-of-range values fall back safely to defaults.
+    for (const char *bad : {
+             "{\"video_upscaling\": \"dlss\", \"video_sharpness\": \"99%\"}",
+             "{\"video_upscaling\": -1, \"video_sharpness\": -25}",
+             "{\"video_upscaling\": 99, \"video_sharpness\": 999}",
+             "{\"video_upscaling\": 1.5, \"video_sharpness\": 50.0}",
+             "{\"video_upscaling\": true, \"video_sharpness\": true}",
+             "{\"video_upscaling\": null, \"video_sharpness\": null}",
+             "{\"video_upscaling\": [], \"video_sharpness\": {}}",
+             "{\"video_upscaling\": \"off\", \"video_sharpness\": 1}",
+             "{\"video_upscaling\": \"off\", \"video_sharpness\": 2}",
+             "{\"video_upscaling\": \"off\", \"video_sharpness\": 3}",
+             "{\"video_upscaling\": \"off\", \"video_sharpness\": 4}",
+         }) {
+        SettingsState fb;
+        fb.video_upscaling = 2;
+        fb.video_sharpness = 4;
+        storage::load_settings_text(bad, fb);
+        CHECK_EQ(fb.video_upscaling, 0);
+        CHECK_EQ(fb.video_sharpness, 2);
+    }
+}
+
 int main() {
     test_favorites_store_roundtrip_and_bounds();
     test_favorites_store_corrupt_and_unsupported_recovery();
@@ -322,6 +419,7 @@ int main() {
     test_settings_ui_scale_roundtrip();
     test_settings_display_mode_roundtrip();
     test_settings_rumble_and_trigger_migration();
+    test_settings_video_upscaling_and_sharpness_roundtrip();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

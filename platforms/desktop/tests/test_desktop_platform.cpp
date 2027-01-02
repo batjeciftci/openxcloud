@@ -160,6 +160,7 @@ void test_capabilities_and_key_mapping() {
     CHECK(caps.supports_fluid_motion);
     CHECK(caps.supports_remote_exit_menu);
     CHECK(caps.supports_display_mode);
+    CHECK(caps.supports_video_upscaling);
     CHECK(!caps.supports_google_cast);
     CHECK(!caps.supports_companion_sender);
     CHECK(!caps.supports_companion_receiver);

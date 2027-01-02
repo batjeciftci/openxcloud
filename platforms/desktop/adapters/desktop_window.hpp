@@ -28,6 +28,9 @@ public:
     bool is_fullscreen() const override;
     // Locks out set_fullscreen() during App startup when --windowed was explicitly passed on CLI.
     void set_startup_fullscreen_lock(bool locked) { startup_fullscreen_locked_ = locked; }
+    // When true (Windows/macOS with persisted GPU upscaling enabled), hints OpenGL SDL renderer
+    // before SDL_CreateRenderer and automatically retries the default renderer on failure.
+    void set_prefer_opengl_renderer(bool prefer) { prefer_opengl_renderer_ = prefer; }
     void set_icon_from_rgba(const uint8_t *rgba, int width, int height);
 
     SDL_Window *window() const { return window_; }
@@ -37,6 +40,7 @@ private:
     SDL_Window *window_ = nullptr;
     SDL_Renderer *renderer_ = nullptr;
     bool startup_fullscreen_locked_ = false;
+    bool prefer_opengl_renderer_ = false;
 };
 
 }  // namespace xs::desktop

@@ -3633,6 +3633,8 @@ static void test_boot_chime_bounce_rollback_and_defaults() {
         s.codec_profile = 2;
         s.aspect_ratio = 1;
         s.display_mode = 1;
+        s.video_upscaling = 2;
+        s.video_sharpness = 4;
         s.ui_animations = 3;
         s.startup_sound = 0;
         s.high_contrast = 1;
@@ -3666,6 +3668,10 @@ static void test_boot_chime_bounce_rollback_and_defaults() {
         CHECK_EQ(s.aspect_ratio, def.aspect_ratio);
         CHECK_EQ(s.display_mode, def.display_mode);
         CHECK_EQ(s.display_mode, 0);
+        CHECK_EQ(s.video_upscaling, def.video_upscaling);
+        CHECK_EQ(s.video_upscaling, 0);
+        CHECK_EQ(s.video_sharpness, def.video_sharpness);
+        CHECK_EQ(s.video_sharpness, 2);
         CHECK_EQ(s.ui_animations, def.ui_animations);
         CHECK_EQ(s.startup_sound, def.startup_sound);
         CHECK_EQ(s.high_contrast, def.high_contrast);
@@ -5444,17 +5450,35 @@ static void test_broad_ux_display_mode_controls_and_i18n() {
         };
 
         const auto tv_rows = s.rows(true, false, "", {}, "1.13.0", true, false, false, 0, false,
-                                    false, true, false);
+                                    false, true, false, false);
         CHECK(find_row(tv_rows, "Display mode") == nullptr);
+        CHECK(find_row(tv_rows, "Video upscaling") == nullptr);
+        CHECK(find_row(tv_rows, "Sharpness") == nullptr);
 
+        s.video_upscaling = 2;
+        s.video_sharpness = 3;
         const auto desktop_rows = s.rows(true, false, "", {}, "1.13.0", true, false, false, 0,
-                                         false, false, true, true);
+                                         false, false, true, true, true);
         const auto *dm = find_row(desktop_rows, "Display mode");
         CHECK(dm != nullptr);
         CHECK_EQ(dm->group, xs::screens::kGroupAudioVideo);
         CHECK_EQ(dm->value, std::string("Fullscreen"));
         CHECK_EQ(dm->value_index, 1);
         CHECK_EQ(dm->value_count, 2);
+
+        const auto *up = find_row(desktop_rows, "Video upscaling");
+        CHECK(up != nullptr);
+        CHECK_EQ(up->group, xs::screens::kGroupAudioVideo);
+        CHECK_EQ(up->value, std::string("FSR 1.0"));
+        CHECK_EQ(up->value_index, 2);
+        CHECK_EQ(up->value_count, 3);
+
+        const auto *sh = find_row(desktop_rows, "Sharpness");
+        CHECK(sh != nullptr);
+        CHECK_EQ(sh->group, xs::screens::kGroupAudioVideo);
+        CHECK_EQ(sh->value, std::string("75%"));
+        CHECK_EQ(sh->value_index, 3);
+        CHECK_EQ(sh->value_count, 5);
 
         const auto *rum = find_row(desktop_rows, "Controller rumble");
         CHECK(rum != nullptr);
@@ -5510,6 +5534,11 @@ static void test_broad_ux_display_mode_controls_and_i18n() {
             "Trigger sensitivity",
             "Hair trigger",
             "Standard uses the full trigger travel. Hair trigger reaches full output after a short pull.",
+            "Video upscaling",
+            "Sharpen (RCAS)",
+            "Sharpness",
+            "GPU upscaling and sharpening for the video stream. Sharpen (RCAS) enhances detail; FSR 1.0 upscales lower-resolution streams.",
+            "Controls RCAS sharpening strength when Video upscaling is set to Sharpen (RCAS) or FSR 1.0.",
         };
         for (const char *loc : kLocales) {
             i18n::set_language(loc);

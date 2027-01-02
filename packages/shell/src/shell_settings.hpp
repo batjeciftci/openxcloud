@@ -53,7 +53,8 @@ struct Settings : SettingsState {
                                           bool supports_external_display_settings = false,
                                           bool supports_google_cast = false,
                                           bool supports_1440p = true,
-                                          bool supports_display_mode = false) const {
+                                          bool supports_display_mode = false,
+                                          bool supports_video_upscaling = false) const {
         std::string b = kBitrates[bitrate] ? std::to_string(kBitrates[bitrate] / 1000) + " Mbit/s"
                                            : std::string(i18n::tr("Auto"));
         std::string region_value = i18n::tr("Auto");
@@ -97,13 +98,28 @@ struct Settings : SettingsState {
              "Auto uses Full XDS spring curves on modern TVs and Reduced motion on legacy TVs.", false, ui::Icon::Display, screens::kGroupStreaming, std::clamp(ui_animations, 0, kUiAnimationCount - 1), kUiAnimationCount},
             {"Startup sound", startup_sound ? "On" : "Off",
              "Plays a short startup sound during the opening animation.", false, ui::Icon::Audio, screens::kGroupStreaming, -1, 0, true}};
+        size_t audio_video_insert_idx = 6;
         if (supports_display_mode) {
             const int clamped_dm = std::clamp(display_mode, 0, kDisplayModeCount - 1);
-            // Insert right after Aspect ratio (index 6) inside Audio & video.
-            out.insert(out.begin() + 6,
+            // Insert right after Aspect ratio inside Audio & video.
+            out.insert(out.begin() + static_cast<std::ptrdiff_t>(audio_video_insert_idx++),
                        {"Display mode", kDisplayModes[clamped_dm],
                         "Switch between Windowed and Fullscreen display modes on desktop.",
                         false, ui::Icon::Display, screens::kGroupAudioVideo, clamped_dm, kDisplayModeCount});
+        }
+        if (supports_video_upscaling) {
+            const int clamped_upscale = effective_video_upscaling();
+            const int clamped_sharp = effective_video_sharpness_index();
+            out.insert(out.begin() + static_cast<std::ptrdiff_t>(audio_video_insert_idx++),
+                       {"Video upscaling", kVideoUpscalingLabels[clamped_upscale],
+                        "GPU upscaling and sharpening for the video stream. Sharpen (RCAS) enhances detail; FSR 1.0 upscales lower-resolution streams.",
+                        false, ui::Icon::Display, screens::kGroupAudioVideo, clamped_upscale,
+                        kVideoUpscalingCount});
+            out.insert(out.begin() + static_cast<std::ptrdiff_t>(audio_video_insert_idx++),
+                       {"Sharpness", kVideoSharpnessLabels[clamped_sharp],
+                        "Controls RCAS sharpening strength when Video upscaling is set to Sharpen (RCAS) or FSR 1.0.",
+                        false, ui::Icon::Display, screens::kGroupAudioVideo, clamped_sharp,
+                        kVideoSharpnessCount});
         }
         if (supports_external_display_settings) {
             out.push_back({"External display / Cast screen", "Open",

@@ -103,6 +103,56 @@ export PKG_CONFIG_PATH="${joined_pkg}${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 cmake_prefix_env=$(IFS=:; echo "${cmake_prefix_paths[*]}")
 cmake_prefix_cli=$(IFS=';'; echo "${cmake_prefix_paths[*]}")
 
+SDL2_URL="https://github.com/libsdl-org/SDL/releases/download/release-2.30.12/SDL2-2.30.12.tar.gz"
+SDL2_SHA256="ac356ea55e8b9dd0b2d1fa27da40ef7e238267ccf9324704850d5d47375b48ea"
+FFMPEG_URL="https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz"
+FFMPEG_SHA256="733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1"
+DEJAVU_URL="https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2"
+DEJAVU_SHA256="fa9ca4d13871dd122f61258a80d01751d603b4d3ee14095d65453b4e846e17d7"
+
+verify_file_sha256() {
+    local file="$1"
+    local expected="$2"
+    local actual=""
+    if command -v shasum >/dev/null 2>&1; then
+        actual=$(shasum -a 256 "$file" | awk '{print $1}')
+    elif command -v sha256sum >/dev/null 2>&1; then
+        actual=$(sha256sum "$file" | awk '{print $1}')
+    else
+        echo "ERROR: neither shasum nor sha256sum is available to verify $file" >&2
+        return 1
+    fi
+    if [[ "$actual" != "$expected" ]]; then
+        echo "ERROR: SHA-256 mismatch for $file (expected $expected, got $actual)" >&2
+        return 1
+    fi
+}
+
+fetch_verified_tarball() {
+    local url="$1"
+    local expected_sha256="$2"
+    local dest_dir="$3"
+    local tar_flags="$4"
+    local tmp_archive
+    tmp_archive=$(mktemp "${tp}/.download.XXXXXX")
+    if ! curl -fsSL -o "$tmp_archive" "$url"; then
+        rm -f "$tmp_archive"
+        echo "ERROR: failed to download $url" >&2
+        return 1
+    fi
+    if ! verify_file_sha256 "$tmp_archive" "$expected_sha256"; then
+        rm -f "$tmp_archive"
+        return 1
+    fi
+    mkdir -p "$dest_dir"
+    if ! tar "$tar_flags" "$tmp_archive" --strip-components=1 -C "$dest_dir"; then
+        rm -f "$tmp_archive"
+        echo "ERROR: failed to extract $url" >&2
+        return 1
+    fi
+    rm -f "$tmp_archive"
+}
+
 build_macos_deps() {
     if [[ ! -d $tp/libdatachannel || ! -d $tp/opus || ! -d $tp/qrcodegen || ! -d $tp/stb ]]; then
         echo "== Fetching third-party dependencies"
@@ -135,9 +185,7 @@ build_macos_deps() {
         echo "== Fetching & building SDL2 2.30.12 (macOS $arch)"
         local sdl_src="$tp/sdl2-macos-src"
         rm -rf "$sdl_src"
-        mkdir -p "$sdl_src"
-        curl -sSLf "https://github.com/libsdl-org/SDL/releases/download/release-2.30.12/SDL2-2.30.12.tar.gz" \
-            | tar xz --strip-components=1 -C "$sdl_src"
+        fetch_verified_tarball "$SDL2_URL" "$SDL2_SHA256" "$sdl_src" xzf
         cmake -S "$sdl_src" -B "$sdl_src/build" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES="$arch" \
@@ -155,9 +203,7 @@ build_macos_deps() {
         echo "== Fetching & building minimal H.264/VideoToolbox FFmpeg 7.1.1 (macOS $arch)"
         local ff_src="$tp/ffmpeg-macos-src"
         rm -rf "$ff_src"
-        mkdir -p "$ff_src"
-        curl -sSLf "https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n7.1.1.tar.gz" \
-            | tar xz --strip-components=1 -C "$ff_src"
+        fetch_verified_tarball "$FFMPEG_URL" "$FFMPEG_SHA256" "$ff_src" xJf
         local ff_extra_args=()
         if [[ $arch == x86_64 ]]; then
             ff_extra_args+=(--disable-x86asm)
@@ -196,9 +242,8 @@ build_macos_deps() {
         echo "== Fetching DejaVuSans fonts (2.37)"
         local dj_src="$tp/dejavu-macos-src"
         rm -rf "$dj_src"
-        mkdir -p "$dj_src" "$install_prefix/share/fonts"
-        curl -sSLf "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2" \
-            | tar xj --strip-components=1 -C "$dj_src"
+        mkdir -p "$install_prefix/share/fonts"
+        fetch_verified_tarball "$DEJAVU_URL" "$DEJAVU_SHA256" "$dj_src" xjf
         cp "$dj_src/ttf/DejaVuSans.ttf" "$install_prefix/share/fonts/DejaVuSans.ttf"
         if [[ -f "$dj_src/ttf/DejaVuSans-Bold.ttf" ]]; then
             cp "$dj_src/ttf/DejaVuSans-Bold.ttf" "$install_prefix/share/fonts/DejaVuSans-Bold.ttf"

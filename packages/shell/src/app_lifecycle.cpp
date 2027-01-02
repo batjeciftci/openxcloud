@@ -82,6 +82,8 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
     auth_.set_preferred_region(settings_.region);
     auth_.set_region_bypass(settings_.region_bypass);
     sink_.set_aspect_ratio(settings_.aspect_ratio);
+    sink_.set_video_upscaling(settings_.effective_video_upscaling(),
+                              settings_.effective_video_sharpness_pct());
     last_refresh_ms_ = clock_.monotonic_ms();
     sync_controller_settings();
     sync_motion_tier_locked();

@@ -6,6 +6,7 @@ if (XC_TARGET_DESKTOP)
         adapters/desktop_platform_info.cpp
         adapters/desktop_platform_port.cpp
         adapters/desktop_secure_storage.cpp
+        adapters/desktop_video_upscaler.cpp
         adapters/desktop_window.cpp
         adapters/ffmpeg_video_decoder.cpp)
     target_include_directories(xc_platform_desktop PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

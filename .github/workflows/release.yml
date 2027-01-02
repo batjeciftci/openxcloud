@@ -567,7 +567,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: third_party
-          key: desktop-deps-windows-ucrt64-x86_64-v1-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
+          key: desktop-deps-windows-ucrt64-x86_64-v2-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*', 'release/scripts/build-desktop-windows.ps1') }}
       - name: Build & verify Windows Desktop archive
         shell: pwsh
         run: |

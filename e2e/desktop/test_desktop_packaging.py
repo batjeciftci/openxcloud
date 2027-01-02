@@ -226,9 +226,16 @@ def check_macos_build_script_contract():
         subprocess.run(["bash", "-n", str(MACOS_BUILD_SCRIPT)], check=True)
     text = MACOS_BUILD_SCRIPT.read_text(encoding="utf-8")
     assert "codesign --force --deep" not in text, "build-desktop-macos.sh must use bottom-up codesign, not --deep"
+    assert "| tar " not in text, "build-desktop-macos.sh must verify SHA-256 before extracting tarballs"
     for token in (
         "XC_TARGET_PLATFORM=desktop",
         "XC_WERROR=ON",
+        "SDL2_SHA256=",
+        "FFMPEG_SHA256=",
+        "DEJAVU_SHA256=",
+        "ffmpeg-7.1.1.tar.xz",
+        "verify_file_sha256",
+        "fetch_verified_tarball",
         "OPENSSL_ROOT_DIR",
         "LC_RPATH",
         "OpenXCloud.app",

@@ -29,3 +29,10 @@ xc_add_host_test(test_desktop_secure_storage
     INCLUDES
         ${CMAKE_CURRENT_SOURCE_DIR}/..
     LIBS xc_core Threads::Threads ${CMAKE_DL_LIBS})
+
+xc_add_host_test(test_desktop_video_upscaler
+    SOURCES
+        test_desktop_video_upscaler.cpp
+    INCLUDES
+        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    LIBS xc_core Threads::Threads)

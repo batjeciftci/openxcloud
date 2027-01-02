@@ -37,5 +37,15 @@ Cross-OS Native Desktop (Linux & Steam Deck, macOS arm64/x86_64, Windows x86_64;
   (opt-in `XC_DESKTOP_KEYCHAIN=1` enables macOS Security.framework Keychain or Linux `dlopen("libsecret-1.so.0")`),
   migrating legacy plain token files transparently and falling back safely when unavailable.
 - **Boundary rules**: Pure policy in `desktop_media_sink_policy.hpp`, `desktop_platform_info.*`,
-  `desktop_keyboard_pad.hpp`, and `desktop_secure_storage.hpp` stays free of FFmpeg/SDL/OS
-  headers so all Desktop host test suites always run in `make test` and `make test-san`.
+  `desktop_keyboard_pad.hpp`, `desktop_secure_storage.hpp`, and `desktop_video_upscaler_policy.hpp`
+  stays free of FFmpeg/SDL/OpenGL/OS headers so all Desktop host test suites always run in
+  `make test` and `make test-san`.
+- **GPU upscaling & Linux VA-API zero-copy**: `DesktopVideoUpscaler` dynamically loads OpenGL/GLES
+  entry points via `SDL_GL_GetProcAddress` (zero link-time GL libs), compiles clean-room AMD FSR 1.0
+  (EASU + RCAS) and standalone RCAS shaders, flushes SDL before drawing, saves/restores GL state,
+  and fails closed to `SDL_RenderCopy` when non-GL or unavailable. On Linux EGL contexts,
+  `FfmpegVideoDecoder` maps VA-API surfaces to `AV_PIX_FMT_DRM_PRIME` and binds Y (`R8`) / UV (`GR88`)
+  via `eglCreateImageKHR` + `glEGLImageTargetTexture2DOES` without CPU copies, falling back to
+  `av_hwframe_transfer_data` on GLX or error. On Windows/macOS, startup hints
+  `SDL_HINT_RENDER_DRIVER=opengl` only when persisted `video_upscaling > 0`, keeping `Off` on
+  native Metal/D3D11.

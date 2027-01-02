@@ -177,6 +177,60 @@ int read_display_mode(const json &j) {
     return 0;
 }
 
+int read_video_upscaling(const json &j) {
+    auto it = j.find("video_upscaling");
+    if (it == j.end()) return 0;
+    if (it->is_number_integer()) {
+        if (it->is_number_unsigned()) {
+            const uint64_t v = it->get<uint64_t>();
+            return v < static_cast<uint64_t>(SettingsState::kVideoUpscalingCount)
+                       ? static_cast<int>(v)
+                       : 0;
+        }
+        const int64_t v = it->get<int64_t>();
+        return (v >= 0 && v < SettingsState::kVideoUpscalingCount) ? static_cast<int>(v) : 0;
+    }
+    if (it->is_string()) {
+        const std::string v = lower_ascii(it->get<std::string>());
+        for (int i = 0; i < SettingsState::kVideoUpscalingCount; ++i) {
+            if (v == SettingsState::kVideoUpscalingCodes[i]) return i;
+        }
+        if (v == "0") return 0;
+        if (v == "1" || v == "sharpen") return 1;
+        if (v == "2" || v == "fsr") return 2;
+    }
+    return 0;
+}
+
+int read_video_sharpness(const json &j) {
+    constexpr int kDefaultIdx = 2;  // 50%
+    auto it = j.find("video_sharpness");
+    if (it == j.end()) return kDefaultIdx;
+    if (it->is_string()) {
+        std::string v = lower_ascii(it->get<std::string>());
+        if (!v.empty() && v.back() == '%') v.pop_back();
+        for (int i = 0; i < SettingsState::kVideoSharpnessCount; ++i) {
+            if (v == SettingsState::kVideoSharpnessCodes[i]) return i;
+        }
+        return kDefaultIdx;
+    }
+    if (it->is_number_integer()) {
+        if (it->is_number_unsigned()) {
+            const uint64_t v = it->get<uint64_t>();
+            for (int i = 0; i < SettingsState::kVideoSharpnessCount; ++i) {
+                if (v == static_cast<uint64_t>(SettingsState::kVideoSharpnessPct[i])) return i;
+            }
+            return kDefaultIdx;
+        }
+        const int64_t v = it->get<int64_t>();
+        for (int i = 0; i < SettingsState::kVideoSharpnessCount; ++i) {
+            if (v == SettingsState::kVideoSharpnessPct[i]) return i;
+        }
+        return kDefaultIdx;
+    }
+    return kDefaultIdx;
+}
+
 int read_rumble_intensity(const json &j) {
     auto it = j.find("rumble_intensity");
     if (it == j.end()) it = j.find("rumble");
@@ -271,6 +325,8 @@ void load_settings_text(const std::string &text, SettingsState &state) {
         if (codec == SettingsState::kCodecCodes[i]) state.codec_profile = i;
     state.aspect_ratio = read_aspect_ratio(j);
     state.display_mode = read_display_mode(j);
+    state.video_upscaling = read_video_upscaling(j);
+    state.video_sharpness = read_video_sharpness(j);
     std::string anim = j.value("ui_animations", "auto");
     state.ui_animations = 0;
     for (int i = 0; i < SettingsState::kUiAnimationCount; i++)
@@ -334,6 +390,8 @@ std::string save_settings_text(const SettingsState &state) {
              {"video_codec", SettingsState::kCodecCodes[std::clamp(state.codec_profile, 0, 2)]},
              {"aspect_ratio", SettingsState::kAspectRatioCodes[std::clamp(state.aspect_ratio, 0, SettingsState::kAspectRatioCount - 1)]},
              {"display_mode", SettingsState::kDisplayModeCodes[std::clamp(state.display_mode, 0, SettingsState::kDisplayModeCount - 1)]},
+             {"video_upscaling", SettingsState::kVideoUpscalingCodes[state.effective_video_upscaling()]},
+             {"video_sharpness", SettingsState::kVideoSharpnessCodes[state.effective_video_sharpness_index()]},
              {"ui_animations", SettingsState::kUiAnimationCodes[std::clamp(state.ui_animations, 0, SettingsState::kUiAnimationCount - 1)]},
              {"startup_sound", state.startup_sound != 0},
              {"high_contrast", std::clamp(state.high_contrast, 0, 1)},
