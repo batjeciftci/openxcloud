@@ -86,8 +86,26 @@ if [[ ! -f "$tp/install-host/lib/libdatachannel.a" ||
       "$(cat "$host_common_stamp" 2>/dev/null || true)" != "$common_patches_sha" ]]; then
     rm -rf libdatachannel/build-host
 fi
+host_extra_flags=()
+if [[ -n ${XC_CMAKE_OSX_ARCHITECTURES:-} ]]; then
+    host_extra_flags+=(-DCMAKE_OSX_ARCHITECTURES="$XC_CMAKE_OSX_ARCHITECTURES")
+fi
+if [[ -n ${MACOSX_DEPLOYMENT_TARGET:-} ]]; then
+    host_extra_flags+=(-DCMAKE_OSX_DEPLOYMENT_TARGET="$MACOSX_DEPLOYMENT_TARGET")
+fi
+if [[ ${XC_OPENSSL_STATIC:-0} == 1 && -n ${OPENSSL_ROOT_DIR:-} ]]; then
+    host_extra_flags+=(
+        -DCMAKE_NO_SYSTEM_FROM_IMPORTED=ON
+        -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR"
+        -DOPENSSL_USE_STATIC_LIBS=ON
+        -DOPENSSL_INCLUDE_DIR="$OPENSSL_ROOT_DIR/include"
+        -DOPENSSL_SSL_LIBRARY="$OPENSSL_ROOT_DIR/lib/libssl.a"
+        -DOPENSSL_CRYPTO_LIBRARY="$OPENSSL_ROOT_DIR/lib/libcrypto.a"
+    )
+fi
 cmake -S libdatachannel -B libdatachannel/build-host -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-    "${ldc_flags[@]}" -DCMAKE_INSTALL_PREFIX="$tp/install-host" >/dev/null
+    "${ldc_flags[@]}" ${host_extra_flags[@]+"${host_extra_flags[@]}"} \
+    -DCMAKE_INSTALL_PREFIX="$tp/install-host" >/dev/null
 cmake --build libdatachannel/build-host >/dev/null
 cmake --install libdatachannel/build-host >/dev/null
 mkdir -p "$tp/install-host"

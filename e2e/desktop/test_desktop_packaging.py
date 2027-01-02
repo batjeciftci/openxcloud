@@ -7,7 +7,9 @@ import os
 import re
 import stat
 import subprocess
+import sys
 import tarfile
+import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -226,11 +228,46 @@ def check_macos_build_script_contract():
         subprocess.run(["bash", "-n", str(MACOS_BUILD_SCRIPT)], check=True)
     text = MACOS_BUILD_SCRIPT.read_text(encoding="utf-8")
     assert "codesign --force --deep" not in text, "build-desktop-macos.sh must use bottom-up codesign, not --deep"
+    assert "| tar " not in text, "build-desktop-macos.sh must verify SHA-256 before extracting tarballs"
+    assert "_LIBCPP_DISABLE_AVAILABILITY" not in text, "build-desktop-macos.sh must not bypass libc++ availability checks"
     for token in (
         "XC_TARGET_PLATFORM=desktop",
         "XC_WERROR=ON",
+        'arm64) default_deploy_target="11.0"',
+        'x86_64) default_deploy_target="10.14"',
+        'export MACOSX_DEPLOYMENT_TARGET="$deploy_target"',
+        'ASFLAGS="-arch ${arch} -mmacosx-version-min=${deploy_target}"',
+        '--extra-objcflags="-arch ${arch} -mmacosx-version-min=${deploy_target}"',
+        "unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH LIBRARY_PATH CPPFLAGS",
+        "-DCMAKE_NO_SYSTEM_FROM_IMPORTED=ON",
+        '-DCMAKE_C_FLAGS="-I${install_prefix}/include"',
+        "grep -q 'OPENSSL_NO_UI_CONSOLE'",
+        "grep -q '_UI_OpenSSL'",
+        "OPENSSL_SHA256=",
+        "openssl-3.5.10.tar.gz",
+        "darwin64-arm64-cc",
+        "darwin64-x86_64-cc",
+        "CURL_SHA256=",
+        "curl-8.12.1.tar.gz",
+        "-DCURL_USE_OPENSSL=ON",
+        "-DCURL_USE_SECTRANSP=OFF",
+        "libssl.a",
+        "libcrypto.a",
+        "libcurl.a",
+        "SDL2_SHA256=",
+        "FFMPEG_SHA256=",
+        "DEJAVU_SHA256=",
+        "ffmpeg-7.1.1.tar.xz",
+        "verify_file_sha256",
+        "fetch_verified_tarball",
         "OPENSSL_ROOT_DIR",
         "LC_RPATH",
+        "LC_BUILD_VERSION",
+        "LC_VERSION_MIN_MACOSX",
+        "extract_macho_minos",
+        "/usr/lib/libcurl*",
+        "*/libssl*.dylib",
+        "*/libcrypto*.dylib",
         "OpenXCloud.app",
         "Contents/Info.plist",
         "io.github.batjeciftci.openxcloud",
@@ -300,9 +337,64 @@ def check_built_macos_zip(require: bool):
                 if n.startswith("OpenXCloud.app/Contents/Frameworks/") and n.endswith(".dylib")
             ]
             assert dylibs, f"macOS zip {zp} has zero bundled runtime dylibs in Contents/Frameworks/"
+            for dylib in dylibs:
+                base = Path(dylib).name.lower()
+                assert not base.startswith(("libssl", "libcrypto", "libcurl")), (
+                    f"macOS zip {zp} must statically link OpenSSL/curl, found bundled {dylib!r}"
+                )
             plist_text = zf.read("OpenXCloud.app/Contents/Info.plist").decode("utf-8")
             assert "NSHighResolutionCapable" in plist_text
             assert "io.github.batjeciftci.openxcloud" in plist_text
+            expected_minos = "11.0" if zp.name.endswith("_macos_arm64.zip") else "10.14"
+            assert f"<string>{expected_minos}</string>" in plist_text, (
+                f"macOS zip {zp} Info.plist missing expected LSMinimumSystemVersion {expected_minos}"
+            )
+
+            if sys.platform == "darwin":
+                def parse_ver(v: str):
+                    return tuple(int(p) for p in v.split("."))
+
+                with tempfile.TemporaryDirectory() as td:
+                    zf.extractall(td)
+                    root = Path(td) / "OpenXCloud.app" / "Contents"
+                    targets = [root / "MacOS" / "openxcloud-desktop"] + sorted(
+                        (root / "Frameworks").glob("*.dylib")
+                    )
+                    for target in targets:
+                        otool_deps = subprocess.check_output(
+                            ["otool", "-L", str(target)], text=True
+                        )
+                        for line in otool_deps.splitlines()[1:]:
+                            dep = line.strip().split()[0]
+                            assert not dep.startswith(("/usr/lib/libcurl", "/opt/homebrew/", "/usr/local/")), (
+                                f"forbidden macOS dep {dep!r} in {target.name}"
+                            )
+                            assert not Path(dep).name.startswith(("libssl", "libcrypto", "libcurl")), (
+                                f"forbidden OpenSSL/curl dynamic dep {dep!r} in {target.name}"
+                            )
+                        otool_load = subprocess.check_output(
+                            ["otool", "-l", str(target)], text=True
+                        )
+                        minos = None
+                        mode = None
+                        for line in otool_load.splitlines():
+                            s = line.strip()
+                            if s.startswith("cmd LC_BUILD_VERSION"):
+                                mode = "build"
+                            elif s.startswith("cmd LC_VERSION_MIN_MACOSX"):
+                                mode = "min"
+                            elif s.startswith("cmd LC_"):
+                                mode = None
+                            elif mode == "build" and s.startswith("minos "):
+                                minos = s.split()[1]
+                                break
+                            elif mode == "min" and s.startswith("version "):
+                                minos = s.split()[1]
+                                break
+                        assert minos is not None, f"missing Mach-O minos in {target.name}"
+                        assert parse_ver(minos) <= parse_ver(expected_minos), (
+                            f"Mach-O minos {minos} in {target.name} exceeds {expected_minos}"
+                        )
 
 
 def check_built_windows_zip(require: bool):

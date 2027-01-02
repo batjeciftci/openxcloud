@@ -492,6 +492,8 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
 // Worker: start a cloud session for title `t` -> Streaming.
 void App::job_connect_cloud(const Game &t) {
     int aspect_ratio = 0;
+    int video_upscaling = 0;
+    int video_sharpness_pct = 50;
     {
         std::lock_guard<std::mutex> lock(m_);
         stream_game_id_ = t.id;
@@ -500,6 +502,8 @@ void App::job_connect_cloud(const Game &t) {
         last_diag_stage_ = "session";
         stream_remaining_playtime_s_ = 0;
         aspect_ratio = settings_.aspect_ratio;
+        video_upscaling = settings_.effective_video_upscaling();
+        video_sharpness_pct = settings_.effective_video_sharpness_pct();
     }
     StreamOptions opts = make_stream_options(false);
     LOGI("main", "Cloud session locale %s, UTC offset %d min, %dx%d (%s), max %d fps, res %s", opts.locale.c_str(),
@@ -511,6 +515,7 @@ void App::job_connect_cloud(const Game &t) {
     sink_.set_audio_target_ms(settings_.effective_audio_target_ms());
     sink_.set_video_info(opts.width, opts.height, opts.max_fps);
     sink_.set_aspect_ratio(aspect_ratio);
+    sink_.set_video_upscaling(video_upscaling, video_sharpness_pct);
     {
         std::lock_guard<std::mutex> lock(m_);
         if (reconnect_.phase != application::ReconnectPhase::Connecting) {
@@ -581,6 +586,8 @@ void App::job_restart_console(const ConsoleId &console_id) {
 // Worker: start a Remote Play session on console `c` -> Streaming.
 void App::job_connect_console(const Console &c) {
     int aspect_ratio = 0;
+    int video_upscaling = 0;
+    int video_sharpness_pct = 50;
     {
         std::lock_guard<std::mutex> lock(m_);
         stream_console_ = c;
@@ -588,6 +595,8 @@ void App::job_connect_console(const Console &c) {
         stream_game_id_.clear();
         last_diag_stage_ = "session";
         aspect_ratio = settings_.aspect_ratio;
+        video_upscaling = settings_.effective_video_upscaling();
+        video_sharpness_pct = settings_.effective_video_sharpness_pct();
     }
     StreamOptions opts = make_stream_options(true);
     LOGI("main", "Remote Play locale %s, UTC offset %d min, %dx%d (%s), max %d fps, res %s", opts.locale.c_str(),
@@ -599,6 +608,7 @@ void App::job_connect_console(const Console &c) {
     sink_.set_audio_target_ms(settings_.effective_audio_target_ms());
     sink_.set_video_info(opts.width, opts.height, opts.max_fps);
     sink_.set_aspect_ratio(aspect_ratio);
+    sink_.set_video_upscaling(video_upscaling, video_sharpness_pct);
     {
         std::lock_guard<std::mutex> lock(m_);
         if (reconnect_.phase != application::ReconnectPhase::Connecting) {

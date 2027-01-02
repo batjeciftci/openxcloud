@@ -31,6 +31,7 @@ struct PlatformCapabilities {
     bool supports_external_display_settings = false;  // portable system Cast / external display settings
     bool supports_google_cast = false;         // portable native Google Cast (CASTV2) sender capability
     bool supports_display_mode = false;        // desktop Windowed / Fullscreen toggle in Settings
+    bool supports_video_upscaling = false;     // GPU video upscaling / RCAS sharpening in Settings
     bool stop_stream_on_background = false;    // tear down active streams when entering background (AAOS)
     FormFactor form_factor = FormFactor::Tv;
     bool has_touchscreen = false;

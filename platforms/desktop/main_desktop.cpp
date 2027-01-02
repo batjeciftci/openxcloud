@@ -41,6 +41,7 @@
 #include "adapters/desktop_platform_info.hpp"
 #include "adapters/desktop_platform_port.hpp"
 #include "adapters/desktop_secure_storage.hpp"
+#include "adapters/desktop_video_upscaler_policy.hpp"
 #include "adapters/desktop_window.hpp"
 #include "application/catalog_use_case.hpp"
 #include "application/session_use_case.hpp"
@@ -579,15 +580,19 @@ int openxcloud_desktop_main(int argc, char *argv[]) {
                                  create_platform_secret_backend(keychain_opt_in));
 
     int persisted_display_mode = 0;
+    int persisted_video_upscaling = 0;
     {
         if (auto settings_raw = storage.load("settings.json"); settings_raw && settings_raw->has_value()) {
             SettingsState initial_settings;
             storage::load_settings_text(**settings_raw, initial_settings);
             persisted_display_mode = initial_settings.display_mode;
+            persisted_video_upscaling = initial_settings.effective_video_upscaling();
         }
     }
     const bool start_fullscreen =
         resolve_initial_fullscreen(cli, steam_gaming_mode, persisted_display_mode);
+    const bool prefer_opengl_renderer =
+        should_hint_opengl_renderer_for_startup(os, persisted_video_upscaling);
 
     DesktopPlatformPort platform_port;
     LOGI("main",
@@ -631,6 +636,7 @@ int openxcloud_desktop_main(int argc, char *argv[]) {
     }
 
     DesktopWindow window;
+    window.set_prefer_opengl_renderer(prefer_opengl_renderer);
     const auto win_res = window.open({kDefaultWindowWidth, kDefaultWindowHeight, start_fullscreen});
     if (!win_res) {
         LOGE("main", "Unable to open desktop SDL window: %s", win_res.error().message_key.c_str());
@@ -749,11 +755,12 @@ int openxcloud_desktop_main(int argc, char *argv[]) {
             });
 
             app.set_streaming_change_callback(
-                [&in_streaming, &desktop_gamepads, &cursor_auto_hide](bool active) {
+                [&in_streaming, &desktop_gamepads, &cursor_auto_hide, &sink](bool active) {
                     in_streaming.store(active, std::memory_order_release);
                     if (!active) {
                         desktop_gamepads.cancel_all_rumble();
                         desktop_gamepads.release_keyboard_pad_keys();
+                        sink.release_idle_video_frame();
                     }
                     const auto act = cursor_auto_hide.on_gameplay_state(active, steady_now_ms());
                     if (act == DesktopCursorAutoHide::Action::Show) {

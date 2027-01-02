@@ -56,6 +56,10 @@ void DesktopMediaSink::set_aspect_ratio(int mode) {
                        std::memory_order_release);
 }
 
+void DesktopMediaSink::set_video_upscaling(int mode, int sharpness_pct) {
+    decoder_.set_upscaling(mode, sharpness_pct);
+}
+
 void DesktopMediaSink::set_display_area(int x, int y, int w, int h) {
     // Desktop composites video directly into SDL via Ui::set_video_underlay_hook() using
     // the exact PiP or full logical rect during App::draw().
@@ -400,6 +404,8 @@ void DesktopMediaSink::render_video(SDL_Renderer *renderer, const SDL_Rect *dst)
 }
 
 void DesktopMediaSink::reset_render_resources() { decoder_.reset_render_resources(); }
+
+void DesktopMediaSink::release_idle_video_frame() { decoder_.release_idle_render_frame(); }
 
 void DesktopMediaSink::notify_wake() {
     std::function<void()> cb;

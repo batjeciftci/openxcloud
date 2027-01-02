@@ -46,6 +46,7 @@ public:
     void set_background(bool bg) override;
     void set_display_area(int x, int y, int w, int h) override;
     void set_aspect_ratio(int mode) override;
+    void set_video_upscaling(int mode, int sharpness_pct) override;
     bool take_pip_failure() override { return false; }
     bool failed() const override { return failed_.load(std::memory_order_acquire); }
     uint64_t fed() const override;
@@ -69,6 +70,7 @@ public:
     void set_frame_ready_callback(std::function<void()> cb);
     void render_video(SDL_Renderer *renderer, const SDL_Rect *dst);
     void reset_render_resources();
+    void release_idle_video_frame();
     void on_audio_device_removed(uint32_t device_id);
 
 private:

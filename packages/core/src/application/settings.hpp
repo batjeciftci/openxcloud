@@ -44,6 +44,13 @@ struct SettingsState {
     static constexpr const char *kDisplayModes[] = {"Windowed", "Fullscreen"};
     static constexpr const char *kDisplayModeCodes[] = {"windowed", "fullscreen"};
     static constexpr int kDisplayModeCount = 2;
+    static constexpr const char *kVideoUpscalingLabels[] = {"Off", "Sharpen (RCAS)", "FSR 1.0"};
+    static constexpr const char *kVideoUpscalingCodes[] = {"off", "rcas", "fsr1"};
+    static constexpr int kVideoUpscalingCount = 3;
+    static constexpr const char *kVideoSharpnessLabels[] = {"0%", "25%", "50%", "75%", "100%"};
+    static constexpr const char *kVideoSharpnessCodes[] = {"0", "25", "50", "75", "100"};
+    static constexpr int kVideoSharpnessPct[] = {0, 25, 50, 75, 100};
+    static constexpr int kVideoSharpnessCount = 5;
     static constexpr const char *kUiAnimationCodes[] = {"auto", "smooth", "reduced", "minimal"};
     static constexpr const char *kTextScales[] = {"Normal", "Large", "Extra large"};
     static constexpr const char *kUiScaleLabels[] = {"Auto", "85%", "100%", "115%", "130%"};
@@ -85,6 +92,8 @@ struct SettingsState {
     int codec_profile = 0;  // 0 Auto, 1 Compatibility (baseline), 2 Higher quality (High/Main first)
     int aspect_ratio = 0;   // 0 Fit (16:9), 1 Stretch
     int display_mode = 0;   // 0 Windowed, 1 Fullscreen (desktop only)
+    int video_upscaling = 0;  // 0 Off, 1 Sharpen (RCAS), 2 FSR 1.0
+    int video_sharpness = 2;  // index 0..4 into kVideoSharpnessPct (default 50%)
     int ui_animations = 0;  // 0 Auto, 1 Full (smooth), 2 Reduced, 3 Minimal
     int startup_sound = 1;  // 0 off, 1 on (procedural boot chime during BootIntro)
     int high_contrast = 0;  // 0 off, 1 stronger borders, muted text and focus rings
@@ -125,6 +134,18 @@ struct SettingsState {
     int effective_audio_target_ms() const {
         const int idx = (audio < 0 || audio >= kAudioCount) ? 1 : audio;
         return kAudio[idx];
+    }
+
+    int effective_video_upscaling() const {
+        return (video_upscaling < 0 || video_upscaling >= kVideoUpscalingCount) ? 0 : video_upscaling;
+    }
+
+    int effective_video_sharpness_index() const {
+        return (video_sharpness < 0 || video_sharpness >= kVideoSharpnessCount) ? 2 : video_sharpness;
+    }
+
+    int effective_video_sharpness_pct() const {
+        return kVideoSharpnessPct[effective_video_sharpness_index()];
     }
 
     int effective_rumble_level() const {

@@ -21,6 +21,7 @@ AndroidPlatformPort::AndroidPlatformPort() {
     device_info_.xdpi = dm.xdpi;
     device_info_.ydpi = dm.ydpi;
     device_info_.density_dpi = dm.density_dpi;
+    device_info_.supports_gles30 = jni::supports_gles30();
     capabilities_ = android_capabilities(device_info_);
     release_ = format_android_release(device_info_);
 }

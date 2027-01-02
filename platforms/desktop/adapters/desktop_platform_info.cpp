@@ -60,6 +60,7 @@ ports::PlatformCapabilities desktop_capabilities() {
     caps.supports_external_display_settings = false;
     caps.supports_google_cast = false;
     caps.supports_display_mode = true;
+    caps.supports_video_upscaling = true;
     caps.stop_stream_on_background = false;
     caps.form_factor = ports::FormFactor::Desktop;
     caps.has_touchscreen = false;

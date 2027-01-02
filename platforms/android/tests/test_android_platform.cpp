@@ -20,6 +20,7 @@
 #include "viewport_policy.hpp"
 #include "application/library_grid_layout.hpp"
 #include "adapters/android_debug_bridge.hpp"
+#include "adapters/android_fsr_policy.hpp"
 #include "adapters/android_input_map.hpp"
 #include "adapters/android_platform_info.hpp"
 #include "adapters/android_rumble_policy.hpp"
@@ -3139,11 +3140,279 @@ static void test_rumble_policy() {
     }
 }
 
+static void test_fsr_policy() {
+    // Out-of-range upscaling modes normalize fail-closed to Off (matching Desktop Wave 3A).
+    CHECK_EQ(clamp_android_upscaling_mode(-10), kAndroidUpscalingModeOff);
+    CHECK_EQ(clamp_android_upscaling_mode(-1), kAndroidUpscalingModeOff);
+    CHECK_EQ(clamp_android_upscaling_mode(0), kAndroidUpscalingModeOff);
+    CHECK_EQ(clamp_android_upscaling_mode(1), kAndroidUpscalingModeSharpen);
+    CHECK_EQ(clamp_android_upscaling_mode(2), kAndroidUpscalingModeFsr1);
+    CHECK_EQ(clamp_android_upscaling_mode(3), kAndroidUpscalingModeOff);
+    CHECK_EQ(clamp_android_upscaling_mode(999), kAndroidUpscalingModeOff);
+
+    CHECK_EQ(clamp_android_sharpness_pct(-5), 0);
+    CHECK_EQ(clamp_android_sharpness_pct(0), 0);
+    CHECK_EQ(clamp_android_sharpness_pct(50), 50);
+    CHECK_EQ(clamp_android_sharpness_pct(100), 100);
+    CHECK_EQ(clamp_android_sharpness_pct(150), 100);
+
+    // Surface routing truth table: FSR surface allowed ONLY when opted in, GLES 3.0 present,
+    // not disabled/suspended due to failure, and external Presentation display is inactive.
+    CHECK(!android_should_use_fsr_surface(0, true, false, false));
+    CHECK(!android_should_use_fsr_surface(-1, true, false, false));
+    CHECK(!android_should_use_fsr_surface(3, true, false, false));
+    CHECK(!android_should_use_fsr_surface(99, true, false, false));
+    CHECK(!android_should_use_fsr_surface(1, false, false, false));
+    CHECK(!android_should_use_fsr_surface(2, false, false, false));
+    CHECK(!android_should_use_fsr_surface(1, true, true, false));
+    CHECK(!android_should_use_fsr_surface(2, true, true, false));
+    CHECK(!android_should_use_fsr_surface(1, true, false, true));
+    CHECK(!android_should_use_fsr_surface(2, true, false, true));
+    CHECK(android_should_use_fsr_surface(1, true, false, false));
+    CHECK(android_should_use_fsr_surface(2, true, false, false));
+
+    // RCAS sharpness contract: 0% maps strictly to 0.0 (unsharpened identity pass),
+    // and 25%..100% increase monotonically via exp2(-stops) up to 1.0.
+    CHECK(std::fabs(android_rcas_sharpness_stops(-20) - 2.0f) < 1e-5f);
+    CHECK(std::fabs(android_rcas_sharpness_stops(0) - 2.0f) < 1e-5f);
+    CHECK(std::fabs(android_rcas_sharpness_stops(50) - 1.0f) < 1e-5f);
+    CHECK(std::fabs(android_rcas_sharpness_stops(100) - 0.0f) < 1e-5f);
+    CHECK(std::fabs(android_rcas_sharpness_stops(200) - 0.0f) < 1e-5f);
+
+    CHECK(std::fabs(android_rcas_sharpness_scale(-10) - 0.0f) < 1e-6f);
+    CHECK(std::fabs(android_rcas_sharpness_scale(0) - 0.0f) < 1e-6f);
+    const float s25 = android_rcas_sharpness_scale(25);
+    const float s50 = android_rcas_sharpness_scale(50);
+    const float s75 = android_rcas_sharpness_scale(75);
+    const float s100 = android_rcas_sharpness_scale(100);
+    CHECK(s25 > 0.0f && s25 < s50);
+    CHECK(std::fabs(s50 - 0.50f) < 1e-5f);
+    CHECK(s50 < s75 && s75 < s100);
+    CHECK(std::fabs(s100 - 1.00f) < 1e-5f);
+    CHECK(std::fabs(android_rcas_sharpness_scale(200) - 1.00f) < 1e-5f);
+    float prev_scale = android_rcas_sharpness_scale(0);
+    for (int pct = 10; pct <= 100; pct += 10) {
+        const float cur = android_rcas_sharpness_scale(pct);
+        CHECK(cur > prev_scale);
+        prev_scale = cur;
+    }
+
+    // EASU spatial upscaling eligibility: FSR 1.0 only, valid positive dims, dst > src.
+    CHECK(!android_should_run_easu_pass(0, 1280, 720, 3840, 2160));
+    CHECK(!android_should_run_easu_pass(1, 1280, 720, 3840, 2160));
+    CHECK(!android_should_run_easu_pass(3, 1280, 720, 3840, 2160));
+    CHECK(!android_should_run_easu_pass(2, 0, 720, 1920, 1080));
+    CHECK(!android_should_run_easu_pass(2, 1280, -1, 1920, 1080));
+    CHECK(!android_should_run_easu_pass(2, 1280, 720, 0, 1080));
+    CHECK(!android_should_run_easu_pass(2, 1920, 1080, 1920, 1080));  // 1:1 bypasses EASU
+    CHECK(!android_should_run_easu_pass(2, 1920, 1080, 1280, 720));   // downscale bypasses EASU
+    CHECK(android_should_run_easu_pass(2, 1280, 720, 1920, 1080));
+    CHECK(android_should_run_easu_pass(2, 1920, 1080, 3840, 2160));
+    CHECK(android_should_run_easu_pass(2, 1920, 1080, 2400, 1080));   // ultrawide stretch X
+    CHECK(android_should_run_easu_pass(2, 1920, 1080, 1920, 1200));   // 16:10 stretch Y
+
+    // Stateful routing tracker: distinguishes surface rebinds from zero-restart live updates,
+    // and enforces sticky permanent init failure.
+    {
+        AndroidUpscalingPolicy policy(true);
+        CHECK_EQ(policy.mode(), kAndroidUpscalingModeOff);
+        CHECK_EQ(policy.sharpness_pct(), kAndroidSharpnessDefaultPct);
+        CHECK(!policy.using_fsr_surface());
+
+        // Sharpness change while Off remembers value without touching the surface.
+        auto d = policy.apply_config(0, 75);
+        CHECK(d.action == AndroidUpscalingRouteAction::NoChange);
+        CHECK(!d.requires_surface_rebind());
+        CHECK(!d.use_fsr_surface);
+        CHECK_EQ(policy.sharpness_pct(), 75);
+
+        // Opting into RCAS flips from direct SurfaceView to VideoFsrRenderer.
+        d = policy.apply_config(1, 75);
+        CHECK(d.action == AndroidUpscalingRouteAction::SwitchToFsrSurface);
+        CHECK(d.requires_surface_rebind());
+        CHECK(d.use_fsr_surface);
+        CHECK(policy.using_fsr_surface());
+
+        // Identical config is a no-op.
+        d = policy.apply_config(1, 75);
+        CHECK(d.action == AndroidUpscalingRouteAction::NoChange);
+        CHECK(!d.requires_surface_rebind());
+
+        // Sharpness tweak and RCAS <-> FSR 1.0 transitions update live with ZERO decoder restart.
+        d = policy.apply_config(1, 85);
+        CHECK(d.action == AndroidUpscalingRouteAction::UpdateParametersLive);
+        CHECK(!d.requires_surface_rebind());
+        CHECK(d.use_fsr_surface);
+        CHECK_EQ(d.sharpness_pct, 85);
+
+        d = policy.apply_config(2, 85);
+        CHECK(d.action == AndroidUpscalingRouteAction::UpdateParametersLive);
+        CHECK(!d.requires_surface_rebind());
+        CHECK(d.use_fsr_surface);
+        CHECK_EQ(d.mode, kAndroidUpscalingModeFsr1);
+
+        d = policy.apply_config(1, 40);
+        CHECK(d.action == AndroidUpscalingRouteAction::UpdateParametersLive);
+        CHECK(!d.requires_surface_rebind());
+        CHECK_EQ(d.mode, kAndroidUpscalingModeSharpen);
+        CHECK_EQ(d.sharpness_pct, 40);
+
+        // External Presentation display forces direct SurfaceView, then restores FSR on unplug.
+        d = policy.set_external_display_active(true);
+        CHECK(d.action == AndroidUpscalingRouteAction::SwitchToDirectSurface);
+        CHECK(d.requires_surface_rebind());
+        CHECK(!d.use_fsr_surface);
+        CHECK(!policy.using_fsr_surface());
+
+        // Config changes during external display are stored without activating FSR.
+        d = policy.apply_config(2, 65);
+        CHECK(d.action == AndroidUpscalingRouteAction::NoChange);
+        CHECK(!d.use_fsr_surface);
+        CHECK_EQ(policy.mode(), kAndroidUpscalingModeFsr1);
+        CHECK_EQ(policy.sharpness_pct(), 65);
+
+        d = policy.set_external_display_active(false);
+        CHECK(d.action == AndroidUpscalingRouteAction::SwitchToFsrSurface);
+        CHECK(d.requires_surface_rebind());
+        CHECK(d.use_fsr_surface);
+        CHECK_EQ(d.mode, kAndroidUpscalingModeFsr1);
+        CHECK_EQ(d.sharpness_pct, 65);
+
+        // Permanent init/shader failure falls back to direct SurfaceView and stays latched across
+        // both surfaceCreated and explicit user upscaling changes.
+        d = policy.note_fsr_init_failed();
+        CHECK(d.action == AndroidUpscalingRouteAction::SwitchToDirectSurface);
+        CHECK(d.requires_surface_rebind());
+        CHECK(!d.use_fsr_surface);
+        CHECK(policy.fsr_init_failed());
+        CHECK(policy.fsr_permanently_failed());
+        CHECK(!policy.fsr_transient_suspended());
+
+        d = policy.note_surface_created();
+        CHECK(d.action == AndroidUpscalingRouteAction::NoChange);
+        CHECK(!d.use_fsr_surface);
+
+        d = policy.apply_config(2, 100);
+        CHECK(d.action == AndroidUpscalingRouteAction::NoChange);
+        CHECK(!d.use_fsr_surface);
+
+        // Second init failure report is idempotent.
+        d = policy.note_fsr_init_failed();
+        CHECK(d.action == AndroidUpscalingRouteAction::NoChange);
+        CHECK(!d.use_fsr_surface);
+    }
+
+    // Bounded transient runtime EGL failure recovery: allows up to kAndroidFsrMaxTransientRecoveries
+    // (2) recoveries on surfaceCreated or user upscaling change, then latches permanently fail-closed.
+    {
+        AndroidUpscalingPolicy policy(true);
+        CHECK(policy.apply_config(2, 50).action == AndroidUpscalingRouteAction::SwitchToFsrSurface);
+        CHECK(policy.using_fsr_surface());
+
+        // Transient failure #1 suspends FSR without permanently disabling it.
+        auto d = policy.note_fsr_runtime_failure();
+        CHECK(d.action == AndroidUpscalingRouteAction::SwitchToDirectSurface);
+        CHECK(d.requires_surface_rebind());
+        CHECK(!d.use_fsr_surface);
+        CHECK(policy.fsr_transient_suspended());
+        CHECK(!policy.fsr_permanently_failed());
+        CHECK_EQ(policy.fsr_transient_failures(), 1);
+
+        // Recovery #1 on surfaceCreated re-enables FSR cleanly.
+        d = policy.note_surface_created();
+        CHECK(d.action == AndroidUpscalingRouteAction::SwitchToFsrSurface);
+        CHECK(d.requires_surface_rebind());
+        CHECK(d.use_fsr_surface);
+        CHECK(!policy.fsr_transient_suspended());
+        CHECK(!policy.fsr_permanently_failed());
+
+        // Transient failure #2 suspends FSR again (budget not yet exceeded).
+        d = policy.note_fsr_runtime_failure();
+        CHECK(d.action == AndroidUpscalingRouteAction::SwitchToDirectSurface);
+        CHECK(policy.fsr_transient_suspended());
+        CHECK(!policy.fsr_permanently_failed());
+        CHECK_EQ(policy.fsr_transient_failures(), 2);
+
+        // Recovery #2 via explicit user upscaling config change re-enables FSR.
+        d = policy.apply_config(1, 75);
+        CHECK(d.action == AndroidUpscalingRouteAction::SwitchToFsrSurface);
+        CHECK(d.requires_surface_rebind());
+        CHECK(d.use_fsr_surface);
+        CHECK_EQ(d.mode, kAndroidUpscalingModeSharpen);
+        CHECK_EQ(d.sharpness_pct, 75);
+        CHECK(!policy.fsr_transient_suspended());
+
+        // Transient failure #3 exceeds max recovery budget (2) and latches permanently fail-closed.
+        d = policy.note_fsr_runtime_failure();
+        CHECK(d.action == AndroidUpscalingRouteAction::SwitchToDirectSurface);
+        CHECK(d.requires_surface_rebind());
+        CHECK(!d.use_fsr_surface);
+        CHECK(policy.fsr_permanently_failed());
+        CHECK(!policy.fsr_transient_suspended());
+        CHECK_EQ(policy.fsr_transient_failures(), 3);
+
+        // Neither surfaceCreated nor apply_config can recover once the retry cap is exhausted.
+        CHECK(policy.note_surface_created().action == AndroidUpscalingRouteAction::NoChange);
+        CHECK(!policy.using_fsr_surface());
+        CHECK(policy.apply_config(2, 100).action == AndroidUpscalingRouteAction::NoChange);
+        CHECK(!policy.using_fsr_surface());
+    }
+
+    // Out-of-range mode disables active FSR fail-closed; GLES 2.0-only device never enables FSR.
+    {
+        AndroidUpscalingPolicy policy(true);
+        CHECK(policy.apply_config(2, 50).action == AndroidUpscalingRouteAction::SwitchToFsrSurface);
+        const auto invalid_hi = policy.apply_config(3, 50);
+        CHECK(invalid_hi.action == AndroidUpscalingRouteAction::SwitchToDirectSurface);
+        CHECK(invalid_hi.requires_surface_rebind());
+        CHECK_EQ(policy.mode(), kAndroidUpscalingModeOff);
+        CHECK(!policy.using_fsr_surface());
+
+        CHECK(policy.apply_config(2, 50).action == AndroidUpscalingRouteAction::SwitchToFsrSurface);
+        const auto off = policy.apply_config(0, 50);
+        CHECK(off.action == AndroidUpscalingRouteAction::SwitchToDirectSurface);
+        CHECK(off.requires_surface_rebind());
+        CHECK(!policy.using_fsr_surface());
+
+        AndroidUpscalingPolicy legacy_gpu(false);
+        const auto d = legacy_gpu.apply_config(2, 80);
+        CHECK(d.action == AndroidUpscalingRouteAction::NoChange);
+        CHECK(!d.use_fsr_surface);
+        CHECK(!legacy_gpu.using_fsr_surface());
+    }
+
+    // Platform capability gating: supports_video_upscaling mirrors supports_gles30 on supported APIs.
+    {
+        AndroidDeviceInfo phone{};
+        phone.api_level = 34;
+        phone.has_touchscreen = true;
+        phone.supports_gles30 = false;
+        CHECK(!android_capabilities(phone).supports_video_upscaling);
+
+        phone.supports_gles30 = true;
+        CHECK(android_capabilities(phone).supports_video_upscaling);
+
+        AndroidDeviceInfo tv{};
+        tv.api_level = 30;
+        tv.is_tv = true;
+        tv.supports_gles30 = false;
+        CHECK(!android_capabilities(tv).supports_video_upscaling);
+        tv.supports_gles30 = true;
+        CHECK(android_capabilities(tv).supports_video_upscaling);
+
+        AndroidDeviceInfo legacy_api{};
+        legacy_api.api_level = kAndroidMinSdk - 1;
+        legacy_api.supports_gles30 = true;
+        CHECK(!android_capabilities(legacy_api).supports_video_upscaling);
+    }
+}
+
 int main() {
     test_platform_info();
     test_egl_attempts_and_startup_hints();
     test_input_map();
     test_rumble_policy();
+    test_fsr_policy();
     test_mediacodec_policy();
     test_debug_bridge();
     test_touch_gamepad();

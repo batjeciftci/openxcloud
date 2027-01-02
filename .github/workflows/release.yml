@@ -467,11 +467,15 @@ jobs:
         uses: actions/cache@v4
         with:
           path: third_party
-          key: desktop-deps-${{ matrix.runner }}-${{ matrix.arch }}-v2-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*', 'release/scripts/build-desktop-macos.sh') }}
+          key: desktop-deps-${{ matrix.runner }}-${{ matrix.arch }}-v3-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*', 'release/scripts/build-desktop-macos.sh') }}
       - name: Fetch and build macOS desktop dependencies
         run: |
           set -euo pipefail
           if [[ "${{ steps.cache-desktop-macos-deps.outputs.cache-hit }}" != "true" ||
+                ! -f third_party/install-host/lib/libssl.a ||
+                ! -f third_party/install-host/lib/libcrypto.a ||
+                ! -f third_party/install-host/lib/libcurl.a ||
+                ! -f third_party/install-host/lib/cmake/CURL/CURLConfig.cmake ||
                 ! -f third_party/install-host/lib/libdatachannel.a ||
                 ! -f third_party/install-host/lib/libopus.a ||
                 ! -f third_party/install-host/lib/libSDL2-2.0.0.dylib ||
@@ -567,7 +571,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: third_party
-          key: desktop-deps-windows-ucrt64-x86_64-v1-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
+          key: desktop-deps-windows-ucrt64-x86_64-v2-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*', 'release/scripts/build-desktop-windows.ps1') }}
       - name: Build & verify Windows Desktop archive
         shell: pwsh
         run: |

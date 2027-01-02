@@ -34,8 +34,30 @@ Result<void> DesktopWindow::open(const ports::WindowConfig &config) {
     }
     SDL_SetWindowMinimumSize(window_, 640, 360);
 
-    renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
     bool software_renderer = false;
+    if (prefer_opengl_renderer_) {
+        const char *existing_hint = SDL_GetHint(SDL_HINT_RENDER_DRIVER);
+        const bool had_user_hint = (existing_hint && existing_hint[0] != '\0');
+        const std::string saved_hint = had_user_hint ? std::string(existing_hint) : std::string();
+        if (!had_user_hint) {
+            SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengl");
+            renderer_ = SDL_CreateRenderer(window_, -1,
+                                           SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+            if (!renderer_) {
+                renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED);
+            }
+            if (!renderer_) {
+                LOGW("main",
+                     "OpenGL SDL renderer unavailable for GPU upscaling (%s); retrying default renderer",
+                     SDL_GetError());
+                SDL_SetHint(SDL_HINT_RENDER_DRIVER, saved_hint.c_str());
+            }
+        }
+    }
+    if (!renderer_) {
+        renderer_ = SDL_CreateRenderer(window_, -1,
+                                       SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    }
     if (!renderer_) {
         renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED);
     }

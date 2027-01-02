@@ -23,6 +23,7 @@ struct AndroidDeviceInfo {
     int ydpi = 0;
     int density_dpi = 0;
     bool is_automotive = false;
+    bool supports_gles30 = false;
 };
 
 struct AndroidEglAttempt {
