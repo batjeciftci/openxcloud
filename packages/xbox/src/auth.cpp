@@ -409,7 +409,12 @@ void Auth::save_locked() {
     j["preferred_region"] = preferred_region_;
     j["region_bypass"] = applied_region_bypass_;
     auto saved = storage_.save(token_key_, j.dump(2));
-    if (!saved) throw std::runtime_error("Can't write " + token_key_ + ": " + saved.error().message_key);
+    if (!saved) {
+        LOGW("auth", "Could not save sign-in session (storage_write_failed)");
+        throw AuthError("storage_write_failed",
+                        "Couldn't save your sign-in session (storage_write_failed). Check available storage and "
+                        "try again.");
+    }
 }
 
 void Auth::clear_tokens_locked(bool clear_regions) {

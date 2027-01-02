@@ -71,6 +71,7 @@ struct FakeHttp {
     size_t device_poll_calls = 0;
     long device_code_status = 200;
     std::string device_code_error;
+    std::string device_code_error_body;
     long profile_status = 200;
     long xboxlive_xsts_status = 200;
     std::string xboxlive_xsts_error;
@@ -145,6 +146,7 @@ Response FakeHttp::handle(const std::string &method, const std::string &url, con
                 Response r;
                 r.status = device_code_status;
                 r.error = device_code_error;
+                r.body = device_code_error_body;
                 return r;
             }
             return ok(device_code_body);
@@ -2158,14 +2160,26 @@ static void test_device_code_poll_non_transient_errors_fail_immediately() {
         CHECK_EQ(poll_login(auth, code, message), std::string("expired"));
         CHECK_EQ(g_http.device_poll_calls, size_t{1});
     }
-    for (const char *wire : {"authorization_declined", "bad_verification_code"}) {
-        use_poll_script({poll_reply(400, std::string("{\"error\":\"") + wire + "\"}"), poll_reply(400, kPending)}, 30);
+    struct OAuthImmediateCase {
+        const char *wire;
+        const char *expected_code;
+        const char *expected_message;
+    };
+    const OAuthImmediateCase cases[] = {
+        {"authorization_declined", "authorization_declined",
+         "Sign-in was declined on Microsoft (authorization_declined). Try again and approve the request."},
+        {"bad_verification_code", "bad_verification_code",
+         "Sign-in code was not recognized (bad_verification_code). Try again with a new code."},
+    };
+    for (const auto &c : cases) {
+        use_poll_script({poll_reply(400, std::string("{\"error\":\"") + c.wire + "\"}"), poll_reply(400, kPending)}, 30);
         fake::StoragePort storage;
         Auth auth(storage, "tokens.json", {}, fast_sleeper());
         std::string code, message;
-        CHECK_EQ(poll_login(auth, code, message), std::string("runtime_error"));
+        CHECK_EQ(poll_login(auth, code, message), std::string("auth_error"));
         CHECK_EQ(g_http.device_poll_calls, size_t{1});
-        CHECK(message.find("400") != std::string::npos);
+        CHECK_EQ(code, std::string(c.expected_code));
+        CHECK_EQ(message, std::string(c.expected_message));
     }
 }
 
@@ -2376,7 +2390,232 @@ static void test_device_code_request_transport_failure_is_classified() {
     CHECK_EQ(g_http.device_poll_calls, size_t{0});
 
     g_http.device_code_status = 400;
-    CHECK_EQ(poll_login(auth, code, message), std::string("runtime_error"));
+    g_http.device_code_error.clear();
+    g_http.device_code_error_body =
+        R"({"error":"invalid_client","error_description":"secret@example.com raw-body-token"})";
+    CHECK_EQ(poll_login(auth, code, message), std::string("auth_error"));
+    CHECK_EQ(code, std::string("device_code_failed"));
+    CHECK_EQ(message, std::string("Couldn't request a sign-in code (HTTP 400). Check your connection and try again."));
+    CHECK(message.find("secret@example.com") == std::string::npos);
+    CHECK(message.find("raw-body-token") == std::string::npos);
+}
+
+static void test_device_code_oauth_error_classification_and_sanitization() {
+    struct ClassifiedCase {
+        long status;
+        std::string body;
+        std::string expected_code;
+        std::string expected_message;
+    };
+    const ClassifiedCase cases[] = {
+        {400,
+         R"({"error":"authorization_declined","error_description":"alice@example.com declined code ABCD-EFGH"})",
+         "authorization_declined",
+         "Sign-in was declined on Microsoft (authorization_declined). Try again and approve the request."},
+        {400,
+         R"({"error":"access_denied","error_description":"alice@example.com denied bearer_secret_99"})",
+         "authorization_declined",
+         "Sign-in was declined on Microsoft (authorization_declined). Try again and approve the request."},
+        {400,
+         R"({"error":"bad_verification_code","error_description":"code ABCD-EFGH invalid"})",
+         "bad_verification_code",
+         "Sign-in code was not recognized (bad_verification_code). Try again with a new code."},
+        {400,
+         R"({"error":"invalid_grant","error_description":"AADSTS70000 secret_token_xyz"})",
+         "invalid_grant",
+         "Microsoft rejected the sign-in code (invalid_grant). Try again with a new code."},
+        {400,
+         R"({"error":"consent_required","error_description":"alice@example.com needs consent"})",
+         "consent_required",
+         "Additional Microsoft account approval is required (consent_required). Check your account on "
+         "microsoft.com and try again."},
+        {400,
+         R"({"error":"interaction_required","error_description":"alice@example.com needs interaction"})",
+         "consent_required",
+         "Additional Microsoft account approval is required (consent_required). Check your account on "
+         "microsoft.com and try again."},
+        {400,
+         R"({"error":"unauthorized_client","error_description":"secret_token_xyz"})",
+         "oauth_unauthorized_client",
+         "Sign-in failed (HTTP 400: unauthorized_client). Check the code and your connection, then try again."},
+        {403,
+         R"({"error":"custom-err_42","error_description":"secret_token_xyz"})",
+         "oauth_custom-err_42",
+         "Sign-in failed (HTTP 403: custom-err_42). Check the code and your connection, then try again."},
+        // Wire values matching internal control codes must never collide with cancelled/expired/rejected.
+        {400,
+         R"({"error":"cancelled"})",
+         "oauth_cancelled",
+         "Sign-in failed (HTTP 400: cancelled). Check the code and your connection, then try again."},
+        {400,
+         R"({"error":"expired"})",
+         "oauth_expired",
+         "Sign-in failed (HTTP 400: expired). Check the code and your connection, then try again."},
+        {400,
+         R"({"error":"rejected"})",
+         "oauth_rejected",
+         "Sign-in failed (HTTP 400: rejected). Check the code and your connection, then try again."},
+        // Unsafe wire "error" strings (emails, URLs, spaces, JWTs, >40 chars) are rejected completely.
+        {400,
+         R"({"error":"alice@example.com","error_description":"secret_token_xyz"})",
+         "oauth_failed",
+         "Sign-in failed (HTTP 400). Check the code and your connection, then try again."},
+        {400,
+         R"({"error":"https://evil.example/cb?tok=secret","error_description":"secret_token_xyz"})",
+         "oauth_failed",
+         "Sign-in failed (HTTP 400). Check the code and your connection, then try again."},
+        {400,
+         R"({"error":"invalid grant with space","error_description":"secret_token_xyz"})",
+         "oauth_failed",
+         "Sign-in failed (HTTP 400). Check the code and your connection, then try again."},
+        {400,
+         R"({"error":"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig"})",
+         "oauth_failed",
+         "Sign-in failed (HTTP 400). Check the code and your connection, then try again."},
+        {400,
+         std::string(R"({"error":")") + std::string(41, 'x') + R"("})",
+         "oauth_failed",
+         "Sign-in failed (HTTP 400). Check the code and your connection, then try again."},
+        // Non-JSON, empty, and non-string error bodies fall back cleanly to HTTP status only.
+        {400,
+         "<html><body>400 Bad Request alice@example.com secret_token_xyz</body></html>",
+         "oauth_failed",
+         "Sign-in failed (HTTP 400). Check the code and your connection, then try again."},
+        {401,
+         "",
+         "oauth_failed",
+         "Sign-in failed (HTTP 401). Check the code and your connection, then try again."},
+        {400,
+         R"({"error":12345,"error_description":"alice@example.com"})",
+         "oauth_failed",
+         "Sign-in failed (HTTP 400). Check the code and your connection, then try again."},
+    };
+
+    for (const auto &c : cases) {
+        use_poll_script({poll_reply(c.status, c.body)}, 30);
+        CaptureLog logs;
+        ports::set_log_port(&logs);
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
+        XboxAuthClient client(auth);
+        auto res = client.sign_in([](const SignInRequest &) {}, {});
+        ports::set_log_port(nullptr);
+
+        CHECK(!res.ok());
+        CHECK_EQ(res.error().code, c.expected_code);
+        CHECK_EQ(res.error().message_key, c.expected_message);
+        CHECK(!auth.has_refresh_token());
+        CHECK(storage.files.count("tokens.json") == 0);
+
+        const auto check_no_leaks = [](const std::string &text) {
+            CHECK(text.find("alice@example.com") == std::string::npos);
+            CHECK(text.find("ABCD-EFGH") == std::string::npos);
+            CHECK(text.find("secret_token_xyz") == std::string::npos);
+            CHECK(text.find("bearer_secret_99") == std::string::npos);
+            CHECK(text.find("AADSTS70000") == std::string::npos);
+            CHECK(text.find("evil.example") == std::string::npos);
+            CHECK(text.find("eyJhbGciOiJIUzI1NiJ9") == std::string::npos);
+            CHECK(text.find("<html>") == std::string::npos);
+            CHECK(text.find(std::string(41, 'x')) == std::string::npos);
+        };
+        check_no_leaks(res.error().message_key);
+        for (const auto &line : logs.lines) check_no_leaks(line);
+    }
+
+    // Device-code endpoint HTTP 400 also propagates cleanly through XboxAuthClient::sign_in().
+    {
+        g_http = FakeHttp{};
+        g_http.device_code_status = 400;
+        g_http.device_code_error_body = R"({"error":"invalid_client","error_description":"alice@example.com"})";
+        CaptureLog logs;
+        ports::set_log_port(&logs);
+        fake::StoragePort storage;
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
+        XboxAuthClient client(auth);
+        auto res = client.sign_in([](const SignInRequest &) {}, {});
+        ports::set_log_port(nullptr);
+
+        CHECK(!res.ok());
+        CHECK_EQ(res.error().code, std::string("device_code_failed"));
+        CHECK_EQ(res.error().message_key,
+                 std::string("Couldn't request a sign-in code (HTTP 400). Check your connection and try again."));
+        CHECK(res.error().message_key.find("alice@example.com") == std::string::npos);
+        for (const auto &line : logs.lines)
+            CHECK(line.find("alice@example.com") == std::string::npos);
+    }
+}
+
+static void test_save_locked_storage_write_failure_is_classified_without_path_leak() {
+    struct FailingSaveStoragePort : fake::StoragePort {
+        bool fail_save = true;
+        Result<void> save(const std::string &key, const std::string &value) override {
+            if (fail_save) {
+                return Result<void>::failure(
+                    {"storage.write",
+                     "/data/user/0/org.openxcloud/files/accounts/alice/tokens.json: ENOSPC"});
+            }
+            return fake::StoragePort::save(key, value);
+        }
+    };
+
+    const auto check_no_path_or_secret = [](const std::string &text) {
+        CHECK(text.find("/data/user") == std::string::npos);
+        CHECK(text.find("org.openxcloud") == std::string::npos);
+        CHECK(text.find("alice") == std::string::npos);
+        CHECK(text.find("tokens.json") == std::string::npos);
+        CHECK(text.find("ENOSPC") == std::string::npos);
+        CHECK(text.find("ref1") == std::string::npos);
+        CHECK(text.find("ref2") == std::string::npos);
+    };
+
+    // 1. Initial sign-in storage write failure surfaces storage_write_failed and cleans up memory.
+    {
+        g_http = FakeHttp{};
+        FailingSaveStoragePort storage;
+        storage.fail_save = true;
+        CaptureLog logs;
+        ports::set_log_port(&logs);
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
+        XboxAuthClient client(auth);
+        auto res = client.sign_in([](const SignInRequest &) {}, {});
+        ports::set_log_port(nullptr);
+
+        CHECK(!res.ok());
+        CHECK_EQ(res.error().code, std::string("storage_write_failed"));
+        CHECK_EQ(res.error().message_key,
+                 std::string("Couldn't save your sign-in session (storage_write_failed). Check available "
+                             "storage and try again."));
+        CHECK(!auth.has_refresh_token());
+        check_no_path_or_secret(res.error().message_key);
+        for (const auto &line : logs.lines) check_no_path_or_secret(line);
+    }
+
+    // 2. Session restore and profile refresh also preserve storage_write_failed cleanly.
+    {
+        g_http = FakeHttp{};
+        FailingSaveStoragePort storage;
+        storage.files["tokens.json"] =
+            R"({"msa":{"refresh_token":"ref-init"},"cloud":{"tokens":[]},"regions":[]})";
+        storage.fail_save = true;
+        Auth auth(storage, "tokens.json", {}, fast_sleeper());
+        XboxAuthClient client(auth);
+
+        auto restored = client.restore_session();
+        CHECK(!restored.ok());
+        CHECK_EQ(restored.error().code, std::string("storage_write_failed"));
+        CHECK_EQ(restored.error().message_key,
+                 std::string("Couldn't save your sign-in session (storage_write_failed). Check available "
+                             "storage and try again."));
+        check_no_path_or_secret(restored.error().message_key);
+
+        auto prof = client.profile();
+        CHECK(!prof.ok());
+        CHECK_EQ(prof.error().code, std::string("storage_write_failed"));
+        CHECK_EQ(prof.error().message_key,
+                 std::string("Couldn't save your sign-in session (storage_write_failed). Check available "
+                             "storage and try again."));
+        check_no_path_or_secret(prof.error().message_key);
+    }
 }
 
 static void test_sign_in_transport_failure_classification() {
@@ -2577,6 +2816,8 @@ int main() {
     test_device_code_interval_zero_clamped_to_one_second();
     test_sign_in_transport_failure_classification();
     test_device_code_request_transport_failure_is_classified();
+    test_device_code_oauth_error_classification_and_sanitization();
+    test_save_locked_storage_write_failure_is_classified_without_path_leak();
     test_device_code_poll_tolerates_transient_errors_and_resets_on_pending();
     test_device_code_poll_fails_cleanly_after_six_consecutive_transient_errors();
     test_device_code_poll_non_transient_errors_fail_immediately();
