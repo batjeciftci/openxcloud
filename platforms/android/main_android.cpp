@@ -520,6 +520,7 @@ int main(int argc, char *argv[]) {
                         if (lock_streaming_orientation) jni::set_streaming_orientation(true);
                         jni::set_streaming_wifi_lock(true);
                         touch_gamepad.reset();
+                        touch_gamepad.set_quick_menu_enabled(true);
                         shell_gesture.reset();
                         touch_barrier.reset();
                         force_overlay_redraw = false;
@@ -598,6 +599,7 @@ int main(int argc, char *argv[]) {
                 if (allow_viewport_sync) {
                     if (touch_bridge.reset_pending.exchange(false, std::memory_order_acq_rel)) {
                         touch_gamepad.reset();
+                        touch_gamepad.set_quick_menu_enabled(true);
                         shell_gesture.reset();
                         touch_barrier.reset();
                         disconnect_finger_active = false;
@@ -906,6 +908,23 @@ int main(int argc, char *argv[]) {
                             touch_gamepad.finger_motion(ev.finger_id, ev.x, ev.y);
                         } else if (ev.kind == TouchEventKind::Up) {
                             touch_gamepad.finger_up(ev.finger_id, ev.x, ev.y);
+                            if (touch_gamepad.take_quick_menu_requested()) {
+                                app.virtual_stream_action(UiAction::Menu);
+                                push_wake_event();
+                                menu_open = app.stream_menu_open();
+                                pad_lost_open = app.stream_pad_lost_overlay_open();
+                                idle_warning = app.stream_idle_warning_open();
+                                stream_route = resolve_stream_touch_route(
+                                    menu_open, pad_lost_open, idle_warning, ext_display_active);
+                                if (stream_route.shell_modal) {
+                                    touch_gamepad.reset();
+                                    stream_touch_updated = false;
+                                    prev_menu_open = true;
+                                    last_drawn_overlay = false;
+                                    touch_barrier.begin_batch(true);
+                                    continue;
+                                }
+                            }
                         }
                         stream_touch_updated = true;
                     } else {
@@ -1069,6 +1088,7 @@ int main(int argc, char *argv[]) {
                         jni::set_streaming_orientation(true);
                         jni::set_streaming_wifi_lock(true);
                         touch_gamepad.set_collapse_enabled(false);
+                        touch_gamepad.set_quick_menu_enabled(false);
                         touch_gamepad.set_visibility(TouchVisibility::Visible);
                         last_drawn_overlay = false;
                         last_drawn_rev = UINT64_MAX;
@@ -1076,7 +1096,10 @@ int main(int argc, char *argv[]) {
                     } else {
                         const bool gcast_active =
                             in_google_cast_controller.load(std::memory_order_acquire);
-                        if (!gcast_active) touch_gamepad.set_collapse_enabled(true);
+                        if (!gcast_active) {
+                            touch_gamepad.set_collapse_enabled(true);
+                            touch_gamepad.set_quick_menu_enabled(true);
+                        }
                         if (!companion::should_hold_streaming_session_locks(
                                 in_streaming.load(std::memory_order_acquire), false, gcast_active)) {
                             jni::set_streaming_orientation(false);

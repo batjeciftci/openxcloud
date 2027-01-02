@@ -223,7 +223,7 @@ void push_triangle(std::vector<SDL_Vertex> &verts, std::vector<int> &indices,
     indices.push_back(base + 2);
 }
 
-// Vector stroke glyphs for A/B/X/Y/L/R/T (zero texture allocations, DPI-independent).
+// Vector stroke glyphs for A/B/X/Y/L/R/T/3 (zero texture allocations, DPI-independent).
 void push_char(std::vector<SDL_Vertex> &verts, std::vector<int> &indices,
                char ch, float cx, float cy, float h, float stroke, Rgba col) {
     const float w = h * 0.68f;
@@ -273,9 +273,33 @@ void push_char(std::vector<SDL_Vertex> &verts, std::vector<int> &indices,
             push_line(verts, indices, x0, y0, x1, y0, stroke, col);
             push_line(verts, indices, cx, y0, cx, y1, stroke, col);
             break;
+        case '3':
+            push_line(verts, indices, x0, y0, x1 - w * 0.12f, y0, stroke, col);
+            push_line(verts, indices, x1 - w * 0.12f, y0, x1, y0 + h * 0.22f, stroke, col);
+            push_line(verts, indices, x1, y0 + h * 0.22f, x1 - w * 0.12f, ym, stroke, col);
+            push_line(verts, indices, x0 + w * 0.20f, ym, x1 - w * 0.12f, ym, stroke, col);
+            push_line(verts, indices, x1 - w * 0.12f, ym, x1, y0 + h * 0.78f, stroke, col);
+            push_line(verts, indices, x1, y0 + h * 0.78f, x1 - w * 0.12f, y1, stroke, col);
+            push_line(verts, indices, x0, y1, x1 - w * 0.12f, y1, stroke, col);
+            break;
         default:
             break;
     }
+}
+
+// Three-bar quick-settings/menu glyph (distinct from Xbox Menu's three plain equal bars).
+void push_quick_menu_glyph(std::vector<SDL_Vertex> &verts, std::vector<int> &indices,
+                           float cx, float cy, float ph, float stroke_px, Rgba col) {
+    const float bw = ph * 0.30f;
+    const float bh = ph * 0.19f;
+    const float line_t = stroke_px * 0.78f;
+    const float dot_r = stroke_px * 0.85f;
+    push_line(verts, indices, cx - bw, cy - bh, cx + bw, cy - bh, line_t, col);
+    push_line(verts, indices, cx - bw, cy, cx + bw, cy, line_t, col);
+    push_line(verts, indices, cx - bw, cy + bh, cx + bw, cy + bh, line_t, col);
+    push_filled_circle(verts, indices, cx - bw * 0.36f, cy - bh, dot_r, col, 10);
+    push_filled_circle(verts, indices, cx + bw * 0.36f, cy, dot_r, col, 10);
+    push_filled_circle(verts, indices, cx - bw * 0.14f, cy + bh, dot_r, col, 10);
 }
 
 void push_short_label(std::vector<SDL_Vertex> &verts, std::vector<int> &indices,
@@ -328,7 +352,23 @@ void AndroidTouchOverlay::render(SDL_Renderer *renderer, const AndroidTouchGamep
     auto &indices = indices_;
 
     if (vis == TouchVisibility::Collapsed) {
-        // Subtle low-opacity pull handle at top center when touch mode is collapsed.
+        // Subtle low-opacity collapsed mini-bar at top center: QuickMenu + ShowHandle.
+        if (gamepad.quick_menu_enabled()) {
+            const bool qm_pressed = gamepad.is_control_pressed(TouchControlId::QuickMenu);
+            const TouchPixelRect qr =
+                control_to_pixel_rect(gamepad.collapsed_quick_menu(), guard.out_w, guard.out_h);
+            const float qx = static_cast<float>(qr.x);
+            const float qy = static_cast<float>(qr.y);
+            const float qw = static_cast<float>(qr.w);
+            const float qh = static_cast<float>(qr.h);
+            push_filled_pill(verts, indices, qx, qy, qw, qh, qh * 0.5f,
+                             qm_pressed ? kActiveLimeFill : kGlassFillSubtle);
+            push_pill_outline(verts, indices, qx, qy, qw, qh, qh * 0.5f, border_px * 0.8f,
+                              qm_pressed ? kActiveLime : kGlassBorderSubtle);
+            push_quick_menu_glyph(verts, indices, qx + qw * 0.5f, qy + qh * 0.5f, qh, stroke_px,
+                                  qm_pressed ? kActiveLime : kLabelMuted);
+        }
+
         const TouchPixelRect r = control_to_pixel_rect(gamepad.show_handle(), guard.out_w, guard.out_h);
         const float rx = static_cast<float>(r.x);
         const float ry = static_cast<float>(r.y);
@@ -375,10 +415,11 @@ void AndroidTouchOverlay::render(SDL_Renderer *renderer, const AndroidTouchGamep
         push_ring(verts, indices, kcx, kcy, kr, border_px * 1.15f, s.active ? kKnobActive : kKnobIdle);
     }
 
-    // Draw shoulders, top-center bar, D-pad arrows, and A/B/X/Y diamond.
+    // Draw shoulders, top-center bar, D-pad arrows, A/B/X/Y diamond, and L3/R3 buttons.
     for (const auto &c : gamepad.controls()) {
         if (c.id == TouchControlId::LeftStick || c.id == TouchControlId::RightStick) continue;
         if (c.id == TouchControlId::HideToggle && !gamepad.collapse_enabled()) continue;
+        if (c.id == TouchControlId::QuickMenu && !gamepad.quick_menu_enabled()) continue;
         const bool pressed = gamepad.is_control_pressed(c.id);
         const TouchPixelRect r = control_to_pixel_rect(c, guard.out_w, guard.out_h);
         const float cx = c.cx * w;
@@ -388,6 +429,7 @@ void AndroidTouchOverlay::render(SDL_Renderer *renderer, const AndroidTouchGamep
             const float rad = c.ry * h;
             const bool is_face = (c.id == TouchControlId::A || c.id == TouchControlId::B ||
                                   c.id == TouchControlId::X || c.id == TouchControlId::Y);
+            const bool is_stick_click = (c.id == TouchControlId::LS || c.id == TouchControlId::RS);
             const Rgba tint = face_tint(c.id);
             const Rgba fill = pressed ? kActiveLimeFill : kGlassFill;
             const Rgba ring = pressed ? kActiveLime : (is_face ? tint : kGlassBorder);
@@ -397,6 +439,9 @@ void AndroidTouchOverlay::render(SDL_Renderer *renderer, const AndroidTouchGamep
             if (is_face) {
                 const Rgba label_col = pressed ? kActiveLime : tint;
                 push_char(verts, indices, c.label[0], cx, cy, rad * 0.88f, stroke_px * 1.05f, label_col);
+            } else if (is_stick_click) {
+                const Rgba label_col = pressed ? kActiveLime : kLabelWhite;
+                push_short_label(verts, indices, c.label, cx, cy, rad * 0.68f, stroke_px * 0.90f, label_col);
             } else {
                 // D-pad directional triangle arrow.
                 const float aw = rad * 0.38f;
@@ -414,7 +459,7 @@ void AndroidTouchOverlay::render(SDL_Renderer *renderer, const AndroidTouchGamep
             continue;
         }
 
-        // Pill controls (LT, LB, RT, RB, View, Guide, Menu, HideToggle).
+        // Pill controls (LT, LB, RT, RB, QuickMenu, View, Guide, Menu, HideToggle).
         const float px = static_cast<float>(r.x);
         const float py = static_cast<float>(r.y);
         const float pw = static_cast<float>(r.w);
@@ -428,6 +473,9 @@ void AndroidTouchOverlay::render(SDL_Renderer *renderer, const AndroidTouchGamep
         if (c.id == TouchControlId::LT || c.id == TouchControlId::LB ||
             c.id == TouchControlId::RT || c.id == TouchControlId::RB) {
             push_short_label(verts, indices, c.label, cx, cy, ph * 0.44f, stroke_px * 0.9f, ink);
+        } else if (c.id == TouchControlId::QuickMenu) {
+            push_quick_menu_glyph(verts, indices, cx, cy, ph, stroke_px,
+                                  pressed ? kActiveLime : kLabelMuted);
         } else if (c.id == TouchControlId::View) {
             // Two overlapping windows glyph (neutral View icon).
             const float s = ph * 0.24f;
