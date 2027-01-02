@@ -185,10 +185,11 @@ Result<std::optional<std::string>> FileStorage::load_bounded(const std::string &
 Result<void> FileStorage::save(const std::string &key, const std::string &value) {
     const std::string path = path_for(key);
     if (path.empty()) return Result<void>::failure({"storage.invalid_key", "storage.invalid_key"});
-    try {
-        atomic_write_file(path, value, 0600);
-    } catch (...) {
-        return Result<void>::failure({"storage.write_failed", "storage.write_failed"});
+    std::lock_guard<std::mutex> lock(write_mutex_);
+    const AtomicWriteErrorCode st = atomic_write_file_status(path, value, 0600);
+    if (st != AtomicWriteErrorCode::Ok) {
+        const char *code = atomic_write_error_code(st);
+        return Result<void>::failure({code, code});
     }
     write_generation_.fetch_add(1, std::memory_order_release);
     return Result<void>{};
@@ -197,6 +198,7 @@ Result<void> FileStorage::save(const std::string &key, const std::string &value)
 Result<void> FileStorage::remove(const std::string &key) {
     const std::string path = path_for(key);
     if (path.empty()) return Result<void>::failure({"storage.invalid_key", "storage.invalid_key"});
+    std::lock_guard<std::mutex> lock(write_mutex_);
     if (!remove_file(path)) return Result<void>::failure({"storage.remove_failed", "storage.remove_failed"});
     write_generation_.fetch_add(1, std::memory_order_release);
     return Result<void>{};

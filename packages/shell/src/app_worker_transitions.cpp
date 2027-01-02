@@ -12,6 +12,13 @@ void App::set_screen(App::Screen s) {
     {
         std::lock_guard<std::mutex> lock(m_);
         if (s != Screen::Busy) busy_meta_.clear();
+        if (s != screen_) {
+            close_diagnostics_dialog_locked();
+            if (shell_.confirm == screens::kConfirmQuit) {
+                shell_.confirm = screens::kConfirmNone;
+                shell_.dialog_focus = 1;
+            }
+        }
         screen_ = s;
         streaming_screen_.store(s == Screen::Streaming, std::memory_order_release);
         normalize_shell_focus_locked();
@@ -320,6 +327,11 @@ void App::show_error(const std::string &title, const std::string &msg, const cha
         err_focus_ = 0;
         if (err_alt_label_.empty()) on_error_alt_ = nullptr;
         err_show_log_ = busy_show_log_ || run_error_show_log_;
+        close_diagnostics_dialog_locked();
+        if (shell_.confirm == screens::kConfirmQuit) {
+            shell_.confirm = screens::kConfirmNone;
+            shell_.dialog_focus = 1;
+        }
         record_diagnostic_error_locked(last_diag_stage_ == "idle" ? "error" : last_diag_stage_,
                                        msg.empty() ? title : (title + ": " + msg));
         set_boot_target_screen_locked(Screen::Error);

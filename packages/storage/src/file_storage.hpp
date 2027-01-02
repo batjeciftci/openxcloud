@@ -3,6 +3,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <utility>
 
@@ -29,6 +30,7 @@ public:
 private:
     std::string path_for(const std::string &key) const;
     std::string root_;
+    std::mutex write_mutex_;
     AtomicU64 write_generation_{0};
 };
 

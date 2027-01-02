@@ -904,6 +904,12 @@ void draw_profile_overlay(Ui &ui, const Shell &sh, bool interactive, float progr
     }
 }
 
+void quit_confirm_modal(Ui &ui, int focus, bool active_session) {
+    const char *body = active_session ? "This ends your stream and closes the app."
+                                      : "Close OpenXCloud and return to your TV.";
+    draw_confirm_modal(ui, "Quit app?", body, "Quit", focus, Icon::Power, true);
+}
+
 void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progress, MotionTier tier) {
     if (sh.confirm != kConfirmNone) {
         if (sh.overlay == Overlay::Profile) {
@@ -916,9 +922,7 @@ void draw_shell_overlay(Ui &ui, const Shell &sh, double t, float overlay_progres
             ui.set_hover_enabled(true);
         }
         if (sh.confirm == kConfirmQuit) {
-            const char *body = sh.confirm_session ? "This ends your stream and closes the app."
-                                                  : "Close OpenXCloud and return to your TV.";
-            draw_confirm_modal(ui, "Quit app?", body, "Quit", sh.dialog_focus, Icon::Power, true);
+            quit_confirm_modal(ui, sh.dialog_focus, sh.confirm_session);
         } else if (!sh.other_accounts.empty()) {
             draw_confirm_modal(ui, "Remove account?",
                                "This TV will remove this account and switch to another saved account.",

@@ -699,34 +699,95 @@ ports::DiagnosticState App::build_diagnostics_state() {
         st.focus.path = "busy";
         add_action("action:cancel", i18n::tr("Cancel"), "action", false, false);
     } else if (screen_ == Screen::Error) {
-        std::string ok = err_ok_label_.empty() ? "Try again" : err_ok_label_;
-        const bool has_alt = !err_alt_label_.empty();
-        const bool alt_focused = has_alt && err_focus_ == 1;
-        const std::string ok_label = i18n::tr(ok.c_str());
-        add_action("action:ok", ok_label, "action", !alt_focused, !alt_focused);
-        if (has_alt) {
-            const std::string alt_label = i18n::tr(err_alt_label_.c_str());
-            add_action("action:alt", alt_label, "action", alt_focused, alt_focused);
-            st.focus.kind = "action";
-            st.focus.id = alt_focused ? "action:alt" : "action:ok";
-            st.focus.label = alt_focused ? alt_label : ok_label;
-            st.focus.path = std::string("error/") + st.focus.id;
+        if (diagnostics_dialog_) {
+            st.modal = "diagnostics";
+            const std::string close_label = i18n::tr("Close");
+            add_action("dialog:confirm", close_label, "dialog", true, true);
+            st.focus.kind = "dialog";
+            st.focus.id = "dialog:confirm";
+            st.focus.label = close_label;
+            st.focus.path = "error/dialog/dialog:confirm";
+        } else if (shell_.confirm == screens::kConfirmQuit) {
+            st.modal = "quit_confirm";
+            add_dialog("Quit", shell_.dialog_focus);
         } else {
+            std::string ok = err_ok_label_.empty() ? "Try again" : err_ok_label_;
+            const bool has_alt = !err_alt_label_.empty();
+            const int focus = application::normalize_error_focus(err_focus_, has_alt);
+            const int diag_idx = application::error_diagnostics_focus(has_alt);
+            const std::string ok_label = i18n::tr(ok.c_str());
+            const std::string diag_label = i18n::tr("Diagnostics");
+            add_action("action:ok", ok_label, "action", focus == 0, focus == 0);
+            if (has_alt) {
+                const std::string alt_label = i18n::tr(err_alt_label_.c_str());
+                add_action("action:alt", alt_label, "action", focus == 1, focus == 1);
+            }
+            add_action("action:diagnostics", diag_label, "action", focus == diag_idx, focus == diag_idx);
+            add_action("action:back", i18n::tr("Back"), "action", false, false);
             st.focus.kind = "action";
-            st.focus.id = "action:ok";
-            st.focus.label = ok_label;
-            st.focus.path = "error/action:ok";
+            if (focus == diag_idx) {
+                st.focus.id = "action:diagnostics";
+                st.focus.label = diag_label;
+            } else if (has_alt && focus == 1) {
+                st.focus.id = "action:alt";
+                st.focus.label = i18n::tr(err_alt_label_.c_str());
+            } else {
+                st.focus.id = "action:ok";
+                st.focus.label = ok_label;
+            }
+            st.focus.path = std::string("error/") + st.focus.id;
         }
-        add_action("action:back", i18n::tr("Back"), "action", false, false);
     } else if (screen_ == Screen::SignIn) {
         st.signin_waiting = true;
         st.signin_code_ready = !signin_.code.empty();
         st.signin_seconds_left = std::max(
             0, static_cast<int>(std::chrono::duration<double>(code_deadline_ - std::chrono::steady_clock::now()).count()));
         st.signin_error = signin_.error;
-        add_action("action:back", i18n::tr("Exit"), "action", false, false);
-        st.focus.kind = "none";
-        st.focus.path = "signin";
+        if (diagnostics_dialog_) {
+            st.modal = "diagnostics";
+            const std::string close_label = i18n::tr("Close");
+            add_action("dialog:confirm", close_label, "dialog", true, true);
+            st.focus.kind = "dialog";
+            st.focus.id = "dialog:confirm";
+            st.focus.label = close_label;
+            st.focus.path = "signin/dialog/dialog:confirm";
+        } else if (shell_.confirm == screens::kConfirmQuit) {
+            st.modal = "quit_confirm";
+            add_dialog("Quit", shell_.dialog_focus);
+        } else {
+            const bool can_open =
+                ports::can_open_signin_in_browser(platform_.capabilities(), signin_.code);
+            const bool can_cancel = account_switch_.can_cancel_signin(
+                add_account_active_.load(std::memory_order_acquire), roster_);
+            const int focus = application::normalize_signin_focus(signin_.focus, can_open, can_cancel);
+            const std::string diag_label = i18n::tr("Diagnostics");
+            if (can_open) {
+                add_action("action:open_browser", i18n::tr("Sign in in browser"), "action",
+                           focus == application::signin_focus::kOpenBrowser,
+                           focus == application::signin_focus::kOpenBrowser);
+            }
+            if (can_cancel) {
+                add_action("action:cancel", i18n::tr("Cancel"), "action",
+                           focus == application::signin_focus::kCancel,
+                           focus == application::signin_focus::kCancel);
+            }
+            add_action("action:diagnostics", diag_label, "action",
+                       focus == application::signin_focus::kDiagnostics,
+                       focus == application::signin_focus::kDiagnostics);
+            add_action("action:back", i18n::tr(can_cancel ? "Back" : "Exit"), "action", false, false);
+            st.focus.kind = "action";
+            if (focus == application::signin_focus::kOpenBrowser && can_open) {
+                st.focus.id = "action:open_browser";
+                st.focus.label = i18n::tr("Sign in in browser");
+            } else if (focus == application::signin_focus::kCancel && can_cancel) {
+                st.focus.id = "action:cancel";
+                st.focus.label = i18n::tr("Cancel");
+            } else {
+                st.focus.id = "action:diagnostics";
+                st.focus.label = diag_label;
+            }
+            st.focus.path = std::string("signin/") + st.focus.id;
+        }
     } else if (screen_ == Screen::CompanionController) {
         if (companion_ctrl_.confirm_open) {
             st.modal = "companion_controller_disconnect";

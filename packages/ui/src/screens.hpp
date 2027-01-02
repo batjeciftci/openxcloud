@@ -33,7 +33,7 @@ struct SignIn {
     bool hint_pad = false;              // true when gamepad prompts should be shown
     bool browser_opened = false;        // true after the user launches sign-in in the browser
     bool code_copied = false;           // true when the sign-in code was copied to clipboard
-    int focus = 0;                      // 0 = Open in browser, 1 = Back/Cancel
+    int focus = 0;                      // 0 = Open in browser, 1 = Back/Cancel, 2 = Diagnostics
 };
 
 std::string signin_qr_url(const std::string &uri, const std::string &code);
@@ -364,6 +364,8 @@ const char *setting_group_label(int group);
 void settings(ui::Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &v,
               const Home *backdrop = nullptr, const Shell *backdrop_shell = nullptr, double t = 0.0,
               ui::MotionState *motion = nullptr);
+void diagnostics_modal(ui::Ui &ui, const std::string &diagnostics_text, double t = 0.0);
+void quit_confirm_modal(ui::Ui &ui, int focus, bool active_session = false);
 
 // Shared floating toast overlay drawn after normal screens and PiP. Entries are newest-last;
 // at most two are stacked, wrapping text instead of truncating, with no hit targets or focus.
@@ -601,6 +603,7 @@ constexpr int kProfilePanel = 381;        // blank panel area: swallows clicks
 constexpr int kProfileClose = 382;        // profile close pill
 constexpr int kErrorOk = 390;             // error screen primary button
 constexpr int kErrorAlt = 391;            // error screen secondary button
+constexpr int kErrorDiagnostics = 392;    // error screen Diagnostics button
 constexpr int kDetailPlay = 400;          // game detail Play button
 constexpr int kDetailBack = 401;          // game detail Back button
 constexpr int kDetailFavorite = 402;      // game detail Favorite toggle button
@@ -620,6 +623,7 @@ constexpr int kSignInCancel = 470;              // Sign-In screen Back/Cancel pi
 constexpr int kSignInOpenBrowser = 471;         // Sign-In screen one-tap browser button
 constexpr int kStreamMenuDismiss = 472;         // full-screen outside-click close target for stream menu
 constexpr int kStreamMenuPanel = 473;           // blank stream menu panel area: swallows clicks
+constexpr int kSignInDiagnostics = 474;         // Sign-In screen Diagnostics pill
 // Companion Phone Controller modal targets (TV Pairing/Approval & Phone Picker/keypad).
 constexpr int kCastModalDismiss = 480;
 constexpr int kCastModalPanel = 481;
@@ -660,6 +664,10 @@ static_assert(kConsoleCastBase >= kConsoleCardBase + kConsoleCardCapacity,
 
 static_assert(kPairPhoneController > kPairScan && kPairPhoneController < kKeyboardBase,
               "pair phone controller hit must stay between kPairScan and kKeyboardBase");
+static_assert(kErrorDiagnostics > kErrorAlt && kErrorDiagnostics < kDetailPlay,
+              "error diagnostics hit id must stay between kErrorAlt and kDetailPlay");
+static_assert(kSignInDiagnostics > kStreamMenuPanel && kSignInDiagnostics < kCastModalDismiss,
+              "sign-in diagnostics hit id must stay between kStreamMenuPanel and kCastModalDismiss");
 static_assert(kCastModalDismiss > kStreamMenuPanel,
               "companion modal hit range must stay above stream menu targets");
 static_assert(kCastModalFieldPin < kCastModalKeyBase &&

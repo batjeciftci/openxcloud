@@ -39,32 +39,42 @@ void App::on_key(UiAction k) {
         case Screen::SignIn: {
             bool do_open = false;
             bool do_cancel = false;
-            bool do_quit = false;
             {
                 std::lock_guard<std::mutex> lock(m_);
+                if (diagnostics_dialog_) {
+                    if (k == UiAction::Back || k == UiAction::Exit || k == UiAction::Confirm) {
+                        close_diagnostics_dialog_locked();
+                    }
+                    break;
+                }
+                if (handle_quit_confirm_key_locked(k)) break;
                 const bool can_open =
                     ports::can_open_signin_in_browser(platform_.capabilities(), signin_.code);
                 const bool can_cancel = account_switch_.can_cancel_signin(
                     add_account_active_.load(std::memory_order_acquire), roster_);
-                if (k == UiAction::Back || k == UiAction::Exit) {
+                if (k == UiAction::Menu) {
+                    open_diagnostics_dialog_locked();
+                } else if (k == UiAction::Back || k == UiAction::Exit) {
                     if (can_cancel) do_cancel = true;
-                    else do_quit = true;
-                } else if (can_open && can_cancel &&
-                           (k == UiAction::Up || k == UiAction::Down || k == UiAction::Left ||
-                            k == UiAction::Right)) {
-                    signin_.focus = (signin_.focus == 0) ? 1 : 0;
+                    else request_quit_confirm_locked();
+                } else if (k == UiAction::Up || k == UiAction::Down || k == UiAction::Left ||
+                           k == UiAction::Right) {
+                    signin_.focus = application::step_signin_focus(signin_.focus, can_open, can_cancel, k);
                     mark_ui_dirty();
                 } else if (k == UiAction::Confirm) {
-                    if (can_open && (!can_cancel || signin_.focus == 0)) {
+                    const int focus = application::normalize_signin_focus(signin_.focus, can_open, can_cancel);
+                    signin_.focus = focus;
+                    if (focus == application::signin_focus::kOpenBrowser && can_open) {
                         do_open = true;
-                    } else if (can_cancel && (!can_open || signin_.focus == 1)) {
+                    } else if (focus == application::signin_focus::kCancel && can_cancel) {
                         do_cancel = true;
+                    } else if (focus == application::signin_focus::kDiagnostics) {
+                        open_diagnostics_dialog_locked();
                     }
                 }
             }
             if (do_open) launch_signin_browser();
             else if (do_cancel) cancel_signin_return();
-            else if (do_quit) quit_ = true;
             break;
         }
         case Screen::Busy:
@@ -333,17 +343,33 @@ void App::on_key(UiAction k) {
         }
         case Screen::Error: {
             std::unique_lock<std::mutex> lock(m_);
+            if (diagnostics_dialog_) {
+                if (k == UiAction::Back || k == UiAction::Exit || k == UiAction::Confirm) {
+                    close_diagnostics_dialog_locked();
+                }
+                break;
+            }
+            if (handle_quit_confirm_key_locked(k)) break;
             const bool has_alt = !err_alt_label_.empty();
-            if (k == UiAction::Confirm) {
-                auto action = has_alt && err_focus_ == 1 ? on_error_alt_ : on_error_ok_;
-                lock.unlock();
-                if (action) action();
+            if (k == UiAction::Menu) {
+                open_diagnostics_dialog_locked();
+            } else if (k == UiAction::Confirm) {
+                const int focus = application::normalize_error_focus(err_focus_, has_alt);
+                err_focus_ = focus;
+                if (focus == application::error_diagnostics_focus(has_alt)) {
+                    open_diagnostics_dialog_locked();
+                } else {
+                    auto action = (has_alt && focus == 1) ? on_error_alt_ : on_error_ok_;
+                    lock.unlock();
+                    if (action) action();
+                }
             } else if (k == UiAction::Back || k == UiAction::Exit) {
                 auto action = on_error_back_;
                 lock.unlock();
                 if (action) action();
-            } else if (has_alt) {
-                err_focus_ = application::step_two_button_dialog_focus(err_focus_, k, true);
+            } else if (k == UiAction::Up || k == UiAction::Down || k == UiAction::Left ||
+                       k == UiAction::Right) {
+                err_focus_ = application::step_error_focus(err_focus_, has_alt, k);
             }
             break;
         }

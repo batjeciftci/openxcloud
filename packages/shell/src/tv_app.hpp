@@ -491,6 +491,10 @@ private:
     void close_update_dialog_locked();
     void open_diagnostics_dialog_locked();
     void close_diagnostics_dialog_locked();
+    void request_quit_confirm();
+    void request_quit_confirm_locked();
+    bool handle_quit_confirm_key_locked(UiAction k);
+    bool handle_quit_confirm_pointer_locked(int hit_id);
     void open_rollback_dialog_locked();
     void close_rollback_dialog_locked();
     void activate_rollback_dialog_locked(std::unique_lock<std::mutex> &lock);

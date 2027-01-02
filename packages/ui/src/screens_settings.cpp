@@ -757,6 +757,25 @@ ModalDialogSpec rollback_dialog_spec(const SettingsState &v) {
     return spec;
 }
 
+void diagnostics_modal(Ui &ui, const std::string &diagnostics_text, double t) {
+    ModalDialogSpec spec;
+    spec.title = T("Diagnostics");
+    spec.primary = T("Close");
+    spec.icon = Icon::Info;
+    spec.icon_color = kAccentHighlight;
+    spec.footer_note = T("No personal or account data is shown.");
+    size_t pos = 0;
+    while (pos <= diagnostics_text.size() && spec.body_lines.size() < 12) {
+        const size_t nl = diagnostics_text.find('\n', pos);
+        const std::string line = nl == std::string::npos ? diagnostics_text.substr(pos)
+                                                         : diagnostics_text.substr(pos, nl - pos);
+        if (!line.empty()) spec.body_lines.push_back(line);
+        if (nl == std::string::npos) break;
+        pos = nl + 1;
+    }
+    draw_modal_dialog(ui, spec, 0, t);
+}
+
 void settings(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &v, const Home *backdrop,
               const Shell *backdrop_shell, double t, MotionState *motion) {
     (void)backdrop;
@@ -793,22 +812,7 @@ void settings(Ui &ui, const std::vector<SettingRow> &rows, const SettingsState &
         draw_modal_dialog(ui, spec, focus, t);
     } else if (diag_modal) {
         ui.set_hover_enabled(true);
-        ModalDialogSpec spec;
-        spec.title = T("Diagnostics");
-        spec.primary = T("Close");
-        spec.icon = Icon::Info;
-        spec.icon_color = kAccentHighlight;
-        spec.footer_note = T("No personal or account data is shown.");
-        size_t pos = 0;
-        while (pos <= v.diagnostics_text.size() && spec.body_lines.size() < 12) {
-            const size_t nl = v.diagnostics_text.find('\n', pos);
-            const std::string line = nl == std::string::npos ? v.diagnostics_text.substr(pos)
-                                                             : v.diagnostics_text.substr(pos, nl - pos);
-            if (!line.empty()) spec.body_lines.push_back(line);
-            if (nl == std::string::npos) break;
-            pos = nl + 1;
-        }
-        draw_modal_dialog(ui, spec, 0, t);
+        diagnostics_modal(ui, v.diagnostics_text, t);
     }
 }
 

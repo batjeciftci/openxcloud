@@ -5835,7 +5835,45 @@ static void test_auth_error_diagnostics_and_switch_recovery() {
     }
 }
 
+static void test_signin_and_error_diagnostics_focus_policy() {
+    using namespace application;
+
+    // 1. TV first-run SignIn (!can_open_browser, !can_cancel): Diagnostics is always focused.
+    CHECK_EQ(normalize_signin_focus(0, false, false), signin_focus::kDiagnostics);
+    CHECK_EQ(step_signin_focus(0, false, false, UiAction::Down), signin_focus::kDiagnostics);
+    CHECK_EQ(step_signin_focus(2, false, false, UiAction::Up), signin_focus::kDiagnostics);
+
+    // 2. TV switch/add-account SignIn (!can_open_browser, can_cancel): Cancel <-> Diagnostics.
+    CHECK_EQ(normalize_signin_focus(0, false, true), signin_focus::kCancel);
+    CHECK_EQ(step_signin_focus(1, false, true, UiAction::Right), signin_focus::kDiagnostics);
+    CHECK_EQ(step_signin_focus(2, false, true, UiAction::Left), signin_focus::kCancel);
+
+    // 3. Portable first-run SignIn (can_open_browser, !can_cancel): OpenBrowser <-> Diagnostics.
+    CHECK_EQ(normalize_signin_focus(0, true, false), signin_focus::kOpenBrowser);
+    CHECK_EQ(step_signin_focus(0, true, false, UiAction::Down), signin_focus::kDiagnostics);
+    CHECK_EQ(step_signin_focus(2, true, false, UiAction::Up), signin_focus::kOpenBrowser);
+
+    // 4. Portable add/switch SignIn (can_open_browser, can_cancel): OpenBrowser / [Cancel, Diagnostics].
+    CHECK_EQ(step_signin_focus(0, true, true, UiAction::Down), signin_focus::kCancel);
+    CHECK_EQ(step_signin_focus(1, true, true, UiAction::Right), signin_focus::kDiagnostics);
+    CHECK_EQ(step_signin_focus(2, true, true, UiAction::Left), signin_focus::kCancel);
+    CHECK_EQ(step_signin_focus(2, true, true, UiAction::Up), signin_focus::kOpenBrowser);
+
+    // 5. Error screen without alt: ok (0) <-> Diagnostics (1).
+    CHECK_EQ(error_diagnostics_focus(false), 1);
+    CHECK_EQ(step_error_focus(0, false, UiAction::Down), 1);
+    CHECK_EQ(step_error_focus(1, false, UiAction::Up), 0);
+
+    // 6. Error screen with alt: ok (0) / [alt (1), Diagnostics (2)].
+    CHECK_EQ(error_diagnostics_focus(true), 2);
+    CHECK_EQ(step_error_focus(0, true, UiAction::Down), 1);
+    CHECK_EQ(step_error_focus(1, true, UiAction::Right), 2);
+    CHECK_EQ(step_error_focus(2, true, UiAction::Left), 1);
+    CHECK_EQ(step_error_focus(2, true, UiAction::Up), 0);
+}
+
 int main() {
+    test_signin_and_error_diagnostics_focus_policy();
     test_auth_error_diagnostics_and_switch_recovery();
     test_broad_ux_display_mode_controls_and_i18n();
     test_account_switch_recovery_and_i18n();

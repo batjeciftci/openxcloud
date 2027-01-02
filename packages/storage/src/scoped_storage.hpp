@@ -16,9 +16,11 @@ public:
     explicit ScopedStoragePort(ports::StoragePort &root, std::string account_id = {})
         : root_(root), account_id_(std::move(account_id)) {}
 
-    void set_account_id(std::string account_id) {
+    bool set_account_id(std::string account_id) {
+        if (!application::is_valid_account_id(account_id)) return false;
         std::lock_guard<std::mutex> lock(mutex_);
         account_id_ = std::move(account_id);
+        return true;
     }
 
     std::string account_id() const {

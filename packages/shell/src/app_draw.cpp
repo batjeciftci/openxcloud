@@ -413,12 +413,12 @@ void App::draw(App::Screen screen, double t) {
                 add_account_active_.load(std::memory_order_acquire), roster_);
             s.portable_form_factor = ports::is_portable_form_factor(caps.form_factor);
             s.hint_pad = shell_.hint_pad;
-            if (!s.can_open_browser && s.can_cancel) s.focus = 1;
-            else if (s.can_open_browser && !s.can_cancel) s.focus = 0;
-            else s.focus = std::clamp(s.focus, 0, 1);
+            s.focus = application::normalize_signin_focus(s.focus, s.can_open_browser, s.can_cancel);
             s.seconds_left = std::max(
                 0.0, std::chrono::duration<double>(code_deadline_ - std::chrono::steady_clock::now()).count());
+            const bool modal_over = diagnostics_dialog_ || shell_.confirm == screens::kConfirmQuit;
             lock.unlock();
+            if (modal_over) ui_.set_hover_enabled(false);
             screens::sign_in(ui_, s, t);
             break;
         }
@@ -559,9 +559,11 @@ void App::draw(App::Screen screen, double t) {
         }
         case Screen::Error: {
             std::string title = err_title_, msg = err_msg_, ok_label = err_ok_label_, alt_label = err_alt_label_;
-            const int focus = err_focus_;
+            const int focus = application::normalize_error_focus(err_focus_, !alt_label.empty());
             bool show_log = err_show_log_;
+            const bool modal_over = diagnostics_dialog_ || shell_.confirm == screens::kConfirmQuit;
             lock.unlock();
+            if (modal_over) ui_.set_hover_enabled(false);
             screens::error(ui_, title, msg, show_log ? ports::log_tail(8) : std::vector<std::string>{},
                            ok_label.c_str(), alt_label.empty() ? nullptr : alt_label.c_str(), focus);
             break;
@@ -617,6 +619,10 @@ void App::draw(App::Screen screen, double t) {
     bool draw_preflight = false;
     int preflight_focus = 0;
     bool preflight_hint_pad = false;
+    bool draw_shell_diag = false;
+    std::string shell_diag_text;
+    bool draw_shell_quit = false;
+    int shell_quit_focus = 1;
     screens::TvCompanionPairState tv_pair_copy;
     screens::TvApprovalModalState tv_approval_copy;
     screens::CastModalState cast_copy;
@@ -625,6 +631,12 @@ void App::draw(App::Screen screen, double t) {
         draw_preflight = preflight_state_.open;
         preflight_focus = preflight_state_.focus;
         preflight_hint_pad = shell_.hint_pad;
+        if (screen == Screen::SignIn || screen == Screen::Error) {
+            draw_shell_diag = diagnostics_dialog_;
+            if (draw_shell_diag) shell_diag_text = diagnostics_card_text_;
+            draw_shell_quit = !draw_shell_diag && shell_.confirm == screens::kConfirmQuit;
+            shell_quit_focus = shell_.dialog_focus;
+        }
         if (tv_pair_modal_.open) tv_pair_copy = tv_pair_modal_;
         if (tv_approval_modal_.open) tv_approval_copy = tv_approval_modal_;
         if (cast_modal_.open) cast_copy = cast_modal_;
@@ -635,6 +647,12 @@ void App::draw(App::Screen screen, double t) {
         draw_preflight = preflight_state_.open;
         preflight_focus = preflight_state_.focus;
         preflight_hint_pad = shell_.hint_pad;
+        if (screen == Screen::SignIn || screen == Screen::Error) {
+            draw_shell_diag = diagnostics_dialog_;
+            if (draw_shell_diag) shell_diag_text = diagnostics_card_text_;
+            draw_shell_quit = !draw_shell_diag && shell_.confirm == screens::kConfirmQuit;
+            shell_quit_focus = shell_.dialog_focus;
+        }
         if (tv_pair_modal_.open) tv_pair_copy = tv_pair_modal_;
         if (tv_approval_modal_.open) tv_approval_copy = tv_approval_modal_;
         if (cast_modal_.open) cast_copy = cast_modal_;
@@ -652,6 +670,12 @@ void App::draw(App::Screen screen, double t) {
     } else if (google_cast_copy.open) {
         ui_.set_hover_enabled(true);
         screens::google_cast_picker_modal(ui_, google_cast_copy, t);
+    } else if (draw_shell_diag) {
+        ui_.set_hover_enabled(true);
+        screens::diagnostics_modal(ui_, shell_diag_text, t);
+    } else if (draw_shell_quit) {
+        ui_.set_hover_enabled(true);
+        screens::quit_confirm_modal(ui_, shell_quit_focus, false);
     } else if (draw_preflight &&
                (screen == Screen::Home || screen == Screen::Library || screen == Screen::Consoles ||
                 screen == Screen::GameDetail)) {

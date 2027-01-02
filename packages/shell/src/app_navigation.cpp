@@ -1130,6 +1130,8 @@ bool App::modal_owns_input_locked() const {
     if (screen_ == Screen::Settings)
         return settings_confirm_action_ != 0 || update_dialog_ != screens::update_dialog::kNone ||
                rollback_dialog_ || diagnostics_dialog_;
+    if (screen_ == Screen::SignIn || screen_ == Screen::Error)
+        return diagnostics_dialog_ || shell_.confirm != screens::kConfirmNone;
     if (screen_ == Screen::Pair) return pair_state_.confirm_unpair;
     if (screen_ == Screen::CompanionController) return companion_ctrl_.confirm_open;
     if (screen_ == Screen::GoogleCastController) return google_cast_ctrl_.confirm_open;

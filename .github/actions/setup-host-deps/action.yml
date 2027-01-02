@@ -6,7 +6,7 @@ runs:
   steps:
     - name: Install host toolchain and ccache
       shell: bash
-      run: sudo apt-get update -qq && sudo apt-get install -y -qq clang cmake ninja-build pkg-config libcurl4-openssl-dev libopus-dev libssl-dev zlib1g-dev ccache
+      run: sudo apt-get update -qq && sudo apt-get install -y -qq clang cmake ninja-build pkg-config libcurl4-openssl-dev libopus-dev libssl-dev libsdl2-dev fonts-dejavu-core zlib1g-dev ccache
     - name: Cache host ccache
       uses: actions/cache@v4
       with:

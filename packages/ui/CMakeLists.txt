@@ -21,7 +21,7 @@ if (XC_TARGET_WEBOS)
     set_property(SOURCE src/composite_gamepad_port.cpp src/i18n.cpp APPEND PROPERTY COMPILE_OPTIONS "-Os")
 endif ()
 
-if (XC_TARGET_WEBOS OR XC_TARGET_TIZEN OR XC_TARGET_ANDROID OR XC_TARGET_DESKTOP)
+if (XC_TARGET_WEBOS OR XC_TARGET_TIZEN OR XC_TARGET_ANDROID OR XC_TARGET_DESKTOP OR (XC_BUILD_HOST_TESTS AND XC_HAVE_SDL2))
     set(XC_UI_CXX_SOURCES
         src/brand_logo_data.cpp
         src/fluent_icons_data.cpp
