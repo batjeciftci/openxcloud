@@ -41,6 +41,9 @@ public:
     void set_aspect_ratio(int mode) override;
     // Configures optional GLES 3.0 video upscaling (0=Off, 1=RCAS, 2=FSR 1.0, sharpness 0..100).
     void set_upscaling_config(int mode, int sharpness_pct);
+    void set_video_upscaling(int mode, int sharpness_pct) override {
+        set_upscaling_config(mode, sharpness_pct);
+    }
     bool take_pip_failure() override;
     bool take_keyframe_request() override;
     bool failed() const override;

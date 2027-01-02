@@ -3380,6 +3380,31 @@ static void test_fsr_policy() {
         CHECK(!d.use_fsr_surface);
         CHECK(!legacy_gpu.using_fsr_surface());
     }
+
+    // Platform capability gating: supports_video_upscaling mirrors supports_gles30 on supported APIs.
+    {
+        AndroidDeviceInfo phone{};
+        phone.api_level = 34;
+        phone.has_touchscreen = true;
+        phone.supports_gles30 = false;
+        CHECK(!android_capabilities(phone).supports_video_upscaling);
+
+        phone.supports_gles30 = true;
+        CHECK(android_capabilities(phone).supports_video_upscaling);
+
+        AndroidDeviceInfo tv{};
+        tv.api_level = 30;
+        tv.is_tv = true;
+        tv.supports_gles30 = false;
+        CHECK(!android_capabilities(tv).supports_video_upscaling);
+        tv.supports_gles30 = true;
+        CHECK(android_capabilities(tv).supports_video_upscaling);
+
+        AndroidDeviceInfo legacy_api{};
+        legacy_api.api_level = kAndroidMinSdk - 1;
+        legacy_api.supports_gles30 = true;
+        CHECK(!android_capabilities(legacy_api).supports_video_upscaling);
+    }
 }
 
 int main() {
