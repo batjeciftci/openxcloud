@@ -280,6 +280,7 @@ build_macos_deps() {
         fi
         (
             cd "$ff_src"
+            ASFLAGS="-arch ${arch} -mmacosx-version-min=${deploy_target}" \
             ./configure \
                 --prefix="$install_prefix" \
                 --cc=clang \
@@ -297,7 +298,7 @@ build_macos_deps() {
                 --enable-hwaccel=h264_videotoolbox \
                 --enable-videotoolbox \
                 --extra-cflags="-arch ${arch} -mmacosx-version-min=${deploy_target}" \
-                --extra-asflags="-arch ${arch} -mmacosx-version-min=${deploy_target}" \
+                --extra-objcflags="-arch ${arch} -mmacosx-version-min=${deploy_target}" \
                 --extra-ldflags="-arch ${arch} -mmacosx-version-min=${deploy_target}" \
                 ${ff_extra_args[@]+"${ff_extra_args[@]}"}
             if ! grep -q 'CONFIG_H264_VIDEOTOOLBOX_HWACCEL 1' config_components.h 2>/dev/null; then
