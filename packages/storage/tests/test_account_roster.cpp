@@ -4,11 +4,13 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "fake_ports.hpp"
@@ -728,6 +730,96 @@ static void test_commit_active_account_profile_dedup_no_zombie_slot() {
     }
 }
 
+static void test_scoped_storage_rejects_invalid_account_id() {
+    fake::StoragePort root;
+    storage::ScopedStoragePort scoped(root, "alice");
+    CHECK_EQ(scoped.account_id(), std::string("alice"));
+    CHECK(!scoped.set_account_id(""));
+    CHECK(!scoped.set_account_id("../evil"));
+    CHECK(!scoped.set_account_id("a/b"));
+    CHECK(!scoped.set_account_id("with space"));
+    CHECK_EQ(scoped.account_id(), std::string("alice"));
+    CHECK(scoped.set_account_id("bob"));
+    CHECK_EQ(scoped.account_id(), std::string("bob"));
+}
+
+static void test_file_storage_concurrent_writes_and_error_classification() {
+    char tmpl[] = "/tmp/xc-file-storage-conc-XXXXXX";
+    char *dir = mkdtemp(tmpl);
+    CHECK(dir != nullptr);
+    if (!dir) return;
+    const std::string root(dir);
+    storage::FileStorage fs(root);
+
+    // 1. Concurrent multi-thread writes to the same key never fail with EEXIST/ENOENT or corrupt JSON.
+    {
+        constexpr int kThreads = 8;
+        constexpr int kIters = 40;
+        std::atomic<int> failures{0};
+        std::vector<std::thread> workers;
+        workers.reserve(kThreads);
+        for (int t = 0; t < kThreads; ++t) {
+            workers.emplace_back([&, t] {
+                for (int i = 0; i < kIters; ++i) {
+                    const std::string payload =
+                        "{\"thread\":" + std::to_string(t) + ",\"iter\":" + std::to_string(i) + "}";
+                    if (!fs.save("accounts/alice/tokens.json", payload).ok()) {
+                        failures.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    auto loaded = fs.load("accounts/alice/tokens.json");
+                    if (loaded.ok() && loaded->has_value()) {
+                        const std::string &v = **loaded;
+                        if (v.size() < 2 || v.front() != '{' || v.back() != '}') {
+                            failures.fetch_add(1, std::memory_order_relaxed);
+                        }
+                    }
+                }
+            });
+        }
+        for (auto &w : workers) w.join();
+        CHECK_EQ(failures.load(), 0);
+        auto final_val = fs.load("accounts/alice/tokens.json");
+        CHECK(final_val.ok() && final_val->has_value());
+    }
+
+    // 2. Structured allowlisted error codes without filesystem path leaks.
+    {
+        auto invalid = fs.save("../escape.json", "x");
+        CHECK(!invalid.ok());
+        CHECK_EQ(invalid.error().code, std::string("storage.invalid_key"));
+        CHECK(invalid.error().message_key.find(root) == std::string::npos);
+
+        // Symlink target -> storage.write_failed.symlink
+        CHECK(fs.save("real_target.json", "OK").ok());
+        const std::string link_path = root + "/sym_target.json";
+        CHECK_EQ(symlink((root + "/real_target.json").c_str(), link_path.c_str()), 0);
+        auto sym_res = fs.save("sym_target.json", "BAD");
+        CHECK(!sym_res.ok());
+        CHECK_EQ(sym_res.error().code, std::string("storage.write_failed.symlink"));
+        CHECK(sym_res.error().message_key.find(root) == std::string::npos);
+        unlink(link_path.c_str());
+
+        // Read-only directory -> storage.write_failed.eacces (when running non-root).
+        if (geteuid() != 0) {
+            const std::string ro_dir = root + "/readonly";
+            CHECK_EQ(mkdir(ro_dir.c_str(), 0700), 0);
+            CHECK_EQ(chmod(ro_dir.c_str(), 0500), 0);
+            auto ro_res = fs.save("readonly/tokens.json", "x");
+            CHECK(!ro_res.ok());
+            CHECK_EQ(ro_res.error().code, std::string("storage.write_failed.eacces"));
+            CHECK(ro_res.error().message_key.find(root) == std::string::npos);
+            CHECK_EQ(chmod(ro_dir.c_str(), 0700), 0);
+            rmdir(ro_dir.c_str());
+        }
+    }
+
+    unlink((root + "/real_target.json").c_str());
+    unlink((root + "/accounts/alice/tokens.json").c_str());
+    rmdir((root + "/accounts/alice").c_str());
+    rmdir((root + "/accounts").c_str());
+    rmdir(dir);
+}
+
 int main() {
     test_account_id_validation_and_storage_keys();
     test_slug_generation_and_roster_policy();
@@ -739,6 +831,8 @@ int main() {
     test_profile_overlay_navigation_and_pointer_parity();
     test_commit_account_tokens_staging_purge_and_rollback();
     test_commit_active_account_profile_dedup_no_zombie_slot();
+    test_scoped_storage_rejects_invalid_account_id();
+    test_file_storage_concurrent_writes_and_error_classification();
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

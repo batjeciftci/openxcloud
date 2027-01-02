@@ -31,6 +31,11 @@ public:
         if (retarget) retarget();
         reload_session();
     }
+    // Atomically retargets storage scope for the same signed-in account without clearing
+    // live in-memory session tokens or region/denial state, serialized against refreshes.
+    virtual void retarget_storage_scope(const std::function<void()> &retarget) {
+        if (retarget) retarget();
+    }
     // False when the account/region can only use Remote Play (xHome) without Cloud Gaming.
     virtual bool cloud_available() const { return true; }
     // True only when Cloud Gaming is confirmed unavailable for this account's region.

@@ -94,6 +94,11 @@ public:
     // `retarget` must only retarget storage (never call back into Auth).
     void switch_storage_scope(const std::function<void()> &retarget);
 
+    // Atomically retargets storage for the same signed-in account while blocking concurrent
+    // token refreshes, without clearing live in-memory credentials or cloud-denial state.
+    // `retarget` must only touch storage (never call back into Auth).
+    void retarget_storage_scope(const std::function<void()> &retarget);
+
     // Returns a valid xCloud token (prefers xgpuweb, falls back to xgpuwebf2p). Throws on failure.
     CloudToken cloud();
 
@@ -213,6 +218,9 @@ public:
     void reload_session() override { auth_.reload(); }
     void switch_storage_scope(const std::function<void()> &retarget) override {
         auth_.switch_storage_scope(retarget);
+    }
+    void retarget_storage_scope(const std::function<void()> &retarget) override {
+        auth_.retarget_storage_scope(retarget);
     }
     std::vector<std::string> cloud_regions() const override { return auth_.cloud_regions(); }
     std::string selected_cloud_region() const override { return auth_.selected_cloud_region(); }

@@ -163,6 +163,34 @@ void test_renderer_detection_and_startup_hint() {
     CHECK(should_hint_opengl_renderer_for_startup(DesktopOs::MacOS, 2));
     CHECK(!should_hint_opengl_renderer_for_startup(DesktopOs::Windows, -1));
     CHECK(!should_hint_opengl_renderer_for_startup(DesktopOs::MacOS, 99));
+
+    // Runtime restart-needed predicate: Windows D3D11 and macOS Metal require restart when
+    // switching from Off to RCAS or FSR 1.0; OpenGL, Linux, and Off never require restart.
+    CHECK(desktop_video_upscaling_requires_restart(DesktopOs::Windows, 1, "direct3d11"));
+    CHECK(desktop_video_upscaling_requires_restart(DesktopOs::Windows, 2, "direct3d11"));
+    CHECK(desktop_video_upscaling_requires_restart(DesktopOs::Windows, 1, "direct3d"));
+    CHECK(desktop_video_upscaling_requires_restart(DesktopOs::Windows, 2, "software"));
+    CHECK(desktop_video_upscaling_requires_restart(DesktopOs::Windows, 1, ""));
+    CHECK(desktop_video_upscaling_requires_restart(DesktopOs::MacOS, 1, "metal"));
+    CHECK(desktop_video_upscaling_requires_restart(DesktopOs::MacOS, 2, "metal"));
+    CHECK(desktop_video_upscaling_requires_restart(DesktopOs::MacOS, 2, ""));
+
+    CHECK(!desktop_video_upscaling_requires_restart(DesktopOs::Windows, 1, "opengl"));
+    CHECK(!desktop_video_upscaling_requires_restart(DesktopOs::Windows, 2, "OpenGL"));
+    CHECK(!desktop_video_upscaling_requires_restart(DesktopOs::Windows, 2, "opengles2"));
+    CHECK(!desktop_video_upscaling_requires_restart(DesktopOs::MacOS, 1, "opengl"));
+    CHECK(!desktop_video_upscaling_requires_restart(DesktopOs::MacOS, 2, "OpenGL"));
+
+    CHECK(!desktop_video_upscaling_requires_restart(DesktopOs::Linux, 0, "opengl"));
+    CHECK(!desktop_video_upscaling_requires_restart(DesktopOs::Linux, 1, "opengl"));
+    CHECK(!desktop_video_upscaling_requires_restart(DesktopOs::Linux, 2, "opengl"));
+    CHECK(!desktop_video_upscaling_requires_restart(DesktopOs::Linux, 2, "software"));
+    CHECK(!desktop_video_upscaling_requires_restart(DesktopOs::Linux, 1, ""));
+
+    CHECK(!desktop_video_upscaling_requires_restart(DesktopOs::Windows, 0, "direct3d11"));
+    CHECK(!desktop_video_upscaling_requires_restart(DesktopOs::MacOS, 0, "metal"));
+    CHECK(!desktop_video_upscaling_requires_restart(DesktopOs::Windows, -1, "direct3d11"));
+    CHECK(!desktop_video_upscaling_requires_restart(DesktopOs::MacOS, 99, "metal"));
 }
 
 void test_gl_viewport_mapping() {

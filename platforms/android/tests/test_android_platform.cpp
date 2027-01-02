@@ -1427,7 +1427,219 @@ static void test_touch_gamepad() {
     CHECK_EQ(lx, 1919);
     CHECK_EQ(ly, 540);
 
-    // 9. Shell touch gesture recognizer: tap slop, continuous vertical ScrollDelta/ScrollEnd,
+    // 9. Issue #163: Dedicated L3 (kLS), R3 (kRS), and 1-tap QuickMenu controls.
+    {
+        static_assert(AndroidTouchGamepad::kControlCount == 21,
+                      "Expected 21 Visible controls including LS, RS, and QuickMenu");
+
+        auto rects_overlap = [](const TouchPixelRect &a, const TouchPixelRect &b) {
+            return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+        };
+        auto hit_pad_for = [](const TouchControlSpec &c) {
+            if (c.id == TouchControlId::LeftStick || c.id == TouchControlId::RightStick) return 1.05f;
+            return (c.shape == TouchControlShape::Circle) ? 1.12f : 1.08f;
+        };
+
+        // 9a. Zero bounding-box/hit-target overlap across 16:9, 20:9, and 4:3 displays, plus
+        //     circularity and screen-bounds invariants for LS, RS, QuickMenu, and Collapsed bar.
+        const std::pair<int, int> viewports[] = {
+            {1920, 1080},  // 16:9 phone/tablet
+            {2400, 1080},  // 20:9 tall phone
+            {1600, 1200},  // 4:3 narrow tablet
+        };
+        for (const auto &[vw, vh] : viewports) {
+            AndroidTouchGamepad vp_pad(static_cast<float>(vw) / static_cast<float>(vh));
+            const auto &c_ls = find_ctrl(vp_pad, TouchControlId::LS);
+            const auto &c_rs = find_ctrl(vp_pad, TouchControlId::RS);
+            const auto &c_qm = find_ctrl(vp_pad, TouchControlId::QuickMenu);
+            CHECK_EQ(c_ls.button_bit, GamepadButton::kLS);
+            CHECK_EQ(c_rs.button_bit, GamepadButton::kRS);
+            CHECK_EQ(c_qm.button_bit, uint16_t{0});
+            CHECK_EQ(std::string(c_ls.label), std::string("L3"));
+            CHECK_EQ(std::string(c_rs.label), std::string("R3"));
+
+            // LS and RS stay truly circular in physical pixels.
+            const TouchPixelRect ls_px = control_to_pixel_rect(c_ls, vw, vh);
+            const TouchPixelRect rs_px = control_to_pixel_rect(c_rs, vw, vh);
+            CHECK(std::abs(ls_px.w - ls_px.h) <= 2);
+            CHECK(std::abs(rs_px.w - rs_px.h) <= 2);
+
+            // LS, RS, and QuickMenu stay strictly inside viewport bounds and never overlap any
+            // neighboring control even with full hit-test padding applied to both boxes.
+            const TouchControlId targets[] = {
+                TouchControlId::LS,
+                TouchControlId::RS,
+                TouchControlId::QuickMenu,
+            };
+            for (const TouchControlId tid : targets) {
+                const auto &target = find_ctrl(vp_pad, tid);
+                TouchControlSpec t_pad = target;
+                t_pad.rx *= hit_pad_for(target);
+                t_pad.ry *= hit_pad_for(target);
+                const TouchPixelRect tr = control_to_pixel_rect(t_pad, vw, vh);
+                CHECK(tr.x >= 0 && tr.y >= 0 && tr.x + tr.w <= vw && tr.y + tr.h <= vh);
+                for (const auto &other : vp_pad.controls()) {
+                    if (other.id == target.id) continue;
+                    TouchControlSpec o_pad = other;
+                    o_pad.rx *= hit_pad_for(other);
+                    o_pad.ry *= hit_pad_for(other);
+                    const TouchPixelRect or_rect = control_to_pixel_rect(o_pad, vw, vh);
+                    CHECK(!rects_overlap(tr, or_rect));
+                }
+            }
+
+            // Collapsed top-center bar: collapsed_quick_menu() and show_handle() have zero
+            // padded hit-box overlap and sit cleanly inside the viewport.
+            TouchControlSpec cqm_pad = vp_pad.collapsed_quick_menu();
+            cqm_pad.rx *= 1.18f;
+            cqm_pad.ry *= 1.18f;
+            TouchControlSpec sh_pad = vp_pad.show_handle();
+            sh_pad.rx *= 1.18f;
+            sh_pad.ry *= 1.18f;
+            const TouchPixelRect cqm_r = control_to_pixel_rect(cqm_pad, vw, vh);
+            const TouchPixelRect sh_r = control_to_pixel_rect(sh_pad, vw, vh);
+            CHECK(cqm_r.x >= 0 && cqm_r.y >= 0 && cqm_r.x + cqm_r.w <= vw && cqm_r.y + cqm_r.h <= vh);
+            CHECK(sh_r.x >= 0 && sh_r.y >= 0 && sh_r.x + sh_r.w <= vw && sh_r.y + sh_r.h <= vh);
+            CHECK(!rects_overlap(cqm_r, sh_r));
+        }
+
+        // 9b. L3/R3 press & release plus simultaneous multitouch with LeftStick/RightStick drags.
+        AndroidTouchGamepad click_pad(16.0f / 9.0f);
+        click_pad.set_visibility(TouchVisibility::Visible);
+        const auto &c_ls = find_ctrl(click_pad, TouchControlId::LS);
+        const auto &c_rs = find_ctrl(click_pad, TouchControlId::RS);
+        const auto &c_lstick = find_ctrl(click_pad, TouchControlId::LeftStick);
+        const auto &c_rstick = find_ctrl(click_pad, TouchControlId::RightStick);
+        const auto &c_qm = find_ctrl(click_pad, TouchControlId::QuickMenu);
+
+        // Direct tap on LS sets kLS and never hijacks LeftStick axes.
+        click_pad.finger_down(201, c_ls.cx, c_ls.cy);
+        CHECK(click_pad.is_control_pressed(TouchControlId::LS));
+        CHECK((click_pad.current_state().buttons & GamepadButton::kLS) != 0);
+        CHECK_EQ(click_pad.current_state().lx, int16_t{0});
+        CHECK_EQ(click_pad.current_state().ly, int16_t{0});
+        click_pad.finger_up(201, c_ls.cx, c_ls.cy);
+        CHECK(!click_pad.is_control_pressed(TouchControlId::LS));
+        CHECK((click_pad.current_state().buttons & GamepadButton::kLS) == 0);
+
+        // Direct tap on RS sets kRS and never hijacks RightStick axes.
+        click_pad.finger_down(202, c_rs.cx, c_rs.cy);
+        CHECK(click_pad.is_control_pressed(TouchControlId::RS));
+        CHECK((click_pad.current_state().buttons & GamepadButton::kRS) != 0);
+        CHECK_EQ(click_pad.current_state().rx, int16_t{0});
+        CHECK_EQ(click_pad.current_state().ry, int16_t{0});
+        click_pad.finger_up(202, c_rs.cx, c_rs.cy);
+        CHECK(!click_pad.is_control_pressed(TouchControlId::RS));
+        CHECK((click_pad.current_state().buttons & GamepadButton::kRS) == 0);
+
+        // Simultaneous multitouch: LeftStick drag + L3 click + RightStick drag + R3 click.
+        click_pad.finger_down(210, c_lstick.cx, c_lstick.cy);
+        click_pad.finger_motion(210, c_lstick.cx + c_lstick.rx * 0.9f, c_lstick.cy);
+        // Dragging stick finger over L3 stays captured by LeftStick and never triggers kLS.
+        click_pad.finger_motion(210, c_ls.cx, c_ls.cy);
+        CHECK(click_pad.current_state().lx > 20000);
+        CHECK((click_pad.current_state().buttons & GamepadButton::kLS) == 0);
+
+        // Second finger clicks L3 while LeftStick remains deflected.
+        click_pad.finger_down(211, c_ls.cx, c_ls.cy);
+        click_pad.finger_down(212, c_rstick.cx, c_rstick.cy);
+        click_pad.finger_motion(212, c_rstick.cx, c_rstick.cy - c_rstick.ry * 0.9f);
+        click_pad.finger_down(213, c_rs.cx, c_rs.cy);
+        const GamepadState combo = click_pad.current_state();
+        CHECK(combo.lx > 20000);
+        CHECK(combo.ry > 20000);
+        CHECK((combo.buttons & GamepadButton::kLS) != 0);
+        CHECK((combo.buttons & GamepadButton::kRS) != 0);
+
+        // Releasing L3/R3 clears kLS/kRS without dropping stick deflections.
+        click_pad.finger_up(211, c_ls.cx, c_ls.cy);
+        click_pad.finger_up(213, c_rs.cx, c_rs.cy);
+        CHECK((click_pad.current_state().buttons & (GamepadButton::kLS | GamepadButton::kRS)) == 0);
+        CHECK(click_pad.current_state().lx > 20000);
+        CHECK(click_pad.current_state().ry > 20000);
+        click_pad.finger_up(210, c_lstick.cx, c_lstick.cy);
+        click_pad.finger_up(212, c_rstick.cx, c_rstick.cy);
+        CHECK_EQ(click_pad.current_state().buttons, uint16_t{0});
+        CHECK_EQ(click_pad.current_state().lx, int16_t{0});
+        CHECK_EQ(click_pad.current_state().ry, int16_t{0});
+
+        // 9c. QuickMenu 1-tap semantics in Visible & Collapsed modes, slide-off cancel, zero pad bits.
+        CHECK(!click_pad.take_quick_menu_requested());
+        const uint64_t qm_rev0 = click_pad.revision();
+        click_pad.finger_down(220, c_qm.cx, c_qm.cy);
+        CHECK(click_pad.is_control_pressed(TouchControlId::QuickMenu));
+        CHECK(click_pad.revision() != qm_rev0);
+        CHECK_EQ(click_pad.current_state().buttons, uint16_t{0});
+        CHECK(!click_pad.take_quick_menu_requested());  // Does not fire before finger-up.
+        click_pad.finger_up(220, c_qm.cx, c_qm.cy);
+        CHECK(!click_pad.is_control_pressed(TouchControlId::QuickMenu));
+        CHECK_EQ(click_pad.current_state().buttons, uint16_t{0});
+        CHECK(click_pad.take_quick_menu_requested());
+        CHECK(!click_pad.take_quick_menu_requested());  // Consumed exactly once.
+
+        // Slide-off cancellation: finger-down inside QuickMenu, slide off before release -> ignored.
+        click_pad.finger_down(221, c_qm.cx, c_qm.cy);
+        CHECK(click_pad.is_control_pressed(TouchControlId::QuickMenu));
+        click_pad.finger_motion(221, 0.50f, 0.50f);
+        click_pad.finger_up(221, 0.50f, 0.50f);
+        CHECK(!click_pad.is_control_pressed(TouchControlId::QuickMenu));
+        CHECK(!click_pad.take_quick_menu_requested());
+        CHECK_EQ(click_pad.current_state().buttons, uint16_t{0});
+
+        // Slide-in rejection: finger-down outside QuickMenu, lift inside QuickMenu -> ignored.
+        click_pad.finger_down(222, 0.50f, 0.50f);
+        click_pad.finger_motion(222, c_qm.cx, c_qm.cy);
+        click_pad.finger_up(222, c_qm.cx, c_qm.cy);
+        CHECK(!click_pad.take_quick_menu_requested());
+
+        // Collapsed mode: QuickMenu stays accessible in 1 tap alongside ShowHandle.
+        click_pad.set_visibility(TouchVisibility::Collapsed);
+        CHECK(click_pad.visibility() == TouchVisibility::Collapsed);
+        const auto &c_qm_collapsed = click_pad.collapsed_quick_menu();
+        click_pad.finger_down(223, c_qm_collapsed.cx, c_qm_collapsed.cy);
+        CHECK(click_pad.is_control_pressed(TouchControlId::QuickMenu));
+        CHECK(!click_pad.take_quick_menu_requested());
+        CHECK(click_pad.visibility() == TouchVisibility::Collapsed);
+        click_pad.finger_up(223, c_qm_collapsed.cx, c_qm_collapsed.cy);
+        CHECK(!click_pad.is_control_pressed(TouchControlId::QuickMenu));
+        CHECK(click_pad.visibility() == TouchVisibility::Collapsed);
+        CHECK_EQ(click_pad.current_state().buttons, uint16_t{0});
+        CHECK(click_pad.take_quick_menu_requested());
+        CHECK(!click_pad.take_quick_menu_requested());
+
+        // Collapsed mode slide-off cancellation does not misfire QuickMenu or expand controls.
+        click_pad.finger_down(224, c_qm_collapsed.cx, c_qm_collapsed.cy);
+        click_pad.finger_motion(224, 0.50f, 0.50f);
+        click_pad.finger_up(224, 0.50f, 0.50f);
+        CHECK(!click_pad.take_quick_menu_requested());
+        CHECK(click_pad.visibility() == TouchVisibility::Collapsed);
+
+        // Collapsed mode ShowHandle still expands cleanly to Visible without firing QuickMenu.
+        const auto &c_sh = click_pad.show_handle();
+        click_pad.finger_down(225, c_sh.cx, c_sh.cy);
+        click_pad.finger_up(225, c_sh.cx, c_sh.cy);
+        CHECK(click_pad.visibility() == TouchVisibility::Visible);
+        CHECK(!click_pad.take_quick_menu_requested());
+
+        // reset() clears held QuickMenu and any pending request while preserving quick_menu_enabled()
+        // across both enabled (streaming) and disabled (Companion/GoogleCastController) modes.
+        click_pad.finger_down(226, c_qm.cx, c_qm.cy);
+        click_pad.finger_up(226, c_qm.cx, c_qm.cy);
+        click_pad.reset();
+        CHECK(!click_pad.take_quick_menu_requested());
+        CHECK(click_pad.quick_menu_enabled());
+
+        click_pad.set_quick_menu_enabled(false);
+        click_pad.reset();
+        CHECK(!click_pad.quick_menu_enabled());
+        click_pad.finger_down(227, c_qm.cx, c_qm.cy);
+        click_pad.finger_up(227, c_qm.cx, c_qm.cy);
+        CHECK(!click_pad.take_quick_menu_requested());
+        click_pad.set_quick_menu_enabled(true);
+        CHECK(click_pad.quick_menu_enabled());
+    }
+
+    // 10. Shell touch gesture recognizer: tap slop, continuous vertical ScrollDelta/ScrollEnd,
     //    horizontal swipe separation, and multi-finger safety.
     ShellTouchGesture gesture;
     // Tap within kTapSlopLogical (16px) emits Tap on lift.

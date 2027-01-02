@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 
 #include "http.hpp"
@@ -410,10 +411,35 @@ void Auth::save_locked() {
     j["region_bypass"] = applied_region_bypass_;
     auto saved = storage_.save(token_key_, j.dump(2));
     if (!saved) {
-        LOGW("auth", "Could not save sign-in session (storage_write_failed)");
-        throw AuthError("storage_write_failed",
-                        "Couldn't save your sign-in session (storage_write_failed). Check available storage and "
-                        "try again.");
+        const std::string &err_code = saved.error().code;
+        if (err_code == "storage.invalid_key") {
+            const std::string tag = "storage_write_failed:invalid_key";
+            LOGW("auth", "Could not save sign-in session (%s)", tag.c_str());
+            throw AuthError(
+                tag,
+                "Couldn't save your sign-in session (storage_write_failed:invalid_key). Restart the app "
+                "and try again.");
+        }
+        std::string tag = "storage_write_failed";
+        static constexpr const char *kAllowedReasons[] = {
+            "enospc", "eacces", "enoent", "erofs", "eexist", "symlink", "io",
+        };
+        static constexpr std::string_view kPrefix = "storage.write_failed.";
+        if (err_code.size() > kPrefix.size() &&
+            err_code.compare(0, kPrefix.size(), kPrefix) == 0) {
+            const std::string_view suffix(err_code.data() + kPrefix.size(),
+                                          err_code.size() - kPrefix.size());
+            for (const char *reason : kAllowedReasons) {
+                if (suffix == reason) {
+                    tag = std::string("storage_write_failed:") + reason;
+                    break;
+                }
+            }
+        }
+        LOGW("auth", "Could not save sign-in session (%s)", tag.c_str());
+        throw AuthError(tag,
+                        "Couldn't save your sign-in session (" + tag +
+                            "). Check available storage and try again.");
     }
 }
 
@@ -478,6 +504,15 @@ void Auth::switch_storage_scope(const std::function<void()> &retarget) {
     load_locked();
     if (!saved_preferred_region.empty()) preferred_region_ = saved_preferred_region;
     applied_region_ = preferred_region_;
+}
+
+void Auth::retarget_storage_scope(const std::function<void()> &retarget) {
+    // Lock order: refresh_mutex_ -> mutex_ -> storage leaf lock. Serializing against
+    // refresh_mutex_ prevents concurrent token refreshes from writing to the old slot during
+    // a same-account slot migration while keeping live tokens and cloud-denial state intact.
+    std::lock_guard<std::recursive_mutex> refresh_lock(refresh_mutex_);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (retarget) retarget();
 }
 
 }  // namespace xs

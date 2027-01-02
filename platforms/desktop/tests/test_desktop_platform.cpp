@@ -329,6 +329,208 @@ void test_sanitized_child_env_and_path_search() {
     }
 }
 
+void test_linux_sdl_video_hints() {
+    // Wayland session without overrides: auto-hint Wayland driver AND X11 EGL fallback.
+    {
+        const auto h = choose_linux_sdl_video_hints("", "", "wayland-0");
+        CHECK(h.set_wayland_driver);
+        CHECK(h.set_x11_force_egl);
+    }
+    // Pure X11 session without overrides: do not hint Wayland, do hint X11 EGL.
+    {
+        const auto h = choose_linux_sdl_video_hints("", "", "");
+        CHECK(!h.set_wayland_driver);
+        CHECK(h.set_x11_force_egl);
+    }
+    // Explicit SDL_VIDEODRIVER=x11 override on Wayland: never override driver, still hint EGL.
+    {
+        const auto h = choose_linux_sdl_video_hints("x11", "", "wayland-1");
+        CHECK(!h.set_wayland_driver);
+        CHECK(h.set_x11_force_egl);
+    }
+    // Explicit SDL_VIDEODRIVER=wayland override: respect user override (no auto-hint mutation).
+    {
+        const auto h = choose_linux_sdl_video_hints("wayland", "", "wayland-1");
+        CHECK(!h.set_wayland_driver);
+        CHECK(h.set_x11_force_egl);
+    }
+    // Explicit SDL_VIDEO_X11_FORCE_EGL=0 override: respect GLX preference, keep Wayland hint.
+    {
+        const auto h = choose_linux_sdl_video_hints("", "0", "wayland-0");
+        CHECK(h.set_wayland_driver);
+        CHECK(!h.set_x11_force_egl);
+    }
+    // Explicit SDL_VIDEO_X11_FORCE_EGL=1 override on X11: do not mutate user override.
+    {
+        const auto h = choose_linux_sdl_video_hints("", "1", "");
+        CHECK(!h.set_wayland_driver);
+        CHECK(!h.set_x11_force_egl);
+    }
+    // Both explicit overrides set: neither auto-hint is applied.
+    {
+        const auto h = choose_linux_sdl_video_hints("x11", "0", "wayland-0");
+        CHECK(!h.set_wayland_driver);
+        CHECK(!h.set_x11_force_egl);
+    }
+}
+
+void test_linux_restart_target() {
+    const auto is_valid_appimage = [](std::string_view p) {
+        return p == "/home/deck/Apps/OpenXCloud.AppImage";
+    };
+
+    // Valid absolute executable $APPIMAGE: prefer $APPIMAGE with sanitized child env.
+    {
+        const auto t = resolve_linux_restart_target(
+            "/home/deck/Apps/OpenXCloud.AppImage",
+            "/tmp/.mount_OpenXC1234/usr/bin/openxcloud-desktop",
+            is_valid_appimage);
+        CHECK_EQ(t.executable_path, std::string("/home/deck/Apps/OpenXCloud.AppImage"));
+        CHECK(t.use_sanitized_env);
+    }
+
+    // Relative $APPIMAGE must be rejected even if the filesystem predicate would return true.
+    {
+        const auto always_true = [](std::string_view) { return true; };
+        const auto t = resolve_linux_restart_target(
+            "./OpenXCloud.AppImage",
+            "/opt/openxcloud/usr/bin/openxcloud-desktop",
+            always_true);
+        CHECK_EQ(t.executable_path, std::string("/opt/openxcloud/usr/bin/openxcloud-desktop"));
+        CHECK(!t.use_sanitized_env);
+    }
+
+    // Missing or non-executable $APPIMAGE falls back to /proc/self/exe with preserved env.
+    {
+        const auto t = resolve_linux_restart_target(
+            "/home/deck/Apps/Deleted.AppImage",
+            "/opt/openxcloud/usr/bin/openxcloud-desktop",
+            is_valid_appimage);
+        CHECK_EQ(t.executable_path, std::string("/opt/openxcloud/usr/bin/openxcloud-desktop"));
+        CHECK(!t.use_sanitized_env);
+    }
+
+    // Empty $APPIMAGE (tarball/system install) uses /proc/self/exe with preserved env.
+    {
+        const auto t = resolve_linux_restart_target(
+            "",
+            "/usr/local/bin/openxcloud-desktop",
+            is_valid_appimage);
+        CHECK_EQ(t.executable_path, std::string("/usr/local/bin/openxcloud-desktop"));
+        CHECK(!t.use_sanitized_env);
+    }
+
+    // Null predicate rejects $APPIMAGE safely and falls back to /proc/self/exe.
+    {
+        const auto t = resolve_linux_restart_target(
+            "/home/deck/Apps/OpenXCloud.AppImage",
+            "/usr/local/bin/openxcloud-desktop",
+            {});
+        CHECK_EQ(t.executable_path, std::string("/usr/local/bin/openxcloud-desktop"));
+        CHECK(!t.use_sanitized_env);
+    }
+
+    // Missing or relative /proc/self/exe with invalid $APPIMAGE yields empty target.
+    {
+        const auto t1 = resolve_linux_restart_target("", "", is_valid_appimage);
+        CHECK(t1.executable_path.empty());
+        CHECK(!t1.use_sanitized_env);
+
+        const auto t2 = resolve_linux_restart_target("rel.AppImage", "relative/bin", is_valid_appimage);
+        CHECK(t2.executable_path.empty());
+        CHECK(!t2.use_sanitized_env);
+    }
+}
+
+// Reference Microsoft CommandLineToArgvW parser for round-trip verification of
+// format_win32_command_line().
+std::vector<std::string> parse_win32_command_line_reference(std::string_view cmd) {
+    std::vector<std::string> args;
+    size_t i = 0;
+    const size_t n = cmd.size();
+    while (i < n) {
+        while (i < n && (cmd[i] == ' ' || cmd[i] == '\t')) ++i;
+        if (i >= n) break;
+        std::string arg;
+        bool in_quotes = false;
+        while (i < n) {
+            if (!in_quotes && (cmd[i] == ' ' || cmd[i] == '\t')) break;
+            if (cmd[i] == '\\') {
+                size_t bs = 0;
+                while (i < n && cmd[i] == '\\') {
+                    ++bs;
+                    ++i;
+                }
+                if (i < n && cmd[i] == '"') {
+                    arg.append(bs / 2u, '\\');
+                    if ((bs % 2u) == 1u) {
+                        arg.push_back('"');
+                    } else {
+                        in_quotes = !in_quotes;
+                    }
+                    ++i;
+                } else {
+                    arg.append(bs, '\\');
+                }
+            } else if (cmd[i] == '"') {
+                in_quotes = !in_quotes;
+                ++i;
+            } else {
+                arg.push_back(cmd[i]);
+                ++i;
+            }
+        }
+        args.push_back(std::move(arg));
+    }
+    return args;
+}
+
+void test_win32_command_line_formatting() {
+    CHECK_EQ(format_win32_command_line({}), std::string(""));
+
+    // Plain paths and flags require no quotes.
+    CHECK_EQ(format_win32_command_line({"C:\\OpenXCloud\\openxcloud-desktop.exe", "--fullscreen"}),
+             std::string("C:\\OpenXCloud\\openxcloud-desktop.exe --fullscreen"));
+
+    // Paths with spaces get quoted while internal backslashes not preceding quotes stay single.
+    CHECK_EQ(format_win32_command_line(
+                 {"C:\\Program Files\\OpenXCloud\\openxcloud-desktop.exe", "--windowed"}),
+             std::string("\"C:\\Program Files\\OpenXCloud\\openxcloud-desktop.exe\" --windowed"));
+
+    // Embedded quotes and backslashes before quotes.
+    CHECK_EQ(format_win32_command_line({"a\"b"}), std::string("\"a\\\"b\""));
+    CHECK_EQ(format_win32_command_line({"a\\\"b"}), std::string("\"a\\\\\\\"b\""));
+    CHECK_EQ(format_win32_command_line({"a\\\\\"b"}), std::string("\"a\\\\\\\\\\\"b\""));
+
+    // Trailing backslashes inside quoted args are doubled so they do not escape the closing quote.
+    CHECK_EQ(format_win32_command_line({"C:\\Program Files\\"}),
+             std::string("\"C:\\Program Files\\\\\""));
+    CHECK_EQ(format_win32_command_line({"dir with space\\\\"}),
+             std::string("\"dir with space\\\\\\\\\""));
+    // Unquoted trailing backslash needs no escaping.
+    CHECK_EQ(format_win32_command_line({"C:\\OpenXCloud\\"}), std::string("C:\\OpenXCloud\\"));
+
+    // Empty arguments become "".
+    CHECK_EQ(format_win32_command_line({"app.exe", "", "--flag"}),
+             std::string("app.exe \"\" --flag"));
+
+    // Tabs trigger quoting.
+    CHECK_EQ(format_win32_command_line({"a\tb"}), std::string("\"a\tb\""));
+
+    // Round-trip verification through CommandLineToArgvW rules.
+    const std::vector<std::vector<std::string>> cases = {
+        {"C:\\OpenXCloud\\openxcloud-desktop.exe"},
+        {"C:\\Program Files\\OpenXCloud\\openxcloud-desktop.exe", "--fullscreen"},
+        {"app.exe", "", "arg with spaces", "tab\targ", "quote\"inside", "bs\\\"quote",
+         "C:\\Trail Space\\", "C:\\Two\\\\", "\\\\server\\share name\\", "\""},
+    };
+    for (const auto &argv : cases) {
+        const std::string formatted = format_win32_command_line(argv);
+        const auto parsed = parse_win32_command_line_reference(formatted);
+        CHECK_EQ(parsed, argv);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -340,6 +542,9 @@ int main() {
     test_cursor_auto_hide();
     test_locale_device_model_and_network();
     test_sanitized_child_env_and_path_search();
+    test_linux_sdl_video_hints();
+    test_linux_restart_target();
+    test_win32_command_line_formatting();
     if (g_fail != 0) {
         std::fprintf(stderr, "desktop-platform: %d/%d checks FAILED\n", g_fail, g_checks);
         return 1;

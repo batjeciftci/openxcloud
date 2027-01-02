@@ -676,21 +676,33 @@ void App::dispatch_pointer(int hit_id) {
 
     switch (cur) {
         case Screen::SignIn: {
-            if (hit_id == kSignInOpenBrowser) {
-                {
-                    std::lock_guard<std::mutex> lock(m_);
-                    signin_.focus = 0;
+            bool do_open = false;
+            bool do_cancel = false;
+            {
+                std::lock_guard<std::mutex> lock(m_);
+                if (diagnostics_dialog_) {
+                    if (hit_id == kDialogConfirm || hit_id == kDialogCancel) {
+                        close_diagnostics_dialog_locked();
+                    }
+                    return;
                 }
-                launch_signin_browser();
-            } else if (hit_id == kSignInCancel) {
-                bool can_cancel = false;
-                {
-                    std::lock_guard<std::mutex> lock(m_);
-                    can_cancel = account_switch_.can_cancel_signin(
-                        add_account_active_.load(std::memory_order_acquire), roster_);
+                if (handle_quit_confirm_pointer_locked(hit_id)) return;
+                if (hit_id == kSignInOpenBrowser) {
+                    signin_.focus = application::signin_focus::kOpenBrowser;
+                    do_open = true;
+                } else if (hit_id == kSignInCancel) {
+                    if (account_switch_.can_cancel_signin(
+                            add_account_active_.load(std::memory_order_acquire), roster_)) {
+                        signin_.focus = application::signin_focus::kCancel;
+                        do_cancel = true;
+                    }
+                } else if (hit_id == kSignInDiagnostics) {
+                    signin_.focus = application::signin_focus::kDiagnostics;
+                    open_diagnostics_dialog_locked();
                 }
-                if (can_cancel) cancel_signin_return();
             }
+            if (do_open) launch_signin_browser();
+            else if (do_cancel) cancel_signin_return();
             return;
         }
         case Screen::Settings: {
@@ -806,14 +818,25 @@ void App::dispatch_pointer(int hit_id) {
         }
         case Screen::Error: {
             std::unique_lock<std::mutex> lock(m_);
+            if (diagnostics_dialog_) {
+                if (hit_id == kDialogConfirm || hit_id == kDialogCancel) {
+                    close_diagnostics_dialog_locked();
+                }
+                return;
+            }
+            if (handle_quit_confirm_pointer_locked(hit_id)) return;
+            const bool has_alt = !err_alt_label_.empty();
             if (hit_id == kErrorOk) {
                 err_focus_ = 0;
                 lock.unlock();
                 on_key(UiAction::Confirm);
-            } else if (hit_id == kErrorAlt && !err_alt_label_.empty()) {
+            } else if (hit_id == kErrorAlt && has_alt) {
                 err_focus_ = 1;
                 lock.unlock();
                 on_key(UiAction::Confirm);
+            } else if (hit_id == kErrorDiagnostics) {
+                err_focus_ = application::error_diagnostics_focus(has_alt);
+                open_diagnostics_dialog_locked();
             }
             return;
         }

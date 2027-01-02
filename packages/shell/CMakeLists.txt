@@ -1,5 +1,5 @@
 # Platform-agnostic TV shell application (packages/shell/src/).
-if (XC_TARGET_WEBOS OR XC_TARGET_TIZEN OR XC_TARGET_ANDROID OR XC_TARGET_DESKTOP)
+if (XC_TARGET_WEBOS OR XC_TARGET_TIZEN OR XC_TARGET_ANDROID OR XC_TARGET_DESKTOP OR (XC_BUILD_HOST_TESTS AND XC_HAVE_SDL2 AND XC_HAVE_LIBDATACHANNEL))
     set(XC_SHELL_GOOGLE_CAST_SOURCES)
     if (XC_ENABLE_GOOGLE_CAST)
         set(XC_SHELL_GOOGLE_CAST_SOURCES src/app_google_cast.cpp)
@@ -56,4 +56,14 @@ if (XC_BUILD_HOST_TESTS)
             ${CMAKE_SOURCE_DIR}/packages/cast/src
             ${CMAKE_SOURCE_DIR}/packages/shell/src
         LIBS xc_core xc_storage xc_i18n xc_test_fakes xc_json Threads::Threads)
+
+    if (TARGET xc_shell AND NOT WIN32)
+        xc_add_host_test(test_shell_accounts
+            SOURCES tests/test_shell_accounts.cpp
+            LIBS xc_shell xc_core xc_storage xc_xbox xc_ui xc_test_fakes Threads::Threads)
+        set_tests_properties(test_shell_accounts PROPERTIES
+            ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
+    else ()
+        message(STATUS "Skipping test_shell_accounts: requires non-Windows host SDL2 and libdatachannel")
+    endif ()
 endif ()

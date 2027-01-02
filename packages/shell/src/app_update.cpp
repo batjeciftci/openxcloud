@@ -33,8 +33,9 @@ bool App::toast_visible_locked() const {
     switch (screen_) {
         case Screen::Home:
         case Screen::Consoles:
-        case Screen::SignIn:
             return true;
+        case Screen::SignIn:
+            return !diagnostics_dialog_;
         case Screen::GameDetail:
             return !preflight_state_.open;
         case Screen::Library:

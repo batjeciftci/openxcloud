@@ -498,7 +498,58 @@ void App::set_boot_target_screen_locked(App::Screen s) {
         boot_pending_screen_ = s;
         return;
     }
+    if (s != screen_) {
+        close_diagnostics_dialog_locked();
+        if (shell_.confirm == screens::kConfirmQuit) {
+            shell_.confirm = screens::kConfirmNone;
+            shell_.dialog_focus = 1;
+        }
+    }
     screen_ = s;
+}
+
+void App::request_quit_confirm() {
+    std::lock_guard<std::mutex> lock(m_);
+    request_quit_confirm_locked();
+}
+
+void App::request_quit_confirm_locked() {
+    close_diagnostics_dialog_locked();
+    shell_.confirm = screens::kConfirmQuit;
+    shell_.confirm_session = session_overlay_ && stream_ != nullptr;
+    shell_.dialog_focus = 1;  // safe default: Cancel
+    mark_ui_dirty();
+}
+
+bool App::handle_quit_confirm_key_locked(UiAction k) {
+    if (shell_.confirm != screens::kConfirmQuit) return false;
+    if (k == UiAction::Back || k == UiAction::Exit) {
+        shell_.confirm = screens::kConfirmNone;
+        shell_.dialog_focus = 1;
+    } else if (k == UiAction::Confirm) {
+        const bool do_quit = (shell_.dialog_focus == 0);
+        shell_.confirm = screens::kConfirmNone;
+        shell_.dialog_focus = 1;
+        if (do_quit) quit_ = true;
+    } else {
+        shell_.dialog_focus = application::step_two_button_dialog_focus(shell_.dialog_focus, k, true);
+    }
+    mark_ui_dirty();
+    return true;
+}
+
+bool App::handle_quit_confirm_pointer_locked(int hit_id) {
+    if (shell_.confirm != screens::kConfirmQuit) return false;
+    if (hit_id == screens::hit::kDialogConfirm) {
+        shell_.confirm = screens::kConfirmNone;
+        shell_.dialog_focus = 1;
+        quit_ = true;
+    } else if (hit_id == screens::hit::kDialogCancel) {
+        shell_.confirm = screens::kConfirmNone;
+        shell_.dialog_focus = 1;
+    }
+    mark_ui_dirty();
+    return true;
 }
 
 bool App::finish_boot_intro_locked() {
@@ -613,11 +664,11 @@ void App::load_home() {
         } else if (err_mode == AccountSwitchErrorMode::SignOutOrQuit) {
             err_alt_label_ = "Sign out";
             on_error_alt_ = [this] { sign_out(); };
-            on_error_back_ = [this] { quit_ = true; };
+            on_error_back_ = [this] { request_quit_confirm(); };
         } else {
             err_alt_label_.clear();
             on_error_alt_ = nullptr;
-            on_error_back_ = [this] { quit_ = true; };
+            on_error_back_ = [this] { request_quit_confirm(); };
         }
         if (boot_intro_.arm(true)) {
             boot_chime_started_ = false;

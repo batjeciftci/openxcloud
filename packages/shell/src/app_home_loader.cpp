@@ -211,6 +211,9 @@ void App::load_fresh_home_for_profile(PlayerProfile p, bool needs_profile,
         }
     };
     std::optional<DomainError> profile_error;
+    if (!needs_profile && !job_cancelled()) {
+        record_active_account_profile(p);
+    }
 #if defined(__EMSCRIPTEN__)
     std::thread cat_and_con_thread([&] {
         fetch_catalog();
@@ -232,16 +235,6 @@ void App::load_fresh_home_for_profile(PlayerProfile p, bool needs_profile,
                 "Couldn\xE2\x80\x99t load your profile. Check your connection and try again.";
             throw std::runtime_error(application::user_facing_error_message(*profile_error, fallback));
         }
-    }
-    set_failure_title("Couldn\xE2\x80\x99t load cloud games");
-    if (!job_cancelled()) record_active_account_profile(p);
-#if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
-    application::apply_preview_identity(p);
-#endif
-    if (!p.picture_url.empty()) {
-        std::string url = p.picture_url;
-        (void)start_startup_background(
-            [this, url = std::move(url)](uint32_t epoch) { job_fetch_avatar(url, epoch); });
     }
     cat_and_con_thread.join();
 #else
@@ -273,19 +266,19 @@ void App::load_fresh_home_for_profile(PlayerProfile p, bool needs_profile,
             throw std::runtime_error(application::user_facing_error_message(*profile_error, fallback));
         }
     }
+    con_thread.join();
+    cat_thread.join();
+#endif
     set_failure_title("Couldn\xE2\x80\x99t load cloud games");
-    if (!job_cancelled()) record_active_account_profile(p);
+    if (needs_profile && !job_cancelled()) record_active_account_profile(p);
 #if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD
     application::apply_preview_identity(p);
 #endif
-    if (!p.picture_url.empty()) {
+    if (!job_cancelled() && !p.picture_url.empty()) {
         std::string url = p.picture_url;
         (void)start_startup_background(
             [this, url = std::move(url)](uint32_t epoch) { job_fetch_avatar(url, epoch); });
     }
-    con_thread.join();
-    cat_thread.join();
-#endif
     if (job_cancelled()) throw Stream::Cancelled();
     const auto parallel_ms = elapsed_ms(parallel_started);
 #if defined(XC_PREVIEW_BUILD) && XC_PREVIEW_BUILD

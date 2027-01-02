@@ -171,6 +171,15 @@ inline bool should_hint_opengl_renderer_for_startup(DesktopOs os, int persisted_
     return os == DesktopOs::Windows || os == DesktopOs::MacOS;
 }
 
+// True when enabling target_mode requires an app restart to recreate the SDL renderer on OpenGL
+// (Windows D3D11 and macOS Metal switching from Off to RCAS or FSR 1.0).
+inline bool desktop_video_upscaling_requires_restart(DesktopOs os, int target_mode,
+                                                     std::string_view active_sdl_renderer_name) {
+    if (os != DesktopOs::Windows && os != DesktopOs::MacOS) return false;
+    if (normalize_upscaling_mode(target_mode) == DesktopVideoUpscalingMode::Off) return false;
+    return !is_opengl_sdl_renderer_name(active_sdl_renderer_name);
+}
+
 struct GlViewportRect {
     int x = 0;  // OpenGL bottom-left origin X (physical pixels)
     int y = 0;  // OpenGL bottom-left origin Y (physical pixels)
