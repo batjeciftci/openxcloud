@@ -2,6 +2,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include "ports/platform_port.hpp"
 
@@ -38,5 +39,9 @@ private:
     std::string release_;
     std::string active_renderer_name_;
 };
+
+// Post-teardown Desktop self-restart (call strictly after App/window/SDL/log teardown).
+// Returns false on failure; does not return on successful POSIX exec.
+bool execute_desktop_self_restart(const std::vector<std::string> &orig_argv);
 
 }  // namespace xs::desktop

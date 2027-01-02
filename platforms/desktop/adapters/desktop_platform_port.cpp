@@ -11,6 +11,8 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <fcntl.h>
 #include <ifaddrs.h>
+#include <limits.h>
+#include <mach-o/dyld.h>
 #include <net/if.h>
 #include <net/if_media.h>
 #include <spawn.h>
@@ -39,6 +41,7 @@
 #include <cstring>
 #include <ctime>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "adapters/desktop_platform_info.hpp"
@@ -605,6 +608,163 @@ int DesktopPlatformPort::receive_buffer_kib() const {
         return effective_kib;
     }();
     return cached_kib;
+}
+
+bool execute_desktop_self_restart(const std::vector<std::string> &orig_argv) {
+#if defined(_WIN32)
+    std::wstring exe_w(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD len = GetModuleFileNameW(nullptr, exe_w.data(), static_cast<DWORD>(exe_w.size()));
+        if (len == 0) return false;
+        if (len < exe_w.size() - 1) {
+            exe_w.resize(len);
+            break;
+        }
+        if (exe_w.size() >= 32768) return false;
+        exe_w.resize(exe_w.size() * 2);
+    }
+    const std::string exe_utf8 = wide_to_utf8(exe_w.c_str());
+    if (exe_utf8.empty()) return false;
+
+    std::vector<std::string> restart_argv;
+    restart_argv.reserve(orig_argv.empty() ? 1u : orig_argv.size());
+    restart_argv.push_back(exe_utf8);
+    for (size_t i = 1; i < orig_argv.size(); ++i) {
+        restart_argv.push_back(orig_argv[i]);
+    }
+    std::wstring cmdline_w = utf8_to_wide(format_win32_command_line(restart_argv));
+    if (cmdline_w.empty()) return false;
+    cmdline_w.push_back(L'\0');
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(exe_w.c_str(), cmdline_w.data(), nullptr, nullptr, FALSE, 0, nullptr,
+                        nullptr, &si, &pi)) {
+        return false;
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return true;
+#elif defined(__APPLE__)
+    uint32_t size = 0;
+    (void)_NSGetExecutablePath(nullptr, &size);
+    if (size == 0 || size > 16384) return false;
+    std::string raw(size, '\0');
+    if (_NSGetExecutablePath(raw.data(), &size) != 0) return false;
+    char resolved[PATH_MAX];
+    std::string exe_path = ::realpath(raw.c_str(), resolved) ? std::string(resolved)
+                                                             : std::string(raw.c_str());
+    if (exe_path.empty()) return false;
+
+    std::vector<std::string> argv_storage;
+    argv_storage.reserve(orig_argv.empty() ? 1u : orig_argv.size());
+    argv_storage.push_back(exe_path);
+    for (size_t i = 1; i < orig_argv.size(); ++i) {
+        argv_storage.push_back(orig_argv[i]);
+    }
+    std::vector<char *> argv_ptrs;
+    argv_ptrs.reserve(argv_storage.size() + 1u);
+    for (std::string &arg : argv_storage) argv_ptrs.push_back(arg.data());
+    argv_ptrs.push_back(nullptr);
+
+    ::execv(exe_path.c_str(), argv_ptrs.data());
+
+    // Fallback when direct execv fails: launch a fresh instance via /usr/bin/open -n.
+    std::string open_target = exe_path;
+    const std::string_view bundle_marker = ".app/Contents/MacOS/";
+    const size_t marker_pos = exe_path.find(bundle_marker);
+    if (marker_pos != std::string::npos) {
+        open_target = exe_path.substr(0, marker_pos + 4u);
+    }
+
+    std::vector<std::string> open_storage;
+    open_storage.push_back("/usr/bin/open");
+    open_storage.push_back("-n");
+    open_storage.push_back(open_target);
+    if (orig_argv.size() > 1) {
+        open_storage.push_back("--args");
+        for (size_t i = 1; i < orig_argv.size(); ++i) {
+            open_storage.push_back(orig_argv[i]);
+        }
+    }
+    std::vector<char *> open_argv;
+    open_argv.reserve(open_storage.size() + 1u);
+    for (std::string &arg : open_storage) open_argv.push_back(arg.data());
+    open_argv.push_back(nullptr);
+
+    posix_spawn_file_actions_t actions;
+    if (::posix_spawn_file_actions_init(&actions) != 0) return false;
+    ::posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDWR, 0);
+    ::posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_RDWR, 0);
+    ::posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_RDWR, 0);
+
+    posix_spawnattr_t attr;
+    if (::posix_spawnattr_init(&attr) != 0) {
+        ::posix_spawn_file_actions_destroy(&actions);
+        return false;
+    }
+    ::posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
+
+    pid_t pid = -1;
+    const int spawn_rc = ::posix_spawn(&pid, "/usr/bin/open", &actions, &attr, open_argv.data(),
+                                       environ);
+    ::posix_spawnattr_destroy(&attr);
+    ::posix_spawn_file_actions_destroy(&actions);
+    return spawn_rc == 0 && pid > 0;
+#else
+    const char *appimage_raw = std::getenv("APPIMAGE");
+    const std::string_view appimage_sv =
+        appimage_raw ? std::string_view(appimage_raw) : std::string_view{};
+
+    std::string proc_self_exe;
+    char buf[4096];
+    const ssize_t n = ::readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+    if (n > 0 && n < static_cast<ssize_t>(sizeof(buf) - 1)) {
+        buf[n] = '\0';
+        proc_self_exe.assign(buf, static_cast<size_t>(n));
+    }
+
+    auto is_exec_regular = [](std::string_view p) -> bool {
+        const std::string path(p);
+        struct stat st {};
+        return ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) &&
+               ::access(path.c_str(), X_OK) == 0;
+    };
+    const LinuxRestartTarget target =
+        resolve_linux_restart_target(appimage_sv, proc_self_exe, is_exec_regular);
+    if (target.executable_path.empty()) return false;
+
+    std::vector<std::string> argv_storage;
+    argv_storage.reserve(orig_argv.empty() ? 1u : orig_argv.size());
+    argv_storage.push_back(target.executable_path);
+    for (size_t i = 1; i < orig_argv.size(); ++i) {
+        argv_storage.push_back(orig_argv[i]);
+    }
+    std::vector<char *> argv_ptrs;
+    argv_ptrs.reserve(argv_storage.size() + 1u);
+    for (std::string &arg : argv_storage) argv_ptrs.push_back(arg.data());
+    argv_ptrs.push_back(nullptr);
+
+    if (target.use_sanitized_env) {
+        std::vector<std::string> parent_env;
+        if (environ) {
+            for (char **ep = environ; *ep != nullptr; ++ep) {
+                parent_env.emplace_back(*ep);
+            }
+        }
+        std::vector<std::string> child_env = build_sanitized_child_env(parent_env);
+        std::vector<char *> child_envp;
+        child_envp.reserve(child_env.size() + 1u);
+        for (std::string &entry : child_env) child_envp.push_back(entry.data());
+        child_envp.push_back(nullptr);
+        ::execve(target.executable_path.c_str(), argv_ptrs.data(), child_envp.data());
+        return false;
+    }
+
+    ::execv(target.executable_path.c_str(), argv_ptrs.data());
+    return false;
+#endif
 }
 
 }  // namespace xs::desktop

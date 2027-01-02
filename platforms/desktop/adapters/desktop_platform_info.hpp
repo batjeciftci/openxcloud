@@ -151,10 +151,6 @@ LinuxRestartTarget resolve_linux_restart_target(
 // CommandLineToArgvW quoting and backslash escaping rules.
 std::string format_win32_command_line(const std::vector<std::string> &argv);
 
-// Post-teardown Desktop self-restart (call strictly after App/window/SDL/log teardown).
-// Returns false on failure; does not return on successful POSIX exec.
-bool execute_desktop_self_restart(const std::vector<std::string> &orig_argv);
-
 UiAction map_desktop_key(int scancode, int keycode);
 uint16_t map_desktop_stream_pad_key(int scancode, int keycode);
 bool is_desktop_stream_menu_key(int scancode, int keycode);
