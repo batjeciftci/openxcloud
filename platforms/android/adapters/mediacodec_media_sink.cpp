@@ -33,6 +33,8 @@ int64_t steady_now_us() {
 }
 
 using SetOutputSurfaceFn = media_status_t (*)(AMediaCodec *, ANativeWindow *);
+using FormatGetRectFn = bool (*)(AMediaFormat *, const char *, int32_t *, int32_t *, int32_t *,
+                                 int32_t *);
 
 // libmediandk.so only exports AMediaCodec_setOutputSurface starting at API 24 despite the header
 // comment; resolve via process-lifetime dlsym (never dlclose) to preserve minSdk 21 linkage.
@@ -46,6 +48,21 @@ SetOutputSurfaceFn load_set_output_surface_fn(int api_level) {
         if (!h) h = dlopen("libmediandk.so", RTLD_NOW);
         return h ? reinterpret_cast<SetOutputSurfaceFn>(dlsym(h, "AMediaCodec_setOutputSurface"))
                  : nullptr;
+    }();
+    return kFn;
+}
+
+// libmediandk.so only exports AMediaFormat_getRect starting at API 28; resolve via
+// process-lifetime dlsym (never dlclose) to preserve minSdk 21 linkage.
+FormatGetRectFn load_format_get_rect_fn(int api_level) {
+    if (api_level < 28) return nullptr;
+    static const FormatGetRectFn kFn = []() -> FormatGetRectFn {
+        if (void *sym = dlsym(RTLD_DEFAULT, "AMediaFormat_getRect")) {
+            return reinterpret_cast<FormatGetRectFn>(sym);
+        }
+        void *h = dlopen("libmediandk.so", RTLD_NOLOAD | RTLD_NOW);
+        if (!h) h = dlopen("libmediandk.so", RTLD_NOW);
+        return h ? reinterpret_cast<FormatGetRectFn>(dlsym(h, "AMediaFormat_getRect")) : nullptr;
     }();
     return kFn;
 }
@@ -449,12 +466,18 @@ void MediaCodecMediaSink::output_loop(AMediaCodec *codec) {
                 int32_t w = 0, h = 0;
                 AMediaFormat_getInt32(out_fmt, AMEDIAFORMAT_KEY_WIDTH, &w);
                 AMediaFormat_getInt32(out_fmt, AMEDIAFORMAT_KEY_HEIGHT, &h);
-                int32_t crop_l = 0, crop_r = 0, crop_t = 0, crop_b = 0;
-                if (AMediaFormat_getInt32(out_fmt, "crop-left", &crop_l) &&
-                    AMediaFormat_getInt32(out_fmt, "crop-right", &crop_r) &&
-                    AMediaFormat_getInt32(out_fmt, "crop-top", &crop_t) &&
-                    AMediaFormat_getInt32(out_fmt, "crop-bottom", &crop_b) &&
-                    crop_r >= crop_l && crop_b >= crop_t) {
+                int32_t crop_l = 0, crop_t = 0, crop_r = 0, crop_b = 0;
+                bool has_crop = false;
+                if (const FormatGetRectFn get_rect = load_format_get_rect_fn(api_level_)) {
+                    has_crop = get_rect(out_fmt, "crop", &crop_l, &crop_t, &crop_r, &crop_b);
+                }
+                if (!has_crop) {
+                    has_crop = AMediaFormat_getInt32(out_fmt, "crop-left", &crop_l) &&
+                               AMediaFormat_getInt32(out_fmt, "crop-top", &crop_t) &&
+                               AMediaFormat_getInt32(out_fmt, "crop-right", &crop_r) &&
+                               AMediaFormat_getInt32(out_fmt, "crop-bottom", &crop_b);
+                }
+                if (has_crop && crop_r >= crop_l && crop_b >= crop_t) {
                     w = crop_r - crop_l + 1;
                     h = crop_b - crop_t + 1;
                 }

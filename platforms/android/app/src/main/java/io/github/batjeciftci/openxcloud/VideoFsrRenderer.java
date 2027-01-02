@@ -39,7 +39,7 @@ final class VideoFsrRenderer implements SurfaceTexture.OnFrameAvailableListener 
     private static final int EGL_OPENGL_ES3_BIT_KHR = 0x0040;
     private static final int MAX_FBO_DIM = 4096;
     private static final long INIT_TIMEOUT_MS = 1500L;
-    private static final long RELEASE_TIMEOUT_MS = 500L;
+    private static final long RELEASE_TIMEOUT_MS = 1000L;
 
     // Full-screen triangle strip: (posX, posY, texU, texV) with GL bottom-left UV origin.
     private static final float[] FULLSCREEN_QUAD = new float[] {
@@ -219,7 +219,8 @@ final class VideoFsrRenderer implements SurfaceTexture.OnFrameAvailableListener 
             "}\n";
 
     // Pass 2 (ESSL 3.00): 5-tap Robust Contrast-Adaptive Sharpening (RCAS) with anti-ringing
-    // clipping bounds and local noise attenuation.
+    // clipping bounds, local noise attenuation, 0% identity short-circuit, and bilinear fallback
+    // when output dimensions exceed GL_MAX_TEXTURE_SIZE.
     private static final String FRAG_RCAS_300 =
             "#version 300 es\n" +
             "precision highp float;\n" +
@@ -238,13 +239,29 @@ final class VideoFsrRenderer implements SurfaceTexture.OnFrameAvailableListener 
             "}\n" +
             "\n" +
             "void main() {\n" +
+            "    vec2 texSizeF = vec2(uTexSize);\n" +
+            "    bool scaled = abs(texSizeF.x - uDstSize.x) > 0.5 || abs(texSizeF.y - uDstSize.y) > 0.5;\n" +
             "    ivec2 maxCoord = uTexSize - ivec2(1);\n" +
-            "    ivec2 p = ivec2(gl_FragCoord.xy * (vec2(uTexSize) / uDstSize));\n" +
-            "    vec3 n = fetchPix(p + ivec2( 0, -1), maxCoord);\n" +
-            "    vec3 w = fetchPix(p + ivec2(-1,  0), maxCoord);\n" +
-            "    vec3 e = fetchPix(p,                 maxCoord);\n" +
-            "    vec3 r = fetchPix(p + ivec2( 1,  0), maxCoord);\n" +
-            "    vec3 s = fetchPix(p + ivec2( 0,  1), maxCoord);\n" +
+            "    ivec2 p = ivec2(gl_FragCoord.xy);\n" +
+            "    vec2 uv = gl_FragCoord.xy / uDstSize;\n" +
+            "    vec3 e = scaled ? texture(uTex, uv).rgb : fetchPix(p, maxCoord);\n" +
+            "    if (uSharpnessScale <= 0.0001) {\n" +
+            "        fragColor = vec4(e, 1.0);\n" +
+            "        return;\n" +
+            "    }\n" +
+            "    vec3 n, w, r, s;\n" +
+            "    if (scaled) {\n" +
+            "        vec2 stepUv = 1.0 / texSizeF;\n" +
+            "        n = texture(uTex, uv + vec2(0.0, -stepUv.y)).rgb;\n" +
+            "        w = texture(uTex, uv + vec2(-stepUv.x, 0.0)).rgb;\n" +
+            "        r = texture(uTex, uv + vec2(stepUv.x, 0.0)).rgb;\n" +
+            "        s = texture(uTex, uv + vec2(0.0, stepUv.y)).rgb;\n" +
+            "    } else {\n" +
+            "        n = fetchPix(p + ivec2( 0, -1), maxCoord);\n" +
+            "        w = fetchPix(p + ivec2(-1,  0), maxCoord);\n" +
+            "        r = fetchPix(p + ivec2( 1,  0), maxCoord);\n" +
+            "        s = fetchPix(p + ivec2( 0,  1), maxCoord);\n" +
+            "    }\n" +
             "\n" +
             "    vec3 min4 = min(min(n, w), min(r, s));\n" +
             "    vec3 max4 = max(max(n, w), max(r, s));\n" +
@@ -274,6 +291,7 @@ final class VideoFsrRenderer implements SurfaceTexture.OnFrameAvailableListener 
 
     private final AtomicBoolean mReleased = new AtomicBoolean(false);
     private final AtomicBoolean mFailed = new AtomicBoolean(false);
+    private final AtomicBoolean mPermanentFailure = new AtomicBoolean(false);
     private final AtomicInteger mMode = new AtomicInteger(MODE_RCAS);
     private final AtomicInteger mSharpnessPct = new AtomicInteger(50);
     private final AtomicInteger mSrcWidth = new AtomicInteger(1920);
@@ -385,6 +403,10 @@ final class VideoFsrRenderer implements SurfaceTexture.OnFrameAvailableListener 
         return mFailed.get();
     }
 
+    boolean isPermanentFailure() {
+        return mPermanentFailure.get();
+    }
+
     void updateParameters(int mode, int sharpnessPct) {
         int clampedMode = clamp(mode, MODE_RCAS, MODE_FSR1);
         int clampedSharpness = clamp(sharpnessPct, 0, 100);
@@ -428,7 +450,10 @@ final class VideoFsrRenderer implements SurfaceTexture.OnFrameAvailableListener 
             });
             if (posted) {
                 try {
-                    latch.await(RELEASE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                    if (!latch.await(RELEASE_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                        Log.w(TAG, "Timed out after " + RELEASE_TIMEOUT_MS
+                                + " ms waiting for FSR renderer cleanup on render thread");
+                    }
                 } catch (InterruptedException e) {
                     Thread.currentThread().interrupt();
                 }
@@ -487,11 +512,13 @@ final class VideoFsrRenderer implements SurfaceTexture.OnFrameAvailableListener 
         mEglDisplay = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
         if (mEglDisplay == EGL14.EGL_NO_DISPLAY) {
             Log.w(TAG, "eglGetDisplay failed");
+            mPermanentFailure.set(true);
             return false;
         }
         int[] version = new int[2];
         if (!EGL14.eglInitialize(mEglDisplay, version, 0, version, 1)) {
             Log.w(TAG, "eglInitialize failed: 0x" + Integer.toHexString(EGL14.eglGetError()));
+            mPermanentFailure.set(true);
             return false;
         }
         mEglInitialized = true;
@@ -502,6 +529,7 @@ final class VideoFsrRenderer implements SurfaceTexture.OnFrameAvailableListener 
         }
         if (config == null) {
             Log.w(TAG, "No suitable EGLConfig for GLES 3.0");
+            mPermanentFailure.set(true);
             return false;
         }
 
@@ -512,9 +540,11 @@ final class VideoFsrRenderer implements SurfaceTexture.OnFrameAvailableListener 
         mEglContext = EGL14.eglCreateContext(mEglDisplay, config, EGL14.EGL_NO_CONTEXT, ctxAttribs, 0);
         if (mEglContext == EGL14.EGL_NO_CONTEXT) {
             Log.w(TAG, "eglCreateContext(GLES 3.0) failed: 0x" + Integer.toHexString(EGL14.eglGetError()));
+            mPermanentFailure.set(true);
             return false;
         }
 
+        // Surface attachment failures can be transient (e.g. SurfaceView teardown race).
         int[] surfAttribs = new int[] { EGL14.EGL_NONE };
         mEglSurface = EGL14.eglCreateWindowSurface(mEglDisplay, config, outputSurface, surfAttribs, 0);
         if (mEglSurface == EGL14.EGL_NO_SURFACE) {
@@ -533,6 +563,7 @@ final class VideoFsrRenderer implements SurfaceTexture.OnFrameAvailableListener 
         GLES30.glGetIntegerv(GLES30.GL_MAJOR_VERSION, glMajor, 0);
         if (glMajor[0] < 3) {
             Log.w(TAG, "EGL context reported GL major version " + glMajor[0] + " (< 3)");
+            mPermanentFailure.set(true);
             return false;
         }
 
@@ -551,6 +582,7 @@ final class VideoFsrRenderer implements SurfaceTexture.OnFrameAvailableListener 
         mRcasProgram = buildProgram(VERT_PASS_300, FRAG_RCAS_300);
         if (mOesProgram == 0 || mEasuProgram == 0 || mRcasProgram == 0) {
             Log.w(TAG, "FSR GLSL ES 3.00 shader program link failed");
+            mPermanentFailure.set(true);
             return false;
         }
 
@@ -560,6 +592,7 @@ final class VideoFsrRenderer implements SurfaceTexture.OnFrameAvailableListener 
         mOesTexLoc = GLES30.glGetUniformLocation(mOesProgram, "uExtTex");
         if (mOesPosLoc < 0 || mOesUvLoc < 0 || mOesMatrixLoc < 0 || mOesTexLoc < 0) {
             Log.w(TAG, "OES blit shader missing required attribute/uniform locations");
+            mPermanentFailure.set(true);
             return false;
         }
 
@@ -683,8 +716,10 @@ final class VideoFsrRenderer implements SurfaceTexture.OnFrameAvailableListener 
         GLES30.glBindTexture(GLES30.GL_TEXTURE_2D, 0);
 
         if (!EGL14.eglSwapBuffers(mEglDisplay, mEglSurface)) {
+            // Treat any non-EGL_SUCCESS swap failure (including EGL_BAD_NATIVE_WINDOW,
+            // EGL_BAD_ALLOC, EGL_CONTEXT_LOST, EGL_BAD_SURFACE) as fatal for this EGL instance.
             int err = EGL14.eglGetError();
-            if (err == EGL14.EGL_CONTEXT_LOST || err == EGL14.EGL_BAD_SURFACE) {
+            if (err != EGL14.EGL_SUCCESS) {
                 Log.w(TAG, "eglSwapBuffers failed: 0x" + Integer.toHexString(err));
                 markFatalOnRenderThread();
             }
@@ -794,19 +829,9 @@ final class VideoFsrRenderer implements SurfaceTexture.OnFrameAvailableListener 
         }
         Surface inSurf = mInputSurface;
         mInputSurface = null;
-        if (inSurf != null) {
-            try {
-                inSurf.release();
-            } catch (RuntimeException ignored) {
-            }
-        }
-        if (st != null) {
-            try {
-                st.release();
-            } catch (RuntimeException ignored) {
-            }
-        }
 
+        // Detach and destroy the EGL window surface before releasing SurfaceTexture so the
+        // backing SurfaceView BufferQueue disconnects its EGL producer as early as possible.
         if (mEglDisplay != EGL14.EGL_NO_DISPLAY && mEglContext != EGL14.EGL_NO_CONTEXT) {
             boolean hasCurrent = mEglSurface != EGL14.EGL_NO_SURFACE
                     && EGL14.eglMakeCurrent(mEglDisplay, mEglSurface, mEglSurface, mEglContext);
@@ -855,6 +880,19 @@ final class VideoFsrRenderer implements SurfaceTexture.OnFrameAvailableListener 
         }
         mEglDisplay = EGL14.EGL_NO_DISPLAY;
         EGL14.eglReleaseThread();
+
+        if (inSurf != null) {
+            try {
+                inSurf.release();
+            } catch (RuntimeException ignored) {
+            }
+        }
+        if (st != null) {
+            try {
+                st.release();
+            } catch (RuntimeException ignored) {
+            }
+        }
     }
 
     private static EGLConfig chooseEglConfig(EGLDisplay display, int renderableType) {
@@ -921,6 +959,7 @@ final class VideoFsrRenderer implements SurfaceTexture.OnFrameAvailableListener 
 
     static float computeRcasSharpnessScale(int sharpnessPct) {
         int clamped = clamp(sharpnessPct, 0, 100);
+        if (clamped <= 0) return 0.0f;
         double stops = 2.0 * (1.0 - clamped / 100.0);
         return (float) Math.pow(2.0, -stops);
     }

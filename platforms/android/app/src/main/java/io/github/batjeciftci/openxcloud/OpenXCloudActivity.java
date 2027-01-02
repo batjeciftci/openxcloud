@@ -84,6 +84,7 @@ public class OpenXCloudActivity extends SDLActivity {
     private static final int MAX_CRASH_FRAMES = 5;
     private static final int MAX_EXTERNAL_PRESENTATION_RECOVERIES = 3;
     private static final long EXTERNAL_RECOVERY_WINDOW_MS = 5000L;
+    private static final int MAX_FSR_TRANSIENT_RECOVERIES = 2;
 
     private static final Pattern PAT_URL_USERINFO =
             Pattern.compile("((?:https?|wss?)://)[^\\s\"'<>\\)\\]}?/#]+@", Pattern.CASE_INSENSITIVE);
@@ -185,7 +186,9 @@ public class OpenXCloudActivity extends SDLActivity {
     private int mVideoUpscalingMode = VideoFsrRenderer.MODE_OFF;
     private int mVideoSharpnessPct = 50;
     private volatile boolean mSupportsGles30 = false;
-    private boolean mFsrInitFailed = false;
+    private boolean mFsrPermanentFailure = false;
+    private boolean mFsrTransientSuspended = false;
+    private int mFsrTransientFailures = 0;
     private VideoFsrRenderer mFsrRenderer = null;
     private Surface mFsrOutputSurface = null;
     private int mExternalDisplayW = 0;
@@ -269,6 +272,9 @@ public class OpenXCloudActivity extends SDLActivity {
                 if (frame != null && frame.width() > 0 && frame.height() > 0) {
                     mPhoneSurfaceW = frame.width();
                     mPhoneSurfaceH = frame.height();
+                }
+                if (!mFsrPermanentFailure) {
+                    mFsrTransientSuspended = false;
                 }
                 pushActiveVideoSurface();
             }
@@ -1143,20 +1149,29 @@ public class OpenXCloudActivity extends SDLActivity {
         return act != null && act.mSupportsGles30;
     }
 
+    private static int normalizeUpscalingMode(int mode) {
+        return (mode == VideoFsrRenderer.MODE_RCAS || mode == VideoFsrRenderer.MODE_FSR1)
+                ? mode
+                : VideoFsrRenderer.MODE_OFF;
+    }
+
     public static void setVideoUpscaling(final int mode, final int sharpnessPct) {
         final OpenXCloudActivity act = sInstance;
         if (act == null) return;
-        final int clampedMode = clamp(mode, VideoFsrRenderer.MODE_OFF, VideoFsrRenderer.MODE_FSR1);
+        final int normalizedMode = normalizeUpscalingMode(mode);
         final int clampedSharpness = clamp(sharpnessPct, 0, 100);
         act.runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                act.mVideoUpscalingMode = clampedMode;
+                act.mVideoUpscalingMode = normalizedMode;
                 act.mVideoSharpnessPct = clampedSharpness;
+                if (!act.mFsrPermanentFailure) {
+                    act.mFsrTransientSuspended = false;
+                }
                 if (act.mFsrRenderer != null && act.shouldUseFsrSurface()
                         && !act.mFsrRenderer.hasFailed()) {
                     // Live RCAS <-> FSR 1.0 or sharpness update without touching the decoder surface.
-                    act.mFsrRenderer.updateParameters(clampedMode, clampedSharpness);
+                    act.mFsrRenderer.updateParameters(normalizedMode, clampedSharpness);
                     return;
                 }
                 act.pushActiveVideoSurface();
@@ -1194,7 +1209,23 @@ public class OpenXCloudActivity extends SDLActivity {
     private boolean shouldUseFsrSurface() {
         return mVideoUpscalingMode > VideoFsrRenderer.MODE_OFF
                 && mSupportsGles30
-                && !mFsrInitFailed;
+                && !mFsrPermanentFailure
+                && !mFsrTransientSuspended;
+    }
+
+    private void recordFsrTransientFailure(String reason) {
+        if (mFsrPermanentFailure) return;
+        mFsrTransientFailures++;
+        if (mFsrTransientFailures > MAX_FSR_TRANSIENT_RECOVERIES) {
+            mFsrPermanentFailure = true;
+            mFsrTransientSuspended = false;
+            Log.w(TAG, reason + "; transient recovery cap (" + MAX_FSR_TRANSIENT_RECOVERIES
+                    + ") exceeded, disabling FSR permanently");
+        } else {
+            mFsrTransientSuspended = true;
+            Log.w(TAG, reason + "; falling back to direct SurfaceView (transient "
+                    + mFsrTransientFailures + "/" + MAX_FSR_TRANSIENT_RECOVERIES + ")");
+        }
     }
 
     private void releaseFsrRenderer() {
@@ -1488,15 +1519,22 @@ public class OpenXCloudActivity extends SDLActivity {
         if (shouldUseFsrSurface()) {
             if (mFsrRenderer != null && (mFsrOutputSurface != mPhoneVideoSurface
                     || mFsrRenderer.hasFailed())) {
-                if (mFsrRenderer.hasFailed()) {
-                    mFsrInitFailed = true;
-                }
+                boolean rendererFailed = mFsrRenderer.hasFailed();
+                boolean permanent = mFsrRenderer.isPermanentFailure();
                 if (mActiveNativeSurface == mFsrRenderer.getInputSurface()) {
                     pushNativeVideoSurface(null);
                 }
                 releaseFsrRenderer();
+                if (rendererFailed) {
+                    if (permanent) {
+                        mFsrPermanentFailure = true;
+                        mFsrTransientSuspended = false;
+                    } else {
+                        recordFsrTransientFailure("VideoFsrRenderer failed");
+                    }
+                }
             }
-            if (!mFsrInitFailed && mFsrRenderer == null) {
+            if (shouldUseFsrSurface() && mFsrRenderer == null) {
                 // Detach AMediaCodec from mPhoneVideoSurface before EGL connects to its BufferQueue.
                 if (mActiveNativeSurface == mPhoneVideoSurface) {
                     pushNativeVideoSurface(null);
@@ -1511,7 +1549,7 @@ public class OpenXCloudActivity extends SDLActivity {
                             @Override
                             public void run() {
                                 if (mFsrRenderer == renderer) {
-                                    mFsrInitFailed = true;
+                                    recordFsrTransientFailure("VideoFsrRenderer runtime EGL failure");
                                     pushActiveVideoSurface();
                                 }
                             }
@@ -1526,9 +1564,15 @@ public class OpenXCloudActivity extends SDLActivity {
                             + ", sharpness=" + mVideoSharpnessPct + "%, out="
                             + outW + "x" + outH + ")");
                 } else {
+                    boolean permanent = renderer.isPermanentFailure();
                     renderer.release();
-                    mFsrInitFailed = true;
-                    Log.w(TAG, "VideoFsrRenderer init failed; falling back to direct SurfaceView");
+                    if (permanent) {
+                        mFsrPermanentFailure = true;
+                        mFsrTransientSuspended = false;
+                        Log.w(TAG, "VideoFsrRenderer permanent init failure; falling back to direct SurfaceView");
+                    } else {
+                        recordFsrTransientFailure("VideoFsrRenderer transient init failure");
+                    }
                 }
             }
             if (mFsrRenderer != null && !mFsrRenderer.hasFailed()) {
@@ -1537,7 +1581,7 @@ public class OpenXCloudActivity extends SDLActivity {
                     pushNativeVideoSurface(fsrInput);
                     return;
                 }
-                mFsrInitFailed = true;
+                recordFsrTransientFailure("VideoFsrRenderer input surface became invalid");
                 if (mActiveNativeSurface == fsrInput) {
                     pushNativeVideoSurface(null);
                 }

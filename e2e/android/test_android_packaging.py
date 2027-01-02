@@ -353,6 +353,15 @@ def check_resources_and_activity():
         "setVideoSourceSize(int width, int height) JNI helper required"
     )
     assert "new VideoFsrRenderer()" in java, "OpenXCloudActivity must instantiate VideoFsrRenderer on opt-in"
+    assert "normalizeUpscalingMode(" in java, (
+        "OpenXCloudActivity must normalize out-of-range upscaling modes fail-closed to Off"
+    )
+    assert "mFsrPermanentFailure" in java and "mFsrTransientSuspended" in java, (
+        "OpenXCloudActivity must distinguish permanent FSR init failure from bounded transient suspension"
+    )
+    assert "MAX_FSR_TRANSIENT_RECOVERIES" in java, (
+        "OpenXCloudActivity must bound transient FSR recoveries"
+    )
     assert "updateParameters(" in java, (
         "OpenXCloudActivity must update VideoFsrRenderer parameters live without decoder restart"
     )
@@ -379,6 +388,18 @@ def check_resources_and_activity():
     )
     assert "GL_OES_EGL_image_external" in fsr_java, (
         "VideoFsrRenderer must keep ESSL 1.00 GL_OES_EGL_image_external fallback for legacy GLES 3.0 GPUs"
+    )
+    assert "err != EGL14.EGL_SUCCESS" in fsr_java, (
+        "VideoFsrRenderer must treat any non-EGL_SUCCESS eglSwapBuffers error as fatal"
+    )
+    assert "uSharpnessScale <= 0.0001" in fsr_java, (
+        "VideoFsrRenderer RCAS shader must short-circuit identity output at 0% sharpness"
+    )
+    assert "texture(uTex, uv)" in fsr_java, (
+        "VideoFsrRenderer RCAS shader must use bilinear texture() fallback when dst exceeds FBO cap"
+    )
+    assert "RELEASE_TIMEOUT_MS = 1000L" in fsr_java, (
+        "VideoFsrRenderer must use 1000 ms cleanup timeout"
     )
     assert "HandlerThread" in fsr_java and "quitSafely()" in fsr_java, (
         "VideoFsrRenderer must own a dedicated HandlerThread and quit cleanly on release"
@@ -669,6 +690,10 @@ def check_built_apks():
                         assert "AMediaCodec_setOutputSurface" not in undef_syms, (
                             f"{name}: {rel} must never carry a direct undefined AMediaCodec_setOutputSurface "
                             "reference (absent in API 21-23 libmediandk.so; must use runtime dlsym)"
+                        )
+                        assert "AMediaFormat_getRect" not in undef_syms, (
+                            f"{name}: {rel} must never carry a direct undefined AMediaFormat_getRect "
+                            "reference (absent in API 21-27 libmediandk.so; must use runtime dlsym)"
                         )
                         for req_sym in (
                             "SDL_main",
