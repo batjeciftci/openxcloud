@@ -2,7 +2,7 @@
 # Build native OpenXCloud for macOS (arm64 / x86_64) as a self-contained OpenXCloud.app
 # bundle with rewritten @executable_path/../Frameworks dylibs, CA bundle, fonts, icon, and
 # bottom-up ad-hoc code signature, outputting dist/OpenXCloud_<version>_macos_<arch>.zip.
-# Usage: release/scripts/build-desktop-macos.sh [--preview] [--arch arm64|x86_64] [version]
+# Usage: release/scripts/build-desktop-macos.sh [--preview] [--deps-only] [--arch arm64|x86_64] [version]
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")/../.." && pwd)
@@ -10,10 +10,11 @@ cd "$here"
 
 usage() {
     cat <<'EOF'
-Usage: release/scripts/build-desktop-macos.sh [--preview] [--arch arm64|x86_64] [version]
+Usage: release/scripts/build-desktop-macos.sh [--preview] [--deps-only] [--arch arm64|x86_64] [version]
 
   version           App version string (default: repository VERSION).
   --preview         Compile with XC_PREVIEW_BUILD=1 (placeholder identity and watermark).
+  --deps-only       Fetch and build third_party/install-host macOS dependencies, then exit.
   --arch <arch>     Target macOS architecture: arm64 or x86_64 (default: host uname -m).
   -h, --help        Show this help.
 
@@ -24,11 +25,13 @@ EOF
 }
 
 preview=${PREVIEW_BUILD:-0}
+deps_only=0
 arch=$(uname -m)
 version=""
 while (($# > 0)); do
     case "$1" in
         --preview) preview=1; shift ;;
+        --deps-only) deps_only=1; shift ;;
         --arch)
             if (($# < 2)); then
                 echo "--arch requires a value (arm64 or x86_64)" >&2
@@ -62,8 +65,10 @@ esac
 repo_version=$(cat "$here/VERSION" 2>/dev/null || echo 0.0.0-dev)
 version=${version:-$repo_version}
 deploy_target=${MACOSX_DEPLOYMENT_TARGET:-12.0}
+jobs=$(sysctl -n hw.ncpu 2>/dev/null || echo 4)
 
-# Discover Homebrew prefix and keg-only OpenSSL / curl paths for pkg-config & CMake.
+# Discover Homebrew prefix (for pre-installed OpenSSL 3 / CA bundle) while preferring
+# our self-built MACOSX_DEPLOYMENT_TARGET=12.0 media stack in third_party/install-host.
 brew_prefix=""
 if command -v brew >/dev/null 2>&1; then
     brew_prefix=$(brew --prefix)
@@ -73,51 +78,142 @@ elif [[ -d /usr/local ]]; then
     brew_prefix=/usr/local
 fi
 
-cmake_prefix_paths=()
-pkg_paths=()
+tp="$here/third_party"
+install_prefix="$tp/install-host"
+build=${BUILD_DIR:-build/desktop-macos-release}
+
+cmake_prefix_paths=("$install_prefix")
+pkg_paths=("$install_prefix/lib/pkgconfig" "$install_prefix/share/pkgconfig")
 openssl_root=""
 if [[ -n $brew_prefix ]]; then
     cmake_prefix_paths+=("$brew_prefix")
     pkg_paths+=("$brew_prefix/lib/pkgconfig" "$brew_prefix/share/pkgconfig")
-    for keg in openssl@3 curl; do
-        if [[ -d "$brew_prefix/opt/$keg" ]]; then
-            cmake_prefix_paths+=("$brew_prefix/opt/$keg")
-            if [[ -d "$brew_prefix/opt/$keg/lib/pkgconfig" ]]; then
-                pkg_paths+=("$brew_prefix/opt/$keg/lib/pkgconfig")
-            fi
-        fi
-    done
     if [[ -d "$brew_prefix/opt/openssl@3" ]]; then
         openssl_root="$brew_prefix/opt/openssl@3"
+        cmake_prefix_paths+=("$openssl_root")
+        if [[ -d "$openssl_root/lib/pkgconfig" ]]; then
+            pkg_paths+=("$openssl_root/lib/pkgconfig")
+        fi
         export OPENSSL_ROOT_DIR="$openssl_root"
     fi
 fi
-if ((${#pkg_paths[@]} > 0)); then
-    joined_pkg=$(IFS=:; echo "${pkg_paths[*]}")
-    export PKG_CONFIG_PATH="${joined_pkg}${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-fi
+joined_pkg=$(IFS=:; echo "${pkg_paths[*]}")
+export PKG_CONFIG_PATH="${joined_pkg}${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 # Unix ENV{CMAKE_PREFIX_PATH} uses ':' separators; -DCMAKE_PREFIX_PATH CLI arg uses ';'.
-cmake_prefix_env=""
-cmake_prefix_cli=""
-if ((${#cmake_prefix_paths[@]} > 0)); then
-    cmake_prefix_env=$(IFS=:; echo "${cmake_prefix_paths[*]}")
-    cmake_prefix_cli=$(IFS=';'; echo "${cmake_prefix_paths[*]}")
+cmake_prefix_env=$(IFS=:; echo "${cmake_prefix_paths[*]}")
+cmake_prefix_cli=$(IFS=';'; echo "${cmake_prefix_paths[*]}")
+
+build_macos_deps() {
+    if [[ ! -d $tp/libdatachannel || ! -d $tp/opus || ! -d $tp/qrcodegen || ! -d $tp/stb ]]; then
+        echo "== Fetching third-party dependencies"
+        ci/scripts/fetch-deps.sh
+    fi
+    if [[ ! -f $install_prefix/lib/libdatachannel.a ]]; then
+        echo "== Building libdatachannel (macOS $arch)"
+        CMAKE_PREFIX_PATH="${cmake_prefix_env}" \
+        OPENSSL_ROOT_DIR="${openssl_root}" \
+        MACOSX_DEPLOYMENT_TARGET="$deploy_target" \
+            ci/scripts/build-deps.sh host
+        rm -rf "$tp/libdatachannel/build-host"
+    fi
+    if [[ ! -f $install_prefix/lib/libopus.a ]]; then
+        echo "== Building libopus (macOS $arch, static)"
+        rm -rf "$tp/opus/build-macos"
+        cmake -S "$tp/opus" -B "$tp/opus/build-macos" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="$arch" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="$deploy_target" \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DOPUS_BUILD_TESTING=OFF \
+            -DOPUS_BUILD_PROGRAMS=OFF \
+            -DCMAKE_INSTALL_PREFIX="$install_prefix"
+        cmake --build "$tp/opus/build-macos" -j"$jobs"
+        cmake --install "$tp/opus/build-macos"
+        rm -rf "$tp/opus/build-macos"
+    fi
+    if [[ ! -f $install_prefix/lib/libSDL2-2.0.0.dylib ]]; then
+        echo "== Fetching & building SDL2 2.30.12 (macOS $arch)"
+        local sdl_src="$tp/sdl2-macos-src"
+        rm -rf "$sdl_src"
+        mkdir -p "$sdl_src"
+        curl -sSLf "https://github.com/libsdl-org/SDL/releases/download/release-2.30.12/SDL2-2.30.12.tar.gz" \
+            | tar xz --strip-components=1 -C "$sdl_src"
+        cmake -S "$sdl_src" -B "$sdl_src/build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="$arch" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="$deploy_target" \
+            -DSDL_SHARED=ON \
+            -DSDL_STATIC=OFF \
+            -DSDL_TEST=OFF \
+            -DSDL_TESTS=OFF \
+            -DCMAKE_INSTALL_PREFIX="$install_prefix"
+        cmake --build "$sdl_src/build" -j"$jobs"
+        cmake --install "$sdl_src/build"
+        rm -rf "$sdl_src"
+    fi
+    if [[ ! -f $install_prefix/lib/libavcodec.dylib || ! -f $install_prefix/lib/libswscale.dylib ]]; then
+        echo "== Fetching & building minimal H.264/VideoToolbox FFmpeg 7.1.1 (macOS $arch)"
+        local ff_src="$tp/ffmpeg-macos-src"
+        rm -rf "$ff_src"
+        mkdir -p "$ff_src"
+        curl -sSLf "https://github.com/FFmpeg/FFmpeg/archive/refs/tags/n7.1.1.tar.gz" \
+            | tar xz --strip-components=1 -C "$ff_src"
+        local ff_extra_args=()
+        if [[ $arch == x86_64 ]]; then
+            ff_extra_args+=(--disable-x86asm)
+        fi
+        (
+            cd "$ff_src"
+            ./configure \
+                --prefix="$install_prefix" \
+                --cc=clang \
+                --enable-shared \
+                --disable-static \
+                --disable-all \
+                --disable-programs \
+                --disable-doc \
+                --disable-autodetect \
+                --enable-pthreads \
+                --enable-avcodec \
+                --enable-avutil \
+                --enable-swscale \
+                --enable-decoder=h264 \
+                --enable-hwaccel=h264_videotoolbox \
+                --enable-videotoolbox \
+                --extra-cflags="-arch ${arch} -mmacosx-version-min=${deploy_target}" \
+                --extra-ldflags="-arch ${arch} -mmacosx-version-min=${deploy_target}" \
+                "${ff_extra_args[@]}"
+            if ! grep -q 'CONFIG_H264_VIDEOTOOLBOX_HWACCEL 1' config_components.h 2>/dev/null; then
+                echo "ERROR: FFmpeg configure did not enable h264_videotoolbox hwaccel" >&2
+                exit 1
+            fi
+            make -j"$jobs"
+            make install
+        )
+        rm -rf "$ff_src"
+    fi
+    if [[ ! -f $install_prefix/share/fonts/DejaVuSans.ttf ]]; then
+        echo "== Fetching DejaVuSans fonts (2.37)"
+        local dj_src="$tp/dejavu-macos-src"
+        rm -rf "$dj_src"
+        mkdir -p "$dj_src" "$install_prefix/share/fonts"
+        curl -sSLf "https://github.com/dejavu-fonts/dejavu-fonts/releases/download/version_2_37/dejavu-fonts-ttf-2.37.tar.bz2" \
+            | tar xj --strip-components=1 -C "$dj_src"
+        cp "$dj_src/ttf/DejaVuSans.ttf" "$install_prefix/share/fonts/DejaVuSans.ttf"
+        if [[ -f "$dj_src/ttf/DejaVuSans-Bold.ttf" ]]; then
+            cp "$dj_src/ttf/DejaVuSans-Bold.ttf" "$install_prefix/share/fonts/DejaVuSans-Bold.ttf"
+        fi
+        rm -rf "$dj_src"
+    fi
+}
+
+if [[ $deps_only == 1 ]]; then
+    build_macos_deps
+    echo "== macOS $arch dependencies ready in $install_prefix"
+    exit 0
 fi
 
-tp=third_party
-build=${BUILD_DIR:-build/desktop-macos-release}
-
-if [[ ! -d $tp/libdatachannel || ! -d $tp/qrcodegen || ! -d $tp/stb ]]; then
-    echo "== Fetching third-party dependencies"
-    ci/scripts/fetch-deps.sh
-fi
-if [[ ! -f $tp/install-host/lib/libdatachannel.a ]]; then
-    echo "== Building host third-party dependencies (macOS $arch)"
-    CMAKE_PREFIX_PATH="${cmake_prefix_env}" \
-    OPENSSL_ROOT_DIR="${openssl_root}" \
-    MACOSX_DEPLOYMENT_TARGET="$deploy_target" \
-        ci/scripts/build-deps.sh host
-fi
+build_macos_deps
 
 if [[ ${XC_USE_CCACHE:-} == 1 ]] && command -v ccache >/dev/null 2>&1; then
     ccache_cmake_args=(
@@ -155,7 +251,6 @@ cmake -S . -B "$build" -G Ninja \
     -DXC_WERROR=ON \
     "${ccache_cmake_args[@]}"
 
-jobs=$(sysctl -n hw.ncpu 2>/dev/null || echo 4)
 echo "== Building openxcloud-desktop"
 cmake --build "$build" --target openxcloud-desktop -j"$jobs"
 
@@ -177,11 +272,13 @@ find_first_file() {
 }
 
 font_regular=$(find_first_file \
+    "$install_prefix/share/fonts/DejaVuSans.ttf" \
     "$HOME/Library/Fonts/DejaVuSans.ttf" \
     /Library/Fonts/DejaVuSans.ttf \
     "${brew_prefix:+$brew_prefix/share/fonts/DejaVuSans.ttf}" \
     /usr/share/fonts/TTF/DejaVuSans.ttf || true)
 font_bold=$(find_first_file \
+    "$install_prefix/share/fonts/DejaVuSans-Bold.ttf" \
     "$HOME/Library/Fonts/DejaVuSans-Bold.ttf" \
     /Library/Fonts/DejaVuSans-Bold.ttf \
     "${brew_prefix:+$brew_prefix/share/fonts/DejaVuSans-Bold.ttf}" \
@@ -312,7 +409,7 @@ resolve_dep_path() {
             fi
         done < <(extract_rpaths "$owner_bin")
 
-        for dir in "$orig_dir" "$brew_prefix/lib" "$brew_prefix/opt/openssl@3/lib" "$brew_prefix/opt/curl/lib"; do
+        for dir in "$orig_dir" "$install_prefix/lib" "$brew_prefix/lib" "$brew_prefix/opt/openssl@3/lib"; do
             if [[ -n $dir && -f "$dir/$rel" ]]; then
                 printf '%s\n' "$dir/$rel"
                 return 0

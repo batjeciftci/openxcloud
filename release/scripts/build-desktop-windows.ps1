@@ -25,6 +25,8 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
 if ([string]::IsNullOrWhiteSpace($ToolchainRoot)) {
     if (-not [string]::IsNullOrWhiteSpace($env:MSYS2_UCRT64) -and (Test-Path $env:MSYS2_UCRT64)) {
         $ToolchainRoot = $env:MSYS2_UCRT64
+    } elseif (-not [string]::IsNullOrWhiteSpace($env:MSYS2_LOCATION) -and (Test-Path (Join-Path $env:MSYS2_LOCATION "ucrt64"))) {
+        $ToolchainRoot = Join-Path $env:MSYS2_LOCATION "ucrt64"
     } elseif (Test-Path "C:\msys64\ucrt64") {
         $ToolchainRoot = "C:\msys64\ucrt64"
     }
@@ -212,21 +214,35 @@ function Find-FirstFile {
     return $null
 }
 
+$MsysRoot = if (-not [string]::IsNullOrWhiteSpace($ToolchainRoot)) { Split-Path $ToolchainRoot -Parent } else { "" }
+
 $FontRegular = Find-FirstFile @(
     $(if ($ToolchainRoot) { Join-Path $ToolchainRoot "share\fonts\TTF\DejaVuSans.ttf" }),
     $(if ($ToolchainRoot) { Join-Path $ToolchainRoot "share\fonts\dejavu\DejaVuSans.ttf" }),
+    $(if ($MsysRoot) { Join-Path $MsysRoot "usr\share\fonts\TTF\DejaVuSans.ttf" }),
     "C:\msys64\ucrt64\share\fonts\TTF\DejaVuSans.ttf",
     "C:\msys64\usr\share\fonts\TTF\DejaVuSans.ttf"
 )
+if ($null -eq $FontRegular -and $ToolchainRoot -and (Test-Path (Join-Path $ToolchainRoot "share\fonts"))) {
+    $FoundFont = Get-ChildItem -Path (Join-Path $ToolchainRoot "share\fonts") -Recurse -Filter "DejaVuSans.ttf" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($FoundFont) { $FontRegular = $FoundFont.FullName }
+}
 $FontBold = Find-FirstFile @(
     $(if ($ToolchainRoot) { Join-Path $ToolchainRoot "share\fonts\TTF\DejaVuSans-Bold.ttf" }),
     $(if ($ToolchainRoot) { Join-Path $ToolchainRoot "share\fonts\dejavu\DejaVuSans-Bold.ttf" }),
+    $(if ($MsysRoot) { Join-Path $MsysRoot "usr\share\fonts\TTF\DejaVuSans-Bold.ttf" }),
     "C:\msys64\ucrt64\share\fonts\TTF\DejaVuSans-Bold.ttf",
     "C:\msys64\usr\share\fonts\TTF\DejaVuSans-Bold.ttf"
 )
+if ($null -eq $FontBold -and $ToolchainRoot -and (Test-Path (Join-Path $ToolchainRoot "share\fonts"))) {
+    $FoundBold = Get-ChildItem -Path (Join-Path $ToolchainRoot "share\fonts") -Recurse -Filter "DejaVuSans-Bold.ttf" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($FoundBold) { $FontBold = $FoundBold.FullName }
+}
 $CaBundle = Find-FirstFile @(
     $(if ($ToolchainRoot) { Join-Path $ToolchainRoot "etc\ssl\certs\ca-bundle.crt" }),
     $(if ($ToolchainRoot) { Join-Path $ToolchainRoot "ssl\certs\ca-bundle.crt" }),
+    $(if ($ToolchainRoot) { Join-Path $ToolchainRoot "etc\ssl\cert.pem" }),
+    $(if ($MsysRoot) { Join-Path $MsysRoot "usr\ssl\certs\ca-bundle.crt" }),
     "C:\msys64\ucrt64\etc\ssl\certs\ca-bundle.crt",
     "C:\msys64\usr\ssl\certs\ca-bundle.crt"
 )
