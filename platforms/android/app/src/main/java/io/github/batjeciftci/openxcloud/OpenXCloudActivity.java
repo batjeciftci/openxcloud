@@ -1,5 +1,6 @@
 package io.github.batjeciftci.openxcloud;
 
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.app.Presentation;
 import android.app.UiModeManager;
@@ -9,6 +10,7 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.pm.ConfigurationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.content.res.Configuration;
@@ -82,6 +84,7 @@ public class OpenXCloudActivity extends SDLActivity {
     private static final int MAX_CRASH_FRAMES = 5;
     private static final int MAX_EXTERNAL_PRESENTATION_RECOVERIES = 3;
     private static final long EXTERNAL_RECOVERY_WINDOW_MS = 5000L;
+    private static final int MAX_FSR_TRANSIENT_RECOVERIES = 2;
 
     private static final Pattern PAT_URL_USERINFO =
             Pattern.compile("((?:https?|wss?)://)[^\\s\"'<>\\)\\]}?/#]+@", Pattern.CASE_INSENSITIVE);
@@ -175,6 +178,19 @@ public class OpenXCloudActivity extends SDLActivity {
     private ExternalVideoPresentation mExternalPresentation = null;
     private Surface mPhoneVideoSurface = null;
     private Surface mExternalVideoSurface = null;
+    private Surface mActiveNativeSurface = null;
+    private int mPhoneSurfaceW = 0;
+    private int mPhoneSurfaceH = 0;
+    private int mVideoSourceW = 1920;
+    private int mVideoSourceH = 1080;
+    private int mVideoUpscalingMode = VideoFsrRenderer.MODE_OFF;
+    private int mVideoSharpnessPct = 50;
+    private volatile boolean mSupportsGles30 = false;
+    private boolean mFsrPermanentFailure = false;
+    private boolean mFsrTransientSuspended = false;
+    private int mFsrTransientFailures = 0;
+    private VideoFsrRenderer mFsrRenderer = null;
+    private Surface mFsrOutputSurface = null;
     private int mExternalDisplayW = 0;
     private int mExternalDisplayH = 0;
     private boolean mStreamingActive = false;
@@ -216,6 +232,7 @@ public class OpenXCloudActivity extends SDLActivity {
         sInstance = this;
         mIsTv = isTv();
         mIsAutomotive = isAutomotiveDevice();
+        mSupportsGles30 = detectGles30Support();
         installCrashHandler(getApplicationContext());
         updateDebugFlagFromIntent(getIntent());
         if (isTv()) {
@@ -251,18 +268,36 @@ public class OpenXCloudActivity extends SDLActivity {
             @Override
             public void surfaceCreated(SurfaceHolder holder) {
                 mPhoneVideoSurface = holder.getSurface();
+                Rect frame = holder.getSurfaceFrame();
+                if (frame != null && frame.width() > 0 && frame.height() > 0) {
+                    mPhoneSurfaceW = frame.width();
+                    mPhoneSurfaceH = frame.height();
+                }
+                if (!mFsrPermanentFailure) {
+                    mFsrTransientSuspended = false;
+                }
                 pushActiveVideoSurface();
             }
 
             @Override
             public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
                 mPhoneVideoSurface = holder.getSurface();
+                if (width > 0 && height > 0) {
+                    mPhoneSurfaceW = width;
+                    mPhoneSurfaceH = height;
+                }
+                if (mFsrRenderer != null && mFsrOutputSurface == mPhoneVideoSurface
+                        && width > 0 && height > 0) {
+                    mFsrRenderer.resize(width, height);
+                }
                 pushActiveVideoSurface();
             }
 
             @Override
             public void surfaceDestroyed(SurfaceHolder holder) {
                 mPhoneVideoSurface = null;
+                mPhoneSurfaceW = 0;
+                mPhoneSurfaceH = 0;
                 pushActiveVideoSurface();
             }
         });
@@ -489,10 +524,11 @@ public class OpenXCloudActivity extends SDLActivity {
             } catch (UnsatisfiedLinkError ignored) {
             }
             try {
-                nativeSetVideoSurface(null);
-            } catch (UnsatisfiedLinkError ignored) {
+                pushNativeVideoSurface(null);
+            } catch (RuntimeException ignored) {
             }
         }
+        releaseFsrRenderer();
         if (sInstance == this) {
             sInstance = null;
         }
@@ -1108,6 +1144,107 @@ public class OpenXCloudActivity extends SDLActivity {
         });
     }
 
+    public static boolean supportsGles30() {
+        OpenXCloudActivity act = sInstance;
+        return act != null && act.mSupportsGles30;
+    }
+
+    private static int normalizeUpscalingMode(int mode) {
+        return (mode == VideoFsrRenderer.MODE_RCAS || mode == VideoFsrRenderer.MODE_FSR1)
+                ? mode
+                : VideoFsrRenderer.MODE_OFF;
+    }
+
+    public static void setVideoUpscaling(final int mode, final int sharpnessPct) {
+        final OpenXCloudActivity act = sInstance;
+        if (act == null) return;
+        final int normalizedMode = normalizeUpscalingMode(mode);
+        final int clampedSharpness = clamp(sharpnessPct, 0, 100);
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                act.mVideoUpscalingMode = normalizedMode;
+                act.mVideoSharpnessPct = clampedSharpness;
+                if (!act.mFsrPermanentFailure) {
+                    act.mFsrTransientSuspended = false;
+                }
+                if (act.mFsrRenderer != null && act.shouldUseFsrSurface()
+                        && !act.mFsrRenderer.hasFailed()) {
+                    // Live RCAS <-> FSR 1.0 or sharpness update without touching the decoder surface.
+                    act.mFsrRenderer.updateParameters(normalizedMode, clampedSharpness);
+                    return;
+                }
+                act.pushActiveVideoSurface();
+            }
+        });
+    }
+
+    public static void setVideoSourceSize(final int width, final int height) {
+        final OpenXCloudActivity act = sInstance;
+        if (act == null || width <= 0 || height <= 0) return;
+        act.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                act.mVideoSourceW = width;
+                act.mVideoSourceH = height;
+                if (act.mFsrRenderer != null) {
+                    act.mFsrRenderer.setSourceSize(width, height);
+                }
+            }
+        });
+    }
+
+    private boolean detectGles30Support() {
+        try {
+            ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
+            if (am == null) return false;
+            ConfigurationInfo info = am.getDeviceConfigurationInfo();
+            return info != null && info.reqGlEsVersion >= 0x30000;
+        } catch (RuntimeException e) {
+            Log.w(TAG, "Unable to query OpenGL ES version: " + e.getMessage());
+            return false;
+        }
+    }
+
+    private boolean shouldUseFsrSurface() {
+        return mVideoUpscalingMode > VideoFsrRenderer.MODE_OFF
+                && mSupportsGles30
+                && !mFsrPermanentFailure
+                && !mFsrTransientSuspended;
+    }
+
+    private void recordFsrTransientFailure(String reason) {
+        if (mFsrPermanentFailure) return;
+        mFsrTransientFailures++;
+        if (mFsrTransientFailures > MAX_FSR_TRANSIENT_RECOVERIES) {
+            mFsrPermanentFailure = true;
+            mFsrTransientSuspended = false;
+            Log.w(TAG, reason + "; transient recovery cap (" + MAX_FSR_TRANSIENT_RECOVERIES
+                    + ") exceeded, disabling FSR permanently");
+        } else {
+            mFsrTransientSuspended = true;
+            Log.w(TAG, reason + "; falling back to direct SurfaceView (transient "
+                    + mFsrTransientFailures + "/" + MAX_FSR_TRANSIENT_RECOVERIES + ")");
+        }
+    }
+
+    private void releaseFsrRenderer() {
+        VideoFsrRenderer renderer = mFsrRenderer;
+        mFsrRenderer = null;
+        mFsrOutputSurface = null;
+        if (renderer != null) {
+            renderer.release();
+        }
+    }
+
+    private void pushNativeVideoSurface(Surface surface) {
+        mActiveNativeSurface = surface;
+        try {
+            nativeSetVideoSurface(surface);
+        } catch (UnsatisfiedLinkError ignored) {
+        }
+    }
+
     public static boolean openSystemCastSettings() {
         OpenXCloudActivity act = sInstance;
         if (act == null) return false;
@@ -1342,10 +1479,9 @@ public class OpenXCloudActivity extends SDLActivity {
                 && mExternalVideoSurface != null
                 && mExternalVideoSurface.isValid();
         if (extReady) {
-            try {
-                nativeSetVideoSurface(mExternalVideoSurface);
-            } catch (UnsatisfiedLinkError ignored) {
-            }
+            // External Presentation display always uses direct zero-copy SurfaceView.
+            pushNativeVideoSurface(mExternalVideoSurface);
+            releaseFsrRenderer();
             notifyExternalDisplayState(true, mExternalDisplayW, mExternalDisplayH);
             if (mVideoSurface != null && mVideoSurface.getVisibility() != View.GONE) {
                 mVideoSurface.setVisibility(View.GONE);
@@ -1360,10 +1496,8 @@ public class OpenXCloudActivity extends SDLActivity {
                     && mVideoSurface.getVisibility() != View.GONE) {
                 mVideoSurface.setVisibility(View.GONE);
             }
-            try {
-                nativeSetVideoSurface(null);
-            } catch (UnsatisfiedLinkError ignored) {
-            }
+            pushNativeVideoSurface(null);
+            releaseFsrRenderer();
             return;
         }
         if (mVideoSurface != null) {
@@ -1375,12 +1509,91 @@ public class OpenXCloudActivity extends SDLActivity {
                 applyVideoSurfaceLayout();
             }
         }
-        Surface phoneSurf = (mVideoWantedVisible && mPhoneVideoSurface != null
-                && mPhoneVideoSurface.isValid()) ? mPhoneVideoSurface : null;
-        try {
-            nativeSetVideoSurface(phoneSurf);
-        } catch (UnsatisfiedLinkError ignored) {
+        boolean phoneReady = mVideoWantedVisible && mPhoneVideoSurface != null
+                && mPhoneVideoSurface.isValid();
+        if (!phoneReady) {
+            pushNativeVideoSurface(null);
+            releaseFsrRenderer();
+            return;
         }
+        if (shouldUseFsrSurface()) {
+            if (mFsrRenderer != null && (mFsrOutputSurface != mPhoneVideoSurface
+                    || mFsrRenderer.hasFailed())) {
+                boolean rendererFailed = mFsrRenderer.hasFailed();
+                boolean permanent = mFsrRenderer.isPermanentFailure();
+                if (mActiveNativeSurface == mFsrRenderer.getInputSurface()) {
+                    pushNativeVideoSurface(null);
+                }
+                releaseFsrRenderer();
+                if (rendererFailed) {
+                    if (permanent) {
+                        mFsrPermanentFailure = true;
+                        mFsrTransientSuspended = false;
+                    } else {
+                        recordFsrTransientFailure("VideoFsrRenderer failed");
+                    }
+                }
+            }
+            if (shouldUseFsrSurface() && mFsrRenderer == null) {
+                // Detach AMediaCodec from mPhoneVideoSurface before EGL connects to its BufferQueue.
+                if (mActiveNativeSurface == mPhoneVideoSurface) {
+                    pushNativeVideoSurface(null);
+                }
+                int outW = mPhoneSurfaceW > 0 ? mPhoneSurfaceW : mVideoSurface.getWidth();
+                int outH = mPhoneSurfaceH > 0 ? mPhoneSurfaceH : mVideoSurface.getHeight();
+                final VideoFsrRenderer renderer = new VideoFsrRenderer();
+                Runnable onFatal = new Runnable() {
+                    @Override
+                    public void run() {
+                        mMainHandler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (mFsrRenderer == renderer) {
+                                    recordFsrTransientFailure("VideoFsrRenderer runtime EGL failure");
+                                    pushActiveVideoSurface();
+                                }
+                            }
+                        });
+                    }
+                };
+                if (renderer.start(mPhoneVideoSurface, outW, outH, mVideoSourceW, mVideoSourceH,
+                        mVideoUpscalingMode, mVideoSharpnessPct, onFatal)) {
+                    mFsrRenderer = renderer;
+                    mFsrOutputSurface = mPhoneVideoSurface;
+                    Log.i(TAG, "VideoFsrRenderer active (mode=" + mVideoUpscalingMode
+                            + ", sharpness=" + mVideoSharpnessPct + "%, out="
+                            + outW + "x" + outH + ")");
+                } else {
+                    boolean permanent = renderer.isPermanentFailure();
+                    renderer.release();
+                    if (permanent) {
+                        mFsrPermanentFailure = true;
+                        mFsrTransientSuspended = false;
+                        Log.w(TAG, "VideoFsrRenderer permanent init failure; falling back to direct SurfaceView");
+                    } else {
+                        recordFsrTransientFailure("VideoFsrRenderer transient init failure");
+                    }
+                }
+            }
+            if (mFsrRenderer != null && !mFsrRenderer.hasFailed()) {
+                Surface fsrInput = mFsrRenderer.getInputSurface();
+                if (fsrInput != null && fsrInput.isValid()) {
+                    pushNativeVideoSurface(fsrInput);
+                    return;
+                }
+                recordFsrTransientFailure("VideoFsrRenderer input surface became invalid");
+                if (mActiveNativeSurface == fsrInput) {
+                    pushNativeVideoSurface(null);
+                }
+                releaseFsrRenderer();
+            }
+        } else if (mFsrRenderer != null) {
+            if (mActiveNativeSurface == mFsrRenderer.getInputSurface()) {
+                pushNativeVideoSurface(null);
+            }
+            releaseFsrRenderer();
+        }
+        pushNativeVideoSurface(mPhoneVideoSurface);
     }
 
     private final class ExternalVideoPresentation extends Presentation {
