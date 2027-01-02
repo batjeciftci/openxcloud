@@ -11,6 +11,7 @@
 #include <cstring>
 #include <vector>
 
+#include "adapters/android_fsr_policy.hpp"
 #include "adapters/android_jni_bridge.hpp"
 #include "ports/log_port.hpp"
 
@@ -123,6 +124,9 @@ void MediaCodecMediaSink::set_video_info(int width, int height, int fps) {
         policy_.set_video_info(width, height, fps);
     }
     // Activate the hardware video SurfaceView only when a stream starts so boot stays single-surface.
+    if (width > 0 && height > 0) {
+        jni::set_video_source_size(width, height);
+    }
     jni::set_video_visible(true);
 }
 
@@ -185,6 +189,12 @@ void MediaCodecMediaSink::set_display_area(int x, int y, int w, int h) {
 void MediaCodecMediaSink::set_aspect_ratio(int mode) {
     const int clamped = (mode == static_cast<int>(VideoAspectMode::Stretch)) ? 1 : 0;
     jni::set_video_aspect_mode(clamped);
+}
+
+void MediaCodecMediaSink::set_upscaling_config(int mode, int sharpness_pct) {
+    const int clamped_mode = clamp_android_upscaling_mode(mode);
+    const int clamped_sharpness = clamp_android_sharpness_pct(sharpness_pct);
+    jni::set_video_upscaling(clamped_mode, clamped_sharpness);
 }
 
 bool MediaCodecMediaSink::take_pip_failure() { return pip_failed_.exchange(false, std::memory_order_acq_rel); }
@@ -439,7 +449,19 @@ void MediaCodecMediaSink::output_loop(AMediaCodec *codec) {
                 int32_t w = 0, h = 0;
                 AMediaFormat_getInt32(out_fmt, AMEDIAFORMAT_KEY_WIDTH, &w);
                 AMediaFormat_getInt32(out_fmt, AMEDIAFORMAT_KEY_HEIGHT, &h);
+                int32_t crop_l = 0, crop_r = 0, crop_t = 0, crop_b = 0;
+                if (AMediaFormat_getInt32(out_fmt, "crop-left", &crop_l) &&
+                    AMediaFormat_getInt32(out_fmt, "crop-right", &crop_r) &&
+                    AMediaFormat_getInt32(out_fmt, "crop-top", &crop_t) &&
+                    AMediaFormat_getInt32(out_fmt, "crop-bottom", &crop_b) &&
+                    crop_r >= crop_l && crop_b >= crop_t) {
+                    w = crop_r - crop_l + 1;
+                    h = crop_b - crop_t + 1;
+                }
                 LOGI("video", "AMediaCodec output format: %dx%d", w, h);
+                if (w > 0 && h > 0) {
+                    jni::set_video_source_size(w, h);
+                }
                 AMediaFormat_delete(out_fmt);
             }
         } else if (idx == AMEDIACODEC_INFO_TRY_AGAIN_LATER || idx == AMEDIACODEC_INFO_OUTPUT_BUFFERS_CHANGED) {

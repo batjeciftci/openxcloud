@@ -19,6 +19,9 @@ ACTIVITY = ANDROID_APP / "java" / "io" / "github" / "batjeciftci" / "openxcloud"
 KEEP_ALIVE_SERVICE = (
     ANDROID_APP / "java" / "io" / "github" / "batjeciftci" / "openxcloud" / "StreamKeepAliveService.java"
 )
+VIDEO_FSR_RENDERER = (
+    ANDROID_APP / "java" / "io" / "github" / "batjeciftci" / "openxcloud" / "VideoFsrRenderer.java"
+)
 STRINGS = ANDROID_APP / "res" / "values" / "strings.xml"
 VERSION = (REPO / "VERSION").read_text(encoding="utf-8").strip()
 
@@ -337,6 +340,52 @@ def check_resources_and_activity():
         java,
         re.DOTALL,
     ), "onDestroy must cancel active fallback rumble"
+    assert "public static boolean supportsGles30()" in java, (
+        "supportsGles30() static JNI helper required for GLES 3.0 FSR gating"
+    )
+    assert "reqGlEsVersion >= 0x30000" in java, (
+        "GLES 3.0 support must be detected via ActivityManager ConfigurationInfo.reqGlEsVersion >= 0x30000"
+    )
+    assert "public static void setVideoUpscaling(" in java, (
+        "setVideoUpscaling(int mode, int sharpnessPct) JNI helper required"
+    )
+    assert "public static void setVideoSourceSize(" in java, (
+        "setVideoSourceSize(int width, int height) JNI helper required"
+    )
+    assert "new VideoFsrRenderer()" in java, "OpenXCloudActivity must instantiate VideoFsrRenderer on opt-in"
+    assert "updateParameters(" in java, (
+        "OpenXCloudActivity must update VideoFsrRenderer parameters live without decoder restart"
+    )
+    assert re.search(
+        r"protected void onDestroy\(\).*?releaseFsrRenderer\(\)",
+        java,
+        re.DOTALL,
+    ), "onDestroy must release VideoFsrRenderer to avoid EGL context leaks"
+
+    assert VIDEO_FSR_RENDERER.is_file(), f"missing {VIDEO_FSR_RENDERER}"
+    fsr_java = VIDEO_FSR_RENDERER.read_text(encoding="utf-8")
+    assert "\u2014" not in fsr_java, "em dash forbidden in VideoFsrRenderer.java"
+    assert "androidx." not in fsr_java, "zero AndroidX allowed in VideoFsrRenderer.java"
+    assert "com.google.android.gms" not in fsr_java, "zero Play Services allowed in VideoFsrRenderer.java"
+    assert "android.opengl.EGL14" in fsr_java and "android.opengl.GLES30" in fsr_java, (
+        "VideoFsrRenderer must use pure Android SDK EGL14 + GLES30"
+    )
+    assert "GL_TEXTURE_EXTERNAL_OES" in fsr_java, (
+        "VideoFsrRenderer must consume MediaCodec frames via GL_TEXTURE_EXTERNAL_OES"
+    )
+    assert "#version 300 es" in fsr_java, "VideoFsrRenderer shaders must target GLSL ES 3.00"
+    assert "GL_OES_EGL_image_external_essl3" in fsr_java, (
+        "VideoFsrRenderer must support GL_OES_EGL_image_external_essl3"
+    )
+    assert "GL_OES_EGL_image_external" in fsr_java, (
+        "VideoFsrRenderer must keep ESSL 1.00 GL_OES_EGL_image_external fallback for legacy GLES 3.0 GPUs"
+    )
+    assert "HandlerThread" in fsr_java and "quitSafely()" in fsr_java, (
+        "VideoFsrRenderer must own a dedicated HandlerThread and quit cleanly on release"
+    )
+    assert "eglReleaseThread()" in fsr_java, (
+        "VideoFsrRenderer must detach and release EGL thread state on cleanup"
+    )
 
     assert KEEP_ALIVE_SERVICE.is_file(), f"missing {KEEP_ALIVE_SERVICE}"
     svc_java = KEEP_ALIVE_SERVICE.read_text(encoding="utf-8")
@@ -584,6 +633,9 @@ def check_built_apks():
             dex_bytes = zf.read("classes.dex")
             for marker in (
                 b"setVideoVisible",
+                b"setVideoUpscaling",
+                b"supportsGles30",
+                b"VideoFsrRenderer",
                 b"setStreamKeepAlive",
                 b"setGamepadRumbleFallback",
                 b"StreamKeepAliveService",
