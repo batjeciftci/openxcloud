@@ -356,6 +356,70 @@ std::vector<std::string> path_search_candidates(std::string_view exe_name, std::
     return candidates;
 }
 
+LinuxSdlVideoHints choose_linux_sdl_video_hints(std::string_view env_video_driver,
+                                                std::string_view env_x11_force_egl,
+                                                std::string_view wayland_display) {
+    LinuxSdlVideoHints hints;
+    if (env_x11_force_egl.empty()) {
+        hints.set_x11_force_egl = true;
+    }
+    if (env_video_driver.empty() && !wayland_display.empty()) {
+        hints.set_wayland_driver = true;
+    }
+    return hints;
+}
+
+LinuxRestartTarget resolve_linux_restart_target(
+    std::string_view appimage_env, std::string_view proc_self_exe,
+    const std::function<bool(std::string_view)> &is_executable_regular_file_fn) {
+    if (!appimage_env.empty() && appimage_env.front() == '/' &&
+        appimage_env.find('\0') == std::string_view::npos &&
+        is_executable_regular_file_fn && is_executable_regular_file_fn(appimage_env)) {
+        return LinuxRestartTarget{std::string(appimage_env), true};
+    }
+    if (!proc_self_exe.empty() && proc_self_exe.front() == '/' &&
+        proc_self_exe.find('\0') == std::string_view::npos) {
+        return LinuxRestartTarget{std::string(proc_self_exe), false};
+    }
+    return LinuxRestartTarget{};
+}
+
+std::string format_win32_command_line(const std::vector<std::string> &argv) {
+    std::string out;
+    for (size_t idx = 0; idx < argv.size(); ++idx) {
+        if (idx > 0) out.push_back(' ');
+        const std::string &arg = argv[idx];
+        const bool needs_quotes =
+            arg.empty() || arg.find_first_of(" \t\n\v\"") != std::string::npos;
+        if (!needs_quotes) {
+            out.append(arg);
+            continue;
+        }
+        out.push_back('"');
+        size_t backslashes = 0;
+        for (char c : arg) {
+            if (c == '\\') {
+                ++backslashes;
+            } else if (c == '"') {
+                out.append(backslashes * 2u + 1u, '\\');
+                out.push_back('"');
+                backslashes = 0;
+            } else {
+                if (backslashes > 0) {
+                    out.append(backslashes, '\\');
+                    backslashes = 0;
+                }
+                out.push_back(c);
+            }
+        }
+        if (backslashes > 0) {
+            out.append(backslashes * 2u, '\\');
+        }
+        out.push_back('"');
+    }
+    return out;
+}
+
 UiAction map_desktop_key(int scancode, int keycode) {
     switch (scancode) {
         case kSdlScancodeUp: return UiAction::Up;
