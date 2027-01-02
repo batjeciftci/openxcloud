@@ -10,20 +10,83 @@ namespace xs {
 
 using namespace auth_detail;
 
+namespace {
+
+constexpr size_t kMaxOAuthErrorCodeLen = 40;
+
+// Strict allowlist for OAuth wire "error" codes: [a-zA-Z0-9_-], 1..40 chars.
+// Rejects emails, URLs, spaces, JWTs, paths, control chars, or long opaque tokens.
+std::string sanitize_oauth_error_code(const std::string &raw) {
+    if (raw.empty() || raw.size() > kMaxOAuthErrorCodeLen) return {};
+    for (unsigned char c : raw) {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                        (c >= '0' && c <= '9') || c == '_' || c == '-';
+        if (!ok) return {};
+    }
+    return raw;
+}
+
+[[noreturn]] void throw_device_code_request_failure(long status) {
+    LOGW("auth", "Device code request failed (HTTP %ld)", status);
+    throw Auth::AuthError(
+        "device_code_failed",
+        "Couldn't request a sign-in code (HTTP " + std::to_string(status) +
+            "). Check your connection and try again.");
+}
+
+[[noreturn]] void throw_oauth_token_error(long status, const std::string &raw_error) {
+    const std::string code = sanitize_oauth_error_code(raw_error);
+    LOGW("auth", "Device-code token request failed (HTTP %ld, error=%s)", status,
+         code.empty() ? "unknown" : code.c_str());
+    if (code == "authorization_declined" || code == "access_denied") {
+        throw Auth::AuthError(
+            "authorization_declined",
+            "Sign-in was declined on Microsoft (authorization_declined). Try again and approve the request.");
+    }
+    if (code == "bad_verification_code") {
+        throw Auth::AuthError(
+            "bad_verification_code",
+            "Sign-in code was not recognized (bad_verification_code). Try again with a new code.");
+    }
+    if (code == "invalid_grant") {
+        throw Auth::AuthError(
+            "invalid_grant",
+            "Microsoft rejected the sign-in code (invalid_grant). Try again with a new code.");
+    }
+    if (code == "consent_required" || code == "interaction_required") {
+        throw Auth::AuthError(
+            "consent_required",
+            "Additional Microsoft account approval is required (consent_required). Check your account on "
+            "microsoft.com and try again.");
+    }
+    if (!code.empty()) {
+        throw Auth::AuthError(
+            "oauth_" + code,
+            "Sign-in failed (HTTP " + std::to_string(status) + ": " + code +
+                "). Check the code and your connection, then try again.");
+    }
+    throw Auth::AuthError(
+        "oauth_failed",
+        "Sign-in failed (HTTP " + std::to_string(status) +
+            "). Check the code and your connection, then try again.");
+}
+
+}  // namespace
+
 void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
     auto r = http::post_form("https://login.microsoftonline.com/consumers/oauth2/v2.0/devicecode",
                              {{"client_id", client_id()}, {"scope", kScope}});
     if (!r.ok()) {
         if (is_transient_status(r.status)) throw_sign_in_transport_failure("Device code request", r);
-        fail("Device code request", r);
+        throw_device_code_request_failure(r.status);
     }
     const json dc = r.json_body();
-    if (!dc.is_object()) fail("Device code request", r);
+    if (!dc.is_object()) throw_device_code_request_failure(r.status);
     const int expires_in = json_seconds_int(dc, "expires_in", 900, 1, 86400);
     const std::string verification_uri = json_string(dc, "verification_uri");
     const std::string user_code = json_string(dc, "user_code");
     const std::string device_code = json_string(dc, "device_code");
-    if (device_code.empty()) fail("Device code request", r);
+    if (device_code.empty()) throw_device_code_request_failure(r.status);
     on_code(verification_uri.empty() ? "https://www.microsoft.com/link" : verification_uri, user_code, expires_in);
 
     // Clamp to at least 1s so interval=0 cannot spin without sleeping or skip cancellation checks.
@@ -41,7 +104,11 @@ void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
                                              {"device_code", device_code}});
         const json tok = t.json_body();
         if (t.ok()) {
-            if (!tok.is_object()) fail("Sign-in", t);
+            if (!tok.is_object()) {
+                LOGW("auth", "Device-code token response was not valid JSON");
+                throw AuthError("missing_refresh_token",
+                                "Sign-in response was incomplete. Please try again.");
+            }
             const std::string refresh_token = json_string(tok, "refresh_token");
             if (refresh_token.empty()) {
                 LOGW("auth", "Device-code token response missing refresh_token");
@@ -92,7 +159,7 @@ void Auth::login(const CodeCallback &on_code, const CancelCheck &cancelled) {
             LOGW("auth", "Device-code poll transient failure %d/%d (HTTP %ld)", transient_errors,
                  kMaxTransientPollErrors, t.status);
         } else {
-            fail("Sign-in", t);
+            throw_oauth_token_error(t.status, err);
         }
     }
     throw Expired();
