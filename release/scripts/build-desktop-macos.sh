@@ -1,7 +1,7 @@
 #!/bin/bash
 # Build native OpenXCloud for macOS (arm64 / x86_64) as a self-contained OpenXCloud.app
 # bundle with rewritten @executable_path/../Frameworks dylibs, CA bundle, fonts, icon, and
-# ad-hoc code signature, outputting dist/OpenXCloud_<version>_macos_<arch>.zip.
+# bottom-up ad-hoc code signature, outputting dist/OpenXCloud_<version>_macos_<arch>.zip.
 # Usage: release/scripts/build-desktop-macos.sh [--preview] [--arch arm64|x86_64] [version]
 set -euo pipefail
 
@@ -75,6 +75,7 @@ fi
 
 cmake_prefix_paths=()
 pkg_paths=()
+openssl_root=""
 if [[ -n $brew_prefix ]]; then
     cmake_prefix_paths+=("$brew_prefix")
     pkg_paths+=("$brew_prefix/lib/pkgconfig" "$brew_prefix/share/pkgconfig")
@@ -86,14 +87,21 @@ if [[ -n $brew_prefix ]]; then
             fi
         fi
     done
+    if [[ -d "$brew_prefix/opt/openssl@3" ]]; then
+        openssl_root="$brew_prefix/opt/openssl@3"
+        export OPENSSL_ROOT_DIR="$openssl_root"
+    fi
 fi
 if ((${#pkg_paths[@]} > 0)); then
     joined_pkg=$(IFS=:; echo "${pkg_paths[*]}")
     export PKG_CONFIG_PATH="${joined_pkg}${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 fi
-cmake_prefix_arg=""
+# Unix ENV{CMAKE_PREFIX_PATH} uses ':' separators; -DCMAKE_PREFIX_PATH CLI arg uses ';'.
+cmake_prefix_env=""
+cmake_prefix_cli=""
 if ((${#cmake_prefix_paths[@]} > 0)); then
-    cmake_prefix_arg=$(IFS=';'; echo "${cmake_prefix_paths[*]}")
+    cmake_prefix_env=$(IFS=:; echo "${cmake_prefix_paths[*]}")
+    cmake_prefix_cli=$(IFS=';'; echo "${cmake_prefix_paths[*]}")
 fi
 
 tp=third_party
@@ -105,7 +113,8 @@ if [[ ! -d $tp/libdatachannel || ! -d $tp/qrcodegen || ! -d $tp/stb ]]; then
 fi
 if [[ ! -f $tp/install-host/lib/libdatachannel.a ]]; then
     echo "== Building host third-party dependencies (macOS $arch)"
-    CMAKE_PREFIX_PATH="${cmake_prefix_arg}" \
+    CMAKE_PREFIX_PATH="${cmake_prefix_env}" \
+    OPENSSL_ROOT_DIR="${openssl_root}" \
     MACOSX_DEPLOYMENT_TARGET="$deploy_target" \
         ci/scripts/build-deps.sh host
 fi
@@ -138,7 +147,8 @@ cmake -S . -B "$build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_OSX_ARCHITECTURES="$arch" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$deploy_target" \
-    ${cmake_prefix_arg:+-DCMAKE_PREFIX_PATH="$cmake_prefix_arg"} \
+    ${cmake_prefix_cli:+-DCMAKE_PREFIX_PATH="$cmake_prefix_cli"} \
+    ${openssl_root:+-DOPENSSL_ROOT_DIR="$openssl_root"} \
     -DXC_TARGET_PLATFORM=desktop \
     -DXC_APP_VERSION="$version" \
     -DXC_PREVIEW_BUILD="$preview_flag" \
@@ -261,23 +271,61 @@ EOF
 
 echo "== Bundling non-system dylibs into OpenXCloud.app/Contents/Frameworks"
 frameworks_dir="$app_bundle/Contents/Frameworks"
+exe_path="$app_bundle/Contents/MacOS/openxcloud-desktop"
+
+extract_rpaths() {
+    local target="$1"
+    otool -l "$target" | awk '
+        /cmd LC_RPATH/ { in_rpath = 1; next }
+        in_rpath && /path / {
+            sub(/^[[:space:]]*path /, "", $0)
+            sub(/ \(offset .*\)$/, "", $0)
+            print $0
+            in_rpath = 0
+        }
+    '
+}
+
 resolve_dep_path() {
     local dep="$1"
-    local owner="$2"
-    if [[ "$dep" == @rpath/* ]]; then
-        local rel="${dep#@rpath/}"
-        local dir
-        for dir in "$(dirname "$owner")" "$brew_prefix/lib" "$brew_prefix/opt/openssl@3/lib" "$brew_prefix/opt/curl/lib"; do
+    local owner_bin="$2"
+    local orig_dir="$3"
+    local rel dir cand rpath expanded
+
+    if [[ "$dep" == @loader_path/* ]]; then
+        rel="${dep#@loader_path/}"
+        cand="$orig_dir/$rel"
+        if [[ -f "$cand" ]]; then
+            printf '%s\n' "$cand"
+            return 0
+        fi
+        return 1
+    elif [[ "$dep" == @rpath/* ]]; then
+        rel="${dep#@rpath/}"
+        while IFS= read -r rpath; do
+            [[ -n $rpath ]] || continue
+            expanded="${rpath//@loader_path/$orig_dir}"
+            expanded="${expanded//@executable_path/$app_bundle/Contents/MacOS}"
+            if [[ -f "$expanded/$rel" ]]; then
+                printf '%s\n' "$expanded/$rel"
+                return 0
+            fi
+        done < <(extract_rpaths "$owner_bin")
+
+        for dir in "$orig_dir" "$brew_prefix/lib" "$brew_prefix/opt/openssl@3/lib" "$brew_prefix/opt/curl/lib"; do
             if [[ -n $dir && -f "$dir/$rel" ]]; then
                 printf '%s\n' "$dir/$rel"
                 return 0
             fi
         done
-        return 1
-    elif [[ "$dep" == @loader_path/* ]]; then
-        local rel="${dep#@loader_path/}"
-        local cand="$(dirname "$owner")/$rel"
-        [[ -f "$cand" ]] && printf '%s\n' "$cand" && return 0
+        if [[ -n $brew_prefix && -d "$brew_prefix/opt" ]]; then
+            for dir in "$brew_prefix"/opt/*/lib; do
+                if [[ -f "$dir/$rel" ]]; then
+                    printf '%s\n' "$dir/$rel"
+                    return 0
+                fi
+            done
+        fi
         return 1
     elif [[ -f "$dep" ]]; then
         printf '%s\n' "$dep"
@@ -288,16 +336,22 @@ resolve_dep_path() {
 
 bundle_macho() {
     local target="$1"
-    local dep resolved base dst
+    local orig_dir="$2"
+    local target_base dep resolved base dst next_orig_dir
+    target_base=$(basename "$target")
+
     while IFS= read -r dep; do
         [[ -n $dep ]] || continue
         case "$dep" in
             /System/Library/*|/usr/lib/*|@executable_path/*) continue ;;
         esac
-        resolved=$(resolve_dep_path "$dep" "$target" || true)
-        if [[ -z $resolved || ! -f $resolved ]]; then
-            echo "WARNING: unable to resolve dylib $dep referenced by $target" >&2
+        if [[ "$(basename "$dep")" == "$target_base" ]]; then
             continue
+        fi
+        resolved=$(resolve_dep_path "$dep" "$target" "$orig_dir" || true)
+        if [[ -z $resolved || ! -f $resolved ]]; then
+            echo "ERROR: unable to resolve non-system dylib $dep referenced by $target (orig_dir=$orig_dir)" >&2
+            exit 1
         fi
         base=$(basename "$resolved")
         dst="$frameworks_dir/$base"
@@ -305,17 +359,61 @@ bundle_macho() {
             cp -L "$resolved" "$dst"
             chmod 755 "$dst"
             install_name_tool -id "@executable_path/../Frameworks/$base" "$dst"
-            bundle_macho "$dst"
+            next_orig_dir=$(cd "$(dirname "$resolved")" && pwd -P)
+            bundle_macho "$dst" "$next_orig_dir"
         fi
         install_name_tool -change "$dep" "@executable_path/../Frameworks/$base" "$target"
     done < <(otool -L "$target" | tail -n +2 | awk '{print $1}')
 }
 
-bundle_macho "$app_bundle/Contents/MacOS/openxcloud-desktop"
+bundle_macho "$exe_path" "$(cd "$(dirname "$bin")" && pwd -P)"
 
-# Re-sign modified Mach-O binaries ad-hoc so Apple Silicon macOS executes them cleanly.
-echo "== Ad-hoc signing OpenXCloud.app"
-codesign --force --deep --sign - "$app_bundle"
+# Fail-closed post-bundle verification: zero external Homebrew, @rpath, or @loader_path refs.
+echo "== Verifying bundled Mach-O dependency closure"
+bundled_count=0
+shopt -s nullglob
+macho_targets=("$exe_path" "$frameworks_dir"/*.dylib)
+shopt -u nullglob
+for m in "${macho_targets[@]}"; do
+    if [[ "$m" == *.dylib ]]; then
+        bundled_count=$((bundled_count + 1))
+    fi
+    while IFS= read -r dep; do
+        [[ -n $dep ]] || continue
+        case "$dep" in
+            /System/Library/*|/usr/lib/*|@executable_path/../Frameworks/*) ;;
+            *)
+                echo "ERROR: unrewritten or external dependency in $m: $dep" >&2
+                exit 1
+                ;;
+        esac
+    done < <(otool -L "$m" | tail -n +2 | awk '{print $1}')
+done
+if ((bundled_count == 0)); then
+    echo "ERROR: no runtime dylibs were bundled into $frameworks_dir" >&2
+    exit 1
+fi
+echo "== Verified $bundled_count bundled dylib(s) in $frameworks_dir"
+
+# Bottom-up ad-hoc signing (avoiding deprecated codesign --deep) so Apple Silicon macOS executes cleanly.
+echo "== Ad-hoc signing OpenXCloud.app (bottom-up)"
+shopt -s nullglob
+for dylib in "$frameworks_dir"/*.dylib; do
+    codesign --force --sign - "$dylib"
+done
+shopt -u nullglob
+codesign --force --sign - "$exe_path"
+codesign --force --sign - "$app_bundle"
+
+# Smoke test the signed bundle executable directly.
+echo "== Smoke-testing OpenXCloud.app binary"
+ver_out=$("$exe_path" --version)
+echo "  $ver_out"
+if [[ "$ver_out" != *"OpenXCloud ${version}"* ]]; then
+    echo "ERROR: unexpected --version output: $ver_out" >&2
+    exit 1
+fi
+"$exe_path" --help >/dev/null
 
 mkdir -p "$here/dist"
 zip_path="$here/dist/OpenXCloud_${version}_macos_${arch}.zip"

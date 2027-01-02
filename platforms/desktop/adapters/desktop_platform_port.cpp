@@ -1,7 +1,5 @@
 #include "adapters/desktop_platform_port.hpp"
 
-#include <SDL2/SDL.h>
-
 #if defined(_WIN32)
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -18,6 +16,7 @@
 #include <spawn.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/sockio.h>
 #include <sys/sysctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -30,6 +29,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
+
+#include <SDL2/SDL.h>
 
 #include <algorithm>
 #include <cerrno>

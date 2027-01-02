@@ -259,8 +259,8 @@ void test_keychain_mode_migration_and_fallback() {
     CHECK_EQ(**fb, std::string("{\"fallback\":1}"));
 }
 
-void test_linux_default_nonblocking_file_storage() {
-#if !defined(_WIN32) && !defined(__APPLE__)
+void test_unix_default_nonblocking_file_storage() {
+#if !defined(_WIN32)
     MemoryStorage disk;
     DesktopSecureStorage secure(disk, create_platform_secret_backend(false));
     CHECK_EQ(secure.backend_mode(), SecretBackendMode::None);
@@ -276,7 +276,7 @@ int main() {
     test_key_classification_and_envelope_codec();
     test_envelope_mode_migration_and_fallback();
     test_keychain_mode_migration_and_fallback();
-    test_linux_default_nonblocking_file_storage();
+    test_unix_default_nonblocking_file_storage();
     if (g_fail != 0) {
         std::fprintf(stderr, "desktop-secure-storage: %d/%d checks FAILED\n", g_fail, g_checks);
         return 1;

@@ -33,9 +33,9 @@ Cross-OS Native Desktop (Linux & Steam Deck, macOS arm64/x86_64, Windows x86_64;
 - **Security & credential store**: `open_url()` validates `https://` URLs via `is_valid_https_url()`
   (Linux double-fork + `execve` `xdg-open`, macOS `posix_spawn` `/usr/bin/open`, Windows
   `ShellExecuteW`; never `system()`). `DesktopSecureStorage` protects `tokens.json` with Win32
-  DPAPI on Windows, Security.framework Keychain on macOS, and 0600 atomic `FileStorage` by default
-  on Linux (opt-in `XC_DESKTOP_KEYCHAIN=1` via `dlopen("libsecret-1.so.0")`), migrating legacy
-  plain token files transparently and falling back safely when unavailable.
+  DPAPI on Windows and 0600 atomic `FileStorage` by default on Linux and ad-hoc signed macOS
+  (opt-in `XC_DESKTOP_KEYCHAIN=1` enables macOS Security.framework Keychain or Linux `dlopen("libsecret-1.so.0")`),
+  migrating legacy plain token files transparently and falling back safely when unavailable.
 - **Boundary rules**: Pure policy in `desktop_media_sink_policy.hpp`, `desktop_platform_info.*`,
   `desktop_keyboard_pad.hpp`, and `desktop_secure_storage.hpp` stays free of FFmpeg/SDL/OS
   headers so all Desktop host test suites always run in `make test` and `make test-san`.

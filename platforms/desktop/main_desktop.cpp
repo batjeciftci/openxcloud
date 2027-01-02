@@ -574,9 +574,9 @@ int openxcloud_desktop_main(int argc, char *argv[]) {
     ports::set_log_debug(debug);
 
     storage::FileStorage raw_storage(conf_dir);
-    const bool linux_keychain_opt_in = env_flag_enabled("XC_DESKTOP_KEYCHAIN");
+    const bool keychain_opt_in = env_flag_enabled("XC_DESKTOP_KEYCHAIN");
     DesktopSecureStorage storage(raw_storage,
-                                 create_platform_secret_backend(linux_keychain_opt_in));
+                                 create_platform_secret_backend(keychain_opt_in));
 
     int persisted_display_mode = 0;
     {
@@ -770,7 +770,7 @@ int openxcloud_desktop_main(int argc, char *argv[]) {
                             e.window.event == SDL_WINDOWEVENT_MINIMIZED) {
                             desktop_gamepads.release_keyboard_pad_keys();
                         }
-#if defined(SDL_WINDOWEVENT_DISPLAY_CHANGED)
+#if SDL_VERSION_ATLEAST(2, 0, 18)
                         if (e.window.event == SDL_WINDOWEVENT_DISPLAY_CHANGED) {
                             app.on_viewport_changed();
                         }
@@ -786,6 +786,10 @@ int openxcloud_desktop_main(int argc, char *argv[]) {
                                 if (window.toggle_fullscreen()) {
                                     app.on_viewport_changed();
                                 }
+                            } else if (e.type == SDL_KEYUP &&
+                                       desktop_gamepads.keyboard_pad_enabled()) {
+                                // Ensure releasing Enter while Alt is held never leaves virtual kA stuck.
+                                (void)desktop_gamepads.handle_keyboard_pad_key(sc, false);
                             }
                             return true;
                         }

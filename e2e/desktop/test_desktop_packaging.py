@@ -223,9 +223,12 @@ def check_macos_build_script_contract():
     assert MACOS_BUILD_SCRIPT.is_file(), f"missing {MACOS_BUILD_SCRIPT}"
     subprocess.run(["bash", "-n", str(MACOS_BUILD_SCRIPT)], check=True)
     text = MACOS_BUILD_SCRIPT.read_text(encoding="utf-8")
+    assert "codesign --force --deep" not in text, "build-desktop-macos.sh must use bottom-up codesign, not --deep"
     for token in (
         "XC_TARGET_PLATFORM=desktop",
         "XC_WERROR=ON",
+        "OPENSSL_ROOT_DIR",
+        "LC_RPATH",
         "OpenXCloud.app",
         "Contents/Info.plist",
         "io.github.batjeciftci.openxcloud",
@@ -237,7 +240,8 @@ def check_macos_build_script_contract():
         "Contents/Resources/ca-certificates.crt",
         "Contents/Resources/fonts/DejaVuSans.ttf",
         "Contents/Resources/logo.png",
-        "codesign",
+        "codesign --force --sign -",
+        "--version",
         "OpenXCloud_${version}_macos_${arch}.zip",
     ):
         assert token in text, f"build-desktop-macos.sh missing expected token {token!r}"
@@ -255,12 +259,16 @@ def check_windows_manifest_and_script_contract():
     for token in (
         "XC_TARGET_PLATFORM=desktop",
         "XC_WERROR=ON",
+        ".xc-common-patches-sha",
+        "Apply-PatchRequired",
+        "llvm-objdump",
         "openxcloud-desktop.exe",
         "openxcloud-desktop.manifest",
         "ca-certificates.crt",
         "DejaVuSans.ttf",
         "logo.png",
         "icon.png",
+        "--version",
         "OpenXCloud_${Version}_windows_x86_64",
         "Compress-Archive",
     ):
@@ -285,6 +293,11 @@ def check_built_macos_zip(require: bool):
                 "OpenXCloud.app/Contents/Resources/fonts/DejaVuSans.ttf",
             ):
                 assert req in names, f"macOS zip {zp} missing required member {req!r}"
+            dylibs = [
+                n for n in names
+                if n.startswith("OpenXCloud.app/Contents/Frameworks/") and n.endswith(".dylib")
+            ]
+            assert dylibs, f"macOS zip {zp} has zero bundled runtime dylibs in Contents/Frameworks/"
             plist_text = zf.read("OpenXCloud.app/Contents/Info.plist").decode("utf-8")
             assert "NSHighResolutionCapable" in plist_text
             assert "io.github.batjeciftci.openxcloud" in plist_text
@@ -308,6 +321,12 @@ def check_built_windows_zip(require: bool):
             prefix + "fonts/DejaVuSans.ttf",
         ):
             assert req in names, f"Windows zip {zp} missing required member {req!r}"
+        dlls = [
+            Path(n).name.lower() for n in names
+            if n.startswith(prefix) and n.lower().endswith(".dll")
+        ]
+        assert dlls, f"Windows zip {zp} has zero bundled runtime DLLs"
+        assert "sdl2.dll" in dlls, f"Windows zip {zp} missing bundled SDL2.dll (found {sorted(dlls)[:10]})"
 
 
 def main():

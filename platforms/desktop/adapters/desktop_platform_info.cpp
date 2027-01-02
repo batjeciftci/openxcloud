@@ -524,9 +524,10 @@ LinkHint classify_linux_link_hint(bool has_wired_up, bool has_wireless_up) {
 }
 
 bool is_virtual_net_interface(std::string_view iface) {
-    if (iface.empty() || iface == "lo") return true;
+    if (iface.empty() || iface == "lo" || iface == "lo0") return true;
     static const char *const kPrefixes[] = {
-        "docker", "veth", "virbr", "br-", "cni", "flannel", "tun", "tap", "wg", "tailscale", "podman",
+        "docker", "veth", "virbr", "br-", "cni", "flannel", "tun", "tap", "wg", "tailscale",
+        "podman", "utun", "awdl", "llw", "anpi", "bridge", "ap",
     };
     for (const char *p : kPrefixes) {
         const std::string_view pv(p);

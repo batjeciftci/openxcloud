@@ -78,9 +78,10 @@ public:
 
 // Creates the OS-native credential backend for the current desktop OS:
 // - Windows: Win32 DPAPI (user-scoped envelope encryption)
-// - macOS: Security.framework Keychain
-// - Linux: nullptr by default (0600 atomic FileStorage); dlopen libsecret-1.so.0 if linux_keychain_opt_in
-std::unique_ptr<DesktopSecretBackend> create_platform_secret_backend(bool linux_keychain_opt_in);
+// - macOS: opt-in Security.framework Keychain when keychain_opt_in (XC_DESKTOP_KEYCHAIN=1)
+//   is set (avoids ad-hoc signature upgrade prompts until Developer ID signing is enabled)
+// - Linux: nullptr by default (0600 atomic FileStorage); dlopen libsecret-1.so.0 if keychain_opt_in
+std::unique_ptr<DesktopSecretBackend> create_platform_secret_backend(bool keychain_opt_in);
 
 class DesktopSecureStorage : public ports::StoragePort {
 public:

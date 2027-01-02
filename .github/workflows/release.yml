@@ -409,8 +409,16 @@ jobs:
             dist/OpenXCloud_*_linux_x86_64.tar.gz
 
   desktop-macos:
-    name: macOS Desktop (arm64 .app .zip)
-    runs-on: macos-14
+    name: macOS Desktop (${{ matrix.arch }} .app .zip)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -438,9 +446,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/Library/Caches/ccache
-          key: ccache-desktop-macos14-arm64-${{ github.sha }}
+          key: ccache-desktop-${{ matrix.runner }}-${{ matrix.arch }}-${{ github.sha }}
           restore-keys: |
-            ccache-desktop-macos14-arm64-
+            ccache-desktop-${{ matrix.runner }}-${{ matrix.arch }}-
       - name: Configure ccache
         run: |
           set -euo pipefail
@@ -460,7 +468,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: third_party
-          key: desktop-deps-macos14-arm64-v1-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
+          key: desktop-deps-${{ matrix.runner }}-${{ matrix.arch }}-v1-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
       - name: Fetch and build macOS desktop RTP dependencies
         run: |
           set -euo pipefail
@@ -472,25 +480,26 @@ jobs:
             rm -rf third_party
             ci/scripts/fetch-deps.sh
             brew_prefix=$(brew --prefix)
-            CMAKE_PREFIX_PATH="$brew_prefix;$brew_prefix/opt/openssl@3" \
+            CMAKE_PREFIX_PATH="$brew_prefix:$brew_prefix/opt/openssl@3" \
+            OPENSSL_ROOT_DIR="$brew_prefix/opt/openssl@3" \
             MACOSX_DEPLOYMENT_TARGET=12.0 \
               ci/scripts/build-deps.sh host
             rm -rf third_party/libdatachannel/build-host
           else
-            echo "Using cached macOS arm64 desktop RTP dependencies"
+            echo "Using cached macOS ${{ matrix.arch }} desktop RTP dependencies"
           fi
       - name: Build & verify macOS Desktop archive
         run: |
           set -euo pipefail
           v="${{ steps.version.outputs.version }}"
-          release/scripts/build-desktop-macos.sh --arch arm64 "$v"
+          release/scripts/build-desktop-macos.sh --arch "${{ matrix.arch }}" "$v"
           ccache -s
           python3 e2e/desktop/test_desktop_packaging.py --require-macos-artifacts
-          shasum -a 256 "dist/OpenXCloud_${v}_macos_arm64.zip"
+          shasum -a 256 "dist/OpenXCloud_${v}_macos_${{ matrix.arch }}.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-macos
-          path: dist/OpenXCloud_*_macos_arm64.zip
+          name: desktop-macos-${{ matrix.arch }}
+          path: dist/OpenXCloud_*_macos_${{ matrix.arch }}.zip
 
   desktop-windows:
     name: Windows Desktop (x86_64 .zip)
@@ -521,6 +530,7 @@ jobs:
           install: >-
             git
             patch
+            mingw-w64-ucrt-x86_64-binutils
             mingw-w64-ucrt-x86_64-clang
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja
@@ -564,7 +574,7 @@ jobs:
           $v = "${{ steps.version.outputs.version }}"
           pwsh -File release/scripts/build-desktop-windows.ps1 -Version "$v" -ToolchainRoot "C:\msys64\ucrt64"
           & "C:\msys64\ucrt64\bin\ccache.exe" -s
-          python3 e2e/desktop/test_desktop_packaging.py --require-windows-artifacts
+          python e2e/desktop/test_desktop_packaging.py --require-windows-artifacts
       - uses: actions/upload-artifact@v4
         with:
           name: desktop-windows
@@ -608,7 +618,11 @@ jobs:
           path: release-assets/desktop
       - uses: actions/download-artifact@v4
         with:
-          name: desktop-macos
+          name: desktop-macos-arm64
+          path: release-assets/desktop
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-macos-x86_64
           path: release-assets/desktop
       - uses: actions/download-artifact@v4
         with:
@@ -633,9 +647,10 @@ jobs:
           wgt="release-assets/tizen/OpenXCloud_${v}_tizen.wgt"
           desktop_appimage="release-assets/desktop/OpenXCloud_${v}_linux_x86_64.AppImage"
           desktop_tarball="release-assets/desktop/OpenXCloud_${v}_linux_x86_64.tar.gz"
-          desktop_macos_zip="release-assets/desktop/OpenXCloud_${v}_macos_arm64.zip"
+          desktop_macos_arm64_zip="release-assets/desktop/OpenXCloud_${v}_macos_arm64.zip"
+          desktop_macos_x86_64_zip="release-assets/desktop/OpenXCloud_${v}_macos_x86_64.zip"
           desktop_windows_zip="release-assets/desktop/OpenXCloud_${v}_windows_x86_64.zip"
-          assets=("$ipk" "$apps" "$manifest" "$description" "$wgt" "$desktop_appimage" "$desktop_tarball" "$desktop_macos_zip" "$desktop_windows_zip")
+          assets=("$ipk" "$apps" "$manifest" "$description" "$wgt" "$desktop_appimage" "$desktop_tarball" "$desktop_macos_arm64_zip" "$desktop_macos_x86_64_zip" "$desktop_windows_zip")
           if [[ $ANDROID_BUILT == true ]]; then
             assets+=("release-assets/android/OpenXCloud_${v}_android.apk")
           fi

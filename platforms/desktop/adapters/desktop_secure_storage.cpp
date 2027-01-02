@@ -8,6 +8,7 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <wincrypt.h>
 #include <dpapi.h>
 #elif defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
@@ -192,7 +193,11 @@ public:
         CFRelease(cf_data);
         CFRelease(cf_acct);
         CFRelease(cf_svc);
-        return st == errSecSuccess ? SecretStatus::Ok : SecretStatus::Unavailable;
+        if (st != errSecSuccess) {
+            LOGW("storage", "macOS Keychain store failed (OSStatus=%d)", static_cast<int>(st));
+            return SecretStatus::Unavailable;
+        }
+        return SecretStatus::Ok;
     }
 
     SecretStatus load(std::string_view key, std::string &out_plaintext) override {
@@ -225,6 +230,7 @@ public:
         if (st == errSecItemNotFound) return SecretStatus::NotFound;
         if (st != errSecSuccess || !result || CFGetTypeID(result) != CFDataGetTypeID()) {
             if (result) CFRelease(result);
+            LOGW("storage", "macOS Keychain load failed (OSStatus=%d)", static_cast<int>(st));
             return SecretStatus::Unavailable;
         }
         auto data = static_cast<CFDataRef>(result);
@@ -258,9 +264,11 @@ public:
         CFRelease(query);
         CFRelease(cf_acct);
         CFRelease(cf_svc);
-        return (st == errSecSuccess || st == errSecItemNotFound)
-                   ? SecretStatus::Ok
-                   : SecretStatus::Unavailable;
+        if (st != errSecSuccess && st != errSecItemNotFound) {
+            LOGW("storage", "macOS Keychain erase failed (OSStatus=%d)", static_cast<int>(st));
+            return SecretStatus::Unavailable;
+        }
+        return SecretStatus::Ok;
     }
 };
 
@@ -434,15 +442,17 @@ bool decode_secret_envelope(std::string_view raw, std::string &out_bytes) {
     return b64_decode(raw.substr(kSecretEnvelopeHeader.size()), out_bytes);
 }
 
-std::unique_ptr<DesktopSecretBackend> create_platform_secret_backend(bool linux_keychain_opt_in) {
+std::unique_ptr<DesktopSecretBackend> create_platform_secret_backend(bool keychain_opt_in) {
 #if defined(_WIN32)
-    (void)linux_keychain_opt_in;
+    (void)keychain_opt_in;
     return std::make_unique<WinDpapiSecretBackend>();
 #elif defined(__APPLE__)
-    (void)linux_keychain_opt_in;
+    // Ad-hoc signed macOS bundles change CDHash on every upgrade, which causes macOS Login
+    // Keychain ACL prompts unless opted in via XC_DESKTOP_KEYCHAIN=1 (or Developer ID signed).
+    if (!keychain_opt_in) return nullptr;
     return std::make_unique<MacKeychainSecretBackend>();
 #else
-    if (!linux_keychain_opt_in) return nullptr;
+    if (!keychain_opt_in) return nullptr;
     return try_open_libsecret_backend();
 #endif
 }
@@ -486,15 +496,14 @@ Result<std::optional<std::string>> DesktopSecureStorage::load_protected(const st
         if (is_secret_envelope(raw)) {
             std::string protected_blob;
             if (!decode_secret_envelope(raw, protected_blob)) {
-                LOGW("storage", "Malformed protected token envelope for %s", key.c_str());
+                LOGW("storage", "Malformed protected tokens envelope");
                 return Result<std::optional<std::string>>::failure(
                     {"storage.decrypt_failed", "storage.decrypt_failed"});
             }
             std::string plaintext;
             const SecretStatus st = backend_->unprotect(protected_blob, plaintext);
             if (st != SecretStatus::Ok) {
-                LOGW("storage", "Unable to unprotect token envelope for %s via %s",
-                     key.c_str(), backend_->name());
+                LOGW("storage", "Unable to unprotect tokens envelope via %s", backend_->name());
                 return Result<std::optional<std::string>>::failure(
                     {"storage.decrypt_failed", "storage.decrypt_failed"});
             }
@@ -514,7 +523,7 @@ Result<std::optional<std::string>> DesktopSecureStorage::load_protected(const st
         if (backend_->protect(raw, protected_blob) == SecretStatus::Ok) {
             const auto migrated = inner_.save(key, encode_secret_envelope(protected_blob));
             if (migrated) {
-                LOGI("storage", "Migrated legacy %s into %s envelope", key.c_str(), backend_->name());
+                LOGI("storage", "Migrated legacy tokens into %s envelope", backend_->name());
             }
         }
         return std::optional<std::string>{raw};
@@ -539,14 +548,14 @@ Result<std::optional<std::string>> DesktopSecureStorage::load_protected(const st
         if (backend_->store(key, plain) == SecretStatus::Ok) {
             (void)inner_.remove(key);
             keychain_writes_.fetch_add(1, std::memory_order_release);
-            LOGI("storage", "Migrated legacy %s into %s", key.c_str(), backend_->name());
+            LOGI("storage", "Migrated legacy tokens into %s", backend_->name());
         }
         return legacy;
     }
 
     // Unavailable or transient OS keychain error: fall back cleanly to FileStorage.
-    LOGW("storage", "OS keychain %s unavailable reading %s; falling back to file storage",
-         backend_->name(), key.c_str());
+    LOGW("storage", "OS keychain %s unavailable reading tokens; falling back to file storage",
+         backend_->name());
     return inner_.load_bounded(key, limit);
 }
 
@@ -560,8 +569,8 @@ Result<void> DesktopSecureStorage::save(const std::string &key, const std::strin
         if (backend_->protect(value, protected_blob) == SecretStatus::Ok) {
             return inner_.save(key, encode_secret_envelope(protected_blob));
         }
-        LOGW("storage", "OS protection %s unavailable saving %s; falling back to file storage",
-             backend_->name(), key.c_str());
+        LOGW("storage", "OS protection %s unavailable saving tokens; falling back to file storage",
+             backend_->name());
         return inner_.save(key, value);
     }
 
@@ -571,8 +580,8 @@ Result<void> DesktopSecureStorage::save(const std::string &key, const std::strin
         keychain_writes_.fetch_add(1, std::memory_order_release);
         return Result<void>{};
     }
-    LOGW("storage", "OS keychain %s unavailable saving %s; falling back to file storage",
-         backend_->name(), key.c_str());
+    LOGW("storage", "OS keychain %s unavailable saving tokens; falling back to file storage",
+         backend_->name());
     return inner_.save(key, value);
 }
 

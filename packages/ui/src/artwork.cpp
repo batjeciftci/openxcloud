@@ -2,6 +2,7 @@
 
 #if defined(_WIN32)
 #include <windows.h>
+#include <filesystem>
 #else
 #include <dirent.h>
 #include <sys/stat.h>
@@ -64,6 +65,11 @@ void ensure_dirs(const std::string &path) {
         const std::wstring wdir = utf8_to_wide(cur);
         if (!wdir.empty()) (void)CreateDirectoryW(wdir.c_str(), nullptr);
     }
+}
+
+std::filesystem::path open_fs_path(const std::string &path) {
+    const std::wstring wpath = utf8_to_wide(path);
+    return wpath.empty() ? std::filesystem::path(path) : std::filesystem::path(wpath);
 }
 
 bool remove_cache_file(const std::string &path) {
@@ -210,7 +216,11 @@ void ArtService::resume() {
 
 void ArtService::load_cache() {
     std::map<std::string, TitleMeta> loaded;
+#if defined(_WIN32)
+    std::ifstream f(open_fs_path(cache_path_));
+#else
     std::ifstream f(cache_path_);
+#endif
     if (f) {
         json j = json::parse(f, nullptr, false);
         if (j.is_object()) {
@@ -291,7 +301,11 @@ bool ArtService::write_cache_file(const std::string &text, bool require_live) {
         ensure_dirs(cache_path_.substr(0, slash));
     }
     std::string tmp = cache_path_ + ".tmp";
+#if defined(_WIN32)
+    std::ofstream f(open_fs_path(tmp), std::ios::binary | std::ios::trunc);
+#else
     std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+#endif
     if (!f) return false;
     const bool written = write_chunked(f, text, [this, require_live] { return require_live && aborting(); });
     f.close();
@@ -590,7 +604,11 @@ void ArtService::fetch_one_image(const std::string &key, const std::string &url)
     std::string path = image_path(key, url);
     std::string body;
     {
+#if defined(_WIN32)
+        std::ifstream f(open_fs_path(path), std::ios::binary);
+#else
         std::ifstream f(path, std::ios::binary);
+#endif
         if (f) {
             std::stringstream ss;
             ss << f.rdbuf();
@@ -618,7 +636,11 @@ void ArtService::fetch_one_image(const std::string &key, const std::string &url)
                     ensure_dirs(image_dir_);
                     std::string tmp = path + ".tmp";
                     bool written = false;
+#if defined(_WIN32)
+                    std::ofstream f(open_fs_path(tmp), std::ios::binary | std::ios::trunc);
+#else
                     std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+#endif
                     if (f) {
                         written = write_chunked(f, body, [this] { return aborting(); });
                         f.close();

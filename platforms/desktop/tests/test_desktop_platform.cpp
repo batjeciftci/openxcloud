@@ -243,12 +243,23 @@ void test_locale_device_model_and_network() {
     CHECK_EQ(classify_linux_link_hint(false, true), LinkHint::Wifi);
     CHECK_EQ(classify_linux_link_hint(false, false), LinkHint::Unknown);
     CHECK(is_virtual_net_interface("lo"));
+    CHECK(is_virtual_net_interface("lo0"));
     CHECK(is_virtual_net_interface("docker0"));
     CHECK(is_virtual_net_interface("veth1234"));
     CHECK(is_virtual_net_interface("wg0"));
+    CHECK(is_virtual_net_interface("utun0"));
+    CHECK(is_virtual_net_interface("utun4"));
+    CHECK(is_virtual_net_interface("awdl0"));
+    CHECK(is_virtual_net_interface("llw0"));
+    CHECK(is_virtual_net_interface("anpi0"));
+    CHECK(is_virtual_net_interface("anpi1"));
+    CHECK(is_virtual_net_interface("bridge0"));
+    CHECK(is_virtual_net_interface("ap1"));
     CHECK(!is_virtual_net_interface("eth0"));
     CHECK(!is_virtual_net_interface("wlan0"));
     CHECK(!is_virtual_net_interface("enp4s0"));
+    CHECK(!is_virtual_net_interface("en0"));
+    CHECK(!is_virtual_net_interface("en1"));
 }
 
 void test_sanitized_child_env_and_path_search() {

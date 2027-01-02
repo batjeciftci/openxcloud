@@ -380,10 +380,18 @@ jobs:
             dist/OpenXCloud_*_linux_x86_64.tar.gz
 
   desktop-macos:
-    name: macOS Desktop (arm64 .app) build
+    name: macOS Desktop (${{ matrix.arch }} .app) build
     needs: changes
     if: needs.changes.outputs.desktop == 'true'
-    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -396,9 +404,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/Library/Caches/ccache
-          key: ccache-desktop-macos14-arm64-${{ github.sha }}
+          key: ccache-desktop-${{ matrix.runner }}-${{ matrix.arch }}-${{ github.sha }}
           restore-keys: |
-            ccache-desktop-macos14-arm64-
+            ccache-desktop-${{ matrix.runner }}-${{ matrix.arch }}-
       - name: Configure ccache
         run: |
           set -euo pipefail
@@ -418,7 +426,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: third_party
-          key: desktop-deps-macos14-arm64-v1-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
+          key: desktop-deps-${{ matrix.runner }}-${{ matrix.arch }}-v1-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
       - name: Fetch and build macOS desktop RTP dependencies
         run: |
           set -euo pipefail
@@ -430,25 +438,26 @@ jobs:
             rm -rf third_party
             ci/scripts/fetch-deps.sh
             brew_prefix=$(brew --prefix)
-            CMAKE_PREFIX_PATH="$brew_prefix;$brew_prefix/opt/openssl@3" \
+            CMAKE_PREFIX_PATH="$brew_prefix:$brew_prefix/opt/openssl@3" \
+            OPENSSL_ROOT_DIR="$brew_prefix/opt/openssl@3" \
             MACOSX_DEPLOYMENT_TARGET=12.0 \
               ci/scripts/build-deps.sh host
             rm -rf third_party/libdatachannel/build-host
           else
-            echo "Using cached macOS arm64 desktop RTP dependencies"
+            echo "Using cached macOS ${{ matrix.arch }} desktop RTP dependencies"
           fi
       - name: Build macOS Desktop .app zip
         run: |
           set -euo pipefail
           version=$(cat VERSION 2>/dev/null || echo 0.0.0-dev)
-          release/scripts/build-desktop-macos.sh --arch arm64 "$version"
+          release/scripts/build-desktop-macos.sh --arch "${{ matrix.arch }}" "$version"
           ccache -s
           python3 e2e/desktop/test_desktop_packaging.py --require-macos-artifacts
-          ls -lh dist/OpenXCloud_*_macos_arm64.zip
+          ls -lh "dist/OpenXCloud_${version}_macos_${{ matrix.arch }}.zip"
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-macos
-          path: dist/OpenXCloud_*_macos_arm64.zip
+          name: desktop-macos-${{ matrix.arch }}
+          path: dist/OpenXCloud_*_macos_${{ matrix.arch }}.zip
 
   desktop-windows:
     name: Windows Desktop (x86_64) build
@@ -466,6 +475,7 @@ jobs:
           install: >-
             git
             patch
+            mingw-w64-ucrt-x86_64-binutils
             mingw-w64-ucrt-x86_64-clang
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja
@@ -509,7 +519,7 @@ jobs:
           $version = (Get-Content VERSION -TotalCount 1).Trim()
           pwsh -File release/scripts/build-desktop-windows.ps1 -Version "$version" -ToolchainRoot "C:\msys64\ucrt64"
           & "C:\msys64\ucrt64\bin\ccache.exe" -s
-          python3 e2e/desktop/test_desktop_packaging.py --require-windows-artifacts
+          python e2e/desktop/test_desktop_packaging.py --require-windows-artifacts
           Get-Item dist\OpenXCloud_*_windows_x86_64.zip | Format-Table Name, Length
       - uses: actions/upload-artifact@v4
         with:

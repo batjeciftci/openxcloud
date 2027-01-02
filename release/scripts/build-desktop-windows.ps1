@@ -50,14 +50,60 @@ function Invoke-Checked {
     }
 }
 
+function Get-CommonPatchesSha {
+    param([string]$PatchesDir)
+    $PatchFiles = Get-ChildItem -Path $PatchesDir -Filter "*.patch" -File | Sort-Object Name
+    if ($PatchFiles.Count -eq 0) {
+        throw "No patch files found in $PatchesDir"
+    }
+    $Lines = foreach ($pf in $PatchFiles) {
+        $h = (Get-FileHash -Path $pf.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$h  $($pf.Name)"
+    }
+    $Joined = ($Lines -join "`n") + "`n"
+    $Sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $Bytes = [System.Text.Encoding]::UTF8.GetBytes($Joined)
+        $Digest = $Sha.ComputeHash($Bytes)
+        return ([System.BitConverter]::ToString($Digest).Replace("-", "").ToLowerInvariant())
+    } finally {
+        $Sha.Dispose()
+    }
+}
+
+function Apply-PatchRequired {
+    param([string]$RepoDir, [string]$PatchPath)
+    & git -C $RepoDir apply --check --unidiff-zero $PatchPath 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        Invoke-Checked git @("-C", $RepoDir, "apply", "--unidiff-zero", $PatchPath)
+        return
+    }
+    & git -C $RepoDir apply --reverse --check --unidiff-zero $PatchPath 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "  patch already applied: $(Split-Path $PatchPath -Leaf)"
+        return
+    }
+    throw "Compatibility patch $PatchPath neither applies cleanly nor is already applied in $RepoDir"
+}
+
 $TpDir = Join-Path $RepoRoot "third_party"
 $LdcInstall = Join-Path $TpDir "install-host"
-$LdcStaticLib = Join-Path $LdcInstall "lib\libdatachannel.a"
-$LdcMsvcLib = Join-Path $LdcInstall "lib\datachannel.lib"
+$CommonPatchesSha = Get-CommonPatchesSha (Join-Path $RepoRoot "ci\patches")
+$StampFile = Join-Path $LdcInstall ".xc-common-patches-sha"
 
-if (-not (Test-Path (Join-Path $TpDir "libdatachannel")) -or
-    -not (Test-Path (Join-Path $TpDir "qrcodegen")) -or
-    -not (Test-Path (Join-Path $TpDir "stb"))) {
+$RequiredSources = @(
+    (Join-Path $TpDir "libdatachannel\deps\json\include\nlohmann\json.hpp"),
+    (Join-Path $TpDir "stb\stb_truetype.h"),
+    (Join-Path $TpDir "qrcodegen\c\qrcodegen.c")
+)
+$NeedFetch = $false
+foreach ($src in $RequiredSources) {
+    if (-not (Test-Path $src -PathType Leaf)) {
+        $NeedFetch = $true
+        break
+    }
+}
+if ($NeedFetch) {
     Write-Host "== Fetching third-party dependencies"
     $BashExe = Get-Command bash -ErrorAction SilentlyContinue
     if ($null -eq $BashExe) {
@@ -66,22 +112,32 @@ if (-not (Test-Path (Join-Path $TpDir "libdatachannel")) -or
     Invoke-Checked $BashExe.Source @("ci/scripts/fetch-deps.sh")
 }
 
-if (-not (Test-Path $LdcStaticLib) -and -not (Test-Path $LdcMsvcLib)) {
+$RequiredLibs = @(
+    (Join-Path $LdcInstall "lib\libdatachannel.a"),
+    (Join-Path $LdcInstall "lib\libjuice.a"),
+    (Join-Path $LdcInstall "lib\libsrtp2.a"),
+    (Join-Path $LdcInstall "lib\libusrsctp.a")
+)
+$HaveStamp = (Test-Path $StampFile -PathType Leaf) -and ((Get-Content $StampFile -TotalCount 1).Trim() -eq $CommonPatchesSha)
+$NeedLdcBuild = -not $HaveStamp
+if (-not $NeedLdcBuild) {
+    foreach ($lib in $RequiredLibs) {
+        if (-not (Test-Path $lib -PathType Leaf)) {
+            $NeedLdcBuild = $true
+            break
+        }
+    }
+}
+
+if ($NeedLdcBuild) {
     Write-Host "== Applying OpenXCloud libdatachannel/libjuice patches and building install-host"
     $LdcSrc = Join-Path $TpDir "libdatachannel"
     $JuiceSrc = Join-Path $LdcSrc "deps\libjuice"
     $PatchLdc = Join-Path $RepoRoot "ci\patches\libdatachannel-openxcloud-transport.patch"
     $PatchJuice = Join-Path $RepoRoot "ci\patches\libjuice-openxcloud-stun-rtt-buffers.patch"
 
-    $ApplyIfClean = {
-        param([string]$RepoDir, [string]$PatchPath)
-        & git -C $RepoDir apply --check --unidiff-zero $PatchPath 2>$null
-        if ($LASTEXITCODE -eq 0) {
-            Invoke-Checked git @("-C", $RepoDir, "apply", "--unidiff-zero", $PatchPath)
-        }
-    }
-    & $ApplyIfClean $LdcSrc $PatchLdc
-    & $ApplyIfClean $JuiceSrc $PatchJuice
+    Apply-PatchRequired $LdcSrc $PatchLdc
+    Apply-PatchRequired $JuiceSrc $PatchJuice
 
     $LdcBuild = Join-Path $LdcSrc "build-host"
     if (Test-Path $LdcBuild) { Remove-Item -Recurse -Force $LdcBuild }
@@ -106,6 +162,11 @@ if (-not (Test-Path $LdcStaticLib) -and -not (Test-Path $LdcMsvcLib)) {
     Invoke-Checked cmake @("--build", $LdcBuild, "-j", "$env:NUMBER_OF_PROCESSORS")
     Invoke-Checked cmake @("--install", $LdcBuild)
     Remove-Item -Recurse -Force $LdcBuild
+
+    New-Item -ItemType Directory -Force -Path $LdcInstall | Out-Null
+    Set-Content -Path $StampFile -Value $CommonPatchesSha -NoNewline -Encoding ascii
+} else {
+    Write-Host "== Using cached Windows third_party/install-host (patches sha=$($CommonPatchesSha.Substring(0, 12)))"
 }
 
 $PreviewFlag = if ($Preview) { "ON" } else { "OFF" }
@@ -183,7 +244,8 @@ $StageDir = Join-Path $StageRoot $StageName
 if (Test-Path $StageRoot) { Remove-Item -Recurse -Force $StageRoot }
 New-Item -ItemType Directory -Force -Path (Join-Path $StageDir "fonts") | Out-Null
 
-Copy-Item $ExePath (Join-Path $StageDir "openxcloud-desktop.exe")
+$StagedExe = Join-Path $StageDir "openxcloud-desktop.exe"
+Copy-Item $ExePath $StagedExe
 Copy-Item (Join-Path $RepoRoot "platforms\desktop\app\openxcloud-desktop.manifest") `
           (Join-Path $StageDir "openxcloud-desktop.exe.manifest")
 Copy-Item (Join-Path $RepoRoot "brand\openxcloud-logo.png") (Join-Path $StageDir "logo.png")
@@ -194,35 +256,70 @@ if ($null -ne $FontBold) {
     Copy-Item $FontBold (Join-Path $StageDir "fonts\DejaVuSans-Bold.ttf")
 }
 
-# Bundle non-system runtime DLLs transitively using objdump -p.
+# Fail-closed recursive bundling of all non-system runtime DLLs via objdump / llvm-objdump.
 $Objdump = Get-Command objdump -ErrorAction SilentlyContinue
-if ($null -ne $Objdump -and -not [string]::IsNullOrWhiteSpace($ToolchainRoot)) {
-    Write-Host "== Bundling runtime DLLs from $ToolchainRoot\bin"
-    $DllSearchDir = Join-Path $ToolchainRoot "bin"
-    $SystemDir = [Environment]::GetFolderPath("System")
-    $Visited = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    $Queue = New-Object 'System.Collections.Generic.Queue[string]'
-    $Queue.Enqueue((Join-Path $StageDir "openxcloud-desktop.exe"))
+if ($null -eq $Objdump) {
+    $Objdump = Get-Command llvm-objdump -ErrorAction SilentlyContinue
+}
+if ($null -eq $Objdump) {
+    throw "objdump or llvm-objdump is required to bundle non-system Windows runtime DLLs"
+}
+if ([string]::IsNullOrWhiteSpace($ToolchainRoot) -or -not (Test-Path (Join-Path $ToolchainRoot "bin"))) {
+    throw "Valid -ToolchainRoot (with bin\ directory) is required to bundle Windows runtime DLLs"
+}
 
-    while ($Queue.Count -gt 0) {
-        $Cur = $Queue.Dequeue()
-        $Lines = & $Objdump.Source -p $Cur 2>$null
-        foreach ($Line in $Lines) {
-            if ($Line -match 'DLL Name:\s+(\S+)') {
-                $DllName = $Matches[1]
-                if ($DllName -match '^(api-ms-win-|ext-ms-)') { continue }
-                if (-not $Visited.Add($DllName)) { continue }
-                $Candidate = Join-Path $DllSearchDir $DllName
-                if (Test-Path $Candidate -PathType Leaf) {
-                    $Dst = Join-Path $StageDir $DllName
-                    Copy-Item $Candidate $Dst
-                    $Queue.Enqueue($Dst)
-                } elseif (-not (Test-Path (Join-Path $SystemDir $DllName) -PathType Leaf)) {
-                    Write-Warning "Unresolved non-system DLL referenced by ${Cur}: $DllName"
-                }
+Write-Host "== Bundling runtime DLLs from $ToolchainRoot\bin using $($Objdump.Name)"
+$DllSearchDir = Join-Path $ToolchainRoot "bin"
+$SystemDir = [Environment]::GetFolderPath("System")
+$Visited = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+$Queue = New-Object 'System.Collections.Generic.Queue[string]'
+$Queue.Enqueue($StagedExe)
+$BundledDllCount = 0
+
+while ($Queue.Count -gt 0) {
+    $Cur = $Queue.Dequeue()
+    $Lines = & $Objdump.Source -p $Cur 2>$null
+    if ($LASTEXITCODE -ne 0) {
+        throw "objdump -p failed on $Cur (exit $LASTEXITCODE)"
+    }
+    foreach ($Line in $Lines) {
+        if ($Line -match 'DLL Name:\s+(\S+)') {
+            $DllName = $Matches[1]
+            if ($DllName -match '^(api-ms-win-|ext-ms-)') { continue }
+            if (-not $Visited.Add($DllName)) { continue }
+            $Candidate = Join-Path $DllSearchDir $DllName
+            if (Test-Path $Candidate -PathType Leaf) {
+                $Dst = Join-Path $StageDir $DllName
+                Copy-Item $Candidate $Dst
+                $Queue.Enqueue($Dst)
+                $BundledDllCount++
+            } elseif (-not (Test-Path (Join-Path $SystemDir $DllName) -PathType Leaf)) {
+                throw "Unresolved non-system DLL referenced by ${Cur}: $DllName"
             }
         }
     }
+}
+if ($BundledDllCount -eq 0) {
+    throw "Zero runtime DLLs were bundled into $StageDir; refusing to ship broken archive"
+}
+Write-Host "== Bundled $BundledDllCount runtime DLL(s) into $StageDir"
+
+# Smoke test staged executable with PATH restricted strictly to System32 (proving zero MSYS2 PATH dependency).
+Write-Host "== Smoke-testing staged openxcloud-desktop.exe with isolated System32 PATH"
+$SavedPath = $env:PATH
+try {
+    $env:PATH = $SystemDir
+    $VerOut = (& $StagedExe --version | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or $VerOut -notlike "*OpenXCloud $Version*") {
+        throw "Staged --version smoke test failed (exit=$LASTEXITCODE, output='$VerOut')"
+    }
+    Write-Host "  $VerOut"
+    & $StagedExe --help | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "Staged --help smoke test failed (exit=$LASTEXITCODE)"
+    }
+} finally {
+    $env:PATH = $SavedPath
 }
 
 $DistDir = Join-Path $RepoRoot "dist"
