@@ -16,6 +16,16 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 - Extra Library filters across all platforms: **Touch** (`capabilities.touch_controls`), **Mouse & keyboard** (`capabilities.mouse_keyboard`), and a **Genre** cycle chip (`All genres` -> sorted distinct catalog genres with graceful reload reset) with responsive non-overflowing layouts and full 2D D-pad parity across TV, desktop, tablet, and phone portrait/landscape.
 - Controller tuning in **Settings -> Input** across all 9 locales: 4-level **Controller rumble** intensity (`Off`, `Low` 40%, `Medium` 70%, `Full` 100%) with proportional motor/trigger scaling and backwards-compatible `settings.json` migration, plus **Trigger sensitivity** (`Standard` / `Hair trigger`).
 - Desktop **Display mode** (`Windowed` / `Fullscreen`) Settings contract (`PlatformCapabilities::supports_display_mode`, `WindowPort::set_fullscreen` / `is_fullscreen`, and `DesktopWindow` overrides) with live window-state synchronization across startup, Settings open, and viewport changes.
+- Native macOS (`arm64` and `x86_64` `.app` bundles) and Windows (`x86_64` portable `.zip`) Desktop Preview ports with OS-native FFmpeg hardware decode probe chains (`VideoToolbox -> Software` on macOS, `D3D11VA -> DXVA2 -> CUDA -> Software` on Windows), Windows Per-Monitor-V2 HiDPI awareness and macOS Retina display-change tracking, persisted Desktop **Display mode** startup wiring, optional OS credential protection (Win32 DPAPI on Windows, opt-in `XC_DESKTOP_KEYCHAIN=1` macOS Keychain and Linux `libsecret` with transparent `tokens.json` migration and fail-safe `FileStorage` fallback), and macOS/Windows GitHub Actions CI and Release packaging (pending physical macOS/Windows GPU decode and live streaming verification).
+- Toggleable `F8` Keyboard virtual Xbox controller (`DesktopKeyboardPad`, `"Keyboard (Virtual Xbox)"`) on Desktop so users without a physical gamepad can play and test streams without interfering with text search, OSK, `F1`/`Tab` stream menu, or `F11`/`Alt+Enter` fullscreen shortcuts, with automatic key release on focus loss, menu open, or toggle off.
+
+### Changed
+
+- Reduced the LG webOS ARMv7 release IPK size by ~655 KB (`-13.2%`, reclaiming ~686 KB headroom under the 5 MB Homebrew Channel limit) by stripping unneeded symbols from staged shared libraries (`release/scripts/stage-app.sh`), applying `-Os` to OpenXCloud webOS Release targets while keeping `third_party/install-webos` at `-O2`, and linking shipped SS4S modules with `-Wl,--gc-sections -Wl,--exclude-libs,ALL`.
+
+### Fixed
+
+- Classified non-transient OAuth device-code and token storage write failures into structured non-secret `AuthError` codes instead of collapsing them into generic `auth.failed`, preserved `last_diag_error_` across failed account-switch Back recovery, and transitioned `last_diag_stage_` to `home` when Home publishes.
 
 ## [1.13.0] - 2027-01-01
 

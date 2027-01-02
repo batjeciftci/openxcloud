@@ -1,7 +1,6 @@
 // Shared platform-agnostic TV shell App interface and supporting state.
 #pragma once
 
-#include <pthread.h>
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -622,7 +621,6 @@ private:
     std::string platform_release_;
     std::string current_version_;
     AppWorker worker_;
-    pthread_t ui_thread_{};
     std::thread::id ui_thread_id_;
     std::thread startup_bg_thread_;
     // Background task lock order: startup_bg_mutex_ -> background_gate_mutex_ -> m_.

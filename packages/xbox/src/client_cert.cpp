@@ -1,18 +1,88 @@
 #include "client_cert.hpp"
 
 #include <cerrno>
+#include <string_view>
+#include <utility>
+
+#if defined(_WIN32)
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
-
-#include <string_view>
-#include <utility>
+#endif
 
 namespace xs::http {
 namespace {
 
 enum class ReadStatus { Missing, Invalid, Ok };
 
+#if defined(_WIN32)
+std::wstring utf8_to_wide(const std::string &utf8) {
+    if (utf8.empty()) return {};
+    const int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                                           static_cast<int>(utf8.size()), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                            static_cast<int>(utf8.size()), out.data(), needed) <= 0) {
+        return {};
+    }
+    return out;
+}
+
+ReadStatus read_regular_file_bounded(const std::string &path, std::string *out) {
+    const std::wstring wpath = utf8_to_wide(path);
+    if (wpath.empty()) return ReadStatus::Invalid;
+    const DWORD attr = GetFileAttributesW(wpath.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        const DWORD err = GetLastError();
+        return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+                   ? ReadStatus::Missing
+                   : ReadStatus::Invalid;
+    }
+    if ((attr & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+        return ReadStatus::Invalid;
+    }
+    HANDLE h = CreateFileW(wpath.c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                           OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return ReadStatus::Invalid;
+    if (GetFileType(h) != FILE_TYPE_DISK) {
+        CloseHandle(h);
+        return ReadStatus::Invalid;
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    LARGE_INTEGER fsize{};
+    if (!GetFileInformationByHandle(h, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0 ||
+        !GetFileSizeEx(h, &fsize) || fsize.QuadPart <= 0 ||
+        static_cast<unsigned long long>(fsize.QuadPart) > kMaxClientCertFileBytes) {
+        CloseHandle(h);
+        return ReadStatus::Invalid;
+    }
+    std::string content;
+    content.reserve(static_cast<size_t>(fsize.QuadPart));
+    char buf[4096];
+    for (;;) {
+        DWORD n = 0;
+        if (!ReadFile(h, buf, static_cast<DWORD>(sizeof(buf)), &n, nullptr)) {
+            CloseHandle(h);
+            return ReadStatus::Invalid;
+        }
+        if (n == 0) break;
+        if (content.size() + static_cast<size_t>(n) > kMaxClientCertFileBytes) {
+            CloseHandle(h);
+            return ReadStatus::Invalid;
+        }
+        content.append(buf, static_cast<size_t>(n));
+    }
+    CloseHandle(h);
+    if (content.empty()) return ReadStatus::Invalid;
+    *out = std::move(content);
+    return ReadStatus::Ok;
+}
+#else
 ReadStatus read_regular_file_bounded(const std::string &path, std::string *out) {
     struct stat st {};
     if (::lstat(path.c_str(), &st) != 0) {
@@ -61,6 +131,7 @@ ReadStatus read_regular_file_bounded(const std::string &path, std::string *out) 
     *out = std::move(content);
     return ReadStatus::Ok;
 }
+#endif
 
 bool has_ordered_pem_markers(const std::string &content, std::string_view begin,
                              std::string_view end) {

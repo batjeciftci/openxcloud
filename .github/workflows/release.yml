@@ -408,9 +408,186 @@ jobs:
             dist/OpenXCloud_*_linux_x86_64.AppImage
             dist/OpenXCloud_*_linux_x86_64.tar.gz
 
+  desktop-macos:
+    name: macOS Desktop (${{ matrix.arch }} .app .zip)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        id: version
+        run: |
+          set -euo pipefail
+          file_version=$(cat VERSION)
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            v="${GITHUB_REF#refs/tags/v}"
+            if [[ "$file_version" != "$v" ]]; then
+              echo "::error::VERSION ($file_version) does not match tag (v$v)"
+              exit 1
+            fi
+          else
+            v="$file_version"
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Cache macOS desktop ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/ccache
+          key: ccache-desktop-${{ matrix.runner }}-${{ matrix.arch }}-${{ github.sha }}
+          restore-keys: |
+            ccache-desktop-${{ matrix.runner }}-${{ matrix.arch }}-
+      - name: Configure ccache (if installed)
+        run: |
+          set -euo pipefail
+          if command -v ccache >/dev/null 2>&1; then
+            mkdir -p "$HOME/Library/Caches/ccache"
+            {
+              echo "CCACHE_DIR=$HOME/Library/Caches/ccache"
+              echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+              echo "CCACHE_COMPRESS=1"
+              echo "CCACHE_COMPRESSLEVEL=6"
+              echo "CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime"
+              echo "XC_USE_CCACHE=1"
+            } >> "$GITHUB_ENV"
+            CCACHE_DIR="$HOME/Library/Caches/ccache" ccache -M 200M
+            CCACHE_DIR="$HOME/Library/Caches/ccache" ccache -z
+          else
+            echo "XC_USE_CCACHE=0" >> "$GITHUB_ENV"
+          fi
+      - name: Cache macOS desktop dependencies
+        id: cache-desktop-macos-deps
+        uses: actions/cache@v4
+        with:
+          path: third_party
+          key: desktop-deps-${{ matrix.runner }}-${{ matrix.arch }}-v2-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*', 'release/scripts/build-desktop-macos.sh') }}
+      - name: Fetch and build macOS desktop dependencies
+        run: |
+          set -euo pipefail
+          if [[ "${{ steps.cache-desktop-macos-deps.outputs.cache-hit }}" != "true" ||
+                ! -f third_party/install-host/lib/libdatachannel.a ||
+                ! -f third_party/install-host/lib/libopus.a ||
+                ! -f third_party/install-host/lib/libSDL2-2.0.0.dylib ||
+                ! -f third_party/install-host/lib/libavcodec.dylib ||
+                ! -f third_party/install-host/share/fonts/DejaVuSans.ttf ||
+                ! -f third_party/libdatachannel/deps/json/include/nlohmann/json.hpp ||
+                ! -f third_party/stb/stb_truetype.h ||
+                ! -f third_party/qrcodegen/c/qrcodegen.c ]]; then
+            rm -rf third_party
+            release/scripts/build-desktop-macos.sh --deps-only --arch "${{ matrix.arch }}"
+          else
+            echo "Using cached macOS ${{ matrix.arch }} desktop dependencies"
+          fi
+      - name: Build & verify macOS Desktop archive
+        run: |
+          set -euo pipefail
+          v="${{ steps.version.outputs.version }}"
+          release/scripts/build-desktop-macos.sh --arch "${{ matrix.arch }}" "$v"
+          if command -v ccache >/dev/null 2>&1; then ccache -s; fi
+          python3 e2e/desktop/test_desktop_packaging.py --require-macos-artifacts
+          shasum -a 256 "dist/OpenXCloud_${v}_macos_${{ matrix.arch }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos-${{ matrix.arch }}
+          path: dist/OpenXCloud_*_macos_${{ matrix.arch }}.zip
+
+  desktop-windows:
+    name: Windows Desktop (x86_64 .zip)
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Version
+        id: version
+        shell: pwsh
+        run: |
+          $fileVersion = (Get-Content VERSION -TotalCount 1).Trim()
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $v = $env:GITHUB_REF.Substring("refs/tags/v".Length)
+            if ($fileVersion -ne $v) {
+              Write-Error "VERSION ($fileVersion) does not match tag (v$v)"
+              exit 1
+            }
+          } else {
+            $v = $fileVersion
+          }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+      - name: Setup MSYS2 UCRT64 toolchain & desktop libraries
+        id: msys2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            patch
+            mingw-w64-ucrt-x86_64-binutils
+            mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-ccache
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-curl
+            mingw-w64-ucrt-x86_64-opus
+            mingw-w64-ucrt-x86_64-SDL2
+            mingw-w64-ucrt-x86_64-ffmpeg
+            mingw-w64-ucrt-x86_64-ca-certificates
+            mingw-w64-ucrt-x86_64-ttf-dejavu
+      - name: Cache Windows desktop ccache
+        uses: actions/cache@v4
+        with:
+          path: C:\ccache-openxcloud
+          key: ccache-desktop-windows-ucrt64-x86_64-${{ github.sha }}
+          restore-keys: |
+            ccache-desktop-windows-ucrt64-x86_64-
+      - name: Configure ccache
+        shell: pwsh
+        run: |
+          $msysRoot = "${{ steps.msys2.outputs.msys2-location }}"
+          $ucrtRoot = Join-Path $msysRoot "ucrt64"
+          New-Item -ItemType Directory -Force -Path "C:\ccache-openxcloud" | Out-Null
+          "MSYS2_LOCATION=$msysRoot" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CCACHE_DIR=C:\ccache-openxcloud" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CCACHE_BASEDIR=$env:GITHUB_WORKSPACE" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CCACHE_COMPRESS=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CCACHE_COMPRESSLEVEL=6" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "XC_USE_CCACHE=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & (Join-Path $ucrtRoot "bin\ccache.exe") -M 200M
+          & (Join-Path $ucrtRoot "bin\ccache.exe") -z
+      - name: Cache Windows desktop RTP dependencies
+        id: cache-desktop-windows-deps
+        uses: actions/cache@v4
+        with:
+          path: third_party
+          key: desktop-deps-windows-ucrt64-x86_64-v1-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
+      - name: Build & verify Windows Desktop archive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $msysRoot = "${{ steps.msys2.outputs.msys2-location }}"
+          $ucrtRoot = Join-Path $msysRoot "ucrt64"
+          $env:PATH = "$(Join-Path $ucrtRoot 'bin');$(Join-Path $msysRoot 'usr\bin');$env:PATH"
+          $v = "${{ steps.version.outputs.version }}"
+          pwsh -File release/scripts/build-desktop-windows.ps1 -Version "$v" -ToolchainRoot "$ucrtRoot"
+          & (Join-Path $ucrtRoot "bin\ccache.exe") -s
+          python e2e/desktop/test_desktop_packaging.py --require-windows-artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows
+          path: dist/OpenXCloud_*_windows_x86_64.zip
+
   draft-release:
     name: Draft release
-    needs: [host-tests, ipk, tizen-wgt, android-apk, desktop-linux]
+    needs: [host-tests, ipk, tizen-wgt, android-apk, desktop-linux, desktop-macos, desktop-windows]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -444,6 +621,18 @@ jobs:
         with:
           name: desktop-linux
           path: release-assets/desktop
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-macos-arm64
+          path: release-assets/desktop
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-macos-x86_64
+          path: release-assets/desktop
+      - uses: actions/download-artifact@v4
+        with:
+          name: desktop-windows
+          path: release-assets/desktop
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -463,7 +652,10 @@ jobs:
           wgt="release-assets/tizen/OpenXCloud_${v}_tizen.wgt"
           desktop_appimage="release-assets/desktop/OpenXCloud_${v}_linux_x86_64.AppImage"
           desktop_tarball="release-assets/desktop/OpenXCloud_${v}_linux_x86_64.tar.gz"
-          assets=("$ipk" "$apps" "$manifest" "$description" "$wgt" "$desktop_appimage" "$desktop_tarball")
+          desktop_macos_arm64_zip="release-assets/desktop/OpenXCloud_${v}_macos_arm64.zip"
+          desktop_macos_x86_64_zip="release-assets/desktop/OpenXCloud_${v}_macos_x86_64.zip"
+          desktop_windows_zip="release-assets/desktop/OpenXCloud_${v}_windows_x86_64.zip"
+          assets=("$ipk" "$apps" "$manifest" "$description" "$wgt" "$desktop_appimage" "$desktop_tarball" "$desktop_macos_arm64_zip" "$desktop_macos_x86_64_zip" "$desktop_windows_zip")
           if [[ $ANDROID_BUILT == true ]]; then
             assets+=("release-assets/android/OpenXCloud_${v}_android.apk")
           fi

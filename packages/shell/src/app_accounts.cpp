@@ -95,8 +95,16 @@ void App::switch_account(std::string target_id, bool record_recovery) {
     stop_google_cast_session(false);
 
     const bool prev_had_session = sign_in_.has_session();
+    std::string preserved_diag_stage;
+    std::string preserved_diag_error;
     {
         std::lock_guard<std::mutex> lock(m_);
+        // Returning from a cancelled/failed switch must keep the sign-in diagnostic error so
+        // Settings -> Diagnostics on the restored account shows what actually failed.
+        if (!record_recovery && !last_diag_error_.empty()) {
+            preserved_diag_stage = last_diag_stage_;
+            preserved_diag_error = last_diag_error_;
+        }
         const std::string prev_id = roster_.active_id;
         account_switch_.begin_switch(roster_, prev_id, target_id, prev_had_session, record_recovery);
         const int64_t now_s = static_cast<int64_t>(clock_.unix_seconds());
@@ -117,6 +125,10 @@ void App::switch_account(std::string target_id, bool record_recovery) {
     auth_.set_region_bypass(settings_.region_bypass);
     {
         std::lock_guard<std::mutex> lock(m_);
+        if (!preserved_diag_error.empty()) {
+            last_diag_stage_ = std::move(preserved_diag_stage);
+            last_diag_error_ = std::move(preserved_diag_error);
+        }
         load_favorites_locked();
         sync_shell_accounts_locked();
     }
@@ -267,6 +279,7 @@ void App::finish_add_account_cancel() {
     {
         std::lock_guard<std::mutex> lock(m_);
         screen_ = Screen::Home;
+        last_diag_stage_ = "home";
         shell_.overlay = screens::Overlay::None;
         shell_.confirm = screens::kConfirmNone;
         sync_shell_accounts_locked();

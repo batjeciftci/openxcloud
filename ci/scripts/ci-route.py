@@ -97,6 +97,8 @@ ANDROID_GLOBS = (
 
 DESKTOP_EXACT = frozenset((
     "release/scripts/build-desktop-linux.sh",
+    "release/scripts/build-desktop-macos.sh",
+    "release/scripts/build-desktop-windows.ps1",
 ))
 
 DESKTOP_PREFIXES = (

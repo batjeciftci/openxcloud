@@ -2,8 +2,13 @@
 #include "xbox_wire_internal.hpp"
 
 #include <algorithm>
+#if defined(_WIN32)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#endif
 #include <cctype>
 #include <cmath>
 #include <cstdio>

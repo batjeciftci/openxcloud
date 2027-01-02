@@ -56,6 +56,7 @@ void App::job_home() {
                 const std::string *avatar =
                     cached_avatar && !cached_avatar->empty() ? &*cached_avatar : nullptr;
                 publish_home_locked(cached_profile, cached_titles, cached_consoles, true, avatar);
+                last_diag_stage_ = "home";
                 startup_refreshing_ = true;
                 startup_refresh_deferred_.store(false, std::memory_order_release);
                 startup_refresh_started_ = startup_started;
@@ -318,6 +319,7 @@ void App::load_fresh_home_for_profile(PlayerProfile p, bool needs_profile,
         if (job_cancelled()) throw Stream::Cancelled();
         account_switch_.clear();
         publish_home_locked(p, titles, consoles, true, nullptr);
+        last_diag_stage_ = "home";
         if (notice) {
             toasts_.push("cloud_unavailable", i18n::tr(notice), clock_.monotonic_ms(), 10000);
             cloud_unavailable_notice_shown_ = true;

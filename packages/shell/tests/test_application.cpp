@@ -5639,7 +5639,175 @@ static void test_broad_ux_display_mode_controls_and_i18n() {
     }
 }
 
+static void test_auth_error_diagnostics_and_switch_recovery() {
+    using application::DiagnosticCardInput;
+    using application::SignInUseCase;
+    using application::format_diagnostic_card;
+    using application::sanitize_diagnostic_text;
+    using application::user_facing_error_message;
+    using tv::app_detail::AccountSwitchErrorMode;
+    using tv::app_detail::AccountSwitchTransitionState;
+
+    const std::string generic_fallback =
+        "Sign-in failed. Check the code and your connection, then try again.";
+
+    // 1. Structured OAuth & storage sign-in errors flow verbatim through SignInUseCase ->
+    //    user_facing_error_message() -> sanitize_diagnostic_text() -> Diagnostics card without
+    //    collapsing into the generic fallback or redacting/truncating the code tag.
+    struct DiagAuthCase {
+        const char *code;
+        const char *message;
+        const char *expected_tag;
+    };
+    const DiagAuthCase cases[] = {
+        {"authorization_declined",
+         "Sign-in was declined on Microsoft (authorization_declined). Try again and approve the request.",
+         "(authorization_declined)"},
+        {"bad_verification_code",
+         "Sign-in code was not recognized (bad_verification_code). Try again with a new code.",
+         "(bad_verification_code)"},
+        {"invalid_grant",
+         "Microsoft rejected the sign-in code (invalid_grant). Try again with a new code.",
+         "(invalid_grant)"},
+        {"consent_required",
+         "Additional Microsoft account approval is required (consent_required). Check your account on "
+         "microsoft.com and try again.",
+         "(consent_required)"},
+        {"oauth_unauthorized_client",
+         "Sign-in failed (HTTP 400: unauthorized_client). Check the code and your connection, then try again.",
+         "(HTTP 400: unauthorized_client)"},
+        {"oauth_failed",
+         "Sign-in failed (HTTP 400). Check the code and your connection, then try again.",
+         "(HTTP 400)"},
+        {"device_code_failed",
+         "Couldn't request a sign-in code (HTTP 400). Check your connection and try again.",
+         "(HTTP 400)"},
+        {"storage_write_failed",
+         "Couldn't save your sign-in session (storage_write_failed). Check available storage and try again.",
+         "(storage_write_failed)"},
+    };
+    for (const auto &c : cases) {
+        fake::AuthPort auth;
+        auth.sign_in_error = DomainError{c.code, c.message};
+        SignInUseCase use_case(auth);
+        auto res = use_case.sign_in([](const SignInRequest &) {}, {});
+        CHECK(!res.ok());
+        const std::string shown = user_facing_error_message(res.error(), generic_fallback);
+        CHECK_EQ(shown, std::string(c.message));
+        CHECK(shown != generic_fallback);
+
+        const std::string stored = sanitize_diagnostic_text("Couldn\xE2\x80\x99t sign in: " + shown, 240);
+        CHECK(stored.find(c.expected_tag) != std::string::npos);
+        CHECK(stored.find("[redacted") == std::string::npos);
+
+        DiagnosticCardInput card_in;
+        card_in.app_version = "1.13.0";
+        card_in.platform_label = "Android API 34";
+        card_in.stage = "home";
+        card_in.error_summary = stored;
+        const std::string card = format_diagnostic_card(card_in);
+        CHECK(card.find("Stage: home") != std::string::npos);
+        CHECK(card.find("Error: none") == std::string::npos);
+        CHECK(card.find(c.expected_tag) != std::string::npos);
+    }
+
+    // 2. Failing a switch sign-in and recovering via Back (record_recovery=false) preserves
+    //    last_diag_error_ across account reset and updates stage from "auth" to "home" on warm
+    //    or fresh Home publish, while a normal switch (record_recovery=true) clears it cleanly.
+    {
+        AccountRoster roster;
+        roster.active_id = "alice";
+        roster.accounts = {
+            SavedAccount{"alice", "AliceTag", "Alice", 100},
+            SavedAccount{"bob", "BobTag", "Bob", 200},
+        };
+        AccountSwitchTransitionState switch_state;
+        std::string last_diag_stage = "home";
+        std::string last_diag_error;
+
+        auto switch_account = [&](const std::string &target_id, bool prev_had_session, bool record_recovery) {
+            std::string preserved_stage;
+            std::string preserved_error;
+            if (!record_recovery && !last_diag_error.empty()) {
+                preserved_stage = last_diag_stage;
+                preserved_error = last_diag_error;
+            }
+            switch_state.begin_switch(roster, roster.active_id, target_id, prev_had_session, record_recovery);
+            roster.active_id = target_id;
+            // Simulates reset_account_views_and_art() -> clear_account_state_locked().
+            last_diag_stage = "idle";
+            last_diag_error.clear();
+            if (!preserved_error.empty()) {
+                last_diag_stage = std::move(preserved_stage);
+                last_diag_error = std::move(preserved_error);
+            }
+        };
+
+        auto begin_job_home = [&] { last_diag_stage = "auth"; };
+        auto publish_home = [&] { last_diag_stage = "home"; };
+
+        // Step A: Deliberate switch alice -> bob starts in auth stage with clean error state.
+        switch_account("bob", /*prev_had_session=*/true, /*record_recovery=*/true);
+        begin_job_home();
+        CHECK_EQ(last_diag_stage, std::string("auth"));
+        CHECK(last_diag_error.empty());
+
+        // Step B: Bob's sign-in fails with a classified OAuth error; Error Back wires recovery.
+        CHECK(switch_state.resolve_load_home_error_mode(roster, false) ==
+              AccountSwitchErrorMode::RestorePreviousAccount);
+        last_diag_error = sanitize_diagnostic_text(
+            "Couldn\xE2\x80\x99t sign in: Microsoft rejected the sign-in code (invalid_grant). "
+            "Try again with a new code.",
+            240);
+
+        // Step C: User presses Back -> finish_account_switch_cancel() restores alice with
+        //         record_recovery=false, then warm-cache Home publishes for alice.
+        const auto restore = switch_state.take_restore_target(roster);
+        CHECK(restore.restore_account);
+        CHECK_EQ(restore.target_account_id, std::string("alice"));
+        switch_account(restore.target_account_id, /*prev_had_session=*/false, /*record_recovery=*/false);
+        CHECK(!last_diag_error.empty());
+        CHECK_EQ(last_diag_stage, std::string("auth"));
+
+        begin_job_home();
+        publish_home();
+        CHECK_EQ(last_diag_stage, std::string("home"));
+        CHECK(last_diag_error.find("(invalid_grant)") != std::string::npos);
+
+        DiagnosticCardInput recovered_in;
+        recovered_in.app_version = "1.13.0";
+        recovered_in.platform_label = "Android API 34";
+        recovered_in.stage = last_diag_stage;
+        recovered_in.error_summary = last_diag_error;
+        const std::string recovered_card = format_diagnostic_card(recovered_in);
+        CHECK(recovered_card.find("Stage: home") != std::string::npos);
+        CHECK(recovered_card.find("Stage: auth") == std::string::npos);
+        CHECK(recovered_card.find("Error: none") == std::string::npos);
+        CHECK(recovered_card.find("(invalid_grant)") != std::string::npos);
+
+        // Step D: A subsequent normal deliberate switch clears the preserved error, and healthy
+        //         Home publish sets Stage: home with Error: none.
+        switch_account("bob", /*prev_had_session=*/true, /*record_recovery=*/true);
+        CHECK(last_diag_error.empty());
+        CHECK_EQ(last_diag_stage, std::string("idle"));
+        begin_job_home();
+        CHECK_EQ(last_diag_stage, std::string("auth"));
+        publish_home();
+        CHECK_EQ(last_diag_stage, std::string("home"));
+
+        DiagnosticCardInput healthy_in;
+        healthy_in.app_version = "1.13.0";
+        healthy_in.platform_label = "Android API 34";
+        healthy_in.stage = last_diag_stage;
+        healthy_in.error_summary = last_diag_error;
+        const std::string healthy_card = format_diagnostic_card(healthy_in);
+        CHECK(healthy_card.find("Stage: home") != std::string::npos);
+        CHECK(healthy_card.find("Error: none") != std::string::npos);
+    }
+}
+
 int main() {
+    test_auth_error_diagnostics_and_switch_recovery();
     test_broad_ux_display_mode_controls_and_i18n();
     test_account_switch_recovery_and_i18n();
     test_ui_scale_settings_and_purchase_badge();

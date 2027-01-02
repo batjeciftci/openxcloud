@@ -1,6 +1,26 @@
 #include "adapters/desktop_platform_port.hpp"
 
-#include <SDL2/SDL.h>
+#if defined(_WIN32)
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <iphlpapi.h>
+#include <windows.h>
+#include <shellapi.h>
+#include <winreg.h>
+#elif defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <net/if_media.h>
+#include <spawn.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/sockio.h>
+#include <sys/sysctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#else
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/socket.h>
@@ -8,10 +28,15 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#endif
+
+#include <SDL2/SDL.h>
 
 #include <algorithm>
 #include <cerrno>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <string>
 #include <vector>
@@ -19,11 +44,149 @@
 #include "adapters/desktop_platform_info.hpp"
 #include "ports/log_port.hpp"
 
+#if !defined(_WIN32)
 extern char **environ;
+#endif
 
 namespace xs::desktop {
 
 namespace {
+
+#if defined(_WIN32)
+
+std::wstring utf8_to_wide(std::string_view utf8) {
+    if (utf8.empty()) return {};
+    const int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                                           static_cast<int>(utf8.size()), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                            static_cast<int>(utf8.size()), out.data(), needed) <= 0) {
+        return {};
+    }
+    return out;
+}
+
+std::string wide_to_utf8(const wchar_t *wide) {
+    if (!wide || wide[0] == L'\0') return {};
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
+    if (needed <= 1) return {};
+    std::string out(static_cast<size_t>(needed - 1), '\0');
+    if (WideCharToMultiByte(CP_UTF8, 0, wide, -1, out.data(), needed, nullptr, nullptr) <= 0) {
+        return {};
+    }
+    return out;
+}
+
+std::string read_hklm_string(const wchar_t *subkey, const wchar_t *value_name) {
+    wchar_t buf[256] = {};
+    DWORD bytes = sizeof(buf);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, subkey, value_name, RRF_RT_REG_SZ, nullptr, buf, &bytes) !=
+        ERROR_SUCCESS) {
+        return {};
+    }
+    buf[(sizeof(buf) / sizeof(buf[0])) - 1] = L'\0';
+    return wide_to_utf8(buf);
+}
+
+std::string probe_windows_release() {
+    using RtlGetVersionFn = LONG(WINAPI *)(OSVERSIONINFOW *);
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (ntdll) {
+        auto fn = reinterpret_cast<RtlGetVersionFn>(
+            reinterpret_cast<void *>(GetProcAddress(ntdll, "RtlGetVersion")));
+        if (fn) {
+            OSVERSIONINFOW vi{};
+            vi.dwOSVersionInfoSize = sizeof(vi);
+            if (fn(&vi) == 0 && vi.dwMajorVersion > 0) {
+                if (vi.dwMajorVersion == 10 && vi.dwBuildNumber >= 22000) {
+                    return "Windows 11 (Build " + std::to_string(vi.dwBuildNumber) + ")";
+                }
+                if (vi.dwMajorVersion == 10) {
+                    return "Windows 10 (Build " + std::to_string(vi.dwBuildNumber) + ")";
+                }
+                return "Windows " + std::to_string(vi.dwMajorVersion) + "." +
+                       std::to_string(vi.dwMinorVersion) + " (Build " +
+                       std::to_string(vi.dwBuildNumber) + ")";
+            }
+        }
+    }
+    return "Windows Desktop";
+}
+
+LinkHint probe_windows_link_hint() {
+    ULONG buf_len = 16384;
+    std::vector<uint8_t> buf(buf_len);
+    const ULONG flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    ULONG rc = GetAdaptersAddresses(AF_UNSPEC, flags, nullptr,
+                                    reinterpret_cast<IP_ADAPTER_ADDRESSES *>(buf.data()), &buf_len);
+    if (rc == ERROR_BUFFER_OVERFLOW && buf_len > 0 && buf_len <= 1024u * 1024u) {
+        buf.resize(buf_len);
+        rc = GetAdaptersAddresses(AF_UNSPEC, flags, nullptr,
+                                  reinterpret_cast<IP_ADAPTER_ADDRESSES *>(buf.data()), &buf_len);
+    }
+    if (rc != NO_ERROR) return LinkHint::Unknown;
+
+    bool wired_up = false;
+    bool wireless_up = false;
+    for (const IP_ADAPTER_ADDRESSES *cur =
+             reinterpret_cast<const IP_ADAPTER_ADDRESSES *>(buf.data());
+         cur != nullptr; cur = cur->Next) {
+        if (cur->OperStatus != IfOperStatusUp) continue;
+        if (cur->IfType == IF_TYPE_SOFTWARE_LOOPBACK || cur->IfType == IF_TYPE_TUNNEL) continue;
+        if (cur->IfType == IF_TYPE_IEEE80211) {
+            wireless_up = true;
+        } else if (cur->IfType == IF_TYPE_ETHERNET_CSMACD) {
+            wired_up = true;
+        }
+    }
+    return classify_desktop_link_hint(wired_up, wireless_up);
+}
+
+#elif defined(__APPLE__)
+
+std::string read_sysctl_string(const char *name) {
+    size_t len = 0;
+    if (::sysctlbyname(name, nullptr, &len, nullptr, 0) != 0 || len == 0 || len > 512) return {};
+    std::string out(len, '\0');
+    if (::sysctlbyname(name, out.data(), &len, nullptr, 0) != 0) return {};
+    while (!out.empty() && out.back() == '\0') out.pop_back();
+    return out;
+}
+
+LinkHint probe_macos_link_hint() {
+    struct ifaddrs *ifap = nullptr;
+    if (::getifaddrs(&ifap) != 0 || !ifap) return LinkHint::Unknown;
+    const int sock = ::socket(AF_INET, SOCK_DGRAM, 0);
+    bool wired_up = false;
+    bool wireless_up = false;
+    if (sock >= 0) {
+        for (const struct ifaddrs *cur = ifap; cur != nullptr; cur = cur->ifa_next) {
+            if (!cur->ifa_name || !cur->ifa_addr) continue;
+            const int family = cur->ifa_addr->sa_family;
+            if (family != AF_INET && family != AF_INET6) continue;
+            if ((cur->ifa_flags & (IFF_UP | IFF_RUNNING)) != (IFF_UP | IFF_RUNNING)) continue;
+            if ((cur->ifa_flags & IFF_LOOPBACK) != 0) continue;
+            if (is_virtual_net_interface(cur->ifa_name)) continue;
+
+            struct ifmediareq ifmr {};
+            std::strncpy(ifmr.ifm_name, cur->ifa_name, sizeof(ifmr.ifm_name) - 1);
+            if (::ioctl(sock, SIOCGIFMEDIA, &ifmr) == 0 && (ifmr.ifm_status & IFM_ACTIVE) != 0) {
+                const int mtype = IFM_TYPE(ifmr.ifm_active);
+                if (mtype == IFM_IEEE80211) {
+                    wireless_up = true;
+                } else if (mtype == IFM_ETHER) {
+                    wired_up = true;
+                }
+            }
+        }
+        ::close(sock);
+    }
+    ::freeifaddrs(ifap);
+    return classify_desktop_link_hint(wired_up, wireless_up);
+}
+
+#else
 
 std::string read_small_text_file(const char *path, size_t max_bytes = 4096) {
     int fd = ::open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
@@ -66,7 +229,7 @@ LinkHint probe_linux_link_hint() {
         }
     }
     ::closedir(dir);
-    return classify_linux_link_hint(wired_up, wireless_up);
+    return classify_desktop_link_hint(wired_up, wireless_up);
 }
 
 std::string resolve_executable_on_path(std::string_view exe_name) {
@@ -82,15 +245,31 @@ std::string resolve_executable_on_path(std::string_view exe_name) {
     return {};
 }
 
+#endif
+
 }  // namespace
 
 DesktopPlatformPort::DesktopPlatformPort() : caps_(desktop_capabilities()) {
+#if defined(_WIN32)
+    const std::string vendor =
+        read_hklm_string(L"HARDWARE\\DESCRIPTION\\System\\BIOS", L"SystemManufacturer");
+    const std::string product =
+        read_hklm_string(L"HARDWARE\\DESCRIPTION\\System\\BIOS", L"SystemProductName");
+    release_ = probe_windows_release();
+    device_model_ = format_desktop_device_model(vendor, product, release_, "Windows Desktop");
+#elif defined(__APPLE__)
+    const std::string model = read_sysctl_string("hw.model");
+    const std::string os_ver = read_sysctl_string("kern.osproductversion");
+    release_ = os_ver.empty() ? "macOS" : ("macOS " + os_ver);
+    device_model_ = format_desktop_device_model("Apple", model, release_, "macOS Desktop");
+#else
     const std::string vendor = read_small_text_file("/sys/devices/virtual/dmi/id/sys_vendor", 256);
     const std::string product = read_small_text_file("/sys/devices/virtual/dmi/id/product_name", 256);
     const std::string os_release = read_small_text_file("/etc/os-release", 4096);
     const std::string pretty = parse_os_release_pretty_name(os_release);
-    device_model_ = format_desktop_device_model(vendor, product, pretty);
+    device_model_ = format_desktop_device_model(vendor, product, pretty, "Linux Desktop");
     release_ = !pretty.empty() ? pretty : "Linux Desktop";
+#endif
 }
 
 bool DesktopPlatformPort::is_wifi() const { return link_hint() == LinkHint::Wifi; }
@@ -101,6 +280,49 @@ bool DesktopPlatformPort::open_url(const std::string &url) {
         return false;
     }
 
+#if defined(_WIN32)
+    const std::wstring wurl = utf8_to_wide(url);
+    if (wurl.empty()) return false;
+    HINSTANCE res = ShellExecuteW(nullptr, L"open", wurl.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    const bool ok = reinterpret_cast<intptr_t>(res) > 32;
+    if (!ok) {
+        LOGW("main", "open_url ShellExecuteW failed (code=%lld)",
+             static_cast<long long>(reinterpret_cast<intptr_t>(res)));
+    }
+    return ok;
+#elif defined(__APPLE__)
+    std::string open_bin = "/usr/bin/open";
+    std::string url_copy = url;
+    char *argv[] = {open_bin.data(), url_copy.data(), nullptr};
+
+    posix_spawn_file_actions_t actions;
+    if (::posix_spawn_file_actions_init(&actions) != 0) return false;
+    ::posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDWR, 0);
+    ::posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_RDWR, 0);
+    ::posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_RDWR, 0);
+
+    posix_spawnattr_t attr;
+    if (::posix_spawnattr_init(&attr) != 0) {
+        ::posix_spawn_file_actions_destroy(&actions);
+        return false;
+    }
+    ::posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
+
+    pid_t pid = -1;
+    const int spawn_rc = ::posix_spawn(&pid, open_bin.c_str(), &actions, &attr, argv, environ);
+    ::posix_spawnattr_destroy(&attr);
+    ::posix_spawn_file_actions_destroy(&actions);
+    if (spawn_rc != 0 || pid <= 0) {
+        LOGW("main", "open_url posix_spawn(/usr/bin/open) failed (rc=%d)", spawn_rc);
+        return false;
+    }
+    int status = 0;
+    pid_t waited = -1;
+    do {
+        waited = ::waitpid(pid, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    return waited == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+#else
     // Prepare executable path, argv, sanitized envp, and O_CLOEXEC error pipe strictly
     // BEFORE fork() so the post-fork child executes only async-signal-safe syscalls.
     std::string xdg_path = resolve_executable_on_path("xdg-open");
@@ -228,6 +450,7 @@ bool DesktopPlatformPort::open_url(const std::string &url) {
         return false;
     }
     return waited == first && WIFEXITED(status) && WEXITSTATUS(status) == 0 && nread == 0;
+#endif
 }
 
 bool DesktopPlatformPort::copy_to_clipboard(const std::string &text) {
@@ -247,6 +470,35 @@ bool DesktopPlatformPort::is_stream_menu_key(int scancode, int keycode) const {
 }
 
 std::string DesktopPlatformPort::system_locale() const {
+#if defined(_WIN32)
+    wchar_t loc[LOCALE_NAME_MAX_LENGTH] = {};
+    if (GetUserDefaultLocaleName(loc, LOCALE_NAME_MAX_LENGTH) > 0) {
+        const std::string utf8 = wide_to_utf8(loc);
+        if (!utf8.empty()) return parse_locale_env(utf8);
+    }
+    return "en-US";
+#elif defined(__APPLE__)
+    CFArrayRef langs = CFLocaleCopyPreferredLanguages();
+    if (langs) {
+        std::string result;
+        if (CFArrayGetCount(langs) > 0) {
+            const void *first = CFArrayGetValueAtIndex(langs, 0);
+            if (first && CFGetTypeID(first) == CFStringGetTypeID()) {
+                char buf[128] = {};
+                if (CFStringGetCString(static_cast<CFStringRef>(first), buf, sizeof(buf),
+                                       kCFStringEncodingUTF8)) {
+                    result = parse_locale_env(buf);
+                }
+            }
+        }
+        CFRelease(langs);
+        if (!result.empty()) return result;
+    }
+    if (const char *lang = std::getenv("LANG"); lang && lang[0] != '\0') {
+        return parse_locale_env(lang);
+    }
+    return "en-US";
+#else
     for (const char *var : {"LC_ALL", "LC_MESSAGES", "LANG"}) {
         if (const char *val = std::getenv(var); val && val[0] != '\0') {
             const std::string parsed = parse_locale_env(val);
@@ -254,20 +506,79 @@ std::string DesktopPlatformPort::system_locale() const {
         }
     }
     return "en-US";
+#endif
 }
 
 int DesktopPlatformPort::tz_offset_minutes() const {
+#if defined(_WIN32)
+    TIME_ZONE_INFORMATION tzi{};
+    const DWORD mode = GetTimeZoneInformation(&tzi);
+    LONG bias = tzi.Bias;
+    if (mode == TIME_ZONE_ID_DAYLIGHT) {
+        bias += tzi.DaylightBias;
+    } else if (mode == TIME_ZONE_ID_STANDARD) {
+        bias += tzi.StandardBias;
+    }
+    // Windows Bias satisfies UTC = local + bias, so local - UTC = -bias.
+    return static_cast<int>(-bias);
+#else
     const time_t now = std::time(nullptr);
     tm t{};
     localtime_r(&now, &t);
     return static_cast<int>(t.tm_gmtoff / 60);
+#endif
 }
 
-LinkHint DesktopPlatformPort::link_hint() const { return probe_linux_link_hint(); }
+LinkHint DesktopPlatformPort::link_hint() const {
+#if defined(_WIN32)
+    return probe_windows_link_hint();
+#elif defined(__APPLE__)
+    return probe_macos_link_hint();
+#else
+    return probe_linux_link_hint();
+#endif
+}
 
 int DesktopPlatformPort::receive_buffer_kib() const {
     static const int cached_kib = []() -> int {
         constexpr int kWantBytes = 2 * 1024 * 1024;
+#if defined(_WIN32)
+        WSADATA wsa{};
+        const bool wsa_ok = (WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+        SOCKET fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+        if (fd == INVALID_SOCKET) {
+            if (wsa_ok) WSACleanup();
+            LOGW("net", "Desktop UDP receive buffer probe: socket() failed");
+            return 0;
+        }
+        (void)::setsockopt(fd, SOL_SOCKET, SO_RCVBUF,
+                           reinterpret_cast<const char *>(&kWantBytes), sizeof(kWantBytes));
+        int effective = 0;
+        int len = sizeof(effective);
+        int effective_kib = 0;
+        if (::getsockopt(fd, SOL_SOCKET, SO_RCVBUF,
+                         reinterpret_cast<char *>(&effective), &len) == 0 &&
+            effective > 0) {
+            effective_kib = effective / 1024;
+        }
+        ::closesocket(fd);
+        if (wsa_ok) WSACleanup();
+#elif defined(__APPLE__)
+        int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+        if (fd < 0) {
+            LOGW("net", "Desktop UDP receive buffer probe: socket() failed");
+            return 0;
+        }
+        (void)::fcntl(fd, F_SETFD, FD_CLOEXEC);
+        (void)::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &kWantBytes, sizeof(kWantBytes));
+        int effective = 0;
+        socklen_t len = sizeof(effective);
+        int effective_kib = 0;
+        if (::getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &effective, &len) == 0 && effective > 0) {
+            effective_kib = effective / 1024;
+        }
+        ::close(fd);
+#else
         int fd = ::socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
         if (fd < 0) fd = ::socket(AF_INET, SOCK_DGRAM, 0);
         if (fd < 0) {
@@ -282,6 +593,7 @@ int DesktopPlatformPort::receive_buffer_kib() const {
             effective_kib = effective / 1024;
         }
         ::close(fd);
+#endif
         LOGI("net", "Desktop UDP receive buffer probe: requested %d KiB, effective %d KiB",
              kWantBytes / 1024, effective_kib);
         return effective_kib;

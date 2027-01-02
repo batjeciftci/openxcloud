@@ -5,7 +5,9 @@
 #include <cstdint>
 #include <string>
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -77,8 +79,85 @@ Result<std::optional<std::string>> read_regular_file_bounded(const std::string &
     return std::optional<std::string>{std::move(value)};
 }
 #else
-Result<std::optional<std::string>> read_regular_file_bounded(const std::string &, size_t) {
-    return Result<std::optional<std::string>>::failure({"storage.unsupported", "storage.unsupported"});
+struct HandleGuard {
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    explicit HandleGuard(HANDLE h) : handle(h) {}
+    ~HandleGuard() {
+        if (handle != INVALID_HANDLE_VALUE) CloseHandle(handle);
+    }
+    HandleGuard(const HandleGuard &) = delete;
+    HandleGuard &operator=(const HandleGuard &) = delete;
+};
+
+std::wstring utf8_to_wide(const std::string &utf8) {
+    if (utf8.empty()) return {};
+    const int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                                           static_cast<int>(utf8.size()), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                            static_cast<int>(utf8.size()), out.data(), needed) <= 0) {
+        return {};
+    }
+    return out;
+}
+
+// Fail-closed Win32 regular-file reader: rejects reparse points (symlinks/junctions),
+// directories, and non-disk handles, and enforces the explicit byte limit.
+Result<std::optional<std::string>> read_regular_file_bounded(const std::string &path, size_t limit) {
+    const std::wstring wpath = utf8_to_wide(path);
+    if (wpath.empty()) {
+        return Result<std::optional<std::string>>::failure({"storage.read_failed", "storage.read_failed"});
+    }
+    const DWORD attr = GetFileAttributesW(wpath.c_str());
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        const DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+            return std::optional<std::string>{};
+        }
+        return Result<std::optional<std::string>>::failure({"storage.read_failed", "storage.read_failed"});
+    }
+    if ((attr & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+        return Result<std::optional<std::string>>::failure({"storage.not_regular", "storage.not_regular"});
+    }
+    const HandleGuard guard(CreateFileW(
+        wpath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
+    if (guard.handle == INVALID_HANDLE_VALUE) {
+        const DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+            return std::optional<std::string>{};
+        }
+        return Result<std::optional<std::string>>::failure({"storage.read_failed", "storage.read_failed"});
+    }
+    if (GetFileType(guard.handle) != FILE_TYPE_DISK) {
+        return Result<std::optional<std::string>>::failure({"storage.not_regular", "storage.not_regular"});
+    }
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (!GetFileInformationByHandle(guard.handle, &info) ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0) {
+        return Result<std::optional<std::string>>::failure({"storage.not_regular", "storage.not_regular"});
+    }
+    LARGE_INTEGER fsize{};
+    if (!GetFileSizeEx(guard.handle, &fsize) || fsize.QuadPart < 0 ||
+        static_cast<uint64_t>(fsize.QuadPart) > static_cast<uint64_t>(limit)) {
+        return Result<std::optional<std::string>>::failure({"storage.too_large", "storage.too_large"});
+    }
+    std::string value;
+    if (fsize.QuadPart > 0) value.reserve(static_cast<size_t>(fsize.QuadPart));
+    char buf[4096];
+    for (;;) {
+        DWORD n = 0;
+        if (!ReadFile(guard.handle, buf, static_cast<DWORD>(sizeof(buf)), &n, nullptr)) {
+            return Result<std::optional<std::string>>::failure({"storage.read_failed", "storage.read_failed"});
+        }
+        if (n == 0) break;
+        if (static_cast<size_t>(n) > limit - value.size()) {
+            return Result<std::optional<std::string>>::failure({"storage.too_large", "storage.too_large"});
+        }
+        value.append(buf, static_cast<size_t>(n));
+    }
+    return std::optional<std::string>{std::move(value)};
 }
 #endif
 

@@ -1,8 +1,13 @@
 #include "artwork.hpp"
 
+#if defined(_WIN32)
+#include <windows.h>
+#include <filesystem>
+#else
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -21,6 +26,65 @@ namespace {
 
 using nlohmann::json;
 
+#if defined(_WIN32)
+std::wstring utf8_to_wide(const std::string &utf8) {
+    if (utf8.empty()) return {};
+    const int needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                                           static_cast<int>(utf8.size()), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                            static_cast<int>(utf8.size()), out.data(), needed) <= 0) {
+        return {};
+    }
+    return out;
+}
+
+std::string wide_to_utf8(const wchar_t *wide) {
+    if (!wide || wide[0] == L'\0') return {};
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
+    if (needed <= 1) return {};
+    std::string out(static_cast<size_t>(needed - 1), '\0');
+    if (WideCharToMultiByte(CP_UTF8, 0, wide, -1, out.data(), needed, nullptr, nullptr) <= 0) {
+        return {};
+    }
+    return out;
+}
+
+void ensure_dirs(const std::string &path) {
+    std::string cur;
+    for (size_t i = 0; i < path.size(); i++) {
+        cur.push_back(path[i]);
+        if ((path[i] == '/' || path[i] == '\\') && cur.size() > 1) {
+            if (cur.size() == 3 && cur[1] == ':') continue;
+            const std::wstring wdir = utf8_to_wide(cur);
+            if (!wdir.empty()) (void)CreateDirectoryW(wdir.c_str(), nullptr);
+        }
+    }
+    if (!cur.empty()) {
+        const std::wstring wdir = utf8_to_wide(cur);
+        if (!wdir.empty()) (void)CreateDirectoryW(wdir.c_str(), nullptr);
+    }
+}
+
+std::filesystem::path open_fs_path(const std::string &path) {
+    const std::wstring wpath = utf8_to_wide(path);
+    return wpath.empty() ? std::filesystem::path(path) : std::filesystem::path(wpath);
+}
+
+bool remove_cache_file(const std::string &path) {
+    const std::wstring wpath = utf8_to_wide(path);
+    if (wpath.empty()) return false;
+    return DeleteFileW(wpath.c_str()) != 0;
+}
+
+bool replace_cache_file(const std::string &tmp, const std::string &dst) {
+    const std::wstring wtmp = utf8_to_wide(tmp);
+    const std::wstring wdst = utf8_to_wide(dst);
+    if (wtmp.empty() || wdst.empty()) return false;
+    return MoveFileExW(wtmp.c_str(), wdst.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+}
+#else
 void ensure_dirs(const std::string &path) {
     std::string cur;
     for (size_t i = 0; i < path.size(); i++) {
@@ -29,6 +93,13 @@ void ensure_dirs(const std::string &path) {
     }
     if (!cur.empty()) mkdir(cur.c_str(), 0700);
 }
+
+bool remove_cache_file(const std::string &path) { return unlink(path.c_str()) == 0; }
+
+bool replace_cache_file(const std::string &tmp, const std::string &dst) {
+    return rename(tmp.c_str(), dst.c_str()) == 0;
+}
+#endif
 
 uint64_t fnv1a(const std::string &s) {
     uint64_t h = 1469598103934665603ULL;
@@ -56,7 +127,7 @@ bool write_chunked(std::ofstream &f, const std::string &data, AbortingFn &&abort
 
 ArtService::ArtService(ports::ArtworkPort &artwork, std::string cache_path, size_t image_cache_bytes)
     : artwork_(artwork), cache_path_(std::move(cache_path)), image_cache_bytes_(image_cache_bytes) {
-    size_t slash = cache_path_.find_last_of('/');
+    size_t slash = cache_path_.find_last_of("/\\");
     image_dir_ = (slash == std::string::npos ? std::string(".") : cache_path_.substr(0, slash)) + "/art-cache";
 }
 
@@ -145,7 +216,11 @@ void ArtService::resume() {
 
 void ArtService::load_cache() {
     std::map<std::string, TitleMeta> loaded;
+#if defined(_WIN32)
+    std::ifstream f(open_fs_path(cache_path_));
+#else
     std::ifstream f(cache_path_);
+#endif
     if (f) {
         json j = json::parse(f, nullptr, false);
         if (j.is_object()) {
@@ -221,24 +296,25 @@ std::string ArtService::serialize_cache_locked() const {
 bool ArtService::write_cache_file(const std::string &text, bool require_live) {
     std::lock_guard<std::mutex> mutation_lock(fs_mutation_mutex_);
     if (require_live && aborting()) return false;
-    const size_t slash = cache_path_.find_last_of('/');
+    const size_t slash = cache_path_.find_last_of("/\\");
     if (slash != std::string::npos) {
-        const std::string dir = cache_path_.substr(0, slash);
-        for (size_t i = 1; i < dir.size(); i++)
-            if (dir[i] == '/') mkdir(dir.substr(0, i).c_str(), 0700);
-        mkdir(dir.c_str(), 0700);
+        ensure_dirs(cache_path_.substr(0, slash));
     }
     std::string tmp = cache_path_ + ".tmp";
+#if defined(_WIN32)
+    std::ofstream f(open_fs_path(tmp), std::ios::binary | std::ios::trunc);
+#else
     std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+#endif
     if (!f) return false;
     const bool written = write_chunked(f, text, [this, require_live] { return require_live && aborting(); });
     f.close();
     if (!written || !f || (require_live && aborting())) {
-        unlink(tmp.c_str());
+        (void)remove_cache_file(tmp);
         return false;
     }
-    if (rename(tmp.c_str(), cache_path_.c_str()) != 0) {
-        unlink(tmp.c_str());
+    if (!replace_cache_file(tmp, cache_path_)) {
+        (void)remove_cache_file(tmp);
         return false;
     }
     return true;
@@ -462,6 +538,29 @@ void ArtService::prune_images() {
     };
     std::vector<Entry> files;
     size_t total = 0;
+#if defined(_WIN32)
+    {
+        const std::wstring pattern = utf8_to_wide(image_dir_ + "\\*");
+        WIN32_FIND_DATAW fd{};
+        HANDLE h = pattern.empty() ? INVALID_HANDLE_VALUE : FindFirstFileW(pattern.c_str(), &fd);
+        if (h != INVALID_HANDLE_VALUE) {
+            do {
+                if (aborting()) break;
+                if (fd.cFileName[0] == L'.') continue;
+                if ((fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0) continue;
+                const std::string name = wide_to_utf8(fd.cFileName);
+                if (name.empty()) continue;
+                const uint64_t fsize = (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+                const uint64_t ft = (static_cast<uint64_t>(fd.ftLastWriteTime.dwHighDateTime) << 32) |
+                                    fd.ftLastWriteTime.dwLowDateTime;
+                files.push_back({image_dir_ + "/" + name, static_cast<long long>(ft),
+                                 static_cast<size_t>(fsize)});
+                total += static_cast<size_t>(fsize);
+            } while (FindNextFileW(h, &fd));
+            FindClose(h);
+        }
+    }
+#else
     if (DIR *d = opendir(image_dir_.c_str())) {
         while (struct dirent *de = readdir(d)) {
             if (aborting()) break;
@@ -475,6 +574,7 @@ void ArtService::prune_images() {
         }
         closedir(d);
     }
+#endif
     if (total <= image_cache_bytes_ || aborting()) return;
     std::sort(files.begin(), files.end(), [](const Entry &a, const Entry &b) { return a.mtime < b.mtime; });
     size_t target = image_cache_bytes_ * 9 / 10;
@@ -483,7 +583,7 @@ void ArtService::prune_images() {
         if (total <= target) break;
         std::lock_guard<std::mutex> mutation_lock(fs_mutation_mutex_);
         if (aborting()) break;
-        if (unlink(f.path.c_str()) == 0) {
+        if (remove_cache_file(f.path)) {
             total = total > f.size ? total - f.size : 0;
             pruned++;
         }
@@ -504,7 +604,11 @@ void ArtService::fetch_one_image(const std::string &key, const std::string &url)
     std::string path = image_path(key, url);
     std::string body;
     {
+#if defined(_WIN32)
+        std::ifstream f(open_fs_path(path), std::ios::binary);
+#else
         std::ifstream f(path, std::ios::binary);
+#endif
         if (f) {
             std::stringstream ss;
             ss << f.rdbuf();
@@ -532,15 +636,19 @@ void ArtService::fetch_one_image(const std::string &key, const std::string &url)
                     ensure_dirs(image_dir_);
                     std::string tmp = path + ".tmp";
                     bool written = false;
+#if defined(_WIN32)
+                    std::ofstream f(open_fs_path(tmp), std::ios::binary | std::ios::trunc);
+#else
                     std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+#endif
                     if (f) {
                         written = write_chunked(f, body, [this] { return aborting(); });
                         f.close();
                         written = written && static_cast<bool>(f);
                     }
                     if (written && !aborting())
-                        stored = rename(tmp.c_str(), path.c_str()) == 0;
-                    if (!stored) unlink(tmp.c_str());
+                        stored = replace_cache_file(tmp, path);
+                    if (!stored) (void)remove_cache_file(tmp);
                 }
             }
             if (!stored) {

@@ -13,6 +13,11 @@ Result<void> DesktopWindow::open(const ports::WindowConfig &config) {
 
     SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "1");
     SDL_SetHint(SDL_HINT_VIDEO_ALLOW_SCREENSAVER, "0");
+#if defined(_WIN32)
+    // Match the Per-Monitor-V2 DPI manifest so SDL2 reports true physical backing pixels
+    // at 150-200% Windows display scaling without bitmap blurring.
+    SDL_SetHint("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2");
+#endif
 
     const int w = config.width > 0 ? config.width : kDefaultWindowWidth;
     const int h = config.height > 0 ? config.height : kDefaultWindowHeight;
@@ -58,8 +63,10 @@ Result<void> DesktopWindow::open(const ports::WindowConfig &config) {
     int out_w = 0, out_h = 0, win_w = 0, win_h = 0;
     SDL_GetRendererOutputSize(renderer_, &out_w, &out_h);
     SDL_GetWindowSize(window_, &win_w, &win_h);
-    LOGI("main", "Desktop renderer %s, output %dx%d, window %dx%d (fullscreen=%s)",
-         info.name ? info.name : "?", out_w, out_h, win_w, win_h, live_fullscreen ? "yes" : "no");
+    const double scale_x = win_w > 0 ? static_cast<double>(out_w) / static_cast<double>(win_w) : 1.0;
+    LOGI("main", "Desktop renderer %s, output %dx%d, window %dx%d (scale=%.2fx, fullscreen=%s)",
+         info.name ? info.name : "?", out_w, out_h, win_w, win_h, scale_x,
+         live_fullscreen ? "yes" : "no");
     return Result<void>{};
 }
 
@@ -80,6 +87,10 @@ bool DesktopWindow::is_fullscreen() const {
 
 bool DesktopWindow::set_fullscreen(bool fullscreen) {
     if (!window_) return false;
+    if (startup_fullscreen_locked_) {
+        LOGI("main", "Ignoring persisted fullscreen request due to --windowed CLI override");
+        return false;
+    }
     const Uint32 flag = fullscreen ? static_cast<Uint32>(SDL_WINDOW_FULLSCREEN_DESKTOP) : 0u;
     if (SDL_SetWindowFullscreen(window_, flag) != 0) {
         LOGW("main", "SDL_SetWindowFullscreen(%d) failed: %s", fullscreen ? 1 : 0, SDL_GetError());

@@ -130,11 +130,30 @@ inline VideoRect compute_video_dest_rect(int dst_x, int dst_y, int dst_w, int ds
     };
 }
 
+enum class DesktopDecoderOs : uint8_t {
+    Linux = 0,
+    Windows = 1,
+    MacOS = 2,
+};
+
+inline constexpr DesktopDecoderOs current_desktop_decoder_os() {
+#if defined(_WIN32)
+    return DesktopDecoderOs::Windows;
+#elif defined(__APPLE__)
+    return DesktopDecoderOs::MacOS;
+#else
+    return DesktopDecoderOs::Linux;
+#endif
+}
+
 enum class VideoDecodeBackend : uint8_t {
     Vaapi = 0,
     Vdpau = 1,
     Cuda = 2,
-    Software = 3,
+    D3d11va = 3,
+    Dxva2 = 4,
+    VideoToolbox = 5,
+    Software = 6,
 };
 
 inline const char *video_decode_backend_name(VideoDecodeBackend backend) {
@@ -142,15 +161,32 @@ inline const char *video_decode_backend_name(VideoDecodeBackend backend) {
         case VideoDecodeBackend::Vaapi: return "ffmpeg-vaapi";
         case VideoDecodeBackend::Vdpau: return "ffmpeg-vdpau";
         case VideoDecodeBackend::Cuda: return "ffmpeg-cuda";
+        case VideoDecodeBackend::D3d11va: return "ffmpeg-d3d11va";
+        case VideoDecodeBackend::Dxva2: return "ffmpeg-dxva2";
+        case VideoDecodeBackend::VideoToolbox: return "ffmpeg-videotoolbox";
         case VideoDecodeBackend::Software: return "ffmpeg-sw";
     }
     return "ffmpeg-sw";
 }
 
-inline std::vector<VideoDecodeBackend> desktop_decoder_probe_order(bool force_software) {
+inline std::vector<VideoDecodeBackend> desktop_decoder_probe_order_for_os(DesktopDecoderOs os,
+                                                                          bool force_software) {
     if (force_software) return {VideoDecodeBackend::Software};
-    return {VideoDecodeBackend::Vaapi, VideoDecodeBackend::Vdpau,
-            VideoDecodeBackend::Cuda, VideoDecodeBackend::Software};
+    switch (os) {
+        case DesktopDecoderOs::Windows:
+            return {VideoDecodeBackend::D3d11va, VideoDecodeBackend::Dxva2,
+                    VideoDecodeBackend::Cuda, VideoDecodeBackend::Software};
+        case DesktopDecoderOs::MacOS:
+            return {VideoDecodeBackend::VideoToolbox, VideoDecodeBackend::Software};
+        case DesktopDecoderOs::Linux:
+        default:
+            return {VideoDecodeBackend::Vaapi, VideoDecodeBackend::Vdpau,
+                    VideoDecodeBackend::Cuda, VideoDecodeBackend::Software};
+    }
+}
+
+inline std::vector<VideoDecodeBackend> desktop_decoder_probe_order(bool force_software) {
+    return desktop_decoder_probe_order_for_os(current_desktop_decoder_os(), force_software);
 }
 
 enum class DesktopHwFailureKind : uint8_t {
