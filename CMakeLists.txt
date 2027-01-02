@@ -174,7 +174,12 @@ elseif (XC_TARGET_DESKTOP)
     # Native Cross-OS Desktop (Linux, macOS, Windows): OpenSSL, CURL, Opus, SDL2, FFmpeg + libdatachannel.
     list(APPEND CMAKE_PREFIX_PATH ${LDC_PREFIX})
     find_package(OpenSSL REQUIRED)
-    find_package(CURL REQUIRED)
+    if (EXISTS "${LDC_PREFIX}/lib/cmake/CURL/CURLConfig.cmake")
+        set(CURL_DIR "${LDC_PREFIX}/lib/cmake/CURL")
+        find_package(CURL CONFIG REQUIRED)
+    else ()
+        find_package(CURL REQUIRED)
+    endif ()
 
     # LibDataChannel discovery: prefer installed CMake config (vcpkg / MSYS2 / install-host),
     # falling back to static archive in third_party/install-host.

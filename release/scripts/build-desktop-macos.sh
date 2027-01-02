@@ -1,7 +1,9 @@
 #!/bin/bash
 # Build native OpenXCloud for macOS (arm64 / x86_64) as a self-contained OpenXCloud.app
-# bundle with rewritten @executable_path/../Frameworks dylibs, CA bundle, fonts, icon, and
-# bottom-up ad-hoc code signature, outputting dist/OpenXCloud_<version>_macos_<arch>.zip.
+# bundle with static OpenSSL 3.5.10 + static curl 8.12.1, rewritten
+# @executable_path/../Frameworks dylibs, CA bundle, fonts, icon, fail-closed Mach-O minos
+# and dependency closure verification, and bottom-up ad-hoc code signature, outputting
+# dist/OpenXCloud_<version>_macos_<arch>.zip.
 # Usage: release/scripts/build-desktop-macos.sh [--preview] [--deps-only] [--arch arm64|x86_64] [version]
 set -euo pipefail
 
@@ -19,8 +21,9 @@ Usage: release/scripts/build-desktop-macos.sh [--preview] [--deps-only] [--arch 
   -h, --help        Show this help.
 
 Environment overrides:
-  BUILD_DIR         CMake build directory (default: build/desktop-macos-release)
-  XC_USE_CCACHE     Set to 1 or 0 to control ccache launcher
+  BUILD_DIR                 CMake build directory (default: build/desktop-macos-release)
+  MACOSX_DEPLOYMENT_TARGET  Deployment target (default: 10.14 for x86_64, 11.0 for arm64)
+  XC_USE_CCACHE             Set to 1 or 0 to control ccache launcher
 EOF
 }
 
@@ -58,17 +61,19 @@ while (($# > 0)); do
 done
 
 case "$arch" in
-    arm64|x86_64) ;;
+    arm64) default_deploy_target="11.0" ;;
+    x86_64) default_deploy_target="10.14" ;;
     *) echo "Unsupported macOS arch: $arch (expected arm64 or x86_64)" >&2; exit 2 ;;
 esac
 
 repo_version=$(cat "$here/VERSION" 2>/dev/null || echo 0.0.0-dev)
 version=${version:-$repo_version}
-deploy_target=${MACOSX_DEPLOYMENT_TARGET:-12.0}
+deploy_target=${MACOSX_DEPLOYMENT_TARGET:-$default_deploy_target}
 jobs=$(sysctl -n hw.ncpu 2>/dev/null || echo 4)
 
-# Discover Homebrew prefix (for pre-installed OpenSSL 3 / CA bundle) while preferring
-# our self-built MACOSX_DEPLOYMENT_TARGET=12.0 media stack in third_party/install-host.
+# Discover Homebrew prefix ONLY as a fallback for locating a CA bundle or DejaVu fonts if
+# system/self-built paths are absent; never add Homebrew to CMAKE_PREFIX_PATH or PKG_CONFIG_PATH
+# so OpenSSL, curl, SDL2, Opus, FFmpeg, and libdatachannel stay strictly pinned to $deploy_target.
 brew_prefix=""
 if command -v brew >/dev/null 2>&1; then
     brew_prefix=$(brew --prefix)
@@ -82,27 +87,15 @@ tp="$here/third_party"
 install_prefix="$tp/install-host"
 build=${BUILD_DIR:-build/desktop-macos-release}
 
-cmake_prefix_paths=("$install_prefix")
-pkg_paths=("$install_prefix/lib/pkgconfig" "$install_prefix/share/pkgconfig")
-openssl_root=""
-if [[ -n $brew_prefix ]]; then
-    cmake_prefix_paths+=("$brew_prefix")
-    pkg_paths+=("$brew_prefix/lib/pkgconfig" "$brew_prefix/share/pkgconfig")
-    if [[ -d "$brew_prefix/opt/openssl@3" ]]; then
-        openssl_root="$brew_prefix/opt/openssl@3"
-        cmake_prefix_paths+=("$openssl_root")
-        if [[ -d "$openssl_root/lib/pkgconfig" ]]; then
-            pkg_paths+=("$openssl_root/lib/pkgconfig")
-        fi
-        export OPENSSL_ROOT_DIR="$openssl_root"
-    fi
-fi
-joined_pkg=$(IFS=:; echo "${pkg_paths[*]}")
-export PKG_CONFIG_PATH="${joined_pkg}${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-# Unix ENV{CMAKE_PREFIX_PATH} uses ':' separators; -DCMAKE_PREFIX_PATH CLI arg uses ';'.
-cmake_prefix_env=$(IFS=:; echo "${cmake_prefix_paths[*]}")
-cmake_prefix_cli=$(IFS=';'; echo "${cmake_prefix_paths[*]}")
+export OPENSSL_ROOT_DIR="$install_prefix"
+export PKG_CONFIG_PATH="$install_prefix/lib/pkgconfig:$install_prefix/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+cmake_prefix_env="$install_prefix"
+cmake_prefix_cli="$install_prefix"
 
+OPENSSL_URL="https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz"
+OPENSSL_SHA256="809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
+CURL_URL="https://github.com/curl/curl/releases/download/curl-8_12_1/curl-8.12.1.tar.gz"
+CURL_SHA256="7b40ea64947e0b440716a4d7f0b7aa56230a5341c8377d7b609649d4aea8dbcf"
 SDL2_URL="https://github.com/libsdl-org/SDL/releases/download/release-2.30.12/SDL2-2.30.12.tar.gz"
 SDL2_SHA256="ac356ea55e8b9dd0b2d1fa27da40ef7e238267ccf9324704850d5d47375b48ea"
 FFMPEG_URL="https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz"
@@ -134,6 +127,7 @@ fetch_verified_tarball() {
     local dest_dir="$3"
     local tar_flags="$4"
     local tmp_archive
+    mkdir -p "$tp"
     tmp_archive=$(mktemp "${tp}/.download.XXXXXX")
     if ! curl -fsSL -o "$tmp_archive" "$url"; then
         rm -f "$tmp_archive"
@@ -158,16 +152,91 @@ build_macos_deps() {
         echo "== Fetching third-party dependencies"
         ci/scripts/fetch-deps.sh
     fi
+    if [[ ! -f $install_prefix/lib/libssl.a || ! -f $install_prefix/lib/libcrypto.a ]]; then
+        echo "== Fetching & building static OpenSSL 3.5.10 LTS (macOS $arch, target=$deploy_target)"
+        rm -f "$install_prefix/lib/libcurl.a" "$install_prefix/lib/libdatachannel.a"
+        local ssl_src="$tp/openssl-macos-src"
+        rm -rf "$ssl_src"
+        fetch_verified_tarball "$OPENSSL_URL" "$OPENSSL_SHA256" "$ssl_src" xzf
+        local ssl_target="darwin64-x86_64-cc"
+        if [[ $arch == arm64 ]]; then
+            ssl_target="darwin64-arm64-cc"
+        fi
+        (
+            cd "$ssl_src"
+            MACOSX_DEPLOYMENT_TARGET="$deploy_target" \
+            ./Configure "$ssl_target" \
+                "-mmacosx-version-min=${deploy_target}" \
+                no-shared no-tests no-ui-console no-docs no-legacy no-quic no-comp \
+                --prefix="$install_prefix" --libdir=lib
+            make -j"$jobs" build_libs
+            make install_dev
+        )
+        rm -rf "$ssl_src"
+    fi
+    if [[ ! -f $install_prefix/lib/libcurl.a || ! -f $install_prefix/lib/cmake/CURL/CURLConfig.cmake ]]; then
+        echo "== Fetching & building static curl 8.12.1 (macOS $arch, target=$deploy_target)"
+        local curl_src="$tp/curl-macos-src"
+        rm -rf "$curl_src"
+        fetch_verified_tarball "$CURL_URL" "$CURL_SHA256" "$curl_src" xzf
+        cmake -S "$curl_src" -B "$curl_src/build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="$arch" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET="$deploy_target" \
+            -DCMAKE_PREFIX_PATH="$install_prefix" \
+            -DBUILD_SHARED_LIBS=OFF \
+            -DBUILD_CURL_EXE=OFF \
+            -DBUILD_TESTING=OFF \
+            -DBUILD_LIBCURL_DOCS=OFF \
+            -DBUILD_MISC_DOCS=OFF \
+            -DENABLE_CURL_MANUAL=OFF \
+            -DCURL_USE_OPENSSL=ON \
+            -DCURL_USE_SECTRANSP=OFF \
+            -DOPENSSL_ROOT_DIR="$install_prefix" \
+            -DOPENSSL_USE_STATIC_LIBS=ON \
+            -DOPENSSL_INCLUDE_DIR="$install_prefix/include" \
+            -DOPENSSL_SSL_LIBRARY="$install_prefix/lib/libssl.a" \
+            -DOPENSSL_CRYPTO_LIBRARY="$install_prefix/lib/libcrypto.a" \
+            -DCURL_ZLIB=ON \
+            -DCURL_USE_LIBPSL=OFF \
+            -DCURL_USE_LIBSSH2=OFF \
+            -DCURL_BROTLI=OFF \
+            -DCURL_ZSTD=OFF \
+            -DUSE_APPLE_IDN=OFF \
+            -DUSE_LIBIDN2=OFF \
+            -DUSE_NGHTTP2=OFF \
+            -DCURL_USE_GSSAPI=OFF \
+            -DCURL_DISABLE_LDAP=ON \
+            -DCURL_DISABLE_LDAPS=ON \
+            -DCURL_DISABLE_FTP=ON \
+            -DCURL_DISABLE_TFTP=ON \
+            -DCURL_DISABLE_TELNET=ON \
+            -DCURL_DISABLE_DICT=ON \
+            -DCURL_DISABLE_FILE=ON \
+            -DCURL_DISABLE_GOPHER=ON \
+            -DCURL_DISABLE_IMAP=ON \
+            -DCURL_DISABLE_POP3=ON \
+            -DCURL_DISABLE_SMTP=ON \
+            -DCURL_DISABLE_RTSP=ON \
+            -DCURL_DISABLE_MQTT=ON \
+            -DCURL_DISABLE_SMB=ON \
+            -DCMAKE_INSTALL_PREFIX="$install_prefix"
+        cmake --build "$curl_src/build" -j"$jobs"
+        cmake --install "$curl_src/build"
+        rm -rf "$curl_src"
+    fi
     if [[ ! -f $install_prefix/lib/libdatachannel.a ]]; then
-        echo "== Building libdatachannel (macOS $arch)"
+        echo "== Building libdatachannel (macOS $arch, target=$deploy_target)"
         CMAKE_PREFIX_PATH="${cmake_prefix_env}" \
-        OPENSSL_ROOT_DIR="${openssl_root}" \
+        OPENSSL_ROOT_DIR="${install_prefix}" \
+        XC_OPENSSL_STATIC=1 \
+        XC_CMAKE_OSX_ARCHITECTURES="$arch" \
         MACOSX_DEPLOYMENT_TARGET="$deploy_target" \
             ci/scripts/build-deps.sh host
         rm -rf "$tp/libdatachannel/build-host"
     fi
     if [[ ! -f $install_prefix/lib/libopus.a ]]; then
-        echo "== Building libopus (macOS $arch, static)"
+        echo "== Building libopus (macOS $arch, target=$deploy_target, static)"
         rm -rf "$tp/opus/build-macos"
         cmake -S "$tp/opus" -B "$tp/opus/build-macos" -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
@@ -182,7 +251,7 @@ build_macos_deps() {
         rm -rf "$tp/opus/build-macos"
     fi
     if [[ ! -f $install_prefix/lib/libSDL2-2.0.0.dylib ]]; then
-        echo "== Fetching & building SDL2 2.30.12 (macOS $arch)"
+        echo "== Fetching & building SDL2 2.30.12 (macOS $arch, target=$deploy_target)"
         local sdl_src="$tp/sdl2-macos-src"
         rm -rf "$sdl_src"
         fetch_verified_tarball "$SDL2_URL" "$SDL2_SHA256" "$sdl_src" xzf
@@ -200,7 +269,7 @@ build_macos_deps() {
         rm -rf "$sdl_src"
     fi
     if [[ ! -f $install_prefix/lib/libavcodec.dylib || ! -f $install_prefix/lib/libswscale.dylib ]]; then
-        echo "== Fetching & building minimal H.264/VideoToolbox FFmpeg 7.1.1 (macOS $arch)"
+        echo "== Fetching & building minimal H.264/VideoToolbox FFmpeg 7.1.1 (macOS $arch, target=$deploy_target)"
         local ff_src="$tp/ffmpeg-macos-src"
         rm -rf "$ff_src"
         fetch_verified_tarball "$FFMPEG_URL" "$FFMPEG_SHA256" "$ff_src" xJf
@@ -254,7 +323,7 @@ build_macos_deps() {
 
 if [[ $deps_only == 1 ]]; then
     build_macos_deps
-    echo "== macOS $arch dependencies ready in $install_prefix"
+    echo "== macOS $arch dependencies ready in $install_prefix (target=$deploy_target)"
     exit 0
 fi
 
@@ -283,13 +352,18 @@ if [[ $preview == 1 ]]; then
     preview_flag=ON
 fi
 
-echo "== Configuring macOS desktop build ($build, arch=$arch, version=$version)"
+echo "== Configuring macOS desktop build ($build, arch=$arch, target=$deploy_target, version=$version)"
 cmake -S . -B "$build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_OSX_ARCHITECTURES="$arch" \
     -DCMAKE_OSX_DEPLOYMENT_TARGET="$deploy_target" \
-    ${cmake_prefix_cli:+-DCMAKE_PREFIX_PATH="$cmake_prefix_cli"} \
-    ${openssl_root:+-DOPENSSL_ROOT_DIR="$openssl_root"} \
+    -DCMAKE_PREFIX_PATH="$cmake_prefix_cli" \
+    -DOPENSSL_ROOT_DIR="$install_prefix" \
+    -DOPENSSL_USE_STATIC_LIBS=ON \
+    -DOPENSSL_INCLUDE_DIR="$install_prefix/include" \
+    -DOPENSSL_SSL_LIBRARY="$install_prefix/lib/libssl.a" \
+    -DOPENSSL_CRYPTO_LIBRARY="$install_prefix/lib/libcrypto.a" \
+    -DCURL_DIR="$install_prefix/lib/cmake/CURL" \
     -DXC_TARGET_PLATFORM=desktop \
     -DXC_APP_VERSION="$version" \
     -DXC_PREVIEW_BUILD="$preview_flag" \
@@ -329,9 +403,9 @@ font_bold=$(find_first_file \
     "${brew_prefix:+$brew_prefix/share/fonts/DejaVuSans-Bold.ttf}" \
     /usr/share/fonts/TTF/DejaVuSans-Bold.ttf || true)
 ca_bundle=$(find_first_file \
+    /etc/ssl/cert.pem \
     "${brew_prefix:+$brew_prefix/etc/ca-certificates/cert.pem}" \
-    "${brew_prefix:+$brew_prefix/etc/openssl@3/cert.pem}" \
-    /etc/ssl/cert.pem || true)
+    "${brew_prefix:+$brew_prefix/etc/openssl@3/cert.pem}" || true)
 
 if [[ -z $font_regular ]]; then
     echo "Missing DejaVuSans.ttf (install via: brew install --cask font-dejavu)" >&2
@@ -428,6 +502,34 @@ extract_rpaths() {
     '
 }
 
+extract_macho_minos() {
+    local target="$1"
+    otool -l "$target" | awk '
+        /cmd LC_BUILD_VERSION/ { mode = "build"; next }
+        /cmd LC_VERSION_MIN_MACOSX/ { mode = "min"; next }
+        /cmd LC_/ { mode = ""; next }
+        mode == "build" && $1 == "minos" { print $2; exit }
+        mode == "min" && $1 == "version" { print $2; exit }
+    '
+}
+
+version_le() {
+    local actual="$1"
+    local limit="$2"
+    awk -v a="$actual" -v b="$limit" 'BEGIN {
+        na = split(a, pa, ".")
+        nb = split(b, pb, ".")
+        n = (na > nb) ? na : nb
+        for (i = 1; i <= n; i++) {
+            va = (i <= na) ? int(pa[i]) : 0
+            vb = (i <= nb) ? int(pb[i]) : 0
+            if (va < vb) exit 0
+            if (va > vb) exit 1
+        }
+        exit 0
+    }'
+}
+
 resolve_dep_path() {
     local dep="$1"
     local owner_bin="$2"
@@ -454,20 +556,12 @@ resolve_dep_path() {
             fi
         done < <(extract_rpaths "$owner_bin")
 
-        for dir in "$orig_dir" "$install_prefix/lib" "$brew_prefix/lib" "$brew_prefix/opt/openssl@3/lib"; do
+        for dir in "$orig_dir" "$install_prefix/lib"; do
             if [[ -n $dir && -f "$dir/$rel" ]]; then
                 printf '%s\n' "$dir/$rel"
                 return 0
             fi
         done
-        if [[ -n $brew_prefix && -d "$brew_prefix/opt" ]]; then
-            for dir in "$brew_prefix"/opt/*/lib; do
-                if [[ -f "$dir/$rel" ]]; then
-                    printf '%s\n' "$dir/$rel"
-                    return 0
-                fi
-            done
-        fi
         return 1
     elif [[ -f "$dep" ]]; then
         printf '%s\n' "$dep"
@@ -510,8 +604,24 @@ bundle_macho() {
 
 bundle_macho "$exe_path" "$(cd "$(dirname "$bin")" && pwd -P)"
 
-# Fail-closed post-bundle verification: zero external Homebrew, @rpath, or @loader_path refs.
-echo "== Verifying bundled Mach-O dependency closure"
+# Fail-closed post-bundle verification:
+#  1. Zero Homebrew, /usr/local, /usr/lib/libcurl*, or external/bundled libssl*/libcrypto* refs
+#  2. Every Mach-O binary & dylib has minos <= $deploy_target
+#  3. Info.plist LSMinimumSystemVersion matches $deploy_target
+echo "== Verifying bundled Mach-O dependency closure and minos <= $deploy_target"
+plist_min_ver=$(awk '
+    /<key>LSMinimumSystemVersion<\/key>/ { want = 1; next }
+    want && /<string>/ {
+        sub(/.*<string>/, "", $0)
+        sub(/<\/string>.*/, "", $0)
+        print $0
+        exit
+    }
+' "$app_bundle/Contents/Info.plist")
+if [[ "$plist_min_ver" != "$deploy_target" ]]; then
+    echo "ERROR: Info.plist LSMinimumSystemVersion ($plist_min_ver) does not match $deploy_target" >&2
+    exit 1
+fi
 bundled_count=0
 shopt -s nullglob
 macho_targets=("$exe_path" "$frameworks_dir"/*.dylib)
@@ -523,6 +633,10 @@ for m in "${macho_targets[@]}"; do
     while IFS= read -r dep; do
         [[ -n $dep ]] || continue
         case "$dep" in
+            /usr/lib/libcurl*|*/libcurl*.dylib|*/libssl*.dylib|*/libcrypto*.dylib|/opt/homebrew/*|/usr/local/*)
+                echo "ERROR: forbidden dynamic dependency in $m: $dep (OpenSSL and curl must be statically linked)" >&2
+                exit 1
+                ;;
             /System/Library/*|/usr/lib/*|@executable_path/../Frameworks/*) ;;
             *)
                 echo "ERROR: unrewritten or external dependency in $m: $dep" >&2
@@ -530,12 +644,22 @@ for m in "${macho_targets[@]}"; do
                 ;;
         esac
     done < <(otool -L "$m" | tail -n +2 | awk '{print $1}')
+
+    macho_minos=$(extract_macho_minos "$m")
+    if [[ -z $macho_minos ]]; then
+        echo "ERROR: missing LC_BUILD_VERSION / LC_VERSION_MIN_MACOSX in $m" >&2
+        exit 1
+    fi
+    if ! version_le "$macho_minos" "$deploy_target"; then
+        echo "ERROR: Mach-O minos $macho_minos in $m exceeds deployment target $deploy_target" >&2
+        exit 1
+    fi
 done
 if ((bundled_count == 0)); then
     echo "ERROR: no runtime dylibs were bundled into $frameworks_dir" >&2
     exit 1
 fi
-echo "== Verified $bundled_count bundled dylib(s) in $frameworks_dir"
+echo "== Verified $bundled_count bundled dylib(s) in $frameworks_dir (all minos <= $deploy_target)"
 
 # Bottom-up ad-hoc signing (avoiding deprecated codesign --deep) so Apple Silicon macOS executes cleanly.
 echo "== Ad-hoc signing OpenXCloud.app (bottom-up)"
