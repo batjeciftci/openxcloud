@@ -112,7 +112,7 @@ struct Settings : SettingsState {
             const int clamped_sharp = effective_video_sharpness_index();
             out.insert(out.begin() + static_cast<std::ptrdiff_t>(audio_video_insert_idx++),
                        {"Video upscaling", kVideoUpscalingLabels[clamped_upscale],
-                        "GPU upscaling and sharpening for the video stream. Sharpen (RCAS) enhances detail; FSR 1.0 upscales lower-resolution streams.",
+                        "GPU sharpening or FSR 1.0 upscaling for the video stream. On Windows and macOS, restart the app after enabling from Off.",
                         false, ui::Icon::Display, screens::kGroupAudioVideo, clamped_upscale,
                         kVideoUpscalingCount});
             out.insert(out.begin() + static_cast<std::ptrdiff_t>(audio_video_insert_idx++),

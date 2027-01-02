@@ -405,6 +405,8 @@ void DesktopMediaSink::render_video(SDL_Renderer *renderer, const SDL_Rect *dst)
 
 void DesktopMediaSink::reset_render_resources() { decoder_.reset_render_resources(); }
 
+void DesktopMediaSink::release_idle_video_frame() { decoder_.release_idle_render_frame(); }
+
 void DesktopMediaSink::notify_wake() {
     std::function<void()> cb;
     {

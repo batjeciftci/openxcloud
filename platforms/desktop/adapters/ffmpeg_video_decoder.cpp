@@ -940,7 +940,10 @@ FfmpegVideoDecoder::DecodeResult FfmpegVideoDecoder::decode(const uint8_t *data,
 
 bool FfmpegVideoDecoder::render(SDL_Renderer *renderer, const SDL_Rect *dst, int aspect_mode) {
     if (!renderer) return false;
-    if (!has_frame_.load(std::memory_order_acquire)) return false;
+    if (!has_frame_.load(std::memory_order_acquire)) {
+        release_idle_render_frame();
+        return false;
+    }
     const uint32_t seq = frame_seq_.load(std::memory_order_acquire);
     if (seq == 0u) return false;
 
@@ -977,6 +980,11 @@ bool FfmpegVideoDecoder::render(SDL_Renderer *renderer, const SDL_Rect *dst, int
                 if (active_dmabuf_frame_) av_frame_free(&active_dmabuf_frame_);
                 active_dmabuf_frame_ = new_drm;
                 active_dmabuf_color_mode_ = new_drm_color;
+                // Drop Frame #1 probe CPU buffer so mid-stream fallback never flashes stale pixels.
+                upload_frame_.data.clear();
+                upload_frame_.width = 0;
+                upload_frame_.height = 0;
+                upload_frame_.layout = PixelLayout::None;
                 note_dmabuf_active();
             } else {
                 av_frame_free(&new_drm);
@@ -1126,9 +1134,23 @@ bool FfmpegVideoDecoder::render(SDL_Renderer *renderer, const SDL_Rect *dst, int
     return SDL_RenderCopy(renderer, tex_, nullptr, &sdl_dst) == 0;
 }
 
+void FfmpegVideoDecoder::release_idle_render_frame() {
+    if (has_frame_.load(std::memory_order_acquire)) return;
+    if (dmabuf_importer_) dmabuf_importer_->release_images();
+    if (active_dmabuf_frame_) av_frame_free(&active_dmabuf_frame_);
+    upload_frame_.data.clear();
+    upload_frame_.width = 0;
+    upload_frame_.height = 0;
+    upload_frame_.layout = PixelLayout::None;
+}
+
 void FfmpegVideoDecoder::reset_render_resources() {
     if (dmabuf_importer_) dmabuf_importer_->reset();
     if (active_dmabuf_frame_) av_frame_free(&active_dmabuf_frame_);
+    upload_frame_.data.clear();
+    upload_frame_.width = 0;
+    upload_frame_.height = 0;
+    upload_frame_.layout = PixelLayout::None;
     upscaler_.reset();
     if (tex_) {
         SDL_DestroyTexture(tex_);

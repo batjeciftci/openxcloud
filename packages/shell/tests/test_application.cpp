@@ -5537,7 +5537,7 @@ static void test_broad_ux_display_mode_controls_and_i18n() {
             "Video upscaling",
             "Sharpen (RCAS)",
             "Sharpness",
-            "GPU upscaling and sharpening for the video stream. Sharpen (RCAS) enhances detail; FSR 1.0 upscales lower-resolution streams.",
+            "GPU sharpening or FSR 1.0 upscaling for the video stream. On Windows and macOS, restart the app after enabling from Off.",
             "Controls RCAS sharpening strength when Video upscaling is set to Sharpen (RCAS) or FSR 1.0.",
         };
         for (const char *loc : kLocales) {

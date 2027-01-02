@@ -160,55 +160,31 @@ void parse_gl_version(const char *ver, bool &is_gles_out, int &major_out, int &m
     }
 }
 
-enum class ShaderDialect {
-    Glsl330Core,
-    Glsl130,
-    Glsl120,
-    Glsl300Es,
-    Glsl100Es,
-};
-
-ShaderDialect choose_shader_dialect(bool is_gles, int gl_major, int gl_minor, bool has_vao) {
-    if (is_gles) {
-        return (gl_major >= 3) ? ShaderDialect::Glsl300Es : ShaderDialect::Glsl100Es;
-    }
-    if (gl_major > 3 || (gl_major == 3 && gl_minor >= 3)) {
-        return has_vao ? ShaderDialect::Glsl330Core : ShaderDialect::Glsl130;
-    }
-    if (gl_major >= 3) {
-        return ShaderDialect::Glsl130;
-    }
-    return ShaderDialect::Glsl120;
-}
-
-std::string vertex_shader_source(ShaderDialect dialect) {
+std::string vertex_shader_source(DesktopGlShaderDialect dialect) {
     std::string s;
     switch (dialect) {
-        case ShaderDialect::Glsl330Core:
+        case DesktopGlShaderDialect::Glsl330Core:
             s += "#version 330 core\n";
             s += "layout(location = 0) in vec2 a_pos;\n";
             s += "out vec2 v_uv;\n";
             break;
-        case ShaderDialect::Glsl300Es:
+        case DesktopGlShaderDialect::Glsl300Es:
             s += "#version 300 es\nprecision highp float;\n";
             s += "layout(location = 0) in vec2 a_pos;\n";
             s += "out vec2 v_uv;\n";
             break;
-        case ShaderDialect::Glsl130:
+        case DesktopGlShaderDialect::Glsl130:
             s += "#version 130\n";
             s += "in vec2 a_pos;\n";
             s += "out vec2 v_uv;\n";
             break;
-        case ShaderDialect::Glsl120:
+        case DesktopGlShaderDialect::Glsl120:
             s += "#version 120\n";
             s += "attribute vec2 a_pos;\n";
             s += "varying vec2 v_uv;\n";
             break;
-        case ShaderDialect::Glsl100Es:
-            s += "#version 100\nprecision highp float;\n";
-            s += "attribute vec2 a_pos;\n";
-            s += "varying vec2 v_uv;\n";
-            break;
+        case DesktopGlShaderDialect::Unsupported:
+            return {};
     }
     s += "uniform float u_flip_y;\n"
          "void main() {\n"
@@ -219,38 +195,34 @@ std::string vertex_shader_source(ShaderDialect dialect) {
     return s;
 }
 
-std::string fragment_preamble(ShaderDialect dialect) {
+std::string fragment_preamble(DesktopGlShaderDialect dialect) {
     switch (dialect) {
-        case ShaderDialect::Glsl330Core:
+        case DesktopGlShaderDialect::Glsl330Core:
             return "#version 330 core\n"
                    "in vec2 v_uv;\n"
                    "out vec4 xc_frag_color;\n"
                    "#define XC_TEX2D(s, uv) texture((s), (uv))\n"
                    "#define XC_OUT(c) xc_frag_color = (c)\n";
-        case ShaderDialect::Glsl300Es:
+        case DesktopGlShaderDialect::Glsl300Es:
             return "#version 300 es\n"
                    "precision highp float;\n"
                    "in vec2 v_uv;\n"
                    "out vec4 xc_frag_color;\n"
                    "#define XC_TEX2D(s, uv) texture((s), (uv))\n"
                    "#define XC_OUT(c) xc_frag_color = (c)\n";
-        case ShaderDialect::Glsl130:
+        case DesktopGlShaderDialect::Glsl130:
             return "#version 130\n"
                    "in vec2 v_uv;\n"
                    "out vec4 xc_frag_color;\n"
                    "#define XC_TEX2D(s, uv) texture((s), (uv))\n"
                    "#define XC_OUT(c) xc_frag_color = (c)\n";
-        case ShaderDialect::Glsl120:
+        case DesktopGlShaderDialect::Glsl120:
             return "#version 120\n"
                    "varying vec2 v_uv;\n"
                    "#define XC_TEX2D(s, uv) texture2D((s), (uv))\n"
                    "#define XC_OUT(c) gl_FragColor = (c)\n";
-        case ShaderDialect::Glsl100Es:
-            return "#version 100\n"
-                   "precision highp float;\n"
-                   "varying vec2 v_uv;\n"
-                   "#define XC_TEX2D(s, uv) texture2D((s), (uv))\n"
-                   "#define XC_OUT(c) gl_FragColor = (c)\n";
+        case DesktopGlShaderDialect::Unsupported:
+            return {};
     }
     return {};
 }
@@ -333,11 +305,13 @@ vec3 apply_rcas(vec3 b, vec3 d, vec3 e, vec3 f, vec3 h, float sharpness) {
     float noise_damp = clamp(abs(nz) / max(range_l, 1e-4), 0.0, 1.0);
     noise_damp = -0.5 * noise_damp + 1.0;
 
-    // Anti-ringing lobe bounds from the 4-connected cross neighbors.
+    // Anti-ringing lobe bounds including center sample e in the numerators (AMD FSR 1.0 FsrRcasF).
     vec3 mn4 = min(min(b, d), min(f, h));
     vec3 mx4 = max(max(b, d), max(f, h));
-    vec3 hit_min = mn4 / max(4.0 * mx4, vec3(1e-4));
-    vec3 hit_max = (1.0 - mx4) / min(4.0 * mn4 - 4.0, vec3(-1e-4));
+    vec3 mn5 = min(mn4, e);
+    vec3 mx5 = max(mx4, e);
+    vec3 hit_min = mn5 / max(4.0 * mx4, vec3(1e-4));
+    vec3 hit_max = (1.0 - mx5) / min(4.0 * mn4 - 4.0, vec3(-1e-4));
     vec3 lobe_rgb = max(-hit_min, hit_max);
     float max_lobe = max(lobe_rgb.r, max(lobe_rgb.g, lobe_rgb.b));
 
@@ -348,7 +322,7 @@ vec3 apply_rcas(vec3 b, vec3 d, vec3 e, vec3 f, vec3 h, float sharpness) {
 }
 )GLSL";
 
-std::string build_yuv_only_fragment(ShaderDialect dialect) {
+std::string build_yuv_only_fragment(DesktopGlShaderDialect dialect) {
     return fragment_preamble(dialect) + kYuvSamplerChunk + R"GLSL(
 void main() {
     XC_OUT(vec4(sample_yuv_rgb(v_uv), 1.0));
@@ -356,7 +330,7 @@ void main() {
 )GLSL";
 }
 
-std::string build_rcas_yuv_fragment(ShaderDialect dialect) {
+std::string build_rcas_yuv_fragment(DesktopGlShaderDialect dialect) {
     return fragment_preamble(dialect) + kYuvSamplerChunk + kRcasFilterChunk + R"GLSL(
 uniform vec2 u_inv_src_size;
 uniform float u_sharpness;
@@ -374,7 +348,7 @@ void main() {
 )GLSL";
 }
 
-std::string build_rcas_rgb_fragment(ShaderDialect dialect) {
+std::string build_rcas_rgb_fragment(DesktopGlShaderDialect dialect) {
     return fragment_preamble(dialect) + kRcasFilterChunk + R"GLSL(
 uniform sampler2D u_tex0;
 uniform vec2 u_inv_src_size;
@@ -395,7 +369,7 @@ void main() {
 
 // Clean-room AMD FSR 1.0 EASU (12-tap Edge-Adaptive Spatial Upsampling with directional
 // elliptical Lanczos-2 reconstruction and 2x2 inner-quad anti-ringing clamp).
-std::string build_easu_yuv_fragment(ShaderDialect dialect) {
+std::string build_easu_yuv_fragment(DesktopGlShaderDialect dialect) {
     return fragment_preamble(dialect) + kYuvSamplerChunk + R"GLSL(
 uniform vec2 u_src_size;
 uniform vec2 u_inv_src_size;
@@ -497,6 +471,7 @@ void main() {
     float dir_r = dot(dir, dir);
     if (dir_r < 3.0517578e-5) {
         dir = vec2(1.0, 0.0);
+        len = 0.0;
     } else {
         dir *= inversesqrt(dir_r);
     }
@@ -737,8 +712,8 @@ void DesktopVideoUpscaler::restore_gl_state(const SavedGlState &s) const {
     gl_->use_program(static_cast<GLuint>(s.program));
 }
 
-bool DesktopVideoUpscaler::compile_programs(bool is_gles, int gl_major, int gl_minor) {
-    const ShaderDialect dialect = choose_shader_dialect(is_gles, gl_major, gl_minor, has_vao_);
+bool DesktopVideoUpscaler::compile_programs(DesktopGlShaderDialect dialect) {
+    if (dialect == DesktopGlShaderDialect::Unsupported) return false;
 
     auto compile_shader = [&](GLenum type, const std::string &src, const char *label) -> GLuint {
         GLuint sh = gl_->create_shader(type);
@@ -826,8 +801,18 @@ bool DesktopVideoUpscaler::init_gl_locked(SDL_Renderer *renderer, bool is_gles) 
     int gl_minor = 0;
     parse_gl_version(ver, detected_gles, gl_major, gl_minor);
     is_gles_ = detected_gles;
-    has_vao_ = gl_->gen_vertex_arrays && gl_->delete_vertex_arrays && gl_->bind_vertex_array;
+    const bool has_vao_procs =
+        gl_->gen_vertex_arrays && gl_->delete_vertex_arrays && gl_->bind_vertex_array;
+    has_vao_ = desktop_should_use_gl_vao(gl_major, has_vao_procs);
     has_unpack_row_length_ = !is_gles_ || gl_major >= 3;
+
+    DesktopGlShaderDialect dialect =
+        select_desktop_gl_shader_dialect(is_gles_, gl_major, gl_minor, has_vao_);
+    if (dialect == DesktopGlShaderDialect::Unsupported) {
+        destroy_gl_objects();
+        state_.mark_failed(is_gles_ ? "OpenGL ES 3.0+ required" : "OpenGL 2.1+ required");
+        return false;
+    }
 
     SavedGlState saved{};
     save_gl_state(saved);
@@ -841,8 +826,15 @@ bool DesktopVideoUpscaler::init_gl_locked(SDL_Renderer *renderer, bool is_gles) 
     };
 
     if (has_vao_) {
+        while (gl_->get_error() != 0u) {}
         gl_->gen_vertex_arrays(1, &vao_);
-        gl_->bind_vertex_array(vao_);
+        if (vao_ != 0 && gl_->get_error() == 0u) {
+            gl_->bind_vertex_array(vao_);
+        } else {
+            vao_ = 0;
+            has_vao_ = false;
+            dialect = select_desktop_gl_shader_dialect(is_gles_, gl_major, gl_minor, false);
+        }
     }
     gl_->gen_buffers(1, &vbo_);
     gl_->bind_buffer(kGlArrayBuffer, vbo_);
@@ -854,10 +846,10 @@ bool DesktopVideoUpscaler::init_gl_locked(SDL_Renderer *renderer, bool is_gles) 
                                    nullptr);
     }
 
-    const bool ok = compile_programs(is_gles_, gl_major, gl_minor);
+    const bool ok = compile_programs(dialect);
     restore_gl_state(saved);
     if (!ok) {
-        reset();
+        destroy_gl_objects();
         state_.mark_failed("GLSL shader compile/link failed");
         return false;
     }
@@ -886,9 +878,14 @@ bool DesktopVideoUpscaler::ensure_ready(SDL_Renderer *renderer) {
     const std::string_view rname(info.name);
     if (!state_.begin_renderer(rname)) {
         if (state_.should_log_fallback()) {
-            LOGI("video",
-                 "Desktop GPU upscaling requires OpenGL renderer (active=%s); using standard SDL scaling",
-                 info.name);
+            if (!state_.renderer_supported()) {
+                LOGI("video",
+                     "Desktop GPU upscaling requires OpenGL renderer (active=%s); using standard SDL scaling",
+                     info.name);
+            } else {
+                LOGW("video", "Desktop GPU upscaling disabled (%s); using standard SDL scaling",
+                     state_.fallback_reason().c_str());
+            }
         }
         return false;
     }
@@ -911,6 +908,25 @@ bool DesktopVideoUpscaler::ensure_cpu_textures(const CpuFrameView &frame) {
     }
     const bool is_iyuv = (frame.layout == CpuPixelLayout::Iyuv);
     if (is_iyuv && !frame.v_plane) return false;
+
+    const int uv_w = (frame.width + 1) / 2;
+    const int uv_h = (frame.height + 1) / 2;
+    const bool stride_ok =
+        desktop_plane_stride_supported(frame.width, frame.y_stride, 1, has_unpack_row_length_) &&
+        (is_iyuv
+             ? (desktop_plane_stride_supported(uv_w, frame.uv_or_u_stride, 1,
+                                               has_unpack_row_length_) &&
+                desktop_plane_stride_supported(uv_w, frame.v_stride, 1, has_unpack_row_length_))
+             : desktop_plane_stride_supported(uv_w, frame.uv_or_u_stride, 2,
+                                              has_unpack_row_length_));
+    if (!stride_ok) {
+        state_.mark_failed("unsupported unpacked plane stride");
+        if (state_.should_log_fallback()) {
+            LOGW("video", "Desktop GPU upscaler disabled (%s); falling back to SDL scaling",
+                 state_.fallback_reason().c_str());
+        }
+        return false;
+    }
 
     const bool realloc = !cpu_textures_allocated_ || cpu_w_ != frame.width ||
                          cpu_h_ != frame.height || cpu_layout_ != frame.layout;
@@ -937,8 +953,6 @@ bool DesktopVideoUpscaler::ensure_cpu_textures(const CpuFrameView &frame) {
     }
 
     if (need_upload) {
-        const int uv_w = (frame.width + 1) / 2;
-        const int uv_h = (frame.height + 1) / 2;
         gl_->pixel_storei(kGlUnpackAlignment, 1);
 
         auto upload_plane = [&](GLuint tex, GLint internal_fmt, GLenum fmt, int w, int h,
@@ -946,9 +960,7 @@ bool DesktopVideoUpscaler::ensure_cpu_textures(const CpuFrameView &frame) {
             gl_->bind_texture(kGlTexture2D, tex);
             if (has_unpack_row_length_) {
                 const int row_pixels =
-                    (stride > w * pixel_bytes && (stride % pixel_bytes) == 0)
-                        ? (stride / pixel_bytes)
-                        : 0;
+                    (stride > w * pixel_bytes) ? (stride / pixel_bytes) : 0;
                 gl_->pixel_storei(kGlUnpackRowLength, row_pixels);
             }
             if (realloc) {
@@ -981,6 +993,10 @@ bool DesktopVideoUpscaler::ensure_cpu_textures(const CpuFrameView &frame) {
             cpu_tex_[0] = cpu_tex_[1] = cpu_tex_[2] = 0;
             cpu_textures_allocated_ = false;
             state_.mark_failed("OpenGL R8/RG8 texture allocation failed");
+            if (state_.should_log_fallback()) {
+                LOGW("video", "Desktop GPU upscaler disabled (%s); falling back to SDL scaling",
+                     state_.fallback_reason().c_str());
+            }
             return false;
         }
         cpu_uploaded_seq_ = frame.frame_seq;
@@ -1027,9 +1043,9 @@ bool DesktopVideoUpscaler::ensure_intermediate_fbo(int width, int height) {
 bool DesktopVideoUpscaler::render_pipeline(SDL_Renderer *renderer, int src_w, int src_h,
                                            int pixel_layout_id, DesktopYuvColorMode color_mode,
                                            uint32_t tex0, uint32_t tex1, uint32_t tex2,
-                                           const SDL_Rect *dst, int aspect_mode,
-                                           DesktopVideoUpscalingMode mode, int sharpness_pct,
-                                           bool external_dmabuf) {
+                                           const CpuFrameView *cpu_frame, const SDL_Rect *dst,
+                                           int aspect_mode, DesktopVideoUpscalingMode mode,
+                                           int sharpness_pct, bool external_dmabuf) {
     if (!renderer || src_w <= 0 || src_h <= 0) return false;
     // Never bypass SDL render-target textures (e.g. cached UI layers).
     if (SDL_GetRenderTarget(renderer) != nullptr) return false;
@@ -1058,6 +1074,16 @@ bool DesktopVideoUpscaler::render_pipeline(SDL_Renderer *renderer, int src_w, in
 
     SavedGlState saved{};
     save_gl_state(saved);
+
+    if (cpu_frame != nullptr) {
+        if (!ensure_cpu_textures(*cpu_frame)) {
+            restore_gl_state(saved);
+            return false;
+        }
+        tex0 = cpu_tex_[0];
+        tex1 = cpu_tex_[1];
+        tex2 = cpu_tex_[2];
+    }
 
     gl_->disable(kGlBlend);
     gl_->disable(kGlDepthTest);
@@ -1180,20 +1206,9 @@ bool DesktopVideoUpscaler::render_cpu_frame(SDL_Renderer *renderer, const CpuFra
                                             const SDL_Rect *dst, int aspect_mode,
                                             DesktopVideoUpscalingMode mode, int sharpness_pct) {
     if (mode == DesktopVideoUpscalingMode::Off) return false;
-    if (!renderer || SDL_GetRenderTarget(renderer) != nullptr) return false;
-    if (!ensure_ready(renderer)) return false;
-
-    SDL_RenderFlush(renderer);
-    SavedGlState saved{};
-    save_gl_state(saved);
-    const bool uploaded = ensure_cpu_textures(frame);
-    restore_gl_state(saved);
-    if (!uploaded) return false;
-
     const int layout_id = (frame.layout == CpuPixelLayout::Nv12) ? 0 : 1;
-    return render_pipeline(renderer, frame.width, frame.height, layout_id, frame.color_mode,
-                           cpu_tex_[0], cpu_tex_[1], cpu_tex_[2], dst, aspect_mode, mode,
-                           sharpness_pct, false);
+    return render_pipeline(renderer, frame.width, frame.height, layout_id, frame.color_mode, 0, 0,
+                           0, &frame, dst, aspect_mode, mode, sharpness_pct, false);
 }
 
 bool DesktopVideoUpscaler::render_external_nv12(SDL_Renderer *renderer,
@@ -1202,10 +1217,11 @@ bool DesktopVideoUpscaler::render_external_nv12(SDL_Renderer *renderer,
                                                 int sharpness_pct) {
     if (view.y_tex == 0 || view.uv_tex == 0) return false;
     return render_pipeline(renderer, view.width, view.height, 0, view.color_mode, view.y_tex,
-                           view.uv_tex, view.uv_tex, dst, aspect_mode, mode, sharpness_pct, true);
+                           view.uv_tex, view.uv_tex, nullptr, dst, aspect_mode, mode, sharpness_pct,
+                           true);
 }
 
-void DesktopVideoUpscaler::reset() {
+void DesktopVideoUpscaler::destroy_gl_objects() {
     if (gl_ && gl_->delete_program) {
         if (prog_yuv_) gl_->delete_program(prog_yuv_);
         if (prog_rcas_yuv_) gl_->delete_program(prog_rcas_yuv_);
@@ -1245,6 +1261,10 @@ void DesktopVideoUpscaler::reset() {
     is_gles_ = false;
     has_vao_ = false;
     has_unpack_row_length_ = false;
+}
+
+void DesktopVideoUpscaler::reset() {
+    destroy_gl_objects();
     state_.reset();
 }
 

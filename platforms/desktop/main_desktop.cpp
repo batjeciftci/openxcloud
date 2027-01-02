@@ -755,11 +755,12 @@ int openxcloud_desktop_main(int argc, char *argv[]) {
             });
 
             app.set_streaming_change_callback(
-                [&in_streaming, &desktop_gamepads, &cursor_auto_hide](bool active) {
+                [&in_streaming, &desktop_gamepads, &cursor_auto_hide, &sink](bool active) {
                     in_streaming.store(active, std::memory_order_release);
                     if (!active) {
                         desktop_gamepads.cancel_all_rumble();
                         desktop_gamepads.release_keyboard_pad_keys();
+                        sink.release_idle_video_frame();
                     }
                     const auto act = cursor_auto_hide.on_gameplay_state(active, steady_now_ms());
                     if (act == DesktopCursorAutoHide::Action::Show) {

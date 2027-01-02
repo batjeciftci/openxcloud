@@ -35,6 +35,53 @@ enum class DesktopUpscalerHealth : uint8_t {
     FailedClosed = 2,
 };
 
+enum class DesktopGlShaderDialect : uint8_t {
+    Unsupported = 0,
+    Glsl330Core = 1,
+    Glsl130 = 2,
+    Glsl120 = 3,
+    Glsl300Es = 4,
+};
+
+// VAOs are only enabled on OpenGL / OpenGL ES 3.0+. macOS OpenGL.framework exports core
+// glGenVertexArrays via dlsym even on SDL2's OpenGL 2.1 legacy context where calling it
+// fails with GL_INVALID_OPERATION and leaves VAO 0.
+inline bool desktop_should_use_gl_vao(int gl_major, bool has_vao_procs) {
+    return gl_major >= 3 && has_vao_procs;
+}
+
+// Gates Desktop GPU shaders to Desktop OpenGL >= 2.1 and OpenGL ES >= 3.0 (rejecting
+// GLES 2.0 where R8/RG8/RGBA8 sized formats are invalid).
+inline DesktopGlShaderDialect select_desktop_gl_shader_dialect(bool is_gles, int gl_major,
+                                                               int gl_minor, bool has_vao) {
+    if (is_gles) {
+        return (gl_major >= 3) ? DesktopGlShaderDialect::Glsl300Es
+                               : DesktopGlShaderDialect::Unsupported;
+    }
+    if (gl_major > 3 || (gl_major == 3 && gl_minor >= 3)) {
+        return has_vao ? DesktopGlShaderDialect::Glsl330Core : DesktopGlShaderDialect::Glsl130;
+    }
+    if (gl_major >= 3) {
+        return DesktopGlShaderDialect::Glsl130;
+    }
+    if (gl_major == 2 && gl_minor >= 1) {
+        return DesktopGlShaderDialect::Glsl120;
+    }
+    return DesktopGlShaderDialect::Unsupported;
+}
+
+// Validates CPU texture upload plane stride against GL_UNPACK_ROW_LENGTH availability.
+// Fails closed instead of silently uploading misaligned rows when unpacked strides lack support.
+inline bool desktop_plane_stride_supported(int width, int stride, int pixel_bytes,
+                                           bool has_unpack_row_length) {
+    if (width <= 0 || pixel_bytes <= 0) return false;
+    const int tight_bytes = width * pixel_bytes;
+    if (stride < tight_bytes) return false;
+    if (stride == tight_bytes) return true;
+    if (!has_unpack_row_length) return false;
+    return (stride % pixel_bytes) == 0;
+}
+
 inline DesktopVideoUpscalingMode normalize_upscaling_mode(int mode) {
     switch (mode) {
         case 1: return DesktopVideoUpscalingMode::Rcas;

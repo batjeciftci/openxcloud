@@ -77,13 +77,15 @@ private:
     struct SavedGlState;
 
     bool init_gl_locked(SDL_Renderer *renderer, bool is_gles);
-    bool compile_programs(bool is_gles, int gl_major, int gl_minor);
+    void destroy_gl_objects();
+    bool compile_programs(DesktopGlShaderDialect dialect);
     bool ensure_cpu_textures(const CpuFrameView &frame);
     bool ensure_intermediate_fbo(int width, int height);
     bool render_pipeline(SDL_Renderer *renderer, int src_w, int src_h, int pixel_layout_id,
                          DesktopYuvColorMode color_mode, uint32_t tex0, uint32_t tex1,
-                         uint32_t tex2, const SDL_Rect *dst, int aspect_mode,
-                         DesktopVideoUpscalingMode mode, int sharpness_pct, bool external_dmabuf);
+                         uint32_t tex2, const CpuFrameView *cpu_frame, const SDL_Rect *dst,
+                         int aspect_mode, DesktopVideoUpscalingMode mode, int sharpness_pct,
+                         bool external_dmabuf);
     void save_gl_state(SavedGlState &saved) const;
     void restore_gl_state(const SavedGlState &saved) const;
 

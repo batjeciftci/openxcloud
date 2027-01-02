@@ -69,6 +69,7 @@ esac
 repo_version=$(cat "$here/VERSION" 2>/dev/null || echo 0.0.0-dev)
 version=${version:-$repo_version}
 deploy_target=${MACOSX_DEPLOYMENT_TARGET:-$default_deploy_target}
+export MACOSX_DEPLOYMENT_TARGET="$deploy_target"
 jobs=$(sysctl -n hw.ncpu 2>/dev/null || echo 4)
 
 # Discover Homebrew prefix ONLY as a fallback for locating a CA bundle or DejaVu fonts if
@@ -296,6 +297,7 @@ build_macos_deps() {
                 --enable-hwaccel=h264_videotoolbox \
                 --enable-videotoolbox \
                 --extra-cflags="-arch ${arch} -mmacosx-version-min=${deploy_target}" \
+                --extra-asflags="-arch ${arch} -mmacosx-version-min=${deploy_target}" \
                 --extra-ldflags="-arch ${arch} -mmacosx-version-min=${deploy_target}" \
                 ${ff_extra_args[@]+"${ff_extra_args[@]}"}
             if ! grep -q 'CONFIG_H264_VIDEOTOOLBOX_HWACCEL 1' config_components.h 2>/dev/null; then

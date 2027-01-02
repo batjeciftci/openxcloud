@@ -227,12 +227,63 @@ void test_fail_closed_state_machine() {
     CHECK(!sm.should_log_fallback());
     CHECK_EQ(sm.fallback_reason(), std::string("FBO incomplete"));
 
+    // [P0-3A-2] Shader init failure after begin_renderer("opengl") must stay latched across
+    // repeated begin_renderer("opengl") calls (preserving renderer_name_ & fallback_logged_).
+    sm.reset();
+    CHECK(sm.begin_renderer("opengl"));
+    CHECK_EQ(sm.renderer_name(), std::string("opengl"));
+    sm.mark_failed("GLSL shader compile/link failed");
+    CHECK(sm.failed_closed());
+    CHECK(sm.renderer_supported());
+    CHECK(sm.should_log_fallback());
+    for (int frame = 0; frame < 5; ++frame) {
+        CHECK(!sm.begin_renderer("opengl"));
+        CHECK(sm.failed_closed());
+        CHECK_EQ(sm.renderer_name(), std::string("opengl"));
+        CHECK(!sm.should_log_fallback());
+    }
+
     // Device reset clears latched failure cleanly.
     sm.reset();
     CHECK_EQ(sm.health(), DesktopUpscalerHealth::Idle);
     CHECK(sm.begin_renderer("opengles2"));
     sm.mark_ready();
     CHECK(sm.ready());
+}
+
+void test_vao_dialect_and_stride_guards() {
+    // [P0-3A-1] macOS OpenGL 2.1 legacy context exports glGenVertexArrays via OpenGL.framework,
+    // but VAOs must stay disabled below GL 3.0 to avoid GL_INVALID_OPERATION / VAO 0 corruption.
+    CHECK(!desktop_should_use_gl_vao(2, true));
+    CHECK(!desktop_should_use_gl_vao(2, false));
+    CHECK(!desktop_should_use_gl_vao(1, true));
+    CHECK(desktop_should_use_gl_vao(3, true));
+    CHECK(desktop_should_use_gl_vao(4, true));
+    CHECK(!desktop_should_use_gl_vao(3, false));
+
+    // [P1-3A-4] GLES 2.0 and Desktop GL < 2.1 are rejected cleanly; Desktop GL >= 2.1 & GLES >= 3.0 supported.
+    CHECK_EQ(select_desktop_gl_shader_dialect(true, 2, 0, false), DesktopGlShaderDialect::Unsupported);
+    CHECK_EQ(select_desktop_gl_shader_dialect(true, 2, 0, true), DesktopGlShaderDialect::Unsupported);
+    CHECK_EQ(select_desktop_gl_shader_dialect(true, 3, 0, true), DesktopGlShaderDialect::Glsl300Es);
+    CHECK_EQ(select_desktop_gl_shader_dialect(true, 3, 2, false), DesktopGlShaderDialect::Glsl300Es);
+    CHECK_EQ(select_desktop_gl_shader_dialect(false, 2, 0, false), DesktopGlShaderDialect::Unsupported);
+    CHECK_EQ(select_desktop_gl_shader_dialect(false, 2, 1, false), DesktopGlShaderDialect::Glsl120);
+    CHECK_EQ(select_desktop_gl_shader_dialect(false, 3, 0, true), DesktopGlShaderDialect::Glsl130);
+    CHECK_EQ(select_desktop_gl_shader_dialect(false, 3, 3, true), DesktopGlShaderDialect::Glsl330Core);
+    CHECK_EQ(select_desktop_gl_shader_dialect(false, 3, 3, false), DesktopGlShaderDialect::Glsl130);
+    CHECK_EQ(select_desktop_gl_shader_dialect(false, 4, 6, true), DesktopGlShaderDialect::Glsl330Core);
+
+    // [P1-3A-4] Non-packed plane strides fail closed when GL_UNPACK_ROW_LENGTH is unavailable
+    // or when stride is not an exact multiple of pixel_bytes.
+    CHECK(desktop_plane_stride_supported(1920, 1920, 1, false));
+    CHECK(desktop_plane_stride_supported(960, 1920, 2, false));
+    CHECK(!desktop_plane_stride_supported(1920, 2048, 1, false));
+    CHECK(!desktop_plane_stride_supported(960, 2048, 2, false));
+    CHECK(desktop_plane_stride_supported(1920, 2048, 1, true));
+    CHECK(desktop_plane_stride_supported(960, 2048, 2, true));
+    CHECK(!desktop_plane_stride_supported(960, 1921, 2, true));
+    CHECK(!desktop_plane_stride_supported(1920, 1900, 1, true));
+    CHECK(!desktop_plane_stride_supported(0, 0, 1, true));
 }
 
 }  // namespace
@@ -244,6 +295,7 @@ int main() {
     test_renderer_detection_and_startup_hint();
     test_gl_viewport_mapping();
     test_fail_closed_state_machine();
+    test_vao_dialect_and_stride_guards();
     std::printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;
 }

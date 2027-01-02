@@ -235,6 +235,8 @@ def check_macos_build_script_contract():
         "XC_WERROR=ON",
         'arm64) default_deploy_target="11.0"',
         'x86_64) default_deploy_target="10.14"',
+        'export MACOSX_DEPLOYMENT_TARGET="$deploy_target"',
+        '--extra-asflags="-arch ${arch} -mmacosx-version-min=${deploy_target}"',
         "OPENSSL_SHA256=",
         "openssl-3.5.10.tar.gz",
         "darwin64-arm64-cc",

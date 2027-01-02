@@ -80,6 +80,9 @@ public:
     bool render(SDL_Renderer *renderer, const SDL_Rect *dst, int aspect_mode);
     // Strictly main-thread only: destroys SDL_Texture, GL programs/FBOs, and EGL DMABUF images.
     void reset_render_resources();
+    // Strictly main-thread only: releases pinned active DMABUF frame & CPU upload buffer when idle
+    // (no active stream frame) without tearing down compiled GL shaders/FBOs.
+    void release_idle_render_frame();
 
     bool has_frame() const { return has_frame_.load(std::memory_order_acquire); }
 

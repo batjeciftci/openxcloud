@@ -70,6 +70,7 @@ public:
     void set_frame_ready_callback(std::function<void()> cb);
     void render_video(SDL_Renderer *renderer, const SDL_Rect *dst);
     void reset_render_resources();
+    void release_idle_video_frame();
     void on_audio_device_removed(uint32_t device_id);
 
 private:
