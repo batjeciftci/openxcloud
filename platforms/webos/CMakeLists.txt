@@ -47,6 +47,28 @@ target_compile_options(xcloud-native PRIVATE ${XC_WARN_FLAGS})
 set(XC_SS4S_MODULES ndl-webos4 ndl-webos5 lgnc pulse)
 foreach (m ${XC_SS4S_MODULES})
     add_dependencies(xcloud-native ss4s-module-${m})
+    # Hide static archive symbols (e.g. libopus.a in ss4s-ndl-webos5.so) from module .dynsym
+    # while keeping explicit SS4S_ModuleOpen_* / SS4S_ModuleCheck_* exports intact.
+    target_link_options(ss4s-module-${m} PRIVATE -Wl,--gc-sections -Wl,--exclude-libs,ALL)
+endforeach ()
+
+# Optimize OpenXCloud webOS Release targets for size (-Os) to keep the IPK well under the
+# 5,000,000-byte Homebrew limit while third_party/install-webos (libdatachannel, libopus NEON)
+# stays -O2 via ci/scripts/build-deps.sh.
+set(_xc_webos_size_targets
+    xc_core xc_storage xc_companion xc_xbox xc_webrtc xc_webrtc_core xc_audio_decoder
+    xc_ui xc_artwork xc_i18n xc_input xc_shell
+    xc_platform_webos xcloud-native ss4s)
+foreach (m ${XC_SS4S_MODULES})
+    list(APPEND _xc_webos_size_targets ss4s-module-${m})
+endforeach ()
+foreach (t ${_xc_webos_size_targets})
+    if (TARGET ${t})
+        get_target_property(_t_type ${t} TYPE)
+        if (NOT _t_type STREQUAL "INTERFACE_LIBRARY")
+            target_compile_options(${t} PRIVATE $<$<CONFIG:Release>:-Os>)
+        endif ()
+    endif ()
 endforeach ()
 # Static C++ runtime: the TV's libstdc++ is old (GCC 6 era), we build with GCC 12.
 target_link_options(xcloud-native PRIVATE -Wl,--disable-new-dtags -Wl,--gc-sections -static-libstdc++ -static-libgcc)

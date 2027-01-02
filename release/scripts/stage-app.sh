@@ -134,6 +134,11 @@ for lib in libcurl.so.4 libssl.so.1.1 libcrypto.so.1.1 libz.so.1; do
 done
 cp -L "$sysroot/lib/libatomic.so.1" "$stage/lib/" 2>/dev/null || cp -L "$sysroot/usr/lib/libatomic.so.1" "$stage/lib/"
 
+# Strip debug info and non-dynamic symbol tables from staged shared libraries while preserving
+# .dynsym/.dynstr and all runtime ELF sections (--strip-unneeded).
+chmod u+w "$stage/lib/"*.so*
+"$tc/bin/arm-webos-linux-gnueabi-strip" --strip-unneeded "$stage/lib/"*.so*
+
 for f in "$@"; do
     cp "$f" "$stage/media/"
 done
