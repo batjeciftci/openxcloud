@@ -42,6 +42,30 @@ void test_config_dir_resolution() {
     CHECK_EQ(resolve_config_dir("", "/home/user"), std::string("/home/user/.config/openxcloud"));
     CHECK_EQ(resolve_config_dir("", "/home/user/"), std::string("/home/user/.config/openxcloud"));
     CHECK_EQ(resolve_config_dir("", ""), std::string("./.openxcloud"));
+
+    // macOS config directory resolution.
+    CHECK_EQ(resolve_macos_config_dir("/Users/alice"),
+             std::string("/Users/alice/Library/Application Support/OpenXCloud"));
+    CHECK_EQ(resolve_macos_config_dir("/Users/alice/"),
+             std::string("/Users/alice/Library/Application Support/OpenXCloud"));
+    CHECK_EQ(resolve_macos_config_dir(""), std::string("./.openxcloud"));
+
+    // Windows config directory resolution (%APPDATA% -> %USERPROFILE% fallback).
+    CHECK_EQ(resolve_windows_config_dir("C:\\Users\\Alice\\AppData\\Roaming", "C:\\Users\\Alice"),
+             std::string("C:\\Users\\Alice\\AppData\\Roaming\\OpenXCloud"));
+    CHECK_EQ(resolve_windows_config_dir("C:\\Users\\Alice\\AppData\\Roaming\\", "C:\\Users\\Alice"),
+             std::string("C:\\Users\\Alice\\AppData\\Roaming\\OpenXCloud"));
+    CHECK_EQ(resolve_windows_config_dir("", "C:\\Users\\Alice"),
+             std::string("C:\\Users\\Alice\\AppData\\Roaming\\OpenXCloud"));
+    CHECK_EQ(resolve_windows_config_dir("", ""), std::string(".\\.openxcloud"));
+
+    // Cross-OS dispatch helper.
+    CHECK_EQ(resolve_os_config_dir(DesktopOs::Linux, "/xdg", "/home/u", "C:\\AppData", "C:\\U"),
+             std::string("/xdg/openxcloud"));
+    CHECK_EQ(resolve_os_config_dir(DesktopOs::MacOS, "/xdg", "/Users/u", "C:\\AppData", "C:\\U"),
+             std::string("/Users/u/Library/Application Support/OpenXCloud"));
+    CHECK_EQ(resolve_os_config_dir(DesktopOs::Windows, "/xdg", "/home/u", "C:\\AppData", "C:\\U"),
+             std::string("C:\\AppData\\OpenXCloud"));
 }
 
 void test_steam_gaming_mode_and_cli() {
@@ -57,6 +81,10 @@ void test_steam_gaming_mode_and_cli() {
         CHECK(opts.error.empty() && !opts.show_help && !opts.show_version);
         CHECK(!resolve_initial_fullscreen(opts, false));
         CHECK(resolve_initial_fullscreen(opts, true));
+        // Persisted display_mode=1 (Fullscreen) is honored when CLI override is Auto.
+        CHECK(resolve_initial_fullscreen(opts, false, 1));
+        CHECK(resolve_initial_fullscreen(opts, true, 0));
+        CHECK(!resolve_initial_fullscreen(opts, false, 0));
     }
     {
         const char *argv[] = {"openxcloud-desktop", "--fullscreen"};
@@ -64,6 +92,7 @@ void test_steam_gaming_mode_and_cli() {
         CHECK(opts.error.empty());
         CHECK(resolve_initial_fullscreen(opts, false));
         CHECK(resolve_initial_fullscreen(opts, true));
+        CHECK(resolve_initial_fullscreen(opts, false, 0));
     }
     {
         const char *argv[] = {"openxcloud-desktop", "--windowed"};
@@ -71,6 +100,9 @@ void test_steam_gaming_mode_and_cli() {
         CHECK(opts.error.empty());
         CHECK(!resolve_initial_fullscreen(opts, false));
         CHECK(!resolve_initial_fullscreen(opts, true));
+        // Explicit --windowed overrides persisted Fullscreen as well as Steam Gaming Mode.
+        CHECK(!resolve_initial_fullscreen(opts, false, 1));
+        CHECK(!resolve_initial_fullscreen(opts, true, 1));
     }
     {
         const char *argv[] = {"openxcloud-desktop", "--help"};
@@ -84,6 +116,27 @@ void test_steam_gaming_mode_and_cli() {
         const char *argv[] = {"openxcloud-desktop", "--bogus"};
         CHECK(!parse_cli_args(2, argv).error.empty());
     }
+}
+
+void test_os_asset_and_font_paths() {
+    const auto linux_fonts = desktop_system_font_dirs(DesktopOs::Linux, "/app/bin", "/home/u", "");
+    CHECK(!linux_fonts.empty());
+    CHECK_EQ(linux_fonts[0], std::string("/app/bin/../share/openxcloud/fonts"));
+
+    const auto mac_fonts = desktop_system_font_dirs(DesktopOs::MacOS, "/App.app/Contents/MacOS", "/Users/u", "");
+    CHECK(!mac_fonts.empty());
+    CHECK_EQ(mac_fonts[0], std::string("/App.app/Contents/MacOS/../Resources/fonts"));
+    CHECK(std::find(mac_fonts.begin(), mac_fonts.end(), "/Users/u/Library/Fonts") != mac_fonts.end());
+
+    const auto win_fonts = desktop_system_font_dirs(DesktopOs::Windows, "C:\\OpenXCloud", "", "D:\\Win");
+    CHECK_EQ(win_fonts.size(), size_t(3));
+    CHECK_EQ(win_fonts[0], std::string("C:\\OpenXCloud\\fonts"));
+    CHECK_EQ(win_fonts[2], std::string("D:\\Win\\Fonts"));
+
+    const auto mac_ca = desktop_ca_bundle_candidates(DesktopOs::MacOS, "/App.app/Contents/MacOS");
+    CHECK_EQ(mac_ca[0], std::string("/App.app/Contents/MacOS/../Resources/ca-certificates.crt"));
+    const auto win_ca = desktop_ca_bundle_candidates(DesktopOs::Windows, "C:\\OpenXCloud");
+    CHECK_EQ(win_ca[0], std::string("C:\\OpenXCloud\\ca-certificates.crt"));
 }
 
 void test_https_url_validation() {
@@ -106,6 +159,7 @@ void test_capabilities_and_key_mapping() {
     CHECK(caps.supports_browser_open);
     CHECK(caps.supports_fluid_motion);
     CHECK(caps.supports_remote_exit_menu);
+    CHECK(caps.supports_display_mode);
     CHECK(!caps.supports_google_cast);
     CHECK(!caps.supports_companion_sender);
     CHECK(!caps.supports_companion_receiver);
@@ -127,6 +181,12 @@ void test_capabilities_and_key_mapping() {
     CHECK(is_fullscreen_toggle_key(kSdlScancodeReturn, 0, kSdlKmodLAlt));
     CHECK(is_fullscreen_toggle_key(kSdlScancodeKpEnter, 0, kSdlKmodRAlt));
     CHECK(!is_fullscreen_toggle_key(kSdlScancodeReturn, 0, 0));
+
+    CHECK(is_keyboard_pad_toggle_key(kSdlScancodeF8, 0, 0));
+    CHECK(is_keyboard_pad_toggle_key(0, kSdlKeyF8, 0));
+    CHECK(!is_keyboard_pad_toggle_key(kSdlScancodeF8, 0, kSdlKmodLAlt));
+    CHECK(!is_keyboard_pad_toggle_key(kSdlScancodeF8, 0, kSdlKmodLCtrl));
+    CHECK(!is_keyboard_pad_toggle_key(kSdlScancodeF11, 0, 0));
 
     CHECK_EQ(map_desktop_stream_pad_key(kSdlScancodeReturn, 0), GamepadButton::kA);
     CHECK_EQ(map_desktop_stream_pad_key(kSdlScancodeEscape, 0), GamepadButton::kB);
@@ -174,6 +234,10 @@ void test_locale_device_model_and_network() {
     CHECK_EQ(format_desktop_device_model("System manufacturer", "To Be Filled By O.E.M.", "Arch Linux"),
              std::string("Arch Linux"));
     CHECK_EQ(format_desktop_device_model("", "", ""), std::string("Linux Desktop"));
+    CHECK_EQ(format_desktop_device_model("Apple", "Mac15,3", "macOS 15.0", "macOS Desktop"),
+             std::string("Apple Mac15,3"));
+    CHECK_EQ(format_desktop_device_model("", "", "", "Windows Desktop"),
+             std::string("Windows Desktop"));
 
     CHECK_EQ(classify_linux_link_hint(true, true), LinkHint::Ethernet);
     CHECK_EQ(classify_linux_link_hint(false, true), LinkHint::Wifi);
@@ -258,6 +322,7 @@ void test_sanitized_child_env_and_path_search() {
 int main() {
     test_config_dir_resolution();
     test_steam_gaming_mode_and_cli();
+    test_os_asset_and_font_paths();
     test_https_url_validation();
     test_capabilities_and_key_mapping();
     test_cursor_auto_hide();

@@ -32,7 +32,6 @@ App::App(ports::PlatformPort &platform, ports::GamepadBackendPort &gamepads, por
                platform_.capabilities().modern_decoder ? 48u * 1024u * 1024u : 20u * 1024u * 1024u
 #endif
           ) {
-    ui_thread_ = pthread_self();
     ui_thread_id_ = std::this_thread::get_id();
     {
         const auto caps = platform_.capabilities();

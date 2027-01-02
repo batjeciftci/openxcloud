@@ -31,6 +31,9 @@ AVHWDeviceType to_av_hwdevice_type(VideoDecodeBackend backend) {
         case VideoDecodeBackend::Vaapi: return AV_HWDEVICE_TYPE_VAAPI;
         case VideoDecodeBackend::Vdpau: return AV_HWDEVICE_TYPE_VDPAU;
         case VideoDecodeBackend::Cuda: return AV_HWDEVICE_TYPE_CUDA;
+        case VideoDecodeBackend::D3d11va: return AV_HWDEVICE_TYPE_D3D11VA;
+        case VideoDecodeBackend::Dxva2: return AV_HWDEVICE_TYPE_DXVA2;
+        case VideoDecodeBackend::VideoToolbox: return AV_HWDEVICE_TYPE_VIDEOTOOLBOX;
         case VideoDecodeBackend::Software: return AV_HWDEVICE_TYPE_NONE;
     }
     return AV_HWDEVICE_TYPE_NONE;

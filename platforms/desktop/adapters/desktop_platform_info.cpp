@@ -21,6 +21,15 @@ std::string strip_trailing_slashes(std::string_view sv) {
     return std::string(sv.substr(0, end));
 }
 
+std::string strip_trailing_win_seps(std::string_view sv) {
+    size_t end = sv.size();
+    while (end > 1 && (sv[end - 1] == '\\' || sv[end - 1] == '/')) {
+        if (end == 3 && sv[1] == ':') break;
+        --end;
+    }
+    return std::string(sv.substr(0, end));
+}
+
 bool is_generic_dmi_placeholder(std::string_view s) {
     if (s.empty()) return true;
     std::string lower;
@@ -50,6 +59,7 @@ ports::PlatformCapabilities desktop_capabilities() {
     caps.supports_companion_sender = false;
     caps.supports_external_display_settings = false;
     caps.supports_google_cast = false;
+    caps.supports_display_mode = true;
     caps.stop_stream_on_background = false;
     caps.form_factor = ports::FormFactor::Desktop;
     caps.has_touchscreen = false;
@@ -68,6 +78,44 @@ std::string resolve_config_dir(std::string_view xdg_config_home, std::string_vie
         return base + "/.config/openxcloud";
     }
     return "./.openxcloud";
+}
+
+std::string resolve_macos_config_dir(std::string_view home) {
+    if (!home.empty()) {
+        std::string base = strip_trailing_slashes(home);
+        if (base == "/") return "/Library/Application Support/OpenXCloud";
+        return base + "/Library/Application Support/OpenXCloud";
+    }
+    return "./.openxcloud";
+}
+
+std::string resolve_windows_config_dir(std::string_view appdata, std::string_view userprofile) {
+    if (!appdata.empty()) {
+        std::string base = strip_trailing_win_seps(appdata);
+        if (!base.empty() && (base.back() == '\\' || base.back() == '/')) {
+            return base + "OpenXCloud";
+        }
+        return base + "\\OpenXCloud";
+    }
+    if (!userprofile.empty()) {
+        std::string base = strip_trailing_win_seps(userprofile);
+        if (!base.empty() && (base.back() == '\\' || base.back() == '/')) {
+            return base + "AppData\\Roaming\\OpenXCloud";
+        }
+        return base + "\\AppData\\Roaming\\OpenXCloud";
+    }
+    return ".\\.openxcloud";
+}
+
+std::string resolve_os_config_dir(DesktopOs os, std::string_view xdg_config_home,
+                                  std::string_view home, std::string_view appdata,
+                                  std::string_view userprofile) {
+    switch (os) {
+        case DesktopOs::MacOS: return resolve_macos_config_dir(home);
+        case DesktopOs::Windows: return resolve_windows_config_dir(appdata, userprofile);
+        case DesktopOs::Linux: return resolve_config_dir(xdg_config_home, home);
+    }
+    return resolve_config_dir(xdg_config_home, home);
 }
 
 bool is_steam_gaming_mode(std::string_view steam_deck, std::string_view steam_gamepad_ui,
@@ -96,13 +144,138 @@ DesktopCliOptions parse_cli_args(int argc, const char *const *argv) {
     return opts;
 }
 
-bool resolve_initial_fullscreen(const DesktopCliOptions &opts, bool steam_gaming_mode) {
+bool resolve_initial_fullscreen(const DesktopCliOptions &opts, bool steam_gaming_mode,
+                                int persisted_display_mode) {
     switch (opts.fullscreen_override) {
         case FullscreenOverride::Fullscreen: return true;
         case FullscreenOverride::Windowed: return false;
-        case FullscreenOverride::Auto: return steam_gaming_mode;
+        case FullscreenOverride::Auto: return steam_gaming_mode || (persisted_display_mode == 1);
     }
-    return steam_gaming_mode;
+    return steam_gaming_mode || (persisted_display_mode == 1);
+}
+
+std::vector<std::string> desktop_system_font_dirs(DesktopOs os, std::string_view exe_dir,
+                                                  std::string_view home, std::string_view windir) {
+    const std::string exe(exe_dir.empty() ? "." : exe_dir);
+    switch (os) {
+        case DesktopOs::MacOS: {
+            std::vector<std::string> dirs = {
+                exe + "/../Resources/fonts",
+                exe + "/../share/openxcloud/fonts",
+                exe + "/fonts",
+            };
+            if (!home.empty()) {
+                dirs.push_back(strip_trailing_slashes(home) + "/Library/Fonts");
+            }
+            dirs.push_back("/Library/Fonts");
+            dirs.push_back("/System/Library/Fonts/Supplemental");
+            dirs.push_back("/System/Library/Fonts");
+            return dirs;
+        }
+        case DesktopOs::Windows: {
+            const std::string win_root =
+                windir.empty() ? std::string("C:\\Windows") : strip_trailing_win_seps(windir);
+            return {
+                exe + "\\fonts",
+                exe + "\\..\\share\\openxcloud\\fonts",
+                win_root + "\\Fonts",
+            };
+        }
+        case DesktopOs::Linux:
+        default:
+            return {
+                exe + "/../share/openxcloud/fonts",
+                exe + "/fonts",
+                "/usr/share/fonts/TTF",
+                "/usr/share/fonts/truetype/dejavu",
+                "/usr/share/fonts/truetype/liberation",
+                "/usr/share/fonts/truetype/noto",
+                "/usr/share/fonts/noto",
+                "/usr/share/fonts/liberation",
+                "/usr/share/fonts/Adwaita",
+                "/usr/share/fonts",
+            };
+    }
+}
+
+std::vector<std::string> desktop_ca_bundle_candidates(DesktopOs os, std::string_view exe_dir) {
+    const std::string exe(exe_dir.empty() ? "." : exe_dir);
+    switch (os) {
+        case DesktopOs::MacOS:
+            return {
+                exe + "/../Resources/ca-certificates.crt",
+                exe + "/../share/openxcloud/ca-certificates.crt",
+                exe + "/ca-certificates.crt",
+                "/etc/ssl/cert.pem",
+            };
+        case DesktopOs::Windows:
+            return {
+                exe + "\\ca-certificates.crt",
+                exe + "\\..\\share\\openxcloud\\ca-certificates.crt",
+            };
+        case DesktopOs::Linux:
+        default:
+            return {
+                exe + "/../share/openxcloud/ca-certificates.crt",
+                exe + "/ca-certificates.crt",
+                "/etc/ssl/certs/ca-certificates.crt",
+                "/etc/pki/tls/certs/ca-bundle.crt",
+                "/etc/ssl/cert.pem",
+            };
+    }
+}
+
+std::vector<std::string> desktop_icon_candidates(DesktopOs os, std::string_view exe_dir) {
+    const std::string exe(exe_dir.empty() ? "." : exe_dir);
+    switch (os) {
+        case DesktopOs::MacOS:
+            return {
+                exe + "/../Resources/icon.png",
+                exe + "/../share/openxcloud/icon.png",
+                exe + "/icon.png",
+                "brand/openxcloud-app-icon-512.png",
+            };
+        case DesktopOs::Windows:
+            return {
+                exe + "\\icon.png",
+                exe + "\\..\\share\\openxcloud\\icon.png",
+                "brand\\openxcloud-app-icon-512.png",
+            };
+        case DesktopOs::Linux:
+        default:
+            return {
+                exe + "/../share/openxcloud/icon.png",
+                exe + "/../share/icons/hicolor/512x512/apps/io.github.batjeciftci.openxcloud.png",
+                exe + "/icon.png",
+                "brand/openxcloud-app-icon-512.png",
+            };
+    }
+}
+
+std::vector<std::string> desktop_logo_candidates(DesktopOs os, std::string_view exe_dir) {
+    const std::string exe(exe_dir.empty() ? "." : exe_dir);
+    switch (os) {
+        case DesktopOs::MacOS:
+            return {
+                exe + "/../Resources/logo.png",
+                exe + "/../share/openxcloud/logo.png",
+                exe + "/logo.png",
+                "brand/openxcloud-logo.png",
+            };
+        case DesktopOs::Windows:
+            return {
+                exe + "\\logo.png",
+                exe + "\\..\\share\\openxcloud\\logo.png",
+                "brand\\openxcloud-logo.png",
+            };
+        case DesktopOs::Linux:
+        default:
+            return {
+                exe + "/../share/openxcloud/logo.png",
+                exe + "/logo.png",
+                "brand/openxcloud-logo.png",
+            };
+    }
 }
 
 bool is_valid_https_url(std::string_view url) {
@@ -269,6 +442,11 @@ bool is_fullscreen_toggle_key(int scancode, int keycode, uint16_t keymod) {
            keycode == kSdlKeyReturn || keycode == kSdlKeyKpEnter;
 }
 
+bool is_keyboard_pad_toggle_key(int scancode, int keycode, uint16_t keymod) {
+    if ((keymod & (kSdlKmodAlt | kSdlKmodCtrl | kSdlKmodGui)) != 0) return false;
+    return scancode == kSdlScancodeF8 || keycode == kSdlKeyF8;
+}
+
 bool looks_playstation_desktop(std::string_view name) {
     std::string lower;
     lower.reserve(name.size());
@@ -318,7 +496,7 @@ std::string parse_os_release_pretty_name(std::string_view content) {
 }
 
 std::string format_desktop_device_model(std::string_view dmi_vendor, std::string_view dmi_product,
-                                        std::string_view os_pretty) {
+                                        std::string_view os_pretty, std::string_view fallback) {
     const std::string vendor = trim_copy(dmi_vendor);
     const std::string product = trim_copy(dmi_product);
     const std::string os = trim_copy(os_pretty);
@@ -332,13 +510,17 @@ std::string format_desktop_device_model(std::string_view dmi_vendor, std::string
         return product;
     }
     if (!os.empty()) return os;
-    return "Linux Desktop";
+    return fallback.empty() ? std::string("Linux Desktop") : std::string(fallback);
 }
 
-LinkHint classify_linux_link_hint(bool has_wired_up, bool has_wireless_up) {
+LinkHint classify_desktop_link_hint(bool has_wired_up, bool has_wireless_up) {
     if (has_wired_up) return LinkHint::Ethernet;
     if (has_wireless_up) return LinkHint::Wifi;
     return LinkHint::Unknown;
+}
+
+LinkHint classify_linux_link_hint(bool has_wired_up, bool has_wireless_up) {
+    return classify_desktop_link_hint(has_wired_up, has_wireless_up);
 }
 
 bool is_virtual_net_interface(std::string_view iface) {

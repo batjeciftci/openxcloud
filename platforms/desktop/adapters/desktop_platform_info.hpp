@@ -1,6 +1,6 @@
-// Pure Linux Desktop & Steam Deck platform policy: XDG config resolution, Steam Gaming Mode
-// detection, CLI flag parsing, HTTPS URL validation, keyboard mapping, cursor auto-hide,
-// locale/device-model/link classification.
+// Pure Cross-OS Desktop platform policy (Linux, macOS, Windows): OS config path resolution,
+// Steam Gaming Mode detection, CLI flag parsing, persisted display mode, HTTPS URL validation,
+// keyboard mapping, cursor auto-hide, locale/device-model/link classification, asset paths.
 // Pure C++17: zero SDL2 or OS headers; host-testable.
 #pragma once
 
@@ -15,12 +15,29 @@
 
 namespace xs::desktop {
 
+enum class DesktopOs : uint8_t {
+    Linux = 0,
+    MacOS = 1,
+    Windows = 2,
+};
+
+inline constexpr DesktopOs current_desktop_os() {
+#if defined(_WIN32)
+    return DesktopOs::Windows;
+#elif defined(__APPLE__)
+    return DesktopOs::MacOS;
+#else
+    return DesktopOs::Linux;
+#endif
+}
+
 // SDL2 scancode / keycode constants used in pure host-testable key mapping.
 inline constexpr int kSdlScancodeReturn = 40;
 inline constexpr int kSdlScancodeEscape = 41;
 inline constexpr int kSdlScancodeBackspace = 42;
 inline constexpr int kSdlScancodeTab = 43;
 inline constexpr int kSdlScancodeF1 = 58;
+inline constexpr int kSdlScancodeF8 = 65;
 inline constexpr int kSdlScancodeF11 = 68;
 inline constexpr int kSdlScancodePageUp = 75;
 inline constexpr int kSdlScancodePageDown = 78;
@@ -39,6 +56,7 @@ inline constexpr int kSdlKeyTab = 9;
 inline constexpr int kSdlKeyReturn = 13;
 inline constexpr int kSdlKeyEscape = 27;
 inline constexpr int kSdlKeyF1 = 0x4000003a;
+inline constexpr int kSdlKeyF8 = 0x40000041;
 inline constexpr int kSdlKeyF11 = 0x40000044;
 inline constexpr int kSdlKeyKpEnter = 0x40000058;
 inline constexpr int kSdlKeyMenu = 0x40000076;
@@ -48,6 +66,12 @@ inline constexpr int kSdlKeyAcBack = 0x4000010e;
 inline constexpr uint16_t kSdlKmodLAlt = 0x0100;
 inline constexpr uint16_t kSdlKmodRAlt = 0x0200;
 inline constexpr uint16_t kSdlKmodAlt = kSdlKmodLAlt | kSdlKmodRAlt;
+inline constexpr uint16_t kSdlKmodLCtrl = 0x0040;
+inline constexpr uint16_t kSdlKmodRCtrl = 0x0080;
+inline constexpr uint16_t kSdlKmodCtrl = kSdlKmodLCtrl | kSdlKmodRCtrl;
+inline constexpr uint16_t kSdlKmodLGui = 0x0400;
+inline constexpr uint16_t kSdlKmodRGui = 0x0800;
+inline constexpr uint16_t kSdlKmodGui = kSdlKmodLGui | kSdlKmodRGui;
 
 inline constexpr int kDefaultWindowWidth = 1280;
 inline constexpr int kDefaultWindowHeight = 720;
@@ -68,13 +92,25 @@ struct DesktopCliOptions {
 ports::PlatformCapabilities desktop_capabilities();
 
 std::string resolve_config_dir(std::string_view xdg_config_home, std::string_view home);
+std::string resolve_macos_config_dir(std::string_view home);
+std::string resolve_windows_config_dir(std::string_view appdata, std::string_view userprofile);
+std::string resolve_os_config_dir(DesktopOs os, std::string_view xdg_config_home,
+                                  std::string_view home, std::string_view appdata,
+                                  std::string_view userprofile);
 
 bool is_steam_gaming_mode(std::string_view steam_deck, std::string_view steam_gamepad_ui,
                           std::string_view gamescope_wayland_display);
 
 DesktopCliOptions parse_cli_args(int argc, const char *const *argv);
 
-bool resolve_initial_fullscreen(const DesktopCliOptions &opts, bool steam_gaming_mode);
+bool resolve_initial_fullscreen(const DesktopCliOptions &opts, bool steam_gaming_mode,
+                                int persisted_display_mode = 0);
+
+std::vector<std::string> desktop_system_font_dirs(DesktopOs os, std::string_view exe_dir,
+                                                  std::string_view home, std::string_view windir);
+std::vector<std::string> desktop_ca_bundle_candidates(DesktopOs os, std::string_view exe_dir);
+std::vector<std::string> desktop_icon_candidates(DesktopOs os, std::string_view exe_dir);
+std::vector<std::string> desktop_logo_candidates(DesktopOs os, std::string_view exe_dir);
 
 bool is_valid_https_url(std::string_view url);
 
@@ -91,13 +127,16 @@ UiAction map_desktop_key(int scancode, int keycode);
 uint16_t map_desktop_stream_pad_key(int scancode, int keycode);
 bool is_desktop_stream_menu_key(int scancode, int keycode);
 bool is_fullscreen_toggle_key(int scancode, int keycode, uint16_t keymod);
+bool is_keyboard_pad_toggle_key(int scancode, int keycode, uint16_t keymod);
 
 bool looks_playstation_desktop(std::string_view name);
 
 std::string parse_locale_env(std::string_view raw);
 std::string parse_os_release_pretty_name(std::string_view content);
 std::string format_desktop_device_model(std::string_view dmi_vendor, std::string_view dmi_product,
-                                        std::string_view os_pretty);
+                                        std::string_view os_pretty,
+                                        std::string_view fallback = "Linux Desktop");
+LinkHint classify_desktop_link_hint(bool has_wired_up, bool has_wireless_up);
 LinkHint classify_linux_link_hint(bool has_wired_up, bool has_wireless_up);
 bool is_virtual_net_interface(std::string_view iface);
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Linux Desktop & Steam Deck packaging tests: .desktop metadata, AppImage excludelist,
-and staged tarball + AppImage invariants."""
+"""Cross-OS Desktop packaging tests: Linux .desktop/AppImage/tarball, macOS .app bundle
+script/archive, Windows DPI manifest/script/zip invariants."""
 import argparse
 import fnmatch
 import os
@@ -8,12 +8,17 @@ import re
 import stat
 import subprocess
 import tarfile
+import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
 DESKTOP_FILE = REPO / "platforms" / "desktop" / "app" / "io.github.batjeciftci.openxcloud.desktop"
+WIN_MANIFEST = REPO / "platforms" / "desktop" / "app" / "openxcloud-desktop.manifest"
 BUILD_SCRIPT = REPO / "release" / "scripts" / "build-desktop-linux.sh"
+MACOS_BUILD_SCRIPT = REPO / "release" / "scripts" / "build-desktop-macos.sh"
+WINDOWS_BUILD_SCRIPT = REPO / "release" / "scripts" / "build-desktop-windows.ps1"
 VERSION = (REPO / "VERSION").read_text(encoding="utf-8").strip()
 
 FORBIDDEN_NAME_BRANDS = ("xbox", "microsoft", "steam", "valve")
@@ -214,18 +219,123 @@ def check_built_appimage(require: bool):
     assert magic == b"\x7fELF", f"AppImage {appimage} missing ELF header (got {magic!r})"
 
 
+def check_macos_build_script_contract():
+    assert MACOS_BUILD_SCRIPT.is_file(), f"missing {MACOS_BUILD_SCRIPT}"
+    subprocess.run(["bash", "-n", str(MACOS_BUILD_SCRIPT)], check=True)
+    text = MACOS_BUILD_SCRIPT.read_text(encoding="utf-8")
+    for token in (
+        "XC_TARGET_PLATFORM=desktop",
+        "XC_WERROR=ON",
+        "OpenXCloud.app",
+        "Contents/Info.plist",
+        "io.github.batjeciftci.openxcloud",
+        "NSHighResolutionCapable",
+        "Contents/MacOS/openxcloud-desktop",
+        "Contents/Frameworks",
+        "install_name_tool",
+        "@executable_path/../Frameworks",
+        "Contents/Resources/ca-certificates.crt",
+        "Contents/Resources/fonts/DejaVuSans.ttf",
+        "Contents/Resources/logo.png",
+        "codesign",
+        "OpenXCloud_${version}_macos_${arch}.zip",
+    ):
+        assert token in text, f"build-desktop-macos.sh missing expected token {token!r}"
+
+
+def check_windows_manifest_and_script_contract():
+    assert WIN_MANIFEST.is_file(), f"missing {WIN_MANIFEST}"
+    manifest_text = WIN_MANIFEST.read_text(encoding="utf-8")
+    ET.fromstring(manifest_text)
+    assert "PerMonitorV2" in manifest_text, "Windows manifest must declare PerMonitorV2 DPI awareness"
+    assert "dpiAware" in manifest_text, "Windows manifest must declare legacy dpiAware fallback"
+
+    assert WINDOWS_BUILD_SCRIPT.is_file(), f"missing {WINDOWS_BUILD_SCRIPT}"
+    text = WINDOWS_BUILD_SCRIPT.read_text(encoding="utf-8")
+    for token in (
+        "XC_TARGET_PLATFORM=desktop",
+        "XC_WERROR=ON",
+        "openxcloud-desktop.exe",
+        "openxcloud-desktop.manifest",
+        "ca-certificates.crt",
+        "DejaVuSans.ttf",
+        "logo.png",
+        "icon.png",
+        "OpenXCloud_${Version}_windows_x86_64",
+        "Compress-Archive",
+    ):
+        assert token in text, f"build-desktop-windows.ps1 missing expected token {token!r}"
+
+
+def check_built_macos_zip(require: bool):
+    zips = sorted((REPO / "dist").glob(f"OpenXCloud_{VERSION}_macos_*.zip"))
+    if not zips:
+        if require:
+            raise AssertionError(f"missing required macOS zip artifact under dist/ for {VERSION}")
+        return
+    for zp in zips:
+        with zipfile.ZipFile(zp, "r") as zf:
+            names = set(zf.namelist())
+            for req in (
+                "OpenXCloud.app/Contents/Info.plist",
+                "OpenXCloud.app/Contents/MacOS/openxcloud-desktop",
+                "OpenXCloud.app/Contents/Resources/logo.png",
+                "OpenXCloud.app/Contents/Resources/icon.png",
+                "OpenXCloud.app/Contents/Resources/ca-certificates.crt",
+                "OpenXCloud.app/Contents/Resources/fonts/DejaVuSans.ttf",
+            ):
+                assert req in names, f"macOS zip {zp} missing required member {req!r}"
+            plist_text = zf.read("OpenXCloud.app/Contents/Info.plist").decode("utf-8")
+            assert "NSHighResolutionCapable" in plist_text
+            assert "io.github.batjeciftci.openxcloud" in plist_text
+
+
+def check_built_windows_zip(require: bool):
+    zp = REPO / "dist" / f"OpenXCloud_{VERSION}_windows_x86_64.zip"
+    if not zp.is_file():
+        if require:
+            raise AssertionError(f"missing required Windows zip artifact: {zp}")
+        return
+    prefix = f"OpenXCloud_{VERSION}_windows_x86_64/"
+    with zipfile.ZipFile(zp, "r") as zf:
+        names = {n.replace("\\", "/") for n in zf.namelist()}
+        for req in (
+            prefix + "openxcloud-desktop.exe",
+            prefix + "openxcloud-desktop.exe.manifest",
+            prefix + "logo.png",
+            prefix + "icon.png",
+            prefix + "ca-certificates.crt",
+            prefix + "fonts/DejaVuSans.ttf",
+        ):
+            assert req in names, f"Windows zip {zp} missing required member {req!r}"
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Validate Linux Desktop packaging invariants")
+    parser = argparse.ArgumentParser(description="Validate Cross-OS Desktop packaging invariants")
     parser.add_argument(
         "--require-artifacts",
         action="store_true",
-        help="Fail if built dist/ .tar.gz or .AppImage artifacts are missing (used in CI/Release)",
+        help="Fail if built Linux dist/ .tar.gz or .AppImage artifacts are missing (used in Linux CI/Release)",
+    )
+    parser.add_argument(
+        "--require-macos-artifacts",
+        action="store_true",
+        help="Fail if built macOS dist/ .zip artifact is missing (used in macOS CI/Release)",
+    )
+    parser.add_argument(
+        "--require-windows-artifacts",
+        action="store_true",
+        help="Fail if built Windows dist/ .zip artifact is missing (used in Windows CI/Release)",
     )
     args = parser.parse_args()
     check_desktop_entry()
     check_build_script_contract()
+    check_macos_build_script_contract()
+    check_windows_manifest_and_script_contract()
     check_built_tarball(args.require_artifacts)
     check_built_appimage(args.require_artifacts)
+    check_built_macos_zip(args.require_macos_artifacts)
+    check_built_windows_zip(args.require_windows_artifacts)
     print("desktop-packaging: all checks passed")
 
 

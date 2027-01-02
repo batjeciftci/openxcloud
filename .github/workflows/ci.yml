@@ -379,6 +379,143 @@ jobs:
             dist/OpenXCloud_*_linux_x86_64.AppImage
             dist/OpenXCloud_*_linux_x86_64.tar.gz
 
+  desktop-macos:
+    name: macOS Desktop (arm64 .app) build
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: macos-14
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install macOS Desktop toolchain, media & UI libraries
+        run: |
+          set -euo pipefail
+          brew install cmake ninja pkg-config ccache openssl@3 curl sdl2 ffmpeg opus
+          brew install --cask font-dejavu || brew reinstall --cask font-dejavu
+      - name: Cache macOS desktop ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/ccache
+          key: ccache-desktop-macos14-arm64-${{ github.sha }}
+          restore-keys: |
+            ccache-desktop-macos14-arm64-
+      - name: Configure ccache
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/Library/Caches/ccache"
+          {
+            echo "CCACHE_DIR=$HOME/Library/Caches/ccache"
+            echo "CCACHE_BASEDIR=$GITHUB_WORKSPACE"
+            echo "CCACHE_COMPRESS=1"
+            echo "CCACHE_COMPRESSLEVEL=6"
+            echo "CCACHE_SLOPPINESS=time_macros,include_file_mtime,include_file_ctime"
+            echo "XC_USE_CCACHE=1"
+          } >> "$GITHUB_ENV"
+          CCACHE_DIR="$HOME/Library/Caches/ccache" ccache -M 200M
+          CCACHE_DIR="$HOME/Library/Caches/ccache" ccache -z
+      - name: Cache macOS desktop RTP dependencies
+        id: cache-desktop-macos-deps
+        uses: actions/cache@v4
+        with:
+          path: third_party
+          key: desktop-deps-macos14-arm64-v1-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
+      - name: Fetch and build macOS desktop RTP dependencies
+        run: |
+          set -euo pipefail
+          if [[ "${{ steps.cache-desktop-macos-deps.outputs.cache-hit }}" != "true" ||
+                ! -f third_party/install-host/lib/libdatachannel.a ||
+                ! -f third_party/libdatachannel/deps/json/include/nlohmann/json.hpp ||
+                ! -f third_party/stb/stb_truetype.h ||
+                ! -f third_party/qrcodegen/c/qrcodegen.c ]]; then
+            rm -rf third_party
+            ci/scripts/fetch-deps.sh
+            brew_prefix=$(brew --prefix)
+            CMAKE_PREFIX_PATH="$brew_prefix;$brew_prefix/opt/openssl@3" \
+            MACOSX_DEPLOYMENT_TARGET=12.0 \
+              ci/scripts/build-deps.sh host
+            rm -rf third_party/libdatachannel/build-host
+          else
+            echo "Using cached macOS arm64 desktop RTP dependencies"
+          fi
+      - name: Build macOS Desktop .app zip
+        run: |
+          set -euo pipefail
+          version=$(cat VERSION 2>/dev/null || echo 0.0.0-dev)
+          release/scripts/build-desktop-macos.sh --arch arm64 "$version"
+          ccache -s
+          python3 e2e/desktop/test_desktop_packaging.py --require-macos-artifacts
+          ls -lh dist/OpenXCloud_*_macos_arm64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos
+          path: dist/OpenXCloud_*_macos_arm64.zip
+
+  desktop-windows:
+    name: Windows Desktop (x86_64) build
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup MSYS2 UCRT64 toolchain & desktop libraries
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            patch
+            mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-ccache
+            mingw-w64-ucrt-x86_64-openssl
+            mingw-w64-ucrt-x86_64-curl
+            mingw-w64-ucrt-x86_64-opus
+            mingw-w64-ucrt-x86_64-SDL2
+            mingw-w64-ucrt-x86_64-ffmpeg
+            mingw-w64-ucrt-x86_64-ca-certificates
+            mingw-w64-ucrt-x86_64-ttf-dejavu
+      - name: Cache Windows desktop ccache
+        uses: actions/cache@v4
+        with:
+          path: C:\ccache-openxcloud
+          key: ccache-desktop-windows-ucrt64-x86_64-${{ github.sha }}
+          restore-keys: |
+            ccache-desktop-windows-ucrt64-x86_64-
+      - name: Configure ccache
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "C:\ccache-openxcloud" | Out-Null
+          "CCACHE_DIR=C:\ccache-openxcloud" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CCACHE_BASEDIR=$env:GITHUB_WORKSPACE" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CCACHE_COMPRESS=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CCACHE_COMPRESSLEVEL=6" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "XC_USE_CCACHE=1" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & "C:\msys64\ucrt64\bin\ccache.exe" -M 200M
+          & "C:\msys64\ucrt64\bin\ccache.exe" -z
+      - name: Cache Windows desktop RTP dependencies
+        id: cache-desktop-windows-deps
+        uses: actions/cache@v4
+        with:
+          path: third_party
+          key: desktop-deps-windows-ucrt64-x86_64-v1-${{ hashFiles('ci/scripts/fetch-deps.sh', 'ci/scripts/build-deps.sh', 'ci/patches/*') }}
+      - name: Build Windows Desktop portable zip
+        shell: pwsh
+        run: |
+          $env:PATH = "C:\msys64\ucrt64\bin;C:\msys64\usr\bin;$env:PATH"
+          $version = (Get-Content VERSION -TotalCount 1).Trim()
+          pwsh -File release/scripts/build-desktop-windows.ps1 -Version "$version" -ToolchainRoot "C:\msys64\ucrt64"
+          & "C:\msys64\ucrt64\bin\ccache.exe" -s
+          python3 e2e/desktop/test_desktop_packaging.py --require-windows-artifacts
+          Get-Item dist\OpenXCloud_*_windows_x86_64.zip | Format-Table Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-windows
+          path: dist/OpenXCloud_*_windows_x86_64.zip
+
   preview-build:
     name: Build preview IPK + channel manifest
     needs: [changes, host-tests, cross-build]

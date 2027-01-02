@@ -1,4 +1,5 @@
-# Pure host unit tests for Linux Desktop media sink policy, audio ring, and platform info.
+# Pure host unit tests for Cross-OS Desktop media sink policy, audio ring, platform info,
+# keyboard virtual controller, and OS credential store wrapper.
 xc_add_host_test(test_desktop_media_sink
     SOURCES
         test_desktop_media_sink.cpp
@@ -13,3 +14,18 @@ xc_add_host_test(test_desktop_platform
     INCLUDES
         ${CMAKE_CURRENT_SOURCE_DIR}/..
     LIBS xc_core Threads::Threads)
+
+xc_add_host_test(test_desktop_keyboard_pad
+    SOURCES
+        test_desktop_keyboard_pad.cpp
+    INCLUDES
+        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    LIBS xc_core Threads::Threads)
+
+xc_add_host_test(test_desktop_secure_storage
+    SOURCES
+        test_desktop_secure_storage.cpp
+        ../adapters/desktop_secure_storage.cpp
+    INCLUDES
+        ${CMAKE_CURRENT_SOURCE_DIR}/..
+    LIBS xc_core Threads::Threads ${CMAKE_DL_LIBS})

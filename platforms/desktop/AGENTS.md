@@ -1,6 +1,7 @@
 # AGENTS.md - platforms/desktop
 
-Linux Desktop & Steam Deck (`XC_TARGET_PLATFORM=desktop`) composition root and adapters.
+Cross-OS Native Desktop (Linux & Steam Deck, macOS arm64/x86_64, Windows x86_64;
+`XC_TARGET_PLATFORM=desktop`) composition root and adapters.
 
 ## Architecture invariants
 
@@ -12,20 +13,29 @@ Linux Desktop & Steam Deck (`XC_TARGET_PLATFORM=desktop`) composition root and a
   leaf lock `frame_mutex_` (overwriting unpresented frames to prevent VSync stalls) and fires
   `App::mark_video_frame_ready()` (coalesced `SDL_USEREVENT` via `ui_wake_pending_`). Never touch
   `SDL_Texture` or `SDL_Renderer` from any background thread.
-- **FFmpeg 6/7/8 API hygiene**: Never use deprecated/removed APIs (`avcodec_close()`). Always
-  free with `avcodec_free_context()`, `av_buffer_unref()`, `av_frame_free()`, `av_packet_free()`,
-  and `sws_freeContext()`. Probe `VAAPI -> VDPAU -> CUDA -> Software` (`XC_DESKTOP_SW_DECODE=1` forces
-  software); runtime HW failure falls back to software at most once per session via
+- **FFmpeg 6/7/8 API hygiene & per-OS HW probe**: Never use deprecated/removed APIs
+  (`avcodec_close()`). Always free with `avcodec_free_context()`, `av_buffer_unref()`,
+  `av_frame_free()`, `av_packet_free()`, and `sws_freeContext()`. Probe order per OS:
+  Linux `VAAPI -> VDPAU -> CUDA -> Software`, Windows `D3D11VA -> DXVA2 -> CUDA -> Software`,
+  macOS `VideoToolbox -> Software` (`XC_DESKTOP_SW_DECODE=1` forces software); runtime HW failure
+  falls back to software at most once per session via
   `DesktopMediaSinkPolicy::request_software_fallback()`.
 - **Lock-free SDL2 audio callback**: `DesktopAudioEngine::render_callback()` runs strictly
   lock-free and allocation-free with 3 ms linear fade-out/fade-in on underrun and trim.
   `SDL_AUDIODEVICEREMOVED` closes and lazily reopens the default output device.
-- **Startup & shortcuts**: 1280x720 resizable HiDPI window on desktop; auto borderless fullscreen
-  when Steam Gaming Mode is detected (`SteamDeck=1`, `SteamGamepadUI=1`, or non-empty
-  `GAMESCOPE_WAYLAND_DISPLAY`) or `--fullscreen` is passed; `F11` and `Alt+Enter` toggle
-  borderless fullscreen on any screen without leaking `Confirm`/`kA` into the shell or stream.
-- **Security**: `open_url()` validates `https://` URLs via `is_valid_https_url()` and launches
-  `xdg-open` via double-`fork()` + `execvp()` (never `system()`). Config dir uses `0700`.
-- **Boundary rules**: Pure policy in `desktop_media_sink_policy.hpp` and `desktop_platform_info.*`
-  must stay free of FFmpeg/SDL/OS headers so `test_desktop_media_sink` and `test_desktop_platform`
-  always run in `make test` and `make test-san`.
+- **Display mode, HiDPI & shortcuts**: `supports_display_mode = true` exposes Windowed/Fullscreen
+  in Settings -> Audio & video; startup honors CLI (`--fullscreen` / `--windowed`) > persisted
+  `display_mode` / Steam Gaming Mode (`SteamDeck=1`, `SteamGamepadUI=1`,
+  `GAMESCOPE_WAYLAND_DISPLAY`). `F11` and `Alt+Enter` toggle borderless fullscreen on any screen;
+  `F8` toggles the virtual Xbox keyboard controller (`DesktopKeyboardPad`, active only during
+  gameplay so shell/search typing and `F1`/`Tab` stay untouched, auto-releasing on focus loss
+  or menu open). Windows embeds a Per-Monitor-V2 DPI manifest + runtime `SetProcessDpiAwarenessContext`.
+- **Security & credential store**: `open_url()` validates `https://` URLs via `is_valid_https_url()`
+  (Linux double-fork + `execve` `xdg-open`, macOS `posix_spawn` `/usr/bin/open`, Windows
+  `ShellExecuteW`; never `system()`). `DesktopSecureStorage` protects `tokens.json` with Win32
+  DPAPI on Windows, Security.framework Keychain on macOS, and 0600 atomic `FileStorage` by default
+  on Linux (opt-in `XC_DESKTOP_KEYCHAIN=1` via `dlopen("libsecret-1.so.0")`), migrating legacy
+  plain token files transparently and falling back safely when unavailable.
+- **Boundary rules**: Pure policy in `desktop_media_sink_policy.hpp`, `desktop_platform_info.*`,
+  `desktop_keyboard_pad.hpp`, and `desktop_secure_storage.hpp` stays free of FFmpeg/SDL/OS
+  headers so all Desktop host test suites always run in `make test` and `make test-san`.

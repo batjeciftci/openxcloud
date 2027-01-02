@@ -26,6 +26,8 @@ public:
     bool toggle_fullscreen();
     bool set_fullscreen(bool fullscreen) override;
     bool is_fullscreen() const override;
+    // Locks out set_fullscreen() during App startup when --windowed was explicitly passed on CLI.
+    void set_startup_fullscreen_lock(bool locked) { startup_fullscreen_locked_ = locked; }
     void set_icon_from_rgba(const uint8_t *rgba, int width, int height);
 
     SDL_Window *window() const { return window_; }
@@ -34,6 +36,7 @@ public:
 private:
     SDL_Window *window_ = nullptr;
     SDL_Renderer *renderer_ = nullptr;
+    bool startup_fullscreen_locked_ = false;
 };
 
 }  // namespace xs::desktop

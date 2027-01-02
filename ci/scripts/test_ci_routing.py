@@ -126,6 +126,8 @@ class TestCiRouting(unittest.TestCase):
             "platforms/desktop/tests/test_desktop_platform.cpp",
             "e2e/desktop/test_desktop_packaging.py",
             "release/scripts/build-desktop-linux.sh",
+            "release/scripts/build-desktop-macos.sh",
+            "release/scripts/build-desktop-windows.ps1",
         ):
             self.assert_route(
                 [p],

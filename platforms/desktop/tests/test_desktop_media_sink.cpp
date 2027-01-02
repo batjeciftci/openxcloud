@@ -122,20 +122,37 @@ void test_yuv_color_mode_selection() {
 }
 
 void test_decoder_probe_and_hw_fallback() {
-    const auto auto_order = desktop_decoder_probe_order(false);
-    CHECK_EQ(auto_order.size(), size_t(4));
-    CHECK_EQ(auto_order[0], VideoDecodeBackend::Vaapi);
-    CHECK_EQ(auto_order[1], VideoDecodeBackend::Vdpau);
-    CHECK_EQ(auto_order[2], VideoDecodeBackend::Cuda);
-    CHECK_EQ(auto_order[3], VideoDecodeBackend::Software);
+    const auto linux_order = desktop_decoder_probe_order_for_os(DesktopDecoderOs::Linux, false);
+    CHECK_EQ(linux_order.size(), size_t(4));
+    CHECK_EQ(linux_order[0], VideoDecodeBackend::Vaapi);
+    CHECK_EQ(linux_order[1], VideoDecodeBackend::Vdpau);
+    CHECK_EQ(linux_order[2], VideoDecodeBackend::Cuda);
+    CHECK_EQ(linux_order[3], VideoDecodeBackend::Software);
 
-    const auto sw_order = desktop_decoder_probe_order(true);
-    CHECK_EQ(sw_order.size(), size_t(1));
-    CHECK_EQ(sw_order[0], VideoDecodeBackend::Software);
+    const auto win_order = desktop_decoder_probe_order_for_os(DesktopDecoderOs::Windows, false);
+    CHECK_EQ(win_order.size(), size_t(4));
+    CHECK_EQ(win_order[0], VideoDecodeBackend::D3d11va);
+    CHECK_EQ(win_order[1], VideoDecodeBackend::Dxva2);
+    CHECK_EQ(win_order[2], VideoDecodeBackend::Cuda);
+    CHECK_EQ(win_order[3], VideoDecodeBackend::Software);
+
+    const auto mac_order = desktop_decoder_probe_order_for_os(DesktopDecoderOs::MacOS, false);
+    CHECK_EQ(mac_order.size(), size_t(2));
+    CHECK_EQ(mac_order[0], VideoDecodeBackend::VideoToolbox);
+    CHECK_EQ(mac_order[1], VideoDecodeBackend::Software);
+
+    for (DesktopDecoderOs os : {DesktopDecoderOs::Linux, DesktopDecoderOs::Windows, DesktopDecoderOs::MacOS}) {
+        const auto sw_order = desktop_decoder_probe_order_for_os(os, true);
+        CHECK_EQ(sw_order.size(), size_t(1));
+        CHECK_EQ(sw_order[0], VideoDecodeBackend::Software);
+    }
 
     CHECK_EQ(std::string(video_decode_backend_name(VideoDecodeBackend::Vaapi)), std::string("ffmpeg-vaapi"));
     CHECK_EQ(std::string(video_decode_backend_name(VideoDecodeBackend::Vdpau)), std::string("ffmpeg-vdpau"));
     CHECK_EQ(std::string(video_decode_backend_name(VideoDecodeBackend::Cuda)), std::string("ffmpeg-cuda"));
+    CHECK_EQ(std::string(video_decode_backend_name(VideoDecodeBackend::D3d11va)), std::string("ffmpeg-d3d11va"));
+    CHECK_EQ(std::string(video_decode_backend_name(VideoDecodeBackend::Dxva2)), std::string("ffmpeg-dxva2"));
+    CHECK_EQ(std::string(video_decode_backend_name(VideoDecodeBackend::VideoToolbox)), std::string("ffmpeg-videotoolbox"));
     CHECK_EQ(std::string(video_decode_backend_name(VideoDecodeBackend::Software)), std::string("ffmpeg-sw"));
 
     DesktopMediaSinkPolicy pol;
@@ -143,7 +160,7 @@ void test_decoder_probe_and_hw_fallback() {
     // Software backend cannot fallback to software.
     CHECK(!pol.request_software_fallback(VideoDecodeBackend::Software));
     CHECK(!pol.sw_fallback_used());
-    // First VAAPI failure triggers bounded one-shot fallback to SW and arms PLI.
+    // First HW failure triggers bounded one-shot fallback to SW and arms PLI.
     CHECK(pol.request_software_fallback(VideoDecodeBackend::Vaapi));
     CHECK(pol.sw_fallback_used());
     CHECK(pol.awaiting_keyframe());
@@ -152,6 +169,13 @@ void test_decoder_probe_and_hw_fallback() {
     // Second fallback attempt is rejected (prevents infinite fallback loop).
     CHECK(!pol.request_software_fallback(VideoDecodeBackend::Cuda));
     CHECK(!pol.take_keyframe_request());
+    // Verify Windows D3D11VA and macOS VideoToolbox also trigger one-shot fallback cleanly.
+    pol.reset();
+    CHECK(pol.request_software_fallback(VideoDecodeBackend::D3d11va));
+    CHECK(!pol.request_software_fallback(VideoDecodeBackend::Dxva2));
+    pol.reset();
+    CHECK(pol.request_software_fallback(VideoDecodeBackend::VideoToolbox));
+    CHECK(!pol.request_software_fallback(VideoDecodeBackend::VideoToolbox));
 
     // DesktopHwFailureTracker: pre-first-frame error immediately triggers fallback, while
     // isolated mid-stream decode errors keep HW active until 3 consecutive errors occur.

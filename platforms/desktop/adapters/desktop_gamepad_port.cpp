@@ -8,6 +8,20 @@
 
 namespace xs::desktop {
 
+static_assert(kKbdScancodeW == SDL_SCANCODE_W && kKbdScancodeA == SDL_SCANCODE_A &&
+                  kKbdScancodeS == SDL_SCANCODE_S && kKbdScancodeD == SDL_SCANCODE_D &&
+                  kKbdScancodeI == SDL_SCANCODE_I && kKbdScancodeJ == SDL_SCANCODE_J &&
+                  kKbdScancodeK == SDL_SCANCODE_K && kKbdScancodeL == SDL_SCANCODE_L &&
+                  kKbdScancodeSpace == SDL_SCANCODE_SPACE &&
+                  kKbdScancodeReturn == SDL_SCANCODE_RETURN &&
+                  kKbdScancodeBackspace == SDL_SCANCODE_BACKSPACE &&
+                  kKbdScancodeLShift == SDL_SCANCODE_LSHIFT &&
+                  kKbdScancodeRShift == SDL_SCANCODE_RSHIFT &&
+                  kKbdScancodeLCtrl == SDL_SCANCODE_LCTRL &&
+                  kKbdScancode1 == SDL_SCANCODE_1 && kKbdScancode2 == SDL_SCANCODE_2 &&
+                  kSdlScancodeF8 == SDL_SCANCODE_F8,
+              "Desktop keyboard virtual pad scancode constants must match SDL2");
+
 namespace {
 
 int16_t clamp_axis(int value) {
@@ -50,6 +64,7 @@ void DesktopGamepadPort::start(EventCallback cb) {
         }
         started_.store(true, std::memory_order_release);
         sync_devices_locked(pending);
+        sync_keyboard_slot_locked(pending);
     }
     if (!cb_copy) return;
     for (const auto &ev : pending) {
@@ -73,6 +88,9 @@ void DesktopGamepadPort::stop() {
         slot.playstation = false;
         slot.last_state = {};
     }
+    keyboard_pad_.release_all();
+    keyboard_slot_ = -1;
+    keyboard_last_state_ = {};
     callback_ = nullptr;
     if (subsystem_init_) {
         SDL_QuitSubSystem(SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK);
@@ -111,6 +129,117 @@ void DesktopGamepadPort::cancel_all_rumble() {
     }
 }
 
+bool DesktopGamepadPort::keyboard_pad_enabled() const {
+    return keyboard_enabled_atomic_.load(std::memory_order_acquire);
+}
+
+int DesktopGamepadPort::find_free_slot_for_keyboard_locked() const {
+    for (int i = 0; i < kMaxPads; ++i) {
+        if (!slots_[static_cast<size_t>(i)].present) return i;
+    }
+    return -1;
+}
+
+void DesktopGamepadPort::sync_keyboard_slot_locked(std::vector<PendingEvent> &events) {
+    if (!keyboard_pad_.enabled()) {
+        if (keyboard_slot_ >= 0) {
+            const int old_slot = keyboard_slot_;
+            keyboard_slot_ = -1;
+            keyboard_last_state_ = {};
+            if (!slots_[static_cast<size_t>(old_slot)].present) {
+                events.push_back(
+                    {old_slot, GamepadState{}, false, DesktopKeyboardPad::kVirtualPadName, false});
+            }
+        }
+        return;
+    }
+
+    if (keyboard_slot_ >= 0 && slots_[static_cast<size_t>(keyboard_slot_)].present) {
+        // A physical controller claimed our slot; relocate to another free slot if available.
+        keyboard_slot_ = -1;
+    }
+    if (keyboard_slot_ < 0) {
+        const int free_slot = find_free_slot_for_keyboard_locked();
+        if (free_slot >= 0) {
+            keyboard_slot_ = free_slot;
+            keyboard_last_state_ = keyboard_pad_.state();
+            LOGI("input", "Desktop virtual keyboard pad attached to slot %d", keyboard_slot_);
+            events.push_back({keyboard_slot_, keyboard_last_state_, true,
+                              DesktopKeyboardPad::kVirtualPadName, false});
+        }
+    }
+}
+
+bool DesktopGamepadPort::toggle_keyboard_pad() {
+    std::vector<PendingEvent> events;
+    EventCallback cb_copy;
+    bool now_enabled = false;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        now_enabled = keyboard_pad_.toggle();
+        keyboard_enabled_atomic_.store(now_enabled, std::memory_order_release);
+        LOGI("input", "Virtual keyboard Xbox controller %s (F8)", now_enabled ? "enabled" : "disabled");
+        if (started_.load(std::memory_order_acquire)) {
+            cb_copy = callback_;
+            sync_keyboard_slot_locked(events);
+        }
+    }
+    if (cb_copy) {
+        for (const auto &ev : events) {
+            cb_copy(ev.index, ev.state, ev.present, ev.name, ev.playstation);
+        }
+    }
+    return now_enabled;
+}
+
+bool DesktopGamepadPort::handle_keyboard_pad_key(int scancode, bool down) {
+    PendingEvent ev{};
+    bool emit = false;
+    bool consumed = false;
+    EventCallback cb_copy;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!keyboard_pad_.enabled()) return false;
+        consumed = keyboard_pad_.on_key(scancode, down);
+        if (!consumed) return false;
+        if (started_.load(std::memory_order_acquire) && keyboard_slot_ >= 0) {
+            const GamepadState next = keyboard_pad_.state();
+            if (!gamepad_equal(next, keyboard_last_state_)) {
+                keyboard_last_state_ = next;
+                ev = {keyboard_slot_, next, true, DesktopKeyboardPad::kVirtualPadName, false};
+                emit = true;
+                cb_copy = callback_;
+            }
+        }
+    }
+    if (emit && cb_copy) {
+        cb_copy(ev.index, ev.state, ev.present, ev.name, ev.playstation);
+    }
+    return consumed;
+}
+
+void DesktopGamepadPort::release_keyboard_pad_keys() {
+    PendingEvent ev{};
+    bool emit = false;
+    EventCallback cb_copy;
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (!keyboard_pad_.release_all()) return;
+        if (started_.load(std::memory_order_acquire) && keyboard_slot_ >= 0) {
+            const GamepadState neutral{};
+            if (!gamepad_equal(neutral, keyboard_last_state_)) {
+                keyboard_last_state_ = neutral;
+                ev = {keyboard_slot_, neutral, true, DesktopKeyboardPad::kVirtualPadName, false};
+                emit = true;
+                cb_copy = callback_;
+            }
+        }
+    }
+    if (emit && cb_copy) {
+        cb_copy(ev.index, ev.state, ev.present, ev.name, ev.playstation);
+    }
+}
+
 void DesktopGamepadPort::poll() {
     std::vector<PendingEvent> updates;
     EventCallback cb_copy;
@@ -121,6 +250,7 @@ void DesktopGamepadPort::poll() {
         if (subsystem_init_) {
             SDL_GameControllerUpdate();
             sync_devices_locked(updates);
+            sync_keyboard_slot_locked(updates);
             const int dz = deadzone_.load(std::memory_order_acquire);
             for (int i = 0; i < kMaxPads; ++i) {
                 auto &slot = slots_[static_cast<size_t>(i)];

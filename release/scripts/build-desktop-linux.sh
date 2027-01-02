@@ -9,11 +9,12 @@ cd "$here"
 
 usage() {
     cat <<'EOF'
-Usage: release/scripts/build-desktop-linux.sh [--preview] [version]
+Usage: release/scripts/build-desktop-linux.sh [--preview] [--no-appimage] [version]
 
-  version    App version string (default: repository VERSION).
-  --preview  Compile with XC_PREVIEW_BUILD=1 (placeholder identity and watermark).
-  -h, --help Show this help.
+  version        App version string (default: repository VERSION).
+  --preview      Compile with XC_PREVIEW_BUILD=1 (placeholder identity and watermark).
+  --no-appimage  Skip .AppImage generation (build portable .tar.gz only).
+  -h, --help     Show this help.
 
 Environment overrides:
   BUILD_DIR            CMake build directory (default: build/desktop-release)
@@ -25,10 +26,12 @@ EOF
 }
 
 preview=${PREVIEW_BUILD:-0}
+skip_appimage=0
 version=""
 for arg in "$@"; do
     case "$arg" in
         --preview) preview=1 ;;
+        --no-appimage) skip_appimage=1 ;;
         -h|--help) usage; exit 0 ;;
         --*) echo "Unknown option: $arg" >&2; usage >&2; exit 2 ;;
         *)
@@ -329,7 +332,9 @@ if [[ -z $appimagetool ]]; then
 fi
 
 appimage="$here/dist/${tar_name}.AppImage"
-if [[ -n $appimagetool && -x $appimagetool ]]; then
+if [[ $skip_appimage == 1 ]]; then
+    echo "== --no-appimage set; skipped .AppImage generation (tarball ready at $tarball)"
+elif [[ -n $appimagetool && -x $appimagetool ]]; then
     echo "== Building AppImage with $appimagetool"
     ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$appimagetool" --no-appstream "$appdir" "$appimage"
     chmod 755 "$appimage"

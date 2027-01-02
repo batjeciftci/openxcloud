@@ -1,5 +1,36 @@
 #include "diagnostics_local.hpp"
 
+#if defined(_WIN32)
+#include <atomic>
+#include <functional>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace xs::diagnostics {
+
+struct LocalDiagnostics::Impl {
+    LocalDiagnosticsOptions options_;
+    DiagnosticHooks hooks_;
+    std::atomic<bool> running_{false};
+
+    Impl(LocalDiagnosticsOptions options, DiagnosticHooks hooks)
+        : options_(std::move(options)), hooks_(std::move(hooks)) {}
+
+    bool start(std::string *error) {
+        if (error) *error = "local Unix diagnostics socket is not supported on Windows";
+        return false;
+    }
+    void stop() { running_.store(false, std::memory_order_release); }
+    void poll_main() {}
+    void set_wake(std::function<void()>) {}
+    void record_log_impl(ports::LogLevel, const char *, const std::string &) {}
+    void record_event_impl(const ports::DiagnosticEvent &) {}
+    void add_terms_impl(const std::vector<std::string> &) {}
+};
+
+#else
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -871,6 +902,7 @@ struct LocalDiagnostics::Impl {
                                      (applied ? std::string("true") : std::string("false")));
     }
 };
+#endif
 
 LocalDiagnostics::LocalDiagnostics(LocalDiagnosticsOptions options, DiagnosticHooks hooks)
     : impl_(std::make_unique<Impl>(std::move(options), std::move(hooks))) {}
