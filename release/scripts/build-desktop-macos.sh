@@ -182,7 +182,7 @@ build_macos_deps() {
                 --enable-videotoolbox \
                 --extra-cflags="-arch ${arch} -mmacosx-version-min=${deploy_target}" \
                 --extra-ldflags="-arch ${arch} -mmacosx-version-min=${deploy_target}" \
-                "${ff_extra_args[@]}"
+                ${ff_extra_args[@]+"${ff_extra_args[@]}"}
             if ! grep -q 'CONFIG_H264_VIDEOTOOLBOX_HWACCEL 1' config_components.h 2>/dev/null; then
                 echo "ERROR: FFmpeg configure did not enable h264_videotoolbox hwaccel" >&2
                 exit 1
@@ -249,7 +249,7 @@ cmake -S . -B "$build" -G Ninja \
     -DXC_APP_VERSION="$version" \
     -DXC_PREVIEW_BUILD="$preview_flag" \
     -DXC_WERROR=ON \
-    "${ccache_cmake_args[@]}"
+    ${ccache_cmake_args[@]+"${ccache_cmake_args[@]}"}
 
 echo "== Building openxcloud-desktop"
 cmake --build "$build" --target openxcloud-desktop -j"$jobs"

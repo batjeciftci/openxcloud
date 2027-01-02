@@ -155,6 +155,22 @@ if ($NeedLdcBuild) {
 
     $LdcBuild = Join-Path $LdcSrc "build-host"
     if (Test-Path $LdcBuild) { Remove-Item -Recurse -Force $LdcBuild }
+    New-Item -ItemType Directory -Force -Path $LdcBuild | Out-Null
+
+    # libdatachannel sets -DNOMINMAX globally, while usrsctp's user_environment.h skips
+    # defining min/max under __MINGW32__. Force-include a tiny C-only shim so usrsctp
+    # builds cleanly under MSYS2 UCRT64 Clang without touching CMAKE_CXX_FLAGS or ci/patches.
+    $MinMaxHdr = Join-Path $LdcBuild "xc_usrsctp_minmax.h"
+    Set-Content -Path $MinMaxHdr -Encoding ascii -Value @(
+        "#ifndef min",
+        "#define min(a, b) (((a) < (b)) ? (a) : (b))",
+        "#endif",
+        "#ifndef max",
+        "#define max(a, b) (((a) > (b)) ? (a) : (b))",
+        "#endif"
+    )
+    $MinMaxHdrFwd = $MinMaxHdr -replace '\\', '/'
+
     $LdcCmakeArgs = @(
         "-S", $LdcSrc,
         "-B", $LdcBuild,
@@ -164,6 +180,7 @@ if ($NeedLdcBuild) {
         "-DNO_WEBSOCKET=ON",
         "-DNO_EXAMPLES=ON",
         "-DNO_TESTS=ON",
+        "-DCMAKE_C_FLAGS=-include $MinMaxHdrFwd",
         "-DCMAKE_INSTALL_PREFIX=$LdcInstall"
     )
     if (Get-Command clang++ -ErrorAction SilentlyContinue) {
