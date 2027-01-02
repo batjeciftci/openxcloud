@@ -8,6 +8,16 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Added
+
+- Proactive D-pad, remote, and pointer-accessible **Diagnostics** action (plus `Menu` shortcut) and a `Quit app?` `Back` confirmation guard on non-cancellable `Screen::SignIn` and startup `Screen::Error` screens across all platforms, along with a real headless `App` + `FileStorage` E2E host test suite (`test_shell_accounts`) and a static hygiene gate banning `std::move(` inside conditional `defer_ui_worker_transition`/`queue_ui_worker_transition` lambda captures.
+- Linux Desktop automatic Wayland/EGL selection for VA-API DMABUF zero-copy (`SDL_GetVersion`-aware for `sdl2-compat` and legacy SDL2 with clean X11/GLX fallback), fail-closed AppImage ELF validation plus a `--appimage-extract-and-run --version` smoke gate, and cross-OS Desktop self-restart helpers (`Linux`, `macOS`, `Windows`).
+- Android on-screen touch controls: dedicated `L3` and `R3` thumbstick-click buttons and a 1-tap `QuickMenu` button accessible in both Visible and Collapsed overlay modes while preserving `CompanionController` and `GoogleCastController` mode gating (#163; pending physical Android device verification).
+
+### Fixed
+
+- Fixed multi-account switching (`App::switch_account`) use-after-move that emptied `target_id` and caused false `Session expired`, `storage_write_failed`, and `Back`-exits-app loops; added non-clearing `retarget_storage_scope` for atomic same-account slot migration off `App::m_`, serialized `FileStorage::save`/`remove` writes with strict allowlisted path-free error codes (`storage_write_failed:invalid_key`, `:enospc`, `:eacces`, `:enoent`, `:erofs`, `:eexist`, `:symlink`, `:io`), and compacted Sign-In/Error layouts for 130% UI scale and narrow landscape viewports.
+
 ## [1.14.0] - 2027-01-02
 
 ### Added
