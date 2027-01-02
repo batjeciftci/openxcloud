@@ -338,6 +338,17 @@ while ($Queue.Count -gt 0) {
                 Copy-Item $Candidate $Dst
                 $Queue.Enqueue($Dst)
                 $BundledDllCount++
+                # MSYS2 sdl2-compat loads SDL3.dll dynamically via LoadLibrary in DllMain,
+                # so SDL3.dll is absent from SDL2.dll's static PE import table.
+                if ($DllName -ieq "SDL2.dll") {
+                    $Sdl3Cand = Join-Path $DllSearchDir "SDL3.dll"
+                    if ((Test-Path $Sdl3Cand -PathType Leaf) -and $Visited.Add("SDL3.dll")) {
+                        $Sdl3Dst = Join-Path $StageDir "SDL3.dll"
+                        Copy-Item $Sdl3Cand $Sdl3Dst
+                        $Queue.Enqueue($Sdl3Dst)
+                        $BundledDllCount++
+                    }
+                }
             } elseif (-not (Test-Path (Join-Path $SystemDir $DllName) -PathType Leaf)) {
                 throw "Unresolved non-system DLL referenced by ${Cur}: $DllName"
             }
@@ -349,22 +360,43 @@ if ($BundledDllCount -eq 0) {
 }
 Write-Host "== Bundled $BundledDllCount runtime DLL(s) into $StageDir"
 
+function Invoke-IsolatedSmoke {
+    param([string]$ExeFile, [string]$ArgText, [string]$IsolatedPath, [int]$TimeoutMs = 30000)
+    $Psi = New-Object System.Diagnostics.ProcessStartInfo
+    $Psi.FileName = $ExeFile
+    $Psi.Arguments = $ArgText
+    $Psi.WorkingDirectory = Split-Path $ExeFile -Parent
+    $Psi.UseShellExecute = $false
+    $Psi.CreateNoWindow = $true
+    $Psi.RedirectStandardOutput = $true
+    $Psi.RedirectStandardError = $true
+    $Psi.Environment["PATH"] = $IsolatedPath
+    $Proc = [System.Diagnostics.Process]::Start($Psi)
+    try {
+        $StdOutTask = $Proc.StandardOutput.ReadToEndAsync()
+        $StdErrTask = $Proc.StandardError.ReadToEndAsync()
+        if (-not $Proc.WaitForExit($TimeoutMs)) {
+            try { $Proc.Kill($true) } catch {}
+            throw "Smoke test '$ArgText' timed out after ${TimeoutMs}ms (possible missing dynamic DLL or modal dialog)"
+        }
+        $StdOut = $StdOutTask.GetAwaiter().GetResult().Trim()
+        $StdErr = $StdErrTask.GetAwaiter().GetResult().Trim()
+        return @{ ExitCode = $Proc.ExitCode; StdOut = $StdOut; StdErr = $StdErr }
+    } finally {
+        $Proc.Dispose()
+    }
+}
+
 # Smoke test staged executable with PATH restricted strictly to System32 (proving zero MSYS2 PATH dependency).
 Write-Host "== Smoke-testing staged openxcloud-desktop.exe with isolated System32 PATH"
-$SavedPath = $env:PATH
-try {
-    $env:PATH = $SystemDir
-    $VerOut = (& $StagedExe --version | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0 -or $VerOut -notlike "*OpenXCloud $Version*") {
-        throw "Staged --version smoke test failed (exit=$LASTEXITCODE, output='$VerOut')"
-    }
-    Write-Host "  $VerOut"
-    & $StagedExe --help | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "Staged --help smoke test failed (exit=$LASTEXITCODE)"
-    }
-} finally {
-    $env:PATH = $SavedPath
+$VerRes = Invoke-IsolatedSmoke -ExeFile $StagedExe -ArgText "--version" -IsolatedPath $SystemDir
+if ($VerRes.ExitCode -ne 0 -or $VerRes.StdOut -notlike "*OpenXCloud $Version*") {
+    throw "Staged --version smoke test failed (exit=$($VerRes.ExitCode), stdout='$($VerRes.StdOut)', stderr='$($VerRes.StdErr)')"
+}
+Write-Host "  $($VerRes.StdOut)"
+$HelpRes = Invoke-IsolatedSmoke -ExeFile $StagedExe -ArgText "--help" -IsolatedPath $SystemDir
+if ($HelpRes.ExitCode -ne 0) {
+    throw "Staged --help smoke test failed (exit=$($HelpRes.ExitCode), stderr='$($HelpRes.StdErr)')"
 }
 
 $DistDir = Join-Path $RepoRoot "dist"
