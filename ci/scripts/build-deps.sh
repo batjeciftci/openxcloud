@@ -95,6 +95,7 @@ if [[ -n ${MACOSX_DEPLOYMENT_TARGET:-} ]]; then
 fi
 if [[ ${XC_OPENSSL_STATIC:-0} == 1 && -n ${OPENSSL_ROOT_DIR:-} ]]; then
     host_extra_flags+=(
+        -DCMAKE_NO_SYSTEM_FROM_IMPORTED=ON
         -DOPENSSL_ROOT_DIR="$OPENSSL_ROOT_DIR"
         -DOPENSSL_USE_STATIC_LIBS=ON
         -DOPENSSL_INCLUDE_DIR="$OPENSSL_ROOT_DIR/include"

@@ -88,6 +88,10 @@ tp="$here/third_party"
 install_prefix="$tp/install-host"
 build=${BUILD_DIR:-build/desktop-macos-release}
 
+# Sanitize ambient compiler/linker search paths so runner or Homebrew /usr/local headers
+# never shadow our self-built static OpenSSL 3.5.10 / curl 8.12.1 headers in $install_prefix.
+unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH OBJC_INCLUDE_PATH LIBRARY_PATH CPPFLAGS
+
 export OPENSSL_ROOT_DIR="$install_prefix"
 export PKG_CONFIG_PATH="$install_prefix/lib/pkgconfig:$install_prefix/share/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 cmake_prefix_env="$install_prefix"
@@ -173,6 +177,10 @@ build_macos_deps() {
             make -j"$jobs" build_libs
             make install_dev
         )
+        if ! grep -q 'OPENSSL_NO_UI_CONSOLE' "$install_prefix/include/openssl/configuration.h"; then
+            echo "ERROR: $install_prefix/include/openssl/configuration.h missing OPENSSL_NO_UI_CONSOLE" >&2
+            exit 1
+        fi
         rm -rf "$ssl_src"
     fi
     if [[ ! -f $install_prefix/lib/libcurl.a || ! -f $install_prefix/lib/cmake/CURL/CURLConfig.cmake ]]; then
@@ -185,6 +193,8 @@ build_macos_deps() {
             -DCMAKE_OSX_ARCHITECTURES="$arch" \
             -DCMAKE_OSX_DEPLOYMENT_TARGET="$deploy_target" \
             -DCMAKE_PREFIX_PATH="$install_prefix" \
+            -DCMAKE_NO_SYSTEM_FROM_IMPORTED=ON \
+            -DCMAKE_C_FLAGS="-I${install_prefix}/include" \
             -DBUILD_SHARED_LIBS=OFF \
             -DBUILD_CURL_EXE=OFF \
             -DBUILD_TESTING=OFF \
@@ -224,6 +234,10 @@ build_macos_deps() {
             -DCMAKE_INSTALL_PREFIX="$install_prefix"
         cmake --build "$curl_src/build" -j"$jobs"
         cmake --install "$curl_src/build"
+        if nm -u "$install_prefix/lib/libcurl.a" 2>/dev/null | grep -q '_UI_OpenSSL'; then
+            echo "ERROR: libcurl.a references _UI_OpenSSL (OpenSSL headers were shadowed)" >&2
+            exit 1
+        fi
         rm -rf "$curl_src"
     fi
     if [[ ! -f $install_prefix/lib/libdatachannel.a ]]; then
