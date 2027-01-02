@@ -1621,17 +1621,22 @@ static void test_touch_gamepad() {
         CHECK(click_pad.visibility() == TouchVisibility::Visible);
         CHECK(!click_pad.take_quick_menu_requested());
 
-        // reset() clears held QuickMenu and any pending request; disabling ignores QuickMenu taps.
+        // reset() clears held QuickMenu and any pending request while preserving quick_menu_enabled()
+        // across both enabled (streaming) and disabled (Companion/GoogleCastController) modes.
         click_pad.finger_down(226, c_qm.cx, c_qm.cy);
         click_pad.finger_up(226, c_qm.cx, c_qm.cy);
         click_pad.reset();
         CHECK(!click_pad.take_quick_menu_requested());
+        CHECK(click_pad.quick_menu_enabled());
 
         click_pad.set_quick_menu_enabled(false);
+        click_pad.reset();
+        CHECK(!click_pad.quick_menu_enabled());
         click_pad.finger_down(227, c_qm.cx, c_qm.cy);
         click_pad.finger_up(227, c_qm.cx, c_qm.cy);
         CHECK(!click_pad.take_quick_menu_requested());
         click_pad.set_quick_menu_enabled(true);
+        CHECK(click_pad.quick_menu_enabled());
     }
 
     // 10. Shell touch gesture recognizer: tap slop, continuous vertical ScrollDelta/ScrollEnd,

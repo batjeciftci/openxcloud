@@ -599,7 +599,6 @@ int main(int argc, char *argv[]) {
                 if (allow_viewport_sync) {
                     if (touch_bridge.reset_pending.exchange(false, std::memory_order_acq_rel)) {
                         touch_gamepad.reset();
-                        touch_gamepad.set_quick_menu_enabled(true);
                         shell_gesture.reset();
                         touch_barrier.reset();
                         disconnect_finger_active = false;
