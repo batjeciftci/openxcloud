@@ -267,7 +267,7 @@ void App::dispatch_virtual_input(const ports::InputEvent &ev) {
     if (ev.kind == Kind::SemanticClick) {
         // Legacy semantic tab/filter actions target logical destinations, not a visible widget.
         if ((ev.hit_id >= screens::hit::kTabBase && ev.hit_id <= screens::hit::kTabBase + 3) ||
-            (ev.hit_id >= screens::hit::kFilterBase && ev.hit_id <= screens::hit::kLibrarySort)) {
+            (ev.hit_id >= screens::hit::kFilterBase && ev.hit_id <= screens::hit::kLibraryGenre)) {
             dispatch_pointer(ev.hit_id);
             return;
         }
@@ -357,7 +357,7 @@ void App::dispatch_pointer(int hit_id) {
         }
         return;
     }
-    if (hit_id >= kFilterBase && hit_id <= kLibrarySort) {
+    if (hit_id >= kFilterBase && hit_id <= kLibraryGenre) {
         std::unique_lock<std::mutex> lock(m_);
         if (modal_owns_input_locked()) return;
         open_library_locked();
@@ -365,6 +365,8 @@ void App::dispatch_pointer(int hit_id) {
         library_.keyboard_open = false;
         if (hit_id == kLibrarySort) {
             cycle_library_sort_locked();
+        } else if (hit_id == kLibraryGenre) {
+            cycle_library_genre_locked();
         } else {
             toggle_library_facet_locked(hit_id - kFilterBase);
         }
@@ -531,7 +533,7 @@ void App::dispatch_pointer(int hit_id) {
         if (cur == Screen::Home) {
             if (hit_id == kHomeRecentlyPlayed) {
                 library_.search_mode = false;
-                library_.filters = catalog_filter::kRecent;
+                apply_recent_library_shortcut(library_.filters, library_.selected_genre);
                 library_.saved_focus = 1;
                 apply_filter_locked();
                 open_library_locked();

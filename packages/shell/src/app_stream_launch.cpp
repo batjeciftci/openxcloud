@@ -341,6 +341,7 @@ StreamOptions App::make_stream_options(bool console) {
     };
     opts.max_fps = settings_.effective_fps(platform_.capabilities().modern_decoder);
     opts.max_kbps = Settings::kBitrates[settings_.bitrate];
+    opts.audio_target_ms = settings_.effective_audio_target_ms();
     opts.adaptive_bitrate_mode = adaptive_bitrate_mode_from_int(settings_.adaptive_bitrate);
     opts.locale = effective_locale();
     opts.tz_offset_minutes = platform_.tz_offset_minutes();
@@ -408,6 +409,7 @@ void App::finish_stream_start(bool cloud, const ConsoleId &console_id, const std
     drew_stream_hint_ = false;
     drawn_toast_lines_.clear();
     hud_sampler_.reset();
+    hud_history_.reset();
     last_hud_draw_ms_ = 0;
     drawn_hud_mode_ = 0;
     // Starting a stream suspends non-game shell background refresh.
@@ -506,7 +508,7 @@ void App::job_connect_cloud(const Game &t) {
              .c_str());
     stream_width_.store(opts.width);
     stream_height_.store(opts.height);
-    sink_.set_audio_target_ms(Settings::kAudio[settings_.audio]);
+    sink_.set_audio_target_ms(settings_.effective_audio_target_ms());
     sink_.set_video_info(opts.width, opts.height, opts.max_fps);
     sink_.set_aspect_ratio(aspect_ratio);
     {
@@ -546,9 +548,11 @@ void App::job_connect_cloud(const Game &t) {
     });
     stream_adapter_.set_options(opts);
     stream_adapter_.set_rumble_callback([this](int index, const RumbleState &rumble) {
-        if (rumble_atomic_.load(std::memory_order_acquire) == 0) return;
+        const int level = rumble_atomic_.load(std::memory_order_acquire);
+        const int pct = Settings::kRumblePct[std::clamp(level, 0, Settings::kRumbleCount - 1)];
+        if (pct <= 0) return;
         if (!platform_.capabilities().supports_rumble) return;
-        gamepads_.set_rumble(index, rumble);
+        gamepads_.set_rumble(index, scale_rumble(rumble, pct));
     });
     ports::TransportConfig config;
     config.prefer_ipv6 = opts.prefer_ipv6;
@@ -592,7 +596,7 @@ void App::job_connect_console(const Console &c) {
              .c_str());
     stream_width_.store(opts.width);
     stream_height_.store(opts.height);
-    sink_.set_audio_target_ms(Settings::kAudio[settings_.audio]);
+    sink_.set_audio_target_ms(settings_.effective_audio_target_ms());
     sink_.set_video_info(opts.width, opts.height, opts.max_fps);
     sink_.set_aspect_ratio(aspect_ratio);
     {
@@ -606,9 +610,11 @@ void App::job_connect_console(const Console &c) {
     }
     stream_adapter_.set_options(opts);
     stream_adapter_.set_rumble_callback([this](int index, const RumbleState &rumble) {
-        if (rumble_atomic_.load(std::memory_order_acquire) == 0) return;
+        const int level = rumble_atomic_.load(std::memory_order_acquire);
+        const int pct = Settings::kRumblePct[std::clamp(level, 0, Settings::kRumbleCount - 1)];
+        if (pct <= 0) return;
         if (!platform_.capabilities().supports_rumble) return;
-        gamepads_.set_rumble(index, rumble);
+        gamepads_.set_rumble(index, scale_rumble(rumble, pct));
     });
     ports::TransportConfig config;
     config.prefer_ipv6 = opts.prefer_ipv6;

@@ -264,7 +264,11 @@ struct LibraryState {
     CatalogFilterMask filters = catalog_filter::kAll;
     LibrarySort sort = LibrarySort::Default;
     int facet_counts[7] = {0, 0, 0, 0, 0, 0, 0};  // clamp 0..6: UI chip order (+ Favorites)
-    int filter_cursor = 0;                        // focused chip when focus == kLibraryFocusFilters (0..7)
+    int touch_count = 0;
+    int mouse_keyboard_count = 0;
+    std::string selected_genre;                   // empty = All genres
+    std::vector<std::string> available_genres;    // sorted distinct non-empty Game::genre values
+    int filter_cursor = 0;                        // focused chip when focus == kLibraryFocusFilters (0..10)
     std::string query;                         // retained across Library exit/re-entry
     bool search_mode = false;                  // dedicated Xbox Search layout (/en-us/search)
     bool keyboard_open = false;                // inline keyboard panel over the grid
@@ -529,7 +533,8 @@ struct GoogleCastControllerView {
 void google_cast_controller_surface(ui::Ui &ui, const GoogleCastControllerView &s);
 void google_cast_controller_confirm_modal(ui::Ui &ui, const GoogleCastControllerView &s);
 void stream_hint(ui::Ui &ui, const std::string &text);
-void stream_hud(ui::Ui &ui, const application::StreamHudView &hud);
+void stream_hud(ui::Ui &ui, const application::StreamHudView &hud,
+                const application::StreamHudHistory *history = nullptr);
 
 // Floating bottom-right video window while browsing with a live session (PiP).
 struct PipRect {
@@ -544,8 +549,11 @@ void pip_overlay(ui::Ui &ui, const std::string &title, bool live, bool paused);
 namespace hit {
 constexpr int kNone = 0;
 constexpr int kTabBase = 100;             // semantic automation: 0 Home, 1 Consoles, 2 Settings
-constexpr int kFilterBase = 110;          // + Library filter/sort chip index 0..7 (6 = Favorites, 7 = Sort)
+constexpr int kFilterBase = 110;          // + Library filter/sort chip index 0..10
 constexpr int kLibrarySort = kFilterBase + 7;
+constexpr int kLibraryTouch = kFilterBase + 8;
+constexpr int kLibraryMouseKeyboard = kFilterBase + 9;
+constexpr int kLibraryGenre = kFilterBase + 10;
 // Fixed control ids stay below kTitleBase. Title and console ranges are disjoint and sized so
 // large catalogs/console lists cannot collide with each other or with modal/menu targets.
 constexpr int kTitleBase = 10000;         // + absolute title index (Home/Library/search)
@@ -714,8 +722,8 @@ static_assert(kSettingClose < kSettingCategoryBase ||
               "settings close must not alias a category hit");
 static_assert(kProfileDismiss > kSearchClear && kProfileClose < kTitleBase,
               "profile overlay ids must not alias earlier screen targets");
-static_assert(kLibrarySort < kDialogConfirm,
-              "library filter/sort hit range must stay below dialog targets");
+static_assert(kLibraryGenre < kDialogConfirm,
+              "library filter/sort/genre hit range must stay below dialog targets");
 static_assert(kDetailCast < kPreflightConnect,
               "game detail hit range must stay below preflight targets");
 }  // namespace hit

@@ -499,6 +499,7 @@ void App::stop_stream(bool delete_session, bool preserve_reconnect) {
     drew_stream_hint_ = false;
     drew_idle_ = 0;
     hud_sampler_.reset();
+    hud_history_.reset();
     last_hud_draw_ms_ = 0;
     drawn_hud_mode_ = 0;
     session_overlay_ = false;

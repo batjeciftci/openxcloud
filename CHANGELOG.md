@@ -8,6 +8,15 @@ adopts [Semantic Versioning](https://semver.org/) from the first public release
 
 ## [Unreleased]
 
+### Added
+
+- Android API 30+ `AMediaCodec` `"low-latency"` decode tier with bounded fallback and per-slot multi-controller rumble routing (matching physical gamepad identity across up to 4 slots with `Api31RumbleHelper` and `Api26VibratorHelper` fallback while keeping `minSdk 21`, Android TV, and AAOS safe; pending physical Android hardware verification).
+- Adaptive Opus audio jitter buffer (`AudioJitterPolicy`) in `packages/webrtc` that raises audio playout headroom smoothly during Wi-Fi jitter bursts and decays back to the user's configured `Audio buffer` floor (`SettingsState::kAudio`, live-updatable mid-stream) with downward hysteresis and pause-generation reset.
+- 60-second Detailed Stats HUD sparkline/bar graphs (`RTT`, `DT`, `BR`) and recovery summary row (`REC / LOST / NACK / PLI`) rendered with pure `SDL_RenderFillRect`/`SDL_RenderDrawRect` primitives (zero extra `SDL_Texture` allocations, preserving the webOS 22-texture budget) across all platforms.
+- Extra Library filters across all platforms: **Touch** (`capabilities.touch_controls`), **Mouse & keyboard** (`capabilities.mouse_keyboard`), and a **Genre** cycle chip (`All genres` -> sorted distinct catalog genres with graceful reload reset) with responsive non-overflowing layouts and full 2D D-pad parity across TV, desktop, tablet, and phone portrait/landscape.
+- Controller tuning in **Settings -> Input** across all 9 locales: 4-level **Controller rumble** intensity (`Off`, `Low` 40%, `Medium` 70%, `Full` 100%) with proportional motor/trigger scaling and backwards-compatible `settings.json` migration, plus **Trigger sensitivity** (`Standard` / `Hair trigger`).
+- Desktop **Display mode** (`Windowed` / `Fullscreen`) Settings contract (`PlatformCapabilities::supports_display_mode`, `WindowPort::set_fullscreen` / `is_fullscreen`, and `DesktopWindow` overrides) with live window-state synchronization across startup, Settings open, and viewport changes.
+
 ## [1.13.0] - 2027-01-01
 
 ### Added

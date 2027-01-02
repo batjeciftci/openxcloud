@@ -470,7 +470,10 @@ constexpr int kFreeToPlay = 4;
 constexpr int kOwned = 5;
 constexpr int kFavorites = 6;
 constexpr int kSort = 7;
-constexpr int kCount = 8;
+constexpr int kTouch = 8;
+constexpr int kMouseKeyboard = 9;
+constexpr int kGenre = 10;
+constexpr int kCount = 11;
 }  // namespace library_filter_nav
 
 enum class LibraryFilterNavOutcome {
@@ -487,8 +490,9 @@ struct LibraryFilterNavResult {
 };
 
 // Visual rows on Library:
-//   Row 0 (top tabs):    {Recent(0), All(1), Owned(5)}
-//   Row 1 (filter/sort): {GamePass(2), Cloud(3), FreeToPlay(4), Favorites(6), Sort(7)}
+//   Row 0 (top tabs):       {Recent(0), All(1), Owned(5)}
+//   Row 1 (filter/sort):    {GamePass(2), Cloud(3), FreeToPlay(4), Favorites(6), Sort(7)}
+//   Row 2 (input & genre):  {Touch(8), MouseKeyboard(9), Genre(10)}
 inline LibraryFilterNavResult step_library_filter_navigation(int cursor, UiAction action,
                                                              bool search_mode, bool has_titles) {
     static constexpr int kRow0[3] = {library_filter_nav::kRecent, library_filter_nav::kAll,
@@ -496,6 +500,8 @@ inline LibraryFilterNavResult step_library_filter_navigation(int cursor, UiActio
     static constexpr int kRow1[5] = {library_filter_nav::kGamePass, library_filter_nav::kCloud,
                                      library_filter_nav::kFreeToPlay, library_filter_nav::kFavorites,
                                      library_filter_nav::kSort};
+    static constexpr int kRow2[3] = {library_filter_nav::kTouch, library_filter_nav::kMouseKeyboard,
+                                     library_filter_nav::kGenre};
     int row = 0, col = 0;
     bool found = false;
     for (int i = 0; i < 3; ++i) {
@@ -517,23 +523,41 @@ inline LibraryFilterNavResult step_library_filter_navigation(int cursor, UiActio
         }
     }
     if (!found) {
+        for (int i = 0; i < 3; ++i) {
+            if (cursor == kRow2[i]) {
+                row = 2;
+                col = i;
+                found = true;
+                break;
+            }
+        }
+    }
+    if (!found) {
         row = 0;
         col = 1;
     }
 
+    auto cell_at = [](int r, int c) {
+        if (r == 0) return kRow0[std::clamp(c, 0, 2)];
+        if (r == 1) return kRow1[std::clamp(c, 0, 4)];
+        return kRow2[std::clamp(c, 0, 2)];
+    };
+    const int row_len = (row == 1) ? 5 : 3;
+
     LibraryFilterNavResult out;
-    out.cursor = row == 0 ? kRow0[col] : kRow1[col];
+    out.cursor = cell_at(row, col);
     switch (action) {
         case UiAction::Left:
-            if (col > 0) out.cursor = row == 0 ? kRow0[col - 1] : kRow1[col - 1];
+            if (col > 0) out.cursor = cell_at(row, col - 1);
             break;
         case UiAction::Right:
-            if (row == 0 && col < 2) out.cursor = kRow0[col + 1];
-            else if (row == 1 && col < 4) out.cursor = kRow1[col + 1];
+            if (col + 1 < row_len) out.cursor = cell_at(row, col + 1);
             break;
         case UiAction::Up:
-            if (row == 1) {
-                out.cursor = kRow0[std::min(col, 2)];
+            if (row == 2) {
+                out.cursor = cell_at(1, col);
+            } else if (row == 1) {
+                out.cursor = cell_at(0, std::min(col, 2));
             } else {
                 out.outcome = search_mode ? LibraryFilterNavOutcome::FocusSearch
                                           : LibraryFilterNavOutcome::FocusHeader;
@@ -541,7 +565,9 @@ inline LibraryFilterNavResult step_library_filter_navigation(int cursor, UiActio
             break;
         case UiAction::Down:
             if (row == 0) {
-                out.cursor = kRow1[col];
+                out.cursor = cell_at(1, col);
+            } else if (row == 1) {
+                out.cursor = cell_at(2, std::min(col, 2));
             } else if (has_titles) {
                 out.outcome = LibraryFilterNavOutcome::FocusGrid;
             }

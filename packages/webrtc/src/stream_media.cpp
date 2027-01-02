@@ -16,6 +16,7 @@
 #endif
 
 #include "xbox_protocol.hpp"
+#include "rtcp_receiver_tracker.hpp"
 #include "stream_clock.hpp"
 #include "application/media_policy.hpp"
 #include "application/media_worker_policy.hpp"
@@ -36,6 +37,7 @@ void Stream::start_media_worker() {
     }
     // Sync the sink's epoch even when a long-lived sink object is reused by a new Stream.
     sink_.set_feed_epoch(feed_epoch);
+    reset_audio_jitter(options_.audio_target_ms > 0, "start");
     if (!video_media_thread_.joinable())
         video_media_thread_ = std::thread([this] { video_media_loop(); });
     if (!audio_media_thread_.joinable())
@@ -55,6 +57,73 @@ void Stream::stop_media_worker() {
     audio_media_cv_.notify_all();
     if (video_media_thread_.joinable()) video_media_thread_.join();
     if (audio_media_thread_.joinable()) audio_media_thread_.join();
+    reset_audio_jitter(false, "stop");
+}
+
+void Stream::apply_audio_target_ms_locked(int target_ms, const char *reason, double jitter_ms,
+                                          int lost_packets) {
+    const int prev_ms = audio_jitter_applied_ms_;
+    audio_jitter_applied_ms_ = target_ms;
+    effective_audio_target_ms_.store(target_ms, std::memory_order_release);
+    if (auto *sink_port = dynamic_cast<ports::MediaSinkPort *>(&sink_)) {
+        sink_port->set_audio_target_ms(target_ms);
+    }
+    const int64_t now_us = stream_detail::steady_us();
+    if (audio_jitter_last_log_us_ == 0 || now_us - audio_jitter_last_log_us_ >= 1000000) {
+        LOGI("audio",
+             "Adaptive audio target %d -> %d ms (floor=%d, ceil=%d, jitter=%.1f ms, lost=%d, %s)",
+             prev_ms, target_ms, audio_jitter_policy_.floor_ms(), audio_jitter_policy_.ceil_ms(),
+             jitter_ms, lost_packets, reason ? reason : "adapt");
+        audio_jitter_last_log_us_ = now_us;
+    } else {
+        LOGD("audio",
+             "Adaptive audio target %d -> %d ms (floor=%d, ceil=%d, jitter=%.1f ms, lost=%d, %s)",
+             prev_ms, target_ms, audio_jitter_policy_.floor_ms(), audio_jitter_policy_.ceil_ms(),
+             jitter_ms, lost_packets, reason ? reason : "adapt");
+    }
+}
+
+void Stream::reset_audio_jitter(bool force_apply, const char *reason) {
+    std::lock_guard<std::mutex> lock(audio_jitter_mutex_);
+    audio_jitter_policy_.reset();
+    audio_jitter_pause_gen_ = pause_control_.pause_generation();
+    const int floor_ms = audio_jitter_policy_.effective_target_ms();
+    if (!audio_jitter_floor_configured_) {
+        audio_jitter_applied_ms_ = floor_ms;
+        effective_audio_target_ms_.store(floor_ms, std::memory_order_release);
+        return;
+    }
+    if (force_apply || audio_jitter_applied_ms_ != floor_ms) {
+        apply_audio_target_ms_locked(floor_ms, reason, 0.0, 0);
+    } else {
+        effective_audio_target_ms_.store(floor_ms, std::memory_order_release);
+    }
+}
+
+void Stream::observe_audio_jitter(int64_t arrival_us, uint32_t rtp_ts, uint16_t seq,
+                                  uint32_t packet_pause_gen) {
+    std::lock_guard<std::mutex> lock(audio_jitter_mutex_);
+    if (!audio_jitter_floor_configured_) return;
+    const uint32_t current_gen = pause_control_.pause_generation();
+    if (audio_jitter_pause_gen_ != current_gen) {
+        audio_jitter_policy_.reset();
+        audio_jitter_pause_gen_ = current_gen;
+        const int floor_ms = audio_jitter_policy_.effective_target_ms();
+        if (audio_jitter_applied_ms_ != floor_ms) {
+            apply_audio_target_ms_locked(floor_ms, "pause_gen", 0.0, 0);
+        }
+    }
+    if (!application::media_pipeline_allowed(pause_control_.paused()) ||
+        packet_pause_gen != current_gen)
+        return;
+    const AudioJitterUpdate update = audio_jitter_policy_.on_packet(arrival_us, rtp_ts, seq);
+    if (update.effective_target_ms != audio_jitter_applied_ms_) {
+        const char *reason = update.effective_target_ms > audio_jitter_applied_ms_
+                                 ? (update.lost_packets > 0 ? "loss" : "jitter")
+                                 : "decay";
+        apply_audio_target_ms_locked(update.effective_target_ms, reason,
+                                     audio_jitter_policy_.jitter_ms(), update.lost_packets);
+    }
 }
 
 application::MediaEnqueueResult Stream::enqueue_video_frame(rtc::binary data, uint32_t rtp_ts) {
@@ -304,6 +373,8 @@ void Stream::process_audio_job(AudioJob job) {
         return;
     if (!application::media_pipeline_allowed(pause_control_.paused())) return;
     if (!job.payload.message) return;
+    const int64_t arrival_us = job.payload.arrival_us;
+    const uint32_t packet_pause_gen = job.payload.pause_gen;
     rtc::message_ptr rtp_message;
     if (audio_handoff_) {
         rtp_message = audio_handoff_->process_packet(job.payload);
@@ -311,6 +382,11 @@ void Stream::process_audio_job(AudioJob job) {
         rtp_message = std::move(job.payload.message);
     }
     if (!rtp_message) return;
+    ParsedRtpHeader rtp_hdr{};
+    if (parse_rtp_header(reinterpret_cast<const uint8_t *>(rtp_message->data()),
+                         rtp_message->size(), rtp_hdr)) {
+        observe_audio_jitter(arrival_us, rtp_hdr.timestamp, rtp_hdr.seq, packet_pause_gen);
+    }
     timed_debug_call(audio_onframe_timing_, [&] {
         if (media_disposition(application::MediaKind::Audio, job.epoch) !=
             application::MediaJobDisposition::Process)

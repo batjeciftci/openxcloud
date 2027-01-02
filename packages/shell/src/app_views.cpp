@@ -229,7 +229,11 @@ void App::apply_filter_locked() {
         focused_id = library_titles_[static_cast<size_t>(library_.focus - 1)].id;
     library_.filters &= (catalog_filter::kRecent | catalog_filter::kGamePass |
                          catalog_filter::kCloudPlayable | catalog_filter::kFreeToPlay |
-                         catalog_filter::kOwned | catalog_filter::kFavorites);
+                         catalog_filter::kOwned | catalog_filter::kFavorites |
+                         catalog_filter::kTouchControls | catalog_filter::kMouseKeyboard);
+    library_.available_genres = application::collect_catalog_genres(all_titles_);
+    library_.selected_genre =
+        application::sanitize_genre_selection(library_.selected_genre, library_.available_genres);
     const auto counts = application::filter_facet_counts(all_titles_, library_.query, favorites_);
     library_.facet_counts[0] = counts.recent;
     library_.facet_counts[1] = counts.all;
@@ -238,12 +242,15 @@ void App::apply_filter_locked() {
     library_.facet_counts[4] = counts.free_to_play;
     library_.facet_counts[5] = counts.owned;
     library_.facet_counts[6] = counts.favorites;
+    library_.touch_count = counts.touch_controls;
+    library_.mouse_keyboard_count = counts.mouse_keyboard;
     library_titles_.clear();
     library_.titles.clear();
     CatalogQuery query;
     query.text = library_.query;
     query.filters = library_.filters;
     query.sort = library_.sort;
+    query.genre = library_.selected_genre;
     library_titles_ = application::filter_games(all_titles_, query, favorites_);
     library_.titles.reserve(library_titles_.size());
     for (const auto &t : library_titles_) library_.titles.push_back(make_tile(t));
@@ -485,6 +492,7 @@ void App::open_settings_locked() {
     close_update_dialog_locked();
     close_rollback_dialog_locked();
     close_diagnostics_dialog_locked();
+    sync_display_mode_from_window_locked();
     refresh_settings_rows();
     screen_ = Screen::Settings;
     library_.keyboard_open = false;
@@ -568,8 +576,34 @@ void App::cycle_library_sort_locked() {
          library_titles_.size());
 }
 
+void App::cycle_library_genre_locked() {
+    library_.search_mode = false;
+    library_.available_genres = application::collect_catalog_genres(all_titles_);
+    library_.selected_genre =
+        application::next_catalog_genre(library_.selected_genre, library_.available_genres);
+    library_.filter_cursor = application::library_filter_nav::kGenre;
+    library_.saved_focus = 1;
+    library_.scroll_row = 0;
+    library_.scroll_px = 0;
+    library_.touch_scroll_active = false;
+    apply_filter_locked();
+    art_hash_valid_ = false;
+    request_visible_art_locked(true);
+    LOGI("library", "Library genre -> %s (%zu titles)",
+         library_.selected_genre.empty() ? "all" : library_.selected_genre.c_str(),
+         library_titles_.size());
+}
+
 void App::toggle_library_facet_locked(int facet) {
-    facet = std::clamp(facet, 0, 6);
+    if (facet == application::library_filter_nav::kSort) {
+        cycle_library_sort_locked();
+        return;
+    }
+    if (facet == application::library_filter_nav::kGenre) {
+        cycle_library_genre_locked();
+        return;
+    }
+    if (facet < 0 || facet >= application::library_filter_nav::kCount) facet = 1;
     library_.search_mode = false;
     if (facet == 0) {
         // Top-level tabs (Recently played, My games, Owned) are mutually exclusive.
@@ -580,6 +614,7 @@ void App::toggle_library_facet_locked(int facet) {
         library_.saved_focus = 1;
     } else if (facet == 1) {
         library_.filters = catalog_filter::kAll;
+        library_.selected_genre.clear();
         library_.scroll_row = 0;
         library_.scroll_px = 0;
         library_.touch_scroll_active = false;

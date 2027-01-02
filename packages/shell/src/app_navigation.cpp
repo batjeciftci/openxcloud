@@ -71,7 +71,7 @@ void App::activate_guide_locked(int f, std::unique_lock<std::mutex> &lock) {
             break;
         case screens::guide_focus::kRecent:
             shell_.overlay = screens::Overlay::None;
-            library_.filters = catalog_filter::kRecent;
+            apply_recent_library_shortcut(library_.filters, library_.selected_genre);
             library_.saved_focus = 1;
             apply_filter_locked();
             open_library_locked();
@@ -432,7 +432,7 @@ void App::home_key(UiAction k) {
         case UiAction::Confirm:
             if (has_recent_tile && h.focus == hl.max_jump_slots) {
                 library_.search_mode = false;
-                library_.filters = catalog_filter::kRecent;
+                apply_recent_library_shortcut(library_.filters, library_.selected_genre);
                 library_.saved_focus = 1;
                 apply_filter_locked();
                 open_library_locked();
@@ -650,6 +650,8 @@ void App::library_key(UiAction k) {
             case application::LibraryFilterNavOutcome::Activate:
                 if (l.filter_cursor == application::library_filter_nav::kSort) {
                     cycle_library_sort_locked();
+                } else if (l.filter_cursor == application::library_filter_nav::kGenre) {
+                    cycle_library_genre_locked();
                 } else {
                     toggle_library_facet_locked(l.filter_cursor);
                 }
@@ -704,11 +706,11 @@ void App::library_key(UiAction k) {
                                             : screens::kLibraryFocusFilters;
                     if (!l.search_mode) {
                         if (l.filter_cursor == application::library_filter_nav::kRecent)
-                            l.filter_cursor = application::library_filter_nav::kGamePass;
+                            l.filter_cursor = application::library_filter_nav::kTouch;
                         else if (l.filter_cursor == application::library_filter_nav::kAll)
-                            l.filter_cursor = application::library_filter_nav::kCloud;
+                            l.filter_cursor = application::library_filter_nav::kMouseKeyboard;
                         else if (l.filter_cursor == application::library_filter_nav::kOwned)
-                            l.filter_cursor = application::library_filter_nav::kFreeToPlay;
+                            l.filter_cursor = application::library_filter_nav::kGenre;
                     }
                     l.scroll_row = 0;
                     l.scroll_px = 0;

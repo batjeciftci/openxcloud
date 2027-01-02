@@ -9,6 +9,7 @@
 #include <atomic>
 #include <mutex>
 #include <utility>
+#include <vector>
 
 #include "ports/log_port.hpp"
 
@@ -159,6 +160,64 @@ std::string call_static_string(const char *method_name, const std::string &fallb
     if (chars) env->ReleaseStringUTFChars(jstr, chars);
     env->DeleteLocalRef(jstr);
     return out;
+}
+
+jstring utf8_to_jstring(JNIEnv *env, const std::string &text) {
+    if (!env || text.empty()) return nullptr;
+    std::vector<jchar> utf16;
+    utf16.reserve(text.size());
+    const size_t n = text.size();
+    size_t i = 0;
+    while (i < n) {
+        const unsigned char c0 = static_cast<unsigned char>(text[i]);
+        uint32_t cp = 0xFFFDu;
+        if (c0 < 0x80u) {
+            cp = c0;
+            ++i;
+        } else if ((c0 & 0xE0u) == 0xC0u && i + 1 < n) {
+            const unsigned char c1 = static_cast<unsigned char>(text[i + 1]);
+            if ((c1 & 0xC0u) == 0x80u) {
+                cp = ((c0 & 0x1Fu) << 6) | (c1 & 0x3Fu);
+                if (cp < 0x80u) cp = 0xFFFDu;
+                i += 2;
+            } else {
+                ++i;
+            }
+        } else if ((c0 & 0xF0u) == 0xE0u && i + 2 < n) {
+            const unsigned char c1 = static_cast<unsigned char>(text[i + 1]);
+            const unsigned char c2 = static_cast<unsigned char>(text[i + 2]);
+            if ((c1 & 0xC0u) == 0x80u && (c2 & 0xC0u) == 0x80u) {
+                cp = ((c0 & 0x0Fu) << 12) | ((c1 & 0x3Fu) << 6) | (c2 & 0x3Fu);
+                if (cp < 0x800u || (cp >= 0xD800u && cp <= 0xDFFFu)) cp = 0xFFFDu;
+                i += 3;
+            } else {
+                ++i;
+            }
+        } else if ((c0 & 0xF8u) == 0xF0u && i + 3 < n) {
+            const unsigned char c1 = static_cast<unsigned char>(text[i + 1]);
+            const unsigned char c2 = static_cast<unsigned char>(text[i + 2]);
+            const unsigned char c3 = static_cast<unsigned char>(text[i + 3]);
+            if ((c1 & 0xC0u) == 0x80u && (c2 & 0xC0u) == 0x80u && (c3 & 0xC0u) == 0x80u) {
+                cp = ((c0 & 0x07u) << 18) | ((c1 & 0x3Fu) << 12) | ((c2 & 0x3Fu) << 6) | (c3 & 0x3Fu);
+                if (cp < 0x10000u || cp > 0x10FFFFu) cp = 0xFFFDu;
+                i += 4;
+            } else {
+                ++i;
+            }
+        } else {
+            ++i;
+        }
+        if (cp <= 0xFFFFu) {
+            utf16.push_back(static_cast<jchar>(cp));
+        } else {
+            cp -= 0x10000u;
+            utf16.push_back(static_cast<jchar>(0xD800u + (cp >> 10)));
+            utf16.push_back(static_cast<jchar>(0xDC00u + (cp & 0x3FFu)));
+        }
+    }
+    jstring jstr = env->NewString(utf16.data(), static_cast<jsize>(utf16.size()));
+    if (!jstr && env->ExceptionCheck()) env->ExceptionClear();
+    return jstr;
 }
 
 }  // namespace
@@ -327,7 +386,9 @@ void set_cast_discovery_multicast_lock(bool active) {
     if (env->ExceptionCheck()) env->ExceptionClear();
 }
 
-void set_gamepad_rumble_fallback(int low_pct, int high_pct, int duration_ms, bool allow_device_vibrator) {
+void set_gamepad_rumble_fallback(int slot, const std::string &device_name, uint16_t vendor_id,
+                                 uint16_t product_id, uint16_t descriptor_crc16, int low_pct,
+                                 int high_pct, int duration_ms, bool allow_device_vibrator) {
     ScopedJniEnv scoped;
     JNIEnv *env = scoped.get();
     jclass cls = get_activity_class(env);
@@ -338,7 +399,7 @@ void set_gamepad_rumble_fallback(int low_pct, int high_pct, int duration_ms, boo
         mid = g_rumble_fallback_mid;
     }
     if (!mid) {
-        mid = env->GetStaticMethodID(cls, "setGamepadRumbleFallback", "(IIIZ)V");
+        mid = env->GetStaticMethodID(cls, "setGamepadRumbleFallback", "(ILjava/lang/String;IIIIIIZ)V");
         if (!mid) {
             if (env->ExceptionCheck()) env->ExceptionClear();
             return;
@@ -346,10 +407,23 @@ void set_gamepad_rumble_fallback(int low_pct, int high_pct, int duration_ms, boo
         std::lock_guard<std::mutex> lock(g_jni_mutex);
         g_rumble_fallback_mid = mid;
     }
-    env->CallStaticVoidMethod(cls, mid, static_cast<jint>(low_pct), static_cast<jint>(high_pct),
-                              static_cast<jint>(duration_ms),
+    jstring jname = device_name.empty() ? nullptr : utf8_to_jstring(env, device_name);
+    env->CallStaticVoidMethod(cls, mid, static_cast<jint>(slot), jname,
+                              static_cast<jint>(vendor_id), static_cast<jint>(product_id),
+                              static_cast<jint>(descriptor_crc16), static_cast<jint>(low_pct),
+                              static_cast<jint>(high_pct), static_cast<jint>(duration_ms),
                               allow_device_vibrator ? JNI_TRUE : JNI_FALSE);
+    if (jname) env->DeleteLocalRef(jname);
     if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+void cancel_gamepad_rumble_fallback(int slot) {
+    if (slot < 0) return;
+    set_gamepad_rumble_fallback(slot, {}, 0, 0, 0, 0, 0, 0, false);
+}
+
+void cancel_all_gamepad_rumble_fallback() {
+    set_gamepad_rumble_fallback(-1, {}, 0, 0, 0, 0, 0, 0, false);
 }
 
 bool external_display_active() {

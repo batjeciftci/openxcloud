@@ -324,6 +324,7 @@ private:
     void load_favorites_locked();
     bool toggle_favorite_locked(const GameId &id);
     void cycle_library_sort_locked();
+    void cycle_library_genre_locked();
     void toggle_library_facet_locked(int facet);
     void clear_library_query_locked();
     void activate_header_locked(int cursor, std::unique_lock<std::mutex> &lock);
@@ -374,6 +375,7 @@ private:
     void restart_stream();
     void restart_console(ConsoleId console_id);
     void sync_controller_settings();
+    void sync_display_mode_from_window_locked();
     void apply_language();
     void cycle_setting(int dir);
     void cycle_controller_setting(int dir);
@@ -869,7 +871,8 @@ private:
     uint32_t drawn_pad_lost_pointer_revision_ = 0;
     ui::BusyLaunchMeta busy_meta_;
     ui::LaunchProgressTracker launch_progress_;
-    std::atomic<int> rumble_atomic_{1};
+    std::atomic<int> rumble_atomic_{Settings::kRumbleCount - 1};
+    std::atomic<int> trigger_sensitivity_atomic_{0};
     std::array<std::atomic<uint16_t>, 4> last_pad_buttons_{};
     std::atomic<uint16_t> last_pad_pressed_buttons_{0};
     std::atomic<int> last_pad_pressed_slot_{-1};
@@ -883,6 +886,7 @@ private:
     uint32_t drawn_ext_pointer_revision_ = 0;
     int drew_idle_ = 0;
     application::StreamHudSampler hud_sampler_;
+    application::StreamHudHistory hud_history_;
     int64_t last_hud_draw_ms_ = 0;
     int drawn_hud_mode_ = 0;
     bool region_refresh_pending_ = false;

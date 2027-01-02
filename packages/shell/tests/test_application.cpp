@@ -2724,6 +2724,7 @@ static void test_favorites_and_library_sort() {
         CHECK_EQ(r.cursor, kFreeToPlay);
 
         // Row 1: {kGamePass(2), kCloud(3), kFreeToPlay(4), kFavorites(6), kSort(7)}
+        // Row 2: {kTouch(8), kMouseKeyboard(9), kGenre(10)}
         r = step_library_filter_navigation(kFreeToPlay, UiAction::Right, false, true);
         CHECK_EQ(r.cursor, kFavorites);
         r = step_library_filter_navigation(r.cursor, UiAction::Right, false, true);
@@ -2735,9 +2736,25 @@ static void test_favorites_and_library_sort() {
         r = step_library_filter_navigation(kSort, UiAction::Up, false, true);
         CHECK_EQ(r.cursor, kOwned);  // col 4 clamps to col 2 on Row 0
         r = step_library_filter_navigation(kFavorites, UiAction::Down, false, true);
+        CHECK_EQ(r.cursor, kGenre);  // col 3 clamps to col 2 on Row 2
+        r = step_library_filter_navigation(kGamePass, UiAction::Down, false, true);
+        CHECK_EQ(r.cursor, kTouch);
+        r = step_library_filter_navigation(kTouch, UiAction::Left, false, true);
+        CHECK_EQ(r.cursor, kTouch);  // clamped at Touch
+        r = step_library_filter_navigation(kTouch, UiAction::Right, false, true);
+        CHECK_EQ(r.cursor, kMouseKeyboard);
+        r = step_library_filter_navigation(r.cursor, UiAction::Right, false, true);
+        CHECK_EQ(r.cursor, kGenre);
+        r = step_library_filter_navigation(r.cursor, UiAction::Right, false, true);
+        CHECK_EQ(r.cursor, kGenre);  // clamped at Genre
+        r = step_library_filter_navigation(kGenre, UiAction::Confirm, false, true);
+        CHECK(r.outcome == LibraryFilterNavOutcome::Activate);
+        r = step_library_filter_navigation(kMouseKeyboard, UiAction::Up, false, true);
+        CHECK_EQ(r.cursor, kCloud);
+        r = step_library_filter_navigation(kGenre, UiAction::Down, false, true);
         CHECK(r.outcome == LibraryFilterNavOutcome::FocusGrid);
-        r = step_library_filter_navigation(kFavorites, UiAction::Down, false, false);
-        CHECK(r.outcome == LibraryFilterNavOutcome::Stay);  // no titles -> stay on Row 1
+        r = step_library_filter_navigation(kGenre, UiAction::Down, false, false);
+        CHECK(r.outcome == LibraryFilterNavOutcome::Stay);  // no titles -> stay on Row 2
 
         // Shared "My games" selection stays active when combined with facet pills.
         CHECK(catalog_filter_selected(catalog_filter::kAll, 1));
@@ -3611,9 +3628,11 @@ static void test_boot_chime_bounce_rollback_and_defaults() {
         s.layout = 3;
         s.deadzone = 3;
         s.rumble = 0;
+        s.trigger_sensitivity = 1;
         s.logs = 1;
         s.codec_profile = 2;
         s.aspect_ratio = 1;
+        s.display_mode = 1;
         s.ui_animations = 3;
         s.startup_sound = 0;
         s.high_contrast = 1;
@@ -3637,9 +3656,16 @@ static void test_boot_chime_bounce_rollback_and_defaults() {
         CHECK_EQ(s.layout, def.layout);
         CHECK_EQ(s.deadzone, def.deadzone);
         CHECK_EQ(s.rumble, def.rumble);
+        CHECK_EQ(s.rumble, 1);
+        CHECK_EQ(s.rumble_intensity, def.rumble_intensity);
+        CHECK_EQ(s.rumble_intensity, 3);
+        CHECK_EQ(s.trigger_sensitivity, def.trigger_sensitivity);
+        CHECK_EQ(s.trigger_sensitivity, 0);
         CHECK_EQ(s.logs, def.logs);
         CHECK_EQ(s.codec_profile, def.codec_profile);
         CHECK_EQ(s.aspect_ratio, def.aspect_ratio);
+        CHECK_EQ(s.display_mode, def.display_mode);
+        CHECK_EQ(s.display_mode, 0);
         CHECK_EQ(s.ui_animations, def.ui_animations);
         CHECK_EQ(s.startup_sound, def.startup_sound);
         CHECK_EQ(s.high_contrast, def.high_contrast);
@@ -5402,7 +5428,219 @@ static void test_account_switch_recovery_and_i18n() {
     }
 }
 
+static void test_broad_ux_display_mode_controls_and_i18n() {
+    // 1. Display mode Settings row is strictly gated on supports_display_mode.
+    {
+        xs::tv::app_detail::Settings s;
+        s.display_mode = 1;
+        s.set_rumble_level(2);
+        s.trigger_sensitivity = 1;
+
+        auto find_row = [](const std::vector<xs::screens::SettingRow> &rows,
+                           const char *label) -> const xs::screens::SettingRow * {
+            for (const auto &r : rows)
+                if (r.label == label) return &r;
+            return nullptr;
+        };
+
+        const auto tv_rows = s.rows(true, false, "", {}, "1.13.0", true, false, false, 0, false,
+                                    false, true, false);
+        CHECK(find_row(tv_rows, "Display mode") == nullptr);
+
+        const auto desktop_rows = s.rows(true, false, "", {}, "1.13.0", true, false, false, 0,
+                                         false, false, true, true);
+        const auto *dm = find_row(desktop_rows, "Display mode");
+        CHECK(dm != nullptr);
+        CHECK_EQ(dm->group, xs::screens::kGroupAudioVideo);
+        CHECK_EQ(dm->value, std::string("Fullscreen"));
+        CHECK_EQ(dm->value_index, 1);
+        CHECK_EQ(dm->value_count, 2);
+
+        const auto *rum = find_row(desktop_rows, "Controller rumble");
+        CHECK(rum != nullptr);
+        CHECK_EQ(rum->group, xs::screens::kGroupInput);
+        CHECK(!rum->toggle);
+        CHECK_EQ(rum->value, std::string("Medium"));
+        CHECK_EQ(rum->value_index, 2);
+        CHECK_EQ(rum->value_count, 4);
+
+        const auto *trig = find_row(desktop_rows, "Trigger sensitivity");
+        CHECK(trig != nullptr);
+        CHECK_EQ(trig->group, xs::screens::kGroupInput);
+        CHECK_EQ(trig->value, std::string("Hair trigger"));
+        CHECK_EQ(trig->value_index, 1);
+        CHECK_EQ(trig->value_count, 2);
+
+        s.display_mode = 0;
+        const auto windowed_rows = s.rows(true, false, "", {}, "1.13.0", true, false, false, 0,
+                                          false, false, true, true);
+        const auto *dm_win = find_row(windowed_rows, "Display mode");
+        CHECK(dm_win != nullptr);
+        CHECK_EQ(dm_win->value, std::string("Windowed"));
+        CHECK_EQ(dm_win->value_index, 0);
+    }
+
+    // 2. fake::WindowPort fullscreen contract matches desktop sync expectations.
+    {
+        fake::WindowPort win;
+        CHECK(!win.is_fullscreen());
+        CHECK(win.set_fullscreen(true));
+        CHECK(win.is_fullscreen());
+        CHECK_EQ(win.set_fullscreen_calls, 1);
+        win.fullscreen_supported = false;
+        CHECK(!win.set_fullscreen(false));
+        CHECK(win.is_fullscreen());
+    }
+
+    // 3. All 9 non-English locales have real translations for every new Wave 1C UI string.
+    {
+        static const char *const kLocales[9] = {"nl-NL", "tr-TR", "fr-FR", "de-DE", "es-ES",
+                                                "it-IT", "pt-PT", "pl-PL", "ru-RU"};
+        static const char *const kTranslatedKeys[] = {
+            "Display mode",
+            "Windowed",
+            "Fullscreen",
+            "Switch between Windowed and Fullscreen display modes on desktop.",
+            "Mouse & keyboard",
+            "All genres",
+            "Low",
+            "Medium",
+            "Full",
+            "Adjust controller haptic vibration intensity while streaming (Off, Low, Medium, Full).",
+            "Trigger sensitivity",
+            "Hair trigger",
+            "Standard uses the full trigger travel. Hair trigger reaches full output after a short pull.",
+        };
+        for (const char *loc : kLocales) {
+            i18n::set_language(loc);
+            for (const char *key : kTranslatedKeys) {
+                const std::string translated = i18n::tr(key);
+                CHECK(!translated.empty());
+                CHECK(translated != std::string(key));
+                CHECK(translated.find("\xE2\x80\x94") == std::string::npos);
+            }
+            // "Touch", "Genre", and "Standard" are valid cognates in some locales, so check non-empty & no em dash.
+            for (const char *cognate : {"Touch", "Genre", "Standard"}) {
+                const std::string translated = i18n::tr(cognate);
+                CHECK(!translated.empty());
+                CHECK(translated.find("\xE2\x80\x94") == std::string::npos);
+            }
+        }
+        i18n::set_language("en-US");
+    }
+
+    // 4. [P2-3] Recently played entry shortcut clears stale selected_genre alongside filters.
+    {
+        Game g_recent_shooter = game("R_SHOOT", "Halo", true, false);
+        g_recent_shooter.recent = true;
+        g_recent_shooter.recent_rank = 0;
+        g_recent_shooter.genre = "Shooter";
+
+        Game g_recent_strategy = game("R_STRAT", "Age of Empires", true, false);
+        g_recent_strategy.recent = true;
+        g_recent_strategy.recent_rank = 1;
+        g_recent_strategy.genre = "Strategy";
+
+        Game g_non_recent = game("NR_STRAT", "Civilization", true, false);
+        g_non_recent.recent = false;
+        g_non_recent.genre = "Strategy";
+
+        const std::vector<Game> catalog = {g_recent_shooter, g_recent_strategy, g_non_recent};
+        CatalogQuery q;
+        q.filters = catalog_filter::kTouchControls | catalog_filter::kGamePass;
+        q.genre = "Strategy";
+        // Before shortcut, genre narrows results strictly to Strategy.
+        CHECK_EQ(application::filter_games(catalog, CatalogQuery{"", catalog_filter::kRecent, false,
+                                                                 LibrarySort::Default, q.genre})
+                     .size(),
+                 size_t(1));
+
+        // Triggering "Recently played" shortcut clears genre and resets filters to kRecent.
+        apply_recent_library_shortcut(q.filters, q.genre);
+        CHECK_EQ(q.filters, catalog_filter::kRecent);
+        CHECK(q.genre.empty());
+        const auto recent_all = application::filter_games(catalog, q);
+        CHECK_EQ(recent_all.size(), size_t(2));
+        CHECK_EQ(recent_all[0].id, std::string("R_SHOOT"));
+        CHECK_EQ(recent_all[1].id, std::string("R_STRAT"));
+    }
+
+    // 5. [P3-3] D-pad vertical navigation strictly matches visual row order on both TV/landscape
+    // and PhonePortrait (Row 0 tabs -> Row 1 GamePass/Cloud/FreeToPlay -> Row 2 Favorites/Sort ->
+    // Row 3 Touch/MouseKeyboard/Genre -> Grid).
+    {
+        using namespace application::library_filter_nav;
+        auto portrait_visual_row = [](int cursor) -> int {
+            switch (cursor) {
+                case kRecent:
+                case kAll:
+                case kOwned: return 0;
+                case kGamePass:
+                case kCloud:
+                case kFreeToPlay: return 1;
+                case kFavorites:
+                case kSort: return 2;
+                case kTouch:
+                case kMouseKeyboard:
+                case kGenre: return 3;
+                default: return -1;
+            }
+        };
+        auto tv_visual_row = [](int cursor) -> int {
+            switch (cursor) {
+                case kRecent:
+                case kAll:
+                case kOwned: return 0;
+                case kGamePass:
+                case kCloud:
+                case kFreeToPlay:
+                case kFavorites:
+                case kSort: return 1;
+                case kTouch:
+                case kMouseKeyboard:
+                case kGenre: return 2;
+                default: return -1;
+            }
+        };
+        const int all_cursors[11] = {kRecent, kAll,   kOwned,    kGamePass,      kCloud, kFreeToPlay,
+                                     kFavorites, kSort, kTouch, kMouseKeyboard, kGenre};
+        for (int c : all_cursors) {
+            const auto down = application::step_library_filter_navigation(c, UiAction::Down, false, true);
+            if (down.outcome == application::LibraryFilterNavOutcome::FocusGrid) {
+                CHECK_EQ(portrait_visual_row(c), 3);
+                CHECK_EQ(tv_visual_row(c), 2);
+            } else {
+                CHECK(portrait_visual_row(down.cursor) > portrait_visual_row(c));
+                CHECK(tv_visual_row(down.cursor) > tv_visual_row(c));
+            }
+            const auto up = application::step_library_filter_navigation(c, UiAction::Up, false, true);
+            if (up.outcome == application::LibraryFilterNavOutcome::FocusHeader) {
+                CHECK_EQ(portrait_visual_row(c), 0);
+                CHECK_EQ(tv_visual_row(c), 0);
+            } else {
+                CHECK(portrait_visual_row(up.cursor) < portrait_visual_row(c));
+                CHECK(tv_visual_row(up.cursor) < tv_visual_row(c));
+            }
+        }
+    }
+
+    // 6. SettingsState::effective_audio_target_ms() maps all 5 kAudio buckets cleanly for StreamOptions.
+    {
+        SettingsState s;
+        CHECK_EQ(s.effective_audio_target_ms(), 40);
+        for (int i = 0; i < SettingsState::kAudioCount; ++i) {
+            s.audio = i;
+            CHECK_EQ(s.effective_audio_target_ms(), SettingsState::kAudio[i]);
+        }
+        s.audio = -1;
+        CHECK_EQ(s.effective_audio_target_ms(), 40);
+        s.audio = 99;
+        CHECK_EQ(s.effective_audio_target_ms(), 40);
+    }
+}
+
 int main() {
+    test_broad_ux_display_mode_controls_and_i18n();
     test_account_switch_recovery_and_i18n();
     test_ui_scale_settings_and_purchase_badge();
     test_auto_reconnect_policy_and_session_preservation();

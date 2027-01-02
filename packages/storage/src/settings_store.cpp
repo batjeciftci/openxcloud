@@ -157,6 +157,71 @@ int read_adaptive_bitrate(const json &j) {
     return 0;
 }
 
+int read_display_mode(const json &j) {
+    auto it = j.find("display_mode");
+    if (it == j.end()) return 0;
+    if (it->is_boolean()) return it->get<bool>() ? 1 : 0;
+    if (it->is_number_integer()) {
+        if (it->is_number_unsigned()) {
+            const uint64_t v = it->get<uint64_t>();
+            return static_cast<int>(std::min<uint64_t>(v, SettingsState::kDisplayModeCount - 1));
+        }
+        const int64_t v = it->get<int64_t>();
+        return static_cast<int>(std::clamp<int64_t>(v, 0, SettingsState::kDisplayModeCount - 1));
+    }
+    if (it->is_string()) {
+        const std::string v = lower_ascii(it->get<std::string>());
+        if (v == "fullscreen" || v == "1" || v == "true") return 1;
+        if (v == "windowed" || v == "0" || v == "false") return 0;
+    }
+    return 0;
+}
+
+int read_rumble_intensity(const json &j) {
+    auto it = j.find("rumble_intensity");
+    if (it == j.end()) it = j.find("rumble");
+    if (it == j.end()) it = j.find("controller_rumble");
+    if (it == j.end()) return SettingsState::kRumbleCount - 1;  // default Full (3)
+    if (it->is_boolean()) return it->get<bool>() ? (SettingsState::kRumbleCount - 1) : 0;
+    if (it->is_number_integer()) {
+        if (it->is_number_unsigned()) {
+            const uint64_t v = it->get<uint64_t>();
+            return static_cast<int>(std::min<uint64_t>(v, SettingsState::kRumbleCount - 1));
+        }
+        const int64_t v = it->get<int64_t>();
+        return static_cast<int>(std::clamp<int64_t>(v, 0, SettingsState::kRumbleCount - 1));
+    }
+    if (it->is_string()) {
+        std::string v = lower_ascii(it->get<std::string>());
+        if (!v.empty() && v.back() == '%') v.pop_back();
+        if (v == "off" || v == "false" || v == "0") return 0;
+        if (v == "low" || v == "1" || v == "40") return 1;
+        if (v == "medium" || v == "med" || v == "2" || v == "70") return 2;
+        if (v == "full" || v == "high" || v == "on" || v == "true" || v == "3" || v == "100") return 3;
+    }
+    return SettingsState::kRumbleCount - 1;
+}
+
+int read_trigger_sensitivity(const json &j) {
+    auto it = j.find("trigger_sensitivity");
+    if (it == j.end()) return 0;
+    if (it->is_boolean()) return it->get<bool>() ? 1 : 0;
+    if (it->is_number_integer()) {
+        if (it->is_number_unsigned()) {
+            const uint64_t v = it->get<uint64_t>();
+            return static_cast<int>(std::min<uint64_t>(v, SettingsState::kTriggerSensitivityCount - 1));
+        }
+        const int64_t v = it->get<int64_t>();
+        return static_cast<int>(std::clamp<int64_t>(v, 0, SettingsState::kTriggerSensitivityCount - 1));
+    }
+    if (it->is_string()) {
+        const std::string v = lower_ascii(it->get<std::string>());
+        if (v == "hair" || v == "hair_trigger" || v == "hair trigger" || v == "1" || v == "true") return 1;
+        if (v == "standard" || v == "0" || v == "false") return 0;
+    }
+    return 0;
+}
+
 }  // namespace
 
 void load_settings_text(const std::string &text, SettingsState &state) {
@@ -197,13 +262,15 @@ void load_settings_text(const std::string &text, SettingsState &state) {
     state.hud = read_hud_mode(j);
     state.layout = std::clamp(j.value("controller_layout", 0), 0, 3);
     state.deadzone = std::clamp(j.value("controller_deadzone", 0), 0, 3);
-    state.rumble = j.value("controller_rumble", true) ? 1 : 0;
+    state.set_rumble_level(read_rumble_intensity(j));
+    state.trigger_sensitivity = read_trigger_sensitivity(j);
     state.logs = j.value("logs", false) ? 1 : 0;
     std::string codec = j.value("video_codec", "auto");
     state.codec_profile = 0;
     for (int i = 0; i < 3; i++)
         if (codec == SettingsState::kCodecCodes[i]) state.codec_profile = i;
     state.aspect_ratio = read_aspect_ratio(j);
+    state.display_mode = read_display_mode(j);
     std::string anim = j.value("ui_animations", "auto");
     state.ui_animations = 0;
     for (int i = 0; i < SettingsState::kUiAnimationCount; i++)
@@ -258,10 +325,15 @@ std::string save_settings_text(const SettingsState &state) {
              {"hud", SettingsState::kHudModeCodes[std::clamp(state.hud, 0, SettingsState::kHudModeCount - 1)]},
              {"controller_layout", state.layout},
              {"controller_deadzone", state.deadzone},
-             {"controller_rumble", state.rumble != 0},
+             {"controller_rumble", state.effective_rumble_level() != 0},
+             {"rumble_intensity", SettingsState::kRumbleCodes[state.effective_rumble_level()]},
+             {"trigger_sensitivity",
+              SettingsState::kTriggerSensitivityCodes[std::clamp(state.trigger_sensitivity, 0,
+                                                                 SettingsState::kTriggerSensitivityCount - 1)]},
              {"logs", state.logs != 0},
              {"video_codec", SettingsState::kCodecCodes[std::clamp(state.codec_profile, 0, 2)]},
              {"aspect_ratio", SettingsState::kAspectRatioCodes[std::clamp(state.aspect_ratio, 0, SettingsState::kAspectRatioCount - 1)]},
+             {"display_mode", SettingsState::kDisplayModeCodes[std::clamp(state.display_mode, 0, SettingsState::kDisplayModeCount - 1)]},
              {"ui_animations", SettingsState::kUiAnimationCodes[std::clamp(state.ui_animations, 0, SettingsState::kUiAnimationCount - 1)]},
              {"startup_sound", state.startup_sound != 0},
              {"high_contrast", std::clamp(state.high_contrast, 0, 1)},

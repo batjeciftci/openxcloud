@@ -29,11 +29,21 @@ struct SettingsState {
     static constexpr const char *kLayouts[] = {"Xbox standard", "Swap A/B", "Swap X/Y", "Swap A/B + X/Y"};
     static constexpr const char *kDeadzones[] = {"Off", "4%", "8%", "15%"};
     static constexpr int kDeadzonePct[] = {0, 4, 8, 15};
+    static constexpr const char *kRumbleLabels[] = {"Off", "Low", "Medium", "Full"};
+    static constexpr const char *kRumbleCodes[] = {"off", "low", "medium", "full"};
+    static constexpr int kRumblePct[] = {0, 40, 70, 100};
+    static constexpr int kRumbleCount = 4;
+    static constexpr const char *kTriggerSensitivities[] = {"Standard", "Hair trigger"};
+    static constexpr const char *kTriggerSensitivityCodes[] = {"standard", "hair"};
+    static constexpr int kTriggerSensitivityCount = 2;
     static constexpr const char *kCodecLabels[] = {"Auto", "Compatibility", "Higher quality"};
     static constexpr const char *kCodecCodes[] = {"auto", "compat", "high"};
     static constexpr const char *kAspectRatios[] = {"Fit (16:9)", "Stretch"};
     static constexpr const char *kAspectRatioCodes[] = {"fit", "stretch"};
     static constexpr int kAspectRatioCount = 2;
+    static constexpr const char *kDisplayModes[] = {"Windowed", "Fullscreen"};
+    static constexpr const char *kDisplayModeCodes[] = {"windowed", "fullscreen"};
+    static constexpr int kDisplayModeCount = 2;
     static constexpr const char *kUiAnimationCodes[] = {"auto", "smooth", "reduced", "minimal"};
     static constexpr const char *kTextScales[] = {"Normal", "Large", "Extra large"};
     static constexpr const char *kUiScaleLabels[] = {"Auto", "85%", "100%", "115%", "130%"};
@@ -68,10 +78,13 @@ struct SettingsState {
     int hud = 0;         // 0 off, 1 compact, 2 detailed (in-stream performance overlay)
     int layout = 0;      // index into kLayouts
     int deadzone = 0;    // index into kDeadzones (Off matches official raw axes)
-    int rumble = 1;      // 0 off, 1 on (controller haptic/rumble output)
+    int rumble = 1;      // 0 off, 1 on (backwards-compatible boolean mirror of rumble_intensity)
+    int rumble_intensity = 3;  // 0 Off, 1 Low (40%), 2 Medium (70%), 3 Full (100%)
+    int trigger_sensitivity = 0;  // 0 Standard, 1 Hair trigger
     int logs = 0;        // on-stream session log overlay
     int codec_profile = 0;  // 0 Auto, 1 Compatibility (baseline), 2 Higher quality (High/Main first)
     int aspect_ratio = 0;   // 0 Fit (16:9), 1 Stretch
+    int display_mode = 0;   // 0 Windowed, 1 Fullscreen (desktop only)
     int ui_animations = 0;  // 0 Auto, 1 Full (smooth), 2 Reduced, 3 Minimal
     int startup_sound = 1;  // 0 off, 1 on (procedural boot chime during BootIntro)
     int high_contrast = 0;  // 0 off, 1 stronger borders, muted text and focus rings
@@ -107,6 +120,27 @@ struct SettingsState {
     int effective_ui_scale_pct() const {
         const int idx = (ui_scale < 0 || ui_scale >= kUiScaleCount) ? 0 : ui_scale;
         return kUiScalePct[idx];
+    }
+
+    int effective_audio_target_ms() const {
+        const int idx = (audio < 0 || audio >= kAudioCount) ? 1 : audio;
+        return kAudio[idx];
+    }
+
+    int effective_rumble_level() const {
+        if (rumble == 0) return 0;
+        return (rumble_intensity < 0 || rumble_intensity >= kRumbleCount) ? (kRumbleCount - 1)
+                                                                          : rumble_intensity;
+    }
+
+    int effective_rumble_pct() const {
+        return kRumblePct[effective_rumble_level()];
+    }
+
+    void set_rumble_level(int level) {
+        const int clamped = (level < 0) ? 0 : (level >= kRumbleCount ? (kRumbleCount - 1) : level);
+        rumble_intensity = clamped;
+        rumble = clamped > 0 ? 1 : 0;
     }
 
     int effective_fps(bool modern) const {

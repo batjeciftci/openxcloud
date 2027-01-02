@@ -42,7 +42,11 @@ void set_streaming_wifi_lock(bool active);
 void set_stream_keep_alive(bool active);
 void set_companion_multicast_lock(bool active);
 void set_cast_discovery_multicast_lock(bool active);
-void set_gamepad_rumble_fallback(int low_pct, int high_pct, int duration_ms, bool allow_device_vibrator);
+void set_gamepad_rumble_fallback(int slot, const std::string &device_name, uint16_t vendor_id,
+                                 uint16_t product_id, uint16_t descriptor_crc16, int low_pct,
+                                 int high_pct, int duration_ms, bool allow_device_vibrator);
+void cancel_gamepad_rumble_fallback(int slot);
+void cancel_all_gamepad_rumble_fallback();
 bool external_display_active();
 ExternalDisplaySize external_display_size();
 uint32_t external_display_generation();

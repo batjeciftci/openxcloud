@@ -2,8 +2,8 @@
 
 namespace xs {
 
-ControllerInputRouter::ControllerInputRouter(int layout, int deadzone_percent)
-    : state_(layout, deadzone_percent) {}
+ControllerInputRouter::ControllerInputRouter(int layout, int deadzone_percent, int trigger_sensitivity)
+    : state_(layout, deadzone_percent, trigger_sensitivity) {}
 
 void ControllerInputRouter::set_stream_sink(StreamSink sink) {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -23,6 +23,14 @@ void ControllerInputRouter::set_layout(int layout) {
 void ControllerInputRouter::set_deadzone(int deadzone_percent) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (state_.set_deadzone(deadzone_percent)) {
+        publish_fast_locked();
+        deliver_locked();
+    }
+}
+
+void ControllerInputRouter::set_trigger_sensitivity(int mode) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (state_.set_trigger_sensitivity(mode)) {
         publish_fast_locked();
         deliver_locked();
     }
