@@ -506,4 +506,13 @@ void Auth::switch_storage_scope(const std::function<void()> &retarget) {
     applied_region_ = preferred_region_;
 }
 
+void Auth::retarget_storage_scope(const std::function<void()> &retarget) {
+    // Lock order: refresh_mutex_ -> mutex_ -> storage leaf lock. Serializing against
+    // refresh_mutex_ prevents concurrent token refreshes from writing to the old slot during
+    // a same-account slot migration while keeping live tokens and cloud-denial state intact.
+    std::lock_guard<std::recursive_mutex> refresh_lock(refresh_mutex_);
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (retarget) retarget();
+}
+
 }  // namespace xs

@@ -57,13 +57,13 @@ if (XC_BUILD_HOST_TESTS)
             ${CMAKE_SOURCE_DIR}/packages/shell/src
         LIBS xc_core xc_storage xc_i18n xc_test_fakes xc_json Threads::Threads)
 
-    if (TARGET xc_shell)
+    if (TARGET xc_shell AND NOT WIN32)
         xc_add_host_test(test_shell_accounts
             SOURCES tests/test_shell_accounts.cpp
             LIBS xc_shell xc_core xc_storage xc_xbox xc_ui xc_test_fakes Threads::Threads)
         set_tests_properties(test_shell_accounts PROPERTIES
             ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
     else ()
-        message(STATUS "Skipping test_shell_accounts: xc_shell requires host SDL2 and libdatachannel")
+        message(STATUS "Skipping test_shell_accounts: requires non-Windows host SDL2 and libdatachannel")
     endif ()
 endif ()

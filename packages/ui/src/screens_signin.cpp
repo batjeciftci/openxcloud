@@ -284,24 +284,36 @@ void sign_in(Ui &ui, const SignIn &s, double t) {
         return;
     }
 
-    // Centered 136x136 monochrome white Arched Cloud X mark (TV & TabletLandscape).
-    brand_mark(ui, W / 2 - 68, 96 + safe.top, 136);
+    // Centered monochrome white Arched Cloud X mark (TV & TabletLandscape).
+    // Compact vertical cadence when usable_h < 960 (e.g. 115%/130% UI scales) so the bottom
+    // Diagnostics/Cancel pills stay inside H - safe.bottom - 16.
+    const bool compact = (usable_h < 960);
+    const int pill_h = 48;
+    const int pill_gap = compact ? 20 : 32;
+    const int mark_sz = compact ? 84 : 136;
+    const int mark_y = safe.top + (compact ? 28 : 96);
+    brand_mark(ui, W / 2 - mark_sz / 2, mark_y, mark_sz);
 
-    fit_text(ui, page_title, W / 2, 240 + safe.top, kTypePageTitle, 32, usable_w - 80, kText, Weight::Bold,
+    const int title_fs = compact ? 40 : kTypePageTitle;
+    const int title_y = compact ? (mark_y + mark_sz + 14) : (240 + safe.top);
+    fit_text(ui, page_title, W / 2, title_y, title_fs, 30, usable_w - 80, kText, Weight::Bold,
              Align::Center);
 
     // Centered elevated sheet; grows slightly when one-tap browser sign-in button is shown.
     const int pw = std::min(960, usable_w - 96);
-    const int ph = show_browser_btn ? 500 : 464;
     const int px = safe.left + (usable_w - pw) / 2;
-    const int py = 336 + safe.top;
+    const int py = compact ? (title_y + ui.line_height(title_fs, Weight::Bold) + 22) : (336 + safe.top);
+    const int max_ph = std::max(360, (H - safe.bottom - 16 - pill_h - pill_gap) - py);
+    const int raw_ph = show_browser_btn ? (compact ? 452 : 500) : (compact ? 416 : 464);
+    const int ph = std::min(raw_ph, max_ph);
     ds::sheet_panel(ui, px, py, pw, ph, kRadiusDialog, kOverlay, 160, kHairline);
 
     const int lx = px + 60;
-    const int qr_size = std::min(256, std::max(180, pw / 3 - 20));
+    const int qr_size = std::min(compact ? 228 : 256,
+                                 std::min(std::max(160, ph - 120), std::max(180, pw / 3 - 20)));
     const int left_w = std::max(240, pw - 120 - qr_size - 84);
-    const int line1_y = py + (show_browser_btn ? 52 : 58);
-    const int line2_y = py + (show_browser_btn ? 98 : 110);
+    const int line1_y = py + (compact ? 34 : (show_browser_btn ? 52 : 58));
+    const int line2_y = py + (compact ? 74 : (show_browser_btn ? 98 : 110));
 
     fit_text_raw(ui, std::string(T("1. Go to ")) + url, lx, line1_y, kTypeTitle, 18, left_w, kTextSoft,
                  Weight::Regular);
@@ -309,8 +321,10 @@ void sign_in(Ui &ui, const SignIn &s, double t) {
              muted_color(ui), Weight::Regular);
 
     // High-contrast device pairing code box r=16.
-    const int code_x = lx, code_y = py + (show_browser_btn ? 150 : 170);
-    const int code_w = std::min(440, left_w), code_h = show_browser_btn ? 104 : 108;
+    const int code_x = lx;
+    const int code_y = py + (compact ? 118 : (show_browser_btn ? 150 : 170));
+    const int code_w = std::min(440, left_w);
+    const int code_h = compact ? 92 : (show_browser_btn ? 104 : 108);
     ui.rounded(code_x, code_y, code_w, code_h, kRadiusCard, kSurfaceRaised);
     ui.rounded_outline(code_x, code_y, code_w, code_h, kRadiusCard, 2, kAccentCta);
     if (s.code.empty()) {
@@ -323,8 +337,12 @@ void sign_in(Ui &ui, const SignIn &s, double t) {
                      28, code_w - 32, kAccentHighlight, Weight::Bold, Align::Center);
     }
 
+    int sy = py + (compact ? (code_y - py + code_h + 30) : (show_browser_btn ? 372 : 312));
     if (show_browser_btn) {
-        const int btn_x = lx, btn_y = py + 278, btn_w = code_w, btn_h = 66;
+        const int btn_x = lx;
+        const int btn_y = compact ? (code_y + code_h + 18) : (py + 278);
+        const int btn_w = code_w;
+        const int btn_h = compact ? 60 : 66;
         const bool hov = ui.hover(hit::kSignInOpenBrowser, btn_x, btn_y, btn_w, btn_h);
         const bool focused = ds::show_focus_ring(ui, focus == application::signin_focus::kOpenBrowser);
         ui.rounded(btn_x, btn_y, btn_w, btn_h, kRadiusCard,
@@ -336,15 +354,16 @@ void sign_in(Ui &ui, const SignIn &s, double t) {
         if (focused || hov) {
             ds::focus_ring(ui, btn_x, btn_y, btn_w, btn_h, kRadiusCard, 1.0f, kFocusRing);
         }
+        if (compact) sy = btn_y + btn_h + 24;
     }
 
     // Waiting status / browser feedback / expiry timer / error below code (and button).
-    const int sy = py + (show_browser_btn ? 372 : 312);
-    draw_waiting_status(lx, sy, left_w);
+    draw_waiting_status(lx, std::min(sy, py + ph - 52), left_w);
 
     // Right column: real scannable QR code + "Or scan QR code".
     const int qr_x = px + pw - 60 - qr_size;
-    const int qr_y = py + (show_browser_btn ? 88 : 76);
+    const int qr_y = compact ? (py + std::max(36, (ph - qr_size - 40) / 2))
+                             : (py + (show_browser_btn ? 88 : 76));
     if (!s.code.empty()) {
         if (!ui.qr(signin_qr_url(base_uri, s.code), qr_x, qr_y, qr_size)) {
             ui.rounded(qr_x, qr_y, qr_size, qr_size, kRadiusCard, kStage);
@@ -358,7 +377,7 @@ void sign_in(Ui &ui, const SignIn &s, double t) {
     fit_text(ui, T("Or scan QR code"), qr_x + qr_size / 2, qr_y + qr_size + 18, kTypeCaption, 14,
              qr_size + 40, muted_color(ui), Weight::Regular, Align::Center);
 
-    draw_bottom_pills(py + ph + 32, pw, 48);
+    draw_bottom_pills(py + ph + pill_gap, pw, pill_h);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -537,12 +556,6 @@ void error(Ui &ui, const std::string &title, const std::string &message,
     fit_text(ui, title.empty() ? T("Something went wrong") : T(title.c_str()), sx + pad + 56, sy + 44,
              kTypeSection, 24, sw - 2 * pad - 60, kText, Weight::Bold);
 
-    const int after = draw_wrapped(ui, T(message.c_str()), sx + pad, sy + 116, kTypeTitle, sw - 2 * pad, 6,
-                                   muted_color(ui), Weight::Regular, Align::Left, logs ? 3 : 4);
-    if (logs) {
-        log_panel(ui, log_lines, sx + pad, after + 24, sw - 2 * pad, 7);
-    }
-
     const char *ok = ok_label && *ok_label ? ok_label : "Try again";
     const char *alt = alt_label && *alt_label ? alt_label : nullptr;
     const int norm_focus = application::normalize_error_focus(focus, alt != nullptr);
@@ -552,6 +565,15 @@ void error(Ui &ui, const std::string &title, const std::string &message,
     const int by2 = sy + sh - pad - bh2;
     const int by1 = by2 - gap - bh1;
     const int bw = sw - 2 * pad;
+
+    const int after = draw_wrapped(ui, T(message.c_str()), sx + pad, sy + 116, kTypeTitle, bw, 6,
+                                   muted_color(ui), Weight::Regular, Align::Left, logs ? 3 : 4);
+    if (logs) {
+        const int log_y = after + 24;
+        const int avail_h = (by1 - 16) - log_y;
+        const int max_lines = std::clamp((avail_h - scaled(60)) / scaled(28), 2, 7);
+        log_panel(ui, log_lines, sx + pad, log_y, bw, max_lines);
+    }
 
     const bool f_ok = ds::show_focus_ring(ui, norm_focus == 0);
     const bool hov_ok = ui.hover(hit::kErrorOk, sx + pad, by1, bw, bh1);

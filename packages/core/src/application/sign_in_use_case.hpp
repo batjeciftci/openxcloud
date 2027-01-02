@@ -118,6 +118,10 @@ public:
         profile_ = {};
     }
 
+    void retarget_storage_scope(const std::function<void()> &retarget) {
+        auth_.retarget_storage_scope(retarget);
+    }
+
     bool signed_in() const { return signed_in_; }
     const AuthSession &session() const { return session_; }
     const PlayerProfile &profile() const { return profile_; }

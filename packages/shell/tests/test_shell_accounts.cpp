@@ -65,6 +65,8 @@ static int g_fail = 0, g_checks = 0;
 
 namespace {
 
+thread_local std::function<bool()> g_cancel_check;
+
 // Deterministic in-process fake Xbox/Microsoft HTTP server tracking distinct users by token.
 struct FakeUser {
     std::string key;           // e.g. "johanone"
@@ -82,7 +84,11 @@ struct FakeXboxHttp {
     bool allow_device_code_approval = true;
     long device_code_status = 200;
     std::string device_code_error_body;
+    bool cloud_region_denied = false;
     std::set<std::string> revoked_refresh_users;
+    std::atomic<bool> hold_profile_request{false};
+    std::atomic<bool> profile_request_entered{false};
+    std::atomic<int> refresh_token_calls{0};
 
     static std::string form_value(const std::string &body, const std::string &key) {
         const std::string prefix = key + "=";
@@ -112,6 +118,19 @@ struct FakeXboxHttp {
 
     Response handle(const std::string & /*method*/, const std::string &url, const Headers &headers,
                     const std::string &body) {
+        if (url.find("profile.xboxlive.com") != std::string::npos &&
+            hold_profile_request.load(std::memory_order_acquire)) {
+            profile_request_entered.store(true, std::memory_order_release);
+            while (hold_profile_request.load(std::memory_order_acquire)) {
+                if (g_cancel_check && g_cancel_check()) {
+                    Response r;
+                    r.status = 0;
+                    r.error = "cancelled";
+                    return r;
+                }
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+        }
         std::lock_guard<std::mutex> lock(mutex);
         const auto ok = [](const std::string &payload) {
             Response r;
@@ -144,6 +163,7 @@ struct FakeXboxHttp {
                           R"(","expires_in":3600})");
             }
             if (body.find("refresh_token") != std::string::npos) {
+                refresh_token_calls.fetch_add(1, std::memory_order_acq_rel);
                 const std::string rt = form_value(body, "refresh_token");
                 const std::string u = extract_after_prefix(rt, "ref-");
                 if (u.empty() || revoked_refresh_users.count(u) > 0) {
@@ -175,6 +195,12 @@ struct FakeXboxHttp {
 
         if (url.find("xgpuweb.gssv-play-prod.xboxlive.com/v2/login/user") != std::string::npos ||
             url.find("xgpuwebf2p.gssv-play-prod.xboxlive.com/v2/login/user") != std::string::npos) {
+            if (cloud_region_denied) {
+                Response r;
+                r.status = 403;
+                r.body = R"({"code":"InvalidCountry"})";
+                return r;
+            }
             std::string u = extract_after_prefix(body, "xsts-");
             if (u.empty()) u = "johanone";
             return ok(
@@ -224,7 +250,6 @@ struct FakeXboxHttp {
 };
 
 FakeXboxHttp g_http;
-thread_local std::function<bool()> g_cancel_check;
 
 class CaptureLog : public ports::LogPort {
 public:
@@ -429,6 +454,9 @@ struct HeadlessAppHarness {
             "/usr/share/fonts/TTF",
             "/usr/share/fonts/truetype/liberation",
             "/usr/share/fonts",
+            "/System/Library/Fonts/Supplemental",
+            "/System/Library/Fonts",
+            "/Library/Fonts",
         };
         ui = std::make_unique<ui::Ui>(ren, font_dirs);
         app = std::make_unique<tv::app_detail::App>(
@@ -591,6 +619,50 @@ static void test_scenario_1_exact_account_switch_repro() {
             CHECK_EQ(r.active_id, expected_id);
             CHECK_EQ(r.accounts.size(), 2u);
         }
+    }
+
+    // 4. Active-worker deferred Tizen switch_account (nonblocking_wait = true while startup_bg_thread_
+    //    is actively blocked in profile fetch -> defer_ui_worker_transition queues the lambda and
+    //    reap_transition_if_idle executes it cleanly once the background worker unwinds).
+    {
+        h.app->set_nonblocking_wait(true);
+        // Switch johantwo -> johanone first so johantwo has a warm startup cache on disk.
+        CHECK(h.open_profile_overlay());
+        h.click_hit(screens::hit::kProfileSwitchAccountBase + 0);
+        CHECK(h.wait_home_idle(5000));
+        CHECK_EQ(h.account_storage.account_id(), std::string("johanone"));
+
+        // Hold profile.xboxlive.com while switching johanone -> johantwo: warm Home publishes
+        // immediately and spawns job_startup_refresh on startup_bg_thread_.
+        g_http.profile_request_entered.store(false, std::memory_order_release);
+        g_http.hold_profile_request.store(true, std::memory_order_release);
+        CHECK(h.open_profile_overlay());
+        h.click_hit(screens::hit::kProfileSwitchAccountBase + 0);
+        CHECK(h.pump_until([](const ports::DiagnosticState &st) {
+            return st.screen == "home" && g_http.profile_request_entered.load(std::memory_order_acquire);
+        }, 5000));
+        CHECK_EQ(h.account_storage.account_id(), std::string("johantwo"));
+
+        // Open Profile overlay while startup_bg_thread_ is actively blocked, then dispatch Switch
+        // Account synchronously and assert the switch was DEFERRED (not executed synchronously).
+        CHECK(h.open_profile_overlay());
+        CHECK(h.tick_once());
+        ports::InputEvent click_ev;
+        click_ev.kind = ports::InputEvent::Kind::SemanticClick;
+        click_ev.hit_id = screens::hit::kProfileSwitchAccountBase + 0;
+        h.app->dispatch_virtual_input(click_ev);
+        CHECK_EQ(h.account_storage.account_id(), std::string("johantwo"));
+
+        // Unblock background worker; reap_transition_if_idle() must execute the queued switch.
+        g_http.hold_profile_request.store(false, std::memory_order_release);
+        bool saw_signin_or_error = false;
+        CHECK(h.wait_home_idle(5000, [&](const ports::DiagnosticState &st) {
+            if (st.screen == "signin" || st.screen == "error") saw_signin_or_error = true;
+        }));
+        CHECK(!h.exited);
+        CHECK(!saw_signin_or_error);
+        CHECK_EQ(h.account_storage.account_id(), std::string("johanone"));
+        CHECK(h.auth.has_refresh_token());
     }
 
     ports::set_log_port(nullptr);
@@ -900,6 +972,36 @@ static void test_scenario_4_remove_all_recreate_app_and_switch() {
     }
 }
 
+static void test_scenario_5_first_run_migration_preserves_region_denial_and_xbl() {
+    TempDir tmp;
+    {
+        std::lock_guard<std::mutex> lock(g_http.mutex);
+        g_http.next_signin_user = "johanone";
+        g_http.allow_device_code_approval = true;
+        g_http.device_code_status = 200;
+        g_http.cloud_region_denied = true;
+        g_http.revoked_refresh_users.clear();
+    }
+    g_http.refresh_token_calls.store(0, std::memory_order_release);
+    g_http.hold_profile_request.store(false, std::memory_order_release);
+
+    HeadlessAppHarness h(tmp.path);
+    CHECK(h.wait_home_idle(5000));
+    CHECK_EQ(h.account_storage.account_id(), std::string("johanone"));
+    CHECK(!h.auth.cloud_available());
+    CHECK(h.auth.cloud_region_unavailable());
+    // Live XBL credential must still be cached after "default" -> "johanone" migration with zero
+    // redundant MSA refresh_token round-trips.
+    auto cred = h.auth_client.xbl_credential();
+    CHECK(cred.ok());
+    CHECK_EQ(g_http.refresh_token_calls.load(std::memory_order_acquire), 0);
+
+    {
+        std::lock_guard<std::mutex> lock(g_http.mutex);
+        g_http.cloud_region_denied = false;
+    }
+}
+
 }  // namespace
 
 // In-process deterministic xs::http implementation (prevents libcurl from linking in).
@@ -961,6 +1063,7 @@ int main() {
     test_scenario_2_revoked_slot_resignin_and_back_recovery();
     test_scenario_3_dpad_diagnostics_and_first_run_back_guard();
     test_scenario_4_remove_all_recreate_app_and_switch();
+    test_scenario_5_first_run_migration_preserves_region_denial_and_xbl();
     SDL_Quit();
     printf("shell_accounts: %d checks, %d failures\n", g_checks, g_fail);
     return g_fail == 0 ? 0 : 1;

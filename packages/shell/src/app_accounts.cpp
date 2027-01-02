@@ -40,32 +40,29 @@ void App::reset_account_views_and_art() {
 
 void App::record_active_account_profile(const PlayerProfile &p) {
     const int64_t now_s = static_cast<int64_t>(clock_.unix_seconds());
-    storage::AccountRosterStore::ActiveProfileCommitResult res;
-    std::string pref_region;
-    std::string region_bypass;
+    std::string cur_id;
+    AccountRoster roster_copy;
     {
         std::lock_guard<std::mutex> lock(m_);
-        const std::string cur_id = account_storage_.account_id();
-        res = storage::AccountRosterStore::commit_active_account_profile(
-            storage_, roster_, cur_id, p.gamertag, p.display_name, now_s);
-        if (!res.committed) return;
-        if (res.slot_changed) {
-            pref_region = settings_.region;
-            region_bypass = settings_.region_bypass;
-        } else {
-            sync_shell_accounts_locked();
-        }
+        cur_id = account_storage_.account_id();
+        roster_copy = roster_;
     }
-    if (res.slot_changed) {
-        sign_in_.switch_storage_scope(
-            [this, final_id = res.final_id] { account_storage_.set_account_id(final_id); });
-        auth_.set_preferred_region(pref_region);
-        auth_.set_region_bypass(region_bypass);
-        {
-            std::lock_guard<std::mutex> lock(m_);
-            load_favorites_locked();
-            sync_shell_accounts_locked();
+    storage::AccountRosterStore::ActiveProfileCommitResult res;
+    sign_in_.retarget_storage_scope([this, &roster_copy, &cur_id, &p, now_s, &res] {
+        res = storage::AccountRosterStore::commit_active_account_profile(
+            storage_, roster_copy, cur_id, p.gamertag, p.display_name, now_s);
+        if (res.committed && res.slot_changed) {
+            account_storage_.set_account_id(res.final_id);
         }
+    });
+    if (!res.committed) return;
+    {
+        std::lock_guard<std::mutex> lock(m_);
+        roster_ = std::move(roster_copy);
+        if (res.slot_changed) {
+            load_favorites_locked();
+        }
+        sync_shell_accounts_locked();
     }
 #if !defined(XC_PREVIEW_BUILD) || !XC_PREVIEW_BUILD
     if (diagnostics_) diagnostics_->add_private_terms({p.gamertag, p.display_name, p.real_name});

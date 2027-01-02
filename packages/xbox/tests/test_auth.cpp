@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "fake_ports.hpp"
+#include "account_roster_store.hpp"
 #include "auth.hpp"
 #include "scoped_storage.hpp"
 #include "http.hpp"
@@ -2833,7 +2834,59 @@ static void test_cooldown_resets_on_region_and_bypass_changes() {
     CHECK(auth.cloud_available());
 }
 
+static void test_retarget_storage_scope_preserves_live_session_and_region_denial() {
+    // Same-account slot migration ("default" -> "modern") must preserve live non-persisted
+    // Auth state (cloud_region_unavailable(), cached xbl_credential()) with zero extra HTTP
+    // requests, while directing subsequent storage writes/deletes to the migrated slot.
+    double fake_now = 1700000000.0;
+    auto clock = [&] { return fake_now; };
+    g_http = FakeHttp{};
+    g_http.cloud_login_override_status = 403;
+    g_http.cloud_login_override_body = R"({"code":"InvalidCountry"})";
+
+    fake::StoragePort root;
+    storage::ScopedStoragePort scoped(root, storage::kLegacyDefaultAccountId);
+    Auth auth(scoped, "tokens.json", clock, fast_sleeper());
+    XboxAuthClient client(auth);
+
+    auto signed_in = client.sign_in([](const SignInRequest &) {}, {});
+    CHECK(signed_in.ok());
+    auto prof = client.profile();
+    CHECK(prof.ok());
+    CHECK(!client.cloud_available());
+    CHECK(client.cloud_region_unavailable());
+
+    const size_t requests_before = g_http.requests.size();
+    AccountRoster roster;
+    storage::AccountRosterStore::ActiveProfileCommitResult commit_res;
+    client.retarget_storage_scope([&] {
+        commit_res = storage::AccountRosterStore::commit_active_account_profile(
+            root, roster, scoped.account_id(), prof->gamertag, prof->display_name, 1700000000);
+        if (commit_res.committed && commit_res.slot_changed) {
+            scoped.set_account_id(commit_res.final_id);
+        }
+    });
+
+    CHECK(commit_res.committed);
+    CHECK(commit_res.slot_changed);
+    CHECK(scoped.account_id() != storage::kLegacyDefaultAccountId);
+    CHECK(!client.cloud_available());
+    CHECK(client.cloud_region_unavailable());
+
+    auto cred = client.xbl_credential();
+    CHECK(cred.ok());
+    CHECK(cred->valid());
+    CHECK_EQ(g_http.requests.size(), requests_before);
+
+    // Tokens were migrated to the new slot and purged from "default".
+    auto old_tok = root.load("accounts/default/tokens.json");
+    CHECK(old_tok && !old_tok->has_value());
+    auto new_tok = root.load("accounts/" + scoped.account_id() + "/tokens.json");
+    CHECK(new_tok && new_tok->has_value());
+}
+
 int main() {
+    test_retarget_storage_scope_preserves_live_session_and_region_denial();
     test_valid_profile_and_malformed_settings();
     test_malformed_xsts_does_not_fail_profile();
     test_samsung_cloud_login_headers_and_transport();
