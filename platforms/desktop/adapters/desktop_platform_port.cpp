@@ -42,6 +42,7 @@
 #include <vector>
 
 #include "adapters/desktop_platform_info.hpp"
+#include "adapters/desktop_video_upscaler_policy.hpp"
 #include "ports/log_port.hpp"
 
 #if !defined(_WIN32)
@@ -273,6 +274,11 @@ DesktopPlatformPort::DesktopPlatformPort() : caps_(desktop_capabilities()) {
 }
 
 bool DesktopPlatformPort::is_wifi() const { return link_hint() == LinkHint::Wifi; }
+
+bool DesktopPlatformPort::video_upscaling_requires_restart(int target_mode) const {
+    return desktop_video_upscaling_requires_restart(current_desktop_os(), target_mode,
+                                                    active_renderer_name_);
+}
 
 bool DesktopPlatformPort::open_url(const std::string &url) {
     if (!is_valid_https_url(url)) {

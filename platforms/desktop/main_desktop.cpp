@@ -622,7 +622,58 @@ int openxcloud_desktop_main(int argc, char *argv[]) {
         }
     }
 
+    bool x11_egl_auto_hinted = false;
+#if defined(__linux__)
+#ifdef SDL_HINT_VIDEODRIVER
+    constexpr const char *kSdlHintVideoDriver = SDL_HINT_VIDEODRIVER;
+#else
+    constexpr const char *kSdlHintVideoDriver = "SDL_VIDEODRIVER";
+#endif
+#ifdef SDL_HINT_VIDEO_X11_FORCE_EGL
+    constexpr const char *kSdlHintVideoX11ForceEgl = SDL_HINT_VIDEO_X11_FORCE_EGL;
+#else
+    constexpr const char *kSdlHintVideoX11ForceEgl = "SDL_VIDEO_X11_FORCE_EGL";
+#endif
+    const LinuxSdlVideoHints linux_video_hints = choose_linux_sdl_video_hints(
+        env_string("SDL_VIDEODRIVER"), env_string("SDL_VIDEO_X11_FORCE_EGL"),
+        env_string("WAYLAND_DISPLAY"));
+    if (linux_video_hints.set_x11_force_egl) {
+        SDL_SetHint(kSdlHintVideoX11ForceEgl, "1");
+        x11_egl_auto_hinted = true;
+    }
+    int sdl_video_rc = -1;
+    if (linux_video_hints.set_wayland_driver) {
+        // SDL < 2.0.22 (e.g. Ubuntu 22.04 AppImage's SDL 2.0.20) only reads SDL_VIDEODRIVER
+        // from the environment; SDL >= 2.0.22 reads SDL_HINT_VIDEODRIVER (and sdl2-compat/SDL3
+        // caches process env at SDL_Init time, so avoid setenv on SDL >= 2.0.22).
+        SDL_version sdl_ver{};
+        SDL_GetVersion(&sdl_ver);
+        const bool legacy_env_videodriver =
+            (sdl_ver.major == 2 && sdl_ver.minor == 0 && sdl_ver.patch < 22);
+        SDL_SetHint(kSdlHintVideoDriver, "wayland");
+        if (legacy_env_videodriver) {
+            (void)::setenv("SDL_VIDEODRIVER", "wayland", 1);
+        }
+        sdl_video_rc = SDL_Init(SDL_INIT_VIDEO);
+        if (legacy_env_videodriver) {
+            (void)::unsetenv("SDL_VIDEODRIVER");
+        }
+        if (sdl_video_rc != 0) {
+            LOGW("main", "Wayland SDL video init failed (%s); falling back to default video driver",
+                 SDL_GetError());
+            // SDL 2.24+ / sdl2-compat clears hints via nullptr; SDL 2.0.22 accepts "".
+            if (!SDL_SetHintWithPriority(kSdlHintVideoDriver, nullptr, SDL_HINT_OVERRIDE)) {
+                SDL_SetHintWithPriority(kSdlHintVideoDriver, "", SDL_HINT_OVERRIDE);
+            }
+            sdl_video_rc = SDL_Init(SDL_INIT_VIDEO);
+        }
+    } else {
+        sdl_video_rc = SDL_Init(SDL_INIT_VIDEO);
+    }
+    if (sdl_video_rc != 0) {
+#else
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
+#endif
         LOGE("main", "SDL_Init failed: %s", SDL_GetError());
         if (debug_log) {
             install_desktop_log();
@@ -637,6 +688,7 @@ int openxcloud_desktop_main(int argc, char *argv[]) {
 
     DesktopWindow window;
     window.set_prefer_opengl_renderer(prefer_opengl_renderer);
+    window.set_x11_egl_auto_hinted(x11_egl_auto_hinted);
     const auto win_res = window.open({kDefaultWindowWidth, kDefaultWindowHeight, start_fullscreen});
     if (!win_res) {
         LOGE("main", "Unable to open desktop SDL window: %s", win_res.error().message_key.c_str());
@@ -647,6 +699,7 @@ int openxcloud_desktop_main(int argc, char *argv[]) {
         }
         return 1;
     }
+    platform_port.set_active_renderer_name(window.renderer_name());
 
     const std::string icon_path = find_first_file(desktop_icon_candidates(os, exe_dir));
     if (!icon_path.empty()) {

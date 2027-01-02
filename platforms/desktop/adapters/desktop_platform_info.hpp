@@ -5,6 +5,7 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -122,6 +123,37 @@ std::vector<std::string> build_sanitized_child_env(const std::vector<std::string
 // Expands executable search candidates across a colon-separated PATH string (falling back
 // to POSIX default /usr/local/bin:/usr/bin:/bin when path_env is empty).
 std::vector<std::string> path_search_candidates(std::string_view exe_name, std::string_view path_env);
+
+// Linux SDL2 video backend hints for automatic VA-API -> OpenGL DMABUF/EGL zero-copy.
+// Respects explicit user SDL_VIDEODRIVER / SDL_VIDEO_X11_FORCE_EGL overrides.
+struct LinuxSdlVideoHints {
+    bool set_wayland_driver = false;
+    bool set_x11_force_egl = false;
+};
+
+LinuxSdlVideoHints choose_linux_sdl_video_hints(std::string_view env_video_driver,
+                                                std::string_view env_x11_force_egl,
+                                                std::string_view wayland_display);
+
+// Target resolution for post-teardown Linux self-restart.
+// Prefers $APPIMAGE (with sanitized env to strip stale mount LD_LIBRARY_PATH) when valid,
+// otherwise falls back to /proc/self/exe preserving tarball AppRun LD_LIBRARY_PATH.
+struct LinuxRestartTarget {
+    std::string executable_path;
+    bool use_sanitized_env = false;
+};
+
+LinuxRestartTarget resolve_linux_restart_target(
+    std::string_view appimage_env, std::string_view proc_self_exe,
+    const std::function<bool(std::string_view)> &is_executable_regular_file_fn);
+
+// Formats argv into a Windows CreateProcessW lpCommandLine string matching Microsoft
+// CommandLineToArgvW quoting and backslash escaping rules.
+std::string format_win32_command_line(const std::vector<std::string> &argv);
+
+// Post-teardown Desktop self-restart (call strictly after App/window/SDL/log teardown).
+// Returns false on failure; does not return on successful POSIX exec.
+bool execute_desktop_self_restart(const std::vector<std::string> &orig_argv);
 
 UiAction map_desktop_key(int scancode, int keycode);
 uint16_t map_desktop_stream_pad_key(int scancode, int keycode);

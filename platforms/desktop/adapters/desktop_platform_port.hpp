@@ -28,11 +28,15 @@ public:
     std::string device_model() const override { return device_model_; }
 
     const std::string &release() const { return release_; }
+    void set_active_renderer_name(std::string name) { active_renderer_name_ = std::move(name); }
+    const std::string &active_renderer_name() const { return active_renderer_name_; }
+    bool video_upscaling_requires_restart(int target_mode) const;
 
 private:
     ports::PlatformCapabilities caps_;
     std::string device_model_;
     std::string release_;
+    std::string active_renderer_name_;
 };
 
 }  // namespace xs::desktop

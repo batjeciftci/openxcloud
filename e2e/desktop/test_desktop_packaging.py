@@ -146,6 +146,11 @@ def check_build_script_contract():
         ".tar.gz",
         ".AppImage",
         "APPIMAGE_EXTRACT_AND_RUN=1",
+        "cp -Lf",
+        "od -An -tx1 -N4",
+        "7f454c46",
+        "bundled_lib_count",
+        "bundled library lacks ELF magic",
     ):
         assert token in text, f"build-desktop-linux.sh missing expected token {token!r}"
 
@@ -196,14 +201,28 @@ def check_built_tarball(require: bool):
         assert member in names, f"tarball {tarball} missing required member {member!r}"
 
     lib_prefix = prefix + "usr/lib/"
-    for name in names:
-        if not name.startswith(lib_prefix) or name == lib_prefix:
-            continue
-        soname = Path(name).name
-        for pat in patterns:
-            assert not fnmatch.fnmatchcase(soname, pat), (
-                f"tarball {tarball} bundled excluded system library {soname!r} (matched {pat!r})"
+    bundled_lib_count = 0
+    with tarfile.open(tarball, "r:gz") as tf:
+        for member in tf.getmembers():
+            name = member.name
+            if not name.startswith(lib_prefix) or name == lib_prefix or name.rstrip("/") == lib_prefix.rstrip("/"):
+                continue
+            bundled_lib_count += 1
+            soname = Path(name).name
+            for pat in patterns:
+                assert not fnmatch.fnmatchcase(soname, pat), (
+                    f"tarball {tarball} bundled excluded system library {soname!r} (matched {pat!r})"
+                )
+            assert member.isfile() and member.size > 0, (
+                f"tarball {tarball} bundled non-regular or empty library {name!r} (size={member.size})"
             )
+            fh = tf.extractfile(member)
+            assert fh is not None, f"unable to read bundled library {name!r} from {tarball}"
+            magic = fh.read(4)
+            assert magic == b"\x7fELF", (
+                f"tarball {tarball} bundled library {name!r} missing ELF magic (got {magic!r})"
+            )
+    assert bundled_lib_count > 0, f"tarball {tarball} has zero bundled libraries in {lib_prefix}"
 
 
 def check_built_appimage(require: bool):
@@ -220,6 +239,26 @@ def check_built_appimage(require: bool):
     with appimage.open("rb") as fh:
         magic = fh.read(4)
     assert magic == b"\x7fELF", f"AppImage {appimage} missing ELF header (got {magic!r})"
+    if sys.platform.startswith("linux"):
+        with tempfile.TemporaryDirectory(prefix="openxcloud-appimage-smoke-") as td:
+            env = os.environ.copy()
+            env["TMPDIR"] = td
+            proc = subprocess.run(
+                [str(appimage), "--appimage-extract-and-run", "--version"],
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            assert proc.returncode == 0, (
+                f"AppImage --appimage-extract-and-run --version failed (rc={proc.returncode}): "
+                f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+            )
+            expected_ver = f"OpenXCloud {VERSION}"
+            assert expected_ver in proc.stdout, (
+                f"AppImage --version output missing {expected_ver!r}: "
+                f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+            )
 
 
 def check_macos_build_script_contract():

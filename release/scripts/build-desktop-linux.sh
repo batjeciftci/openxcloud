@@ -302,6 +302,12 @@ EOF
 chmod 755 "$appdir/AppRun"
 
 echo "== Bundling non-system shared libraries into AppDir/usr/lib"
+ldd_out=$(ldd "$appdir/usr/bin/openxcloud-desktop")
+if printf '%s\n' "$ldd_out" | grep -q '=> not found'; then
+    echo "ERROR: unresolved shared library dependencies in openxcloud-desktop:" >&2
+    printf '%s\n' "$ldd_out" | grep '=> not found' >&2
+    exit 1
+fi
 while IFS=$'\t' read -r needed_name lib_path; do
     [[ -n $needed_name && -n $lib_path && -f $lib_path ]] || continue
     soname=$(basename "$needed_name")
@@ -310,10 +316,33 @@ while IFS=$'\t' read -r needed_name lib_path; do
         continue
     fi
     if [[ ! -f "$appdir/usr/lib/$soname" ]]; then
-        cp -L "$lib_path" "$appdir/usr/lib/$soname"
-        chmod 644 "$appdir/usr/lib/$soname"
+        cp -Lf "$lib_path" "$appdir/usr/lib/$soname.tmp"
+        chmod 644 "$appdir/usr/lib/$soname.tmp"
+        mv -f "$appdir/usr/lib/$soname.tmp" "$appdir/usr/lib/$soname"
     fi
-done < <(ldd "$appdir/usr/bin/openxcloud-desktop" | awk '/=> \// { print $1 "\t" $3 }')
+done < <(printf '%s\n' "$ldd_out" | awk '/=> \// { print $1 "\t" $3 }')
+
+echo "== Validating bundled shared libraries in AppDir/usr/lib"
+bundled_lib_count=0
+shopt -s nullglob
+for staged_lib in "$appdir/usr/lib/"*; do
+    bundled_lib_count=$((bundled_lib_count + 1))
+    if [[ -L "$staged_lib" || ! -f "$staged_lib" || ! -s "$staged_lib" ]]; then
+        echo "ERROR: bundled library is missing, symlinked, or empty: $staged_lib" >&2
+        exit 1
+    fi
+    elf_magic=$(od -An -tx1 -N4 "$staged_lib" | tr -d ' \t\r\n')
+    if [[ "$elf_magic" != "7f454c46" ]]; then
+        echo "ERROR: bundled library lacks ELF magic (got '$elf_magic'): $staged_lib" >&2
+        exit 1
+    fi
+done
+shopt -u nullglob
+if [[ $bundled_lib_count -eq 0 ]]; then
+    echo "ERROR: zero bundled shared libraries found in $appdir/usr/lib" >&2
+    exit 1
+fi
+echo "== Verified $bundled_lib_count bundled ELF shared libraries"
 
 mkdir -p "$here/dist"
 tar_name="OpenXCloud_${version}_linux_x86_64"

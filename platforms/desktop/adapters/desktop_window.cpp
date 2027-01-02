@@ -2,11 +2,24 @@
 
 #include <algorithm>
 #include <string>
+#include <string_view>
 
 #include "adapters/desktop_platform_info.hpp"
 #include "ports/log_port.hpp"
 
 namespace xs::desktop {
+
+namespace {
+
+#if defined(__linux__)
+#ifdef SDL_HINT_VIDEO_X11_FORCE_EGL
+constexpr const char *kSdlHintVideoX11ForceEgl = SDL_HINT_VIDEO_X11_FORCE_EGL;
+#else
+constexpr const char *kSdlHintVideoX11ForceEgl = "SDL_VIDEO_X11_FORCE_EGL";
+#endif
+#endif
+
+}  // namespace
 
 Result<void> DesktopWindow::open(const ports::WindowConfig &config) {
     if (window_) return Result<void>{};
@@ -34,6 +47,14 @@ Result<void> DesktopWindow::open(const ports::WindowConfig &config) {
     }
     SDL_SetWindowMinimumSize(window_, 640, 360);
 
+    auto try_create_accelerated = [&]() {
+        renderer_ = SDL_CreateRenderer(window_, -1,
+                                       SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+        if (!renderer_) {
+            renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED);
+        }
+    };
+
     bool software_renderer = false;
     if (prefer_opengl_renderer_) {
         const char *existing_hint = SDL_GetHint(SDL_HINT_RENDER_DRIVER);
@@ -41,11 +62,7 @@ Result<void> DesktopWindow::open(const ports::WindowConfig &config) {
         const std::string saved_hint = had_user_hint ? std::string(existing_hint) : std::string();
         if (!had_user_hint) {
             SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengl");
-            renderer_ = SDL_CreateRenderer(window_, -1,
-                                           SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-            if (!renderer_) {
-                renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED);
-            }
+            try_create_accelerated();
             if (!renderer_) {
                 LOGW("main",
                      "OpenGL SDL renderer unavailable for GPU upscaling (%s); retrying default renderer",
@@ -55,12 +72,39 @@ Result<void> DesktopWindow::open(const ports::WindowConfig &config) {
         }
     }
     if (!renderer_) {
-        renderer_ = SDL_CreateRenderer(window_, -1,
-                                       SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+        try_create_accelerated();
     }
-    if (!renderer_) {
-        renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_ACCELERATED);
+#if defined(__linux__)
+    if (!renderer_ && x11_egl_auto_hinted_) {
+        const char *drv = SDL_GetCurrentVideoDriver();
+        if (drv && std::string_view(drv) == "x11") {
+            LOGW("main",
+                 "Accelerated SDL renderer failed with auto X11 EGL hint (%s); "
+                 "retrying without EGL hint",
+                 SDL_GetError());
+            SDL_DestroyWindow(window_);
+            window_ = nullptr;
+            SDL_QuitSubSystem(SDL_INIT_VIDEO);
+            SDL_SetHint(kSdlHintVideoX11ForceEgl, "0");
+            if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
+                const std::string err =
+                    std::string("SDL_InitSubSystem(VIDEO) GLX fallback: ") + SDL_GetError();
+                LOGE("main", "%s", err.c_str());
+                return Result<void>::failure({"window.open", err});
+            }
+            window_ = SDL_CreateWindow("OpenXCloud", SDL_WINDOWPOS_CENTERED,
+                                       SDL_WINDOWPOS_CENTERED, w, h, flags);
+            if (!window_) {
+                const std::string err =
+                    std::string("SDL_CreateWindow (GLX fallback): ") + SDL_GetError();
+                LOGE("main", "%s", err.c_str());
+                return Result<void>::failure({"window.open", err});
+            }
+            SDL_SetWindowMinimumSize(window_, 640, 360);
+            try_create_accelerated();
+        }
     }
+#endif
     if (!renderer_) {
         renderer_ = SDL_CreateRenderer(window_, -1, SDL_RENDERER_SOFTWARE);
         software_renderer = (renderer_ != nullptr);
@@ -82,19 +126,22 @@ Result<void> DesktopWindow::open(const ports::WindowConfig &config) {
 
     SDL_RendererInfo info{};
     SDL_GetRendererInfo(renderer_, &info);
+    renderer_name_ = info.name ? info.name : "";
+    const char *video_driver = SDL_GetCurrentVideoDriver();
     int out_w = 0, out_h = 0, win_w = 0, win_h = 0;
     SDL_GetRendererOutputSize(renderer_, &out_w, &out_h);
     SDL_GetWindowSize(window_, &win_w, &win_h);
     const double scale_x = win_w > 0 ? static_cast<double>(out_w) / static_cast<double>(win_w) : 1.0;
-    LOGI("main", "Desktop renderer %s, output %dx%d, window %dx%d (scale=%.2fx, fullscreen=%s)",
-         info.name ? info.name : "?", out_w, out_h, win_w, win_h, scale_x,
-         live_fullscreen ? "yes" : "no");
+    LOGI("main", "Desktop renderer %s (video=%s), output %dx%d, window %dx%d (scale=%.2fx, fullscreen=%s)",
+         info.name ? info.name : "?", video_driver ? video_driver : "?", out_w, out_h, win_w, win_h,
+         scale_x, live_fullscreen ? "yes" : "no");
     return Result<void>{};
 }
 
 void DesktopWindow::close() {
     if (renderer_) SDL_DestroyRenderer(renderer_);
     renderer_ = nullptr;
+    renderer_name_.clear();
     if (window_) SDL_DestroyWindow(window_);
     window_ = nullptr;
 }
